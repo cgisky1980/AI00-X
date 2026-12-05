@@ -5,6 +5,7 @@ import { create } from 'zustand'
 import { Volume2, VolumeX, Heart, Pause, Play, Radio, RotateCw, Search } from 'lucide-react'
 import { useI18n } from '@/infrastructure/i18n'
 import './NetworkRadio.scss'
+import { radioRegions as directoryRegions, radioGenres } from './radioFilters'
 import { useAudioSpectrum, sampleSpectrum } from '../vrm/hooks/useAudioSpectrum'
 
 interface Station {
@@ -159,6 +160,9 @@ export function RadioFooter() {
 
 export function NetworkRadio({ island = false }: { island?: boolean }) {
   const { t, currentLanguage } = useI18n('vrm')
+  const regionNames = new Intl.DisplayNames(currentLanguage, { type: 'region' })
+  const regions = directoryRegions.map(([code, name]) => ({ name, label: regionNames.of(code) ?? name }))
+    .sort((a, b) => a.label.localeCompare(b.label, currentLanguage))
   const country = stationRegion(currentLanguage)
   const { station, status, volume } = useRadioState()
   const [recommendations, setRecommendations] = useState<{
@@ -270,7 +274,15 @@ export function NetworkRadio({ island = false }: { island?: boolean }) {
     {page === 'saved' && <div className="network-radio__grid">{list(saved)}{!saved.length && <small>{t('networkRadio.noSaved')}</small>}</div>}
     {page === 'search' && <>
     <form className="network-radio__search network-radio__search-form" autoComplete="off" onSubmit={(event) => void search(event)}>
-      {['name', 'country', 'genre'].map(field => <input key={field} name={field} autoComplete="off" aria-label={t(`networkRadio.${field}`)} placeholder={t(`networkRadio.${field}`)} />)}
+      <input name="name" autoComplete="off" aria-label={t('networkRadio.name')} placeholder={t('networkRadio.name')} />
+      <select name="country" aria-label={t('networkRadio.country')} defaultValue="">
+        <option value="">{t('networkRadio.country')}</option>
+        {regions.map(({ name, label }) => <option key={name} value={name}>{label}</option>)}
+      </select>
+      <select name="genre" aria-label={t('networkRadio.genre')} defaultValue="">
+        <option value="">{t('networkRadio.genre')}</option>
+        {radioGenres.map(([tag, label]) => <option key={tag} value={tag}>{currentLanguage === 'zh-CN' ? label : tag}</option>)}
+      </select>
       <button type="submit" disabled={loading} aria-label={t('networkRadio.search')} title={t('networkRadio.search')}><Search size={18} aria-hidden="true" /></button>
     </form>
     {loading && <p role="status">{t('networkRadio.connecting')}</p>}

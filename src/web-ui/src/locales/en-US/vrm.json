@@ -9,7 +9,7 @@
     "noAmbient": "No ambient sounds",
     "reconnecting": "Reconnecting",
     "title": "Global Radio", "featured": "Featured stations", "saved": "Saved stations",
-    "directory": "Global directory", "name": "Station name", "country": "Country", "genre": "Genre",
+    "directory": "Global directory", "name": "Station name", "country": "Country or region", "genre": "Genre",
     "search": "Find stations", "save": "Save station", "play": "Listen", "pause": "Pause", "retry": "Retry",
     "idle": "Featured radio · Lo-Fi", "connecting": "Connecting", "live": "Live · Internet radio",
     "paused": "Paused", "error": "Connection failed", "empty": "No matching stations",

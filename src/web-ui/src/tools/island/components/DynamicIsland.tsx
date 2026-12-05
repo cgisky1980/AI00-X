@@ -65,7 +65,7 @@ export const DynamicIsland: React.FC = () => {
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
     const island = event.currentTarget
     if (state === 'expanded') expansionTimerRef.current = setTimeout(() => {
-      if (island.querySelector('.network-radio__search-form input:focus')) return
+      if (island.querySelector('.network-radio__search-form :is(input, select):focus')) return
       setState('compact')
     }, 300)
   }

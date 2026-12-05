@@ -20,7 +20,7 @@
   }
   &__label { display: grid; flex: 1; min-width: 0; }
   small { color: var(--color-text-secondary); }
-  button, input {
+  button, input, select {
     color: inherit;
     font: inherit;
     padding: var(--size-gap-2) var(--size-gap-3);
@@ -39,7 +39,8 @@
     gap: var(--size-gap-2);
     padding-inline: var(--size-gap-1);
   }
-  &__search-form input { min-width: 0; }
+  &__search-form input, &__search-form select { min-width: 0; }
+  &__search-form select { text-overflow: ellipsis; }
   &__search-form button { display: grid; place-items: center; color: var(--color-accent-400); }
 }
 
