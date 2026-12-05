@@ -161,7 +161,12 @@ export function RadioFooter() {
 export function NetworkRadio({ island = false }: { island?: boolean }) {
   const { t, currentLanguage } = useI18n('vrm')
   const regionNames = new Intl.DisplayNames(currentLanguage, { type: 'region' })
-  const regions = directoryRegions.map(([code, name]) => ({ name, label: regionNames.of(code) ?? name }))
+  const regions = directoryRegions.map(([code, name]) => ({
+    name,
+    label: code === 'TW'
+      ? (currentLanguage === 'zh-CN' ? '中国台湾' : 'Taiwan of China')
+      : regionNames.of(code) ?? name,
+  }))
     .sort((a, b) => a.label.localeCompare(b.label, currentLanguage))
   const country = stationRegion(currentLanguage)
   const { station, status, volume } = useRadioState()
