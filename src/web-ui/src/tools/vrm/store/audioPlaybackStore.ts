@@ -386,6 +386,10 @@ export const useAudioPlaybackStore = create<AudioPlaybackState>((set, get) => ({
 
   setSfxVolume: async (volume) => {
     try {
+      if (!get().mixerInitialized) {
+        await audioPlaybackApi.initAudioMixer()
+        set({ mixerInitialized: true })
+      }
       const sfxVolume = await audioPlaybackApi.audioSetSfxVolume(volume)
       set((state) => ({
         sfxVolume,
