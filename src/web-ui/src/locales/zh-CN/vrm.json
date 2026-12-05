@@ -1,5 +1,10 @@
 {
   "networkRadio": {
+    "topPicks": "优先推荐",
+    "localStations": "本地电台",
+    "musicStations": "音乐电台",
+    "newsStations": "新闻电台",
+    "loadingStations": "正在加载电台…",
     "noSaved": "暂无收藏的电台",
     "noAmbient": "暂无背景音效",
     "reconnecting": "断流，正在重连",

@@ -41,6 +41,29 @@ const featured: Station[] = [
 const useRadio = create<RadioState>(() => ({ station: null, status: 'idle', volume: 1 }))
 let initialized = false
 
+const radioRegions: Record<string, string> = {
+  CN: 'China', TW: 'Taiwan', HK: 'Hong Kong', JP: 'Japan',
+  US: 'United States', GB: 'United Kingdom', CA: 'Canada', AU: 'Australia',
+}
+
+function stationRegion(locale: string) {
+  const { region, language } = new Intl.Locale(locale).maximize()
+  return radioRegions[region ?? ''] ?? ({ zh: 'China', en: 'United States', ja: 'Japan' } as Record<string, string>)[language] ?? ''
+}
+
+function directoryStations(country: string, genre = '', name = '') {
+  return invoke<Station[]>('radio_directory', { name, country, genre })
+}
+
+function uniqueStations(items: Station[], limit: number) {
+  const urls = new Set<string>()
+  return items.filter(item => {
+    if (urls.has(item.url)) return false
+    urls.add(item.url)
+    return true
+  }).slice(0, limit)
+}
+
 export function useRadioState() {
   useEffect(() => {
     if (initialized) return
@@ -135,12 +158,31 @@ export function RadioFooter() {
 }
 
 export function NetworkRadio({ island = false }: { island?: boolean }) {
-  const { t } = useI18n('vrm')
+  const { t, currentLanguage } = useI18n('vrm')
+  const country = stationRegion(currentLanguage)
   const { station, status, volume } = useRadioState()
+  const [recommendations, setRecommendations] = useState<{
+    country: string
+    local: Station[] | null
+    music: Station[] | null
+    news: Station[] | null
+  }>()
   const [directory, setDirectory] = useState<Station[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
   const [page, setPage] = useState<'featured' | 'search' | 'saved'>('featured')
+  useEffect(() => {
+    if (page !== 'featured') return
+    let active = true
+    void Promise.all([
+      country ? directoryStations(country).catch(() => null) : Promise.resolve([]),
+      directoryStations(country, 'music').catch(() => null),
+      directoryStations(country, 'news').catch(() => null),
+    ]).then(([local, music, news]) => {
+      if (active) setRecommendations({ country, local, music, news })
+    })
+    return () => { active = false }
+  }, [country, page])
   const savedKey = 'ai00-x:radio-favorites'
   function readSaved(): Station[] {
     try {
@@ -167,9 +209,7 @@ export function NetworkRadio({ island = false }: { island?: boolean }) {
     setLoading(true)
     setFailed(false)
     try {
-      setDirectory(await invoke<Station[]>('radio_directory', {
-        name: data.get('name'), country: data.get('country'), genre: data.get('genre'),
-      }))
+      setDirectory(await directoryStations(String(data.get('country') ?? ''), String(data.get('genre') ?? ''), String(data.get('name') ?? '')))
     } catch {
       setFailed(true)
     } finally {
@@ -197,6 +237,14 @@ export function NetworkRadio({ island = false }: { island?: boolean }) {
     })
   }
 
+  const regional = recommendations?.country === country ? recommendations : undefined
+  const groups = [
+    { key: 'topPicks', items: uniqueStations([...(regional?.local?.slice(0, 2) ?? []), ...featured], 4) },
+    { key: 'localStations', items: regional ? regional.local : undefined },
+    { key: 'musicStations', items: uniqueStations([...(regional?.music ?? []), ...featured], 8) },
+    { key: 'newsStations', items: regional ? regional.news : undefined },
+  ]
+
   return <section className="network-radio">
     {!island && <h2>{t('networkRadio.title')}</h2>}
     {!island && <label className="network-radio__search">
@@ -212,7 +260,15 @@ export function NetworkRadio({ island = false }: { island?: boolean }) {
     <div className="network-radio__browse">
       {(['featured', 'search', 'saved'] as const).map(tab => <button key={tab} aria-pressed={page === tab} onClick={() => setPage(tab)}>{t('networkRadio.' + tab)}</button>)}
     </div>
-    {page !== 'search' ? <div className="network-radio__grid">{list(page === 'saved' ? saved : featured)}{page === 'saved' && !saved.length && <small>{t('networkRadio.noSaved')}</small>}</div> : <>
+    {page === 'featured' && <div className="network-radio__recommendations">
+      {groups.map(({ key, items }) => <section key={key}>
+        <h3>{t('networkRadio.' + key)}</h3>
+        {items?.length ? <div className="network-radio__grid">{list(uniqueStations(items, 8))}</div>
+          : <small>{t(items === undefined ? 'networkRadio.loadingStations' : items === null ? 'networkRadio.directoryError' : 'networkRadio.empty')}</small>}
+      </section>)}
+    </div>}
+    {page === 'saved' && <div className="network-radio__grid">{list(saved)}{!saved.length && <small>{t('networkRadio.noSaved')}</small>}</div>}
+    {page === 'search' && <>
     <form className="network-radio__search" onSubmit={(event) => void search(event)}>
       {['name', 'country', 'genre'].map((field) => <input key={field} name={field} aria-label={t(`networkRadio.${field}`)} placeholder={t(`networkRadio.${field}`)} />)}
       <button type="submit" disabled={loading}>{t('networkRadio.search')}</button>

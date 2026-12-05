@@ -1,5 +1,10 @@
 {
   "networkRadio": {
+    "topPicks": "Top picks",
+    "localStations": "Local stations",
+    "musicStations": "Music",
+    "newsStations": "News",
+    "loadingStations": "Loading stations…",
     "noSaved": "No saved stations",
     "noAmbient": "No ambient sounds",
     "reconnecting": "Reconnecting",
