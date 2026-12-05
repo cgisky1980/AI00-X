@@ -38,7 +38,31 @@ const featured: Station[] = [
   ].map(([id, name, genre]) => ({ id, name, genre, country: 'United States', url: `https://ice2.somafm.com/${id}-128-mp3` })),
 ]
 
+const lastStationKey = 'ai00-x:radio-last-station'
+
+function readLastStation(): Station | null {
+  try {
+    const station = JSON.parse(localStorage.getItem(lastStationKey) ?? 'null')
+    return station && ['id', 'name', 'url', 'genre', 'country'].every(key => typeof station[key] === 'string') ? station : null
+  } catch {
+    return null
+  }
+}
+
 const useRadio = create<RadioState>(() => ({ station: null, status: 'idle', volume: 1 }))
+let lastStation = readLastStation()
+
+function syncRadioState(state: RadioState) {
+  if (state.status === 'live' && state.station) {
+    lastStation = state.station
+    try {
+      localStorage.setItem(lastStationKey, JSON.stringify(state.station))
+    } catch (error) {
+      console.warn('[Radio] Failed to remember station', error)
+    }
+  }
+  useRadio.setState(state)
+}
 let initialized = false
 
 const radioRegions: Record<string, string> = {
@@ -72,10 +96,10 @@ export function useRadioState() {
     let received = false
     void listen<RadioState>('radio://state', ({ payload }) => {
       received = true
-      useRadio.setState(payload)
+      syncRadioState(payload)
     }).then(async () => {
       const state = await invoke<RadioState>('radio_state')
-      if (!received) useRadio.setState(state)
+      if (!received) syncRadioState(state)
     }).catch(console.error)
   }, [])
   return useRadio()
@@ -99,7 +123,7 @@ export function RadioIslandRow({ onBrowse }: { onBrowse?: () => void }) {
   const { station, status, volume } = useRadioState()
   const lastVolume = useRef(1)
   const adjust = (next: number) => void invoke('radio_volume', { volume: next }).catch(console.error)
-  const selected = station ?? featured[0]
+  const selected = station ?? lastStation ?? featured[0]
   const active = radioRunning(status)
   const label = t(`networkRadio.${status}`, { defaultValue: status })
   return (
