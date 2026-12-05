@@ -22,7 +22,6 @@ interface RadioState {
 }
 
 const featured: Station[] = [
-  { id: 'e35e3676-58e2-48ba-94bf-e32cc024b7cb', name: 'Nightwave Plaza', url: 'https://radio.plaza.one/ogg', genre: 'Lo-Fi · City Pop', country: '' },
   { id: 'ef52b56c-6830-4346-b4d3-e42e5ae5d928', name: 'laut.fm / lofi', url: 'https://stream.laut.fm/lofi', genre: 'Lo-Fi · Hip Hop', country: 'Germany' },
   { id: 'groove-salad', name: 'Groove Salad', url: 'https://ice2.somafm.com/groovesalad-128-mp3', genre: 'Ambient · Downtempo', country: 'United States' },
   { id: 'sonic-universe', name: 'Sonic Universe', url: 'https://ice2.somafm.com/sonicuniverse-128-mp3', genre: 'Jazz · Experimental', country: 'United States' },
@@ -58,6 +57,7 @@ function directoryStations(country: string, genre = '', name = '') {
 function uniqueStations(items: Station[], limit: number) {
   const urls = new Set<string>()
   return items.filter(item => {
+    if (item.id === 'e35e3676-58e2-48ba-94bf-e32cc024b7cb' || item.url.startsWith('https://radio.plaza.one/') || item.name.trim().toLowerCase() === 'nightwave plaza') return false
     if (urls.has(item.url)) return false
     urls.add(item.url)
     return true
@@ -239,7 +239,7 @@ export function NetworkRadio({ island = false }: { island?: boolean }) {
 
   const regional = recommendations?.country === country ? recommendations : undefined
   const groups = [
-    { key: 'topPicks', items: uniqueStations([...(regional?.local?.slice(0, 2) ?? []), ...featured], 4) },
+    { key: 'topPicks', items: uniqueStations([...uniqueStations(regional?.local ?? [], 2), ...featured], 4) },
     { key: 'localStations', items: regional ? regional.local : undefined },
     { key: 'musicStations', items: uniqueStations([...(regional?.music ?? []), ...featured], 8) },
     { key: 'newsStations', items: regional ? regional.news : undefined },
