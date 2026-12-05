@@ -2,7 +2,7 @@ import { useRef, useEffect, useState, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { create } from 'zustand'
-import { Volume2, VolumeX, Bookmark, Pause, Play, Radio, RotateCw } from 'lucide-react'
+import { Volume2, VolumeX, Heart, Pause, Play, Radio, RotateCw } from 'lucide-react'
 import { useI18n } from '@/infrastructure/i18n'
 import './NetworkRadio.scss'
 import { useAudioSpectrum, sampleSpectrum } from '../vrm/hooks/useAudioSpectrum'
@@ -181,14 +181,18 @@ export function NetworkRadio({ island = false }: { island?: boolean }) {
     return items.map((item) => {
       const current = item.id === station?.id
       const active = current && radioRunning(status)
+      const favorite = saved.some(x => x.id === item.id)
+      const failed = current && status === 'error'
+      const action = t(active ? 'networkRadio.pause' : failed ? 'networkRadio.retry' : 'networkRadio.play')
+      const ActionIcon = active ? Pause : failed ? RotateCw : Play
       return <div className="network-radio__row" data-current={current || undefined} key={item.id}>
         <span className="network-radio__dial"><Radio size={18} /></span>
         <div className="network-radio__label">
           <strong>{item.name}</strong>
           <small>{[item.genre, item.country, current && t(`networkRadio.${status}`)].filter(Boolean).join(' · ')}</small>
         </div>
-        <button type="button" aria-label={t('networkRadio.save') + ' · ' + item.name} aria-pressed={saved.some(x => x.id === item.id)} onClick={() => toggleSaved(item)}><Bookmark size={16} /></button>
-        <button type="button" onClick={() => toggleStation(item)}>{t(active ? 'networkRadio.pause' : current && status === 'error' ? 'networkRadio.retry' : 'networkRadio.play')}</button>
+        <button type="button" aria-label={t('networkRadio.save') + ' · ' + item.name} aria-pressed={favorite} onClick={() => toggleSaved(item)}><Heart size={16} fill={favorite ? 'currentColor' : 'none'} aria-hidden="true" /></button>
+        <button type="button" aria-label={action + ' · ' + item.name} title={action} onClick={() => toggleStation(item)}><ActionIcon size={18} aria-hidden="true" /></button>
       </div>
     })
   }
