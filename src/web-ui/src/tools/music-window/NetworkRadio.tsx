@@ -2,7 +2,7 @@ import { useRef, useEffect, useState, type FormEvent } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { create } from 'zustand'
-import { Volume2, VolumeX, Heart, Pause, Play, Radio, RotateCw } from 'lucide-react'
+import { Volume2, VolumeX, Heart, Pause, Play, Radio, RotateCw, Search } from 'lucide-react'
 import { useI18n } from '@/infrastructure/i18n'
 import './NetworkRadio.scss'
 import { useAudioSpectrum, sampleSpectrum } from '../vrm/hooks/useAudioSpectrum'
@@ -270,13 +270,8 @@ export function NetworkRadio({ island = false }: { island?: boolean }) {
     {page === 'saved' && <div className="network-radio__grid">{list(saved)}{!saved.length && <small>{t('networkRadio.noSaved')}</small>}</div>}
     {page === 'search' && <>
     <form className="network-radio__search network-radio__search-form" autoComplete="off" onSubmit={(event) => void search(event)}>
-      <div className="network-radio__query">
-        <input name="name" autoComplete="off" aria-label={t('networkRadio.name')} placeholder={t('networkRadio.name')} />
-        <button type="submit" disabled={loading}>{t('networkRadio.search')}</button>
-      </div>
-      <div className="network-radio__filters">
-        {['country', 'genre'].map(field => <input key={field} name={field} autoComplete="off" aria-label={t(`networkRadio.${field}`)} placeholder={t(`networkRadio.${field}`)} />)}
-      </div>
+      {['name', 'country', 'genre'].map(field => <input key={field} name={field} autoComplete="off" aria-label={t(`networkRadio.${field}`)} placeholder={t(`networkRadio.${field}`)} />)}
+      <button type="submit" disabled={loading} aria-label={t('networkRadio.search')} title={t('networkRadio.search')}><Search size={18} aria-hidden="true" /></button>
     </form>
     {loading && <p role="status">{t('networkRadio.connecting')}</p>}
     {failed && <p role="alert">{t('networkRadio.directoryError')}</p>}
