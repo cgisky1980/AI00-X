@@ -61,9 +61,13 @@ export const DynamicIsland: React.FC = () => {
     if (state === 'compact') hoverTimerRef.current = setTimeout(() => setState('expanded'), 300)
   }
 
-  const onMouseLeave = () => {
+  const onMouseLeave = (event: React.MouseEvent<HTMLDivElement>) => {
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
-    if (state === 'expanded') expansionTimerRef.current = setTimeout(() => setState('compact'), 300)
+    const island = event.currentTarget
+    if (state === 'expanded') expansionTimerRef.current = setTimeout(() => {
+      if (island.querySelector('.network-radio__search-form input:focus')) return
+      setState('compact')
+    }, 300)
   }
 
   const openMusicWindow = useCallback(() => {

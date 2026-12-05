@@ -269,9 +269,14 @@ export function NetworkRadio({ island = false }: { island?: boolean }) {
     </div>}
     {page === 'saved' && <div className="network-radio__grid">{list(saved)}{!saved.length && <small>{t('networkRadio.noSaved')}</small>}</div>}
     {page === 'search' && <>
-    <form className="network-radio__search" onSubmit={(event) => void search(event)}>
-      {['name', 'country', 'genre'].map((field) => <input key={field} name={field} aria-label={t(`networkRadio.${field}`)} placeholder={t(`networkRadio.${field}`)} />)}
-      <button type="submit" disabled={loading}>{t('networkRadio.search')}</button>
+    <form className="network-radio__search network-radio__search-form" autoComplete="off" onSubmit={(event) => void search(event)}>
+      <div className="network-radio__query">
+        <input name="name" autoComplete="off" aria-label={t('networkRadio.name')} placeholder={t('networkRadio.name')} />
+        <button type="submit" disabled={loading}>{t('networkRadio.search')}</button>
+      </div>
+      <div className="network-radio__filters">
+        {['country', 'genre'].map(field => <input key={field} name={field} autoComplete="off" aria-label={t(`networkRadio.${field}`)} placeholder={t(`networkRadio.${field}`)} />)}
+      </div>
     </form>
     {loading && <p role="status">{t('networkRadio.connecting')}</p>}
     {failed && <p role="alert">{t('networkRadio.directoryError')}</p>}
