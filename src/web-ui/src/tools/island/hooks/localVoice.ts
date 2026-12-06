@@ -1,55 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
-// The button release ends capture, including while the permission prompt is open.
-export async function recordUtterance(signal: AbortSignal, release: AbortSignal): Promise<Int16Array> {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } })
-  let context: AudioContext | undefined
-  let cleanup: (() => void) | undefined
-  try {
-    signal.throwIfAborted()
-    if (release.aborted) throw new Error('请按住说话键再开始讲话')
-    context = new AudioContext({ sampleRate: 16000 })
-    const mic = context.createMediaStreamSource(stream)
-    const processor = context.createScriptProcessor(1024, 1, 1)
-    mic.connect(processor)
-    processor.connect(context.destination)
-    await context.resume()
-    signal.throwIfAborted()
-    if (release.aborted) throw new Error('按住时间太短，请重试')
-    return await new Promise<Int16Array>((resolve, reject) => {
-      const frames: Float32Array[] = []
-      const abort = () => reject(new Error('已取消'))
-      const finish = () => {
-        if (!frames.length) { reject(new Error('按住时间太短，请重试')); return }
-        const pcm = new Int16Array(frames.length * 1024)
-        let index = 0
-        for (const frame of frames) for (const sample of frame) {
-          pcm[index++] = Math.max(-32768, Math.min(32767, Math.round(sample * 32768)))
-        }
-        resolve(pcm)
-      }
-      release.addEventListener('abort', finish, { once: true })
-      signal.addEventListener('abort', abort, { once: true })
-      processor.onaudioprocess = e => {
-        if (frames.length >= 468) { reject(new Error('单次录音限 30 秒，请分段讲话')); return }
-        frames.push(e.inputBuffer.getChannelData(0).slice())
-      }
-      stream.getAudioTracks()[0].onended = () => reject(new Error('麦克风已断开'))
-      cleanup = () => {
-        signal.removeEventListener('abort', abort)
-        release.removeEventListener('abort', finish)
-        processor.onaudioprocess = null
-        processor.disconnect()
-        mic.disconnect()
-      }
-    })
-  } finally {
-    cleanup?.()
-    stream.getTracks().forEach(track => track.stop())
-    if (context && context.state !== 'closed') void context.close()
-  }
-}
+
 
 interface Chunk { segment_id: number; data: string; sample_rate: number; is_last: boolean }
 

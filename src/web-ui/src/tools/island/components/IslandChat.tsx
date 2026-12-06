@@ -83,8 +83,6 @@ export function IslandChat({ visible, target, select }: {
       onContextMenu={e => e.preventDefault()}
       onPointerDown={e => { if (e.isPrimary && e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); void voice.listen() } }}
       onPointerUp={e => { if (e.isPrimary) voice.release() }} onPointerCancel={voice.cancel}
-      onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (!e.repeat) void voice.listen() } }}
-      onKeyUp={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); voice.release() } }}
       onBlur={() => { if (voice.mode === 'listening') voice.cancel() }}>
       <Mic aria-hidden="true"/>{voice.mode === 'listening' ? '松开发送' : '按住说话'}
     </button>

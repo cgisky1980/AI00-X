@@ -519,7 +519,7 @@ pub async fn run() {
             api::voice_api::start_global_voice_input_service,
             api::voice_api::stop_global_voice_input_service,
             api::voice_api::get_global_voice_input_status,
-            api::voice_api::transcribe_voice_pcm,
+            api::voice_api::set_island_voice_target,
             api::voice_api::get_audio_input_devices,
             api::voice_api::get_audio_output_devices,
             auth::set_auth_info,

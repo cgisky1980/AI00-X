@@ -4,7 +4,7 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use device_query::{DeviceQuery, DeviceState};
 use enigo::{Enigo, Keyboard, Settings};
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
 
@@ -22,6 +22,7 @@ const DEFAULT_CHARGE_DELAY_BITS: i32 = (0.4_f32.to_bits()) as i32;
 static GLOBAL_VOICE_INPUT_RUNNING: AtomicBool = AtomicBool::new(false);
 static GLOBAL_VOICE_INPUT_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static GLOBAL_VOICE_INPUT_RECORDING: AtomicBool = AtomicBool::new(false);
+static ISLAND_VOICE_TARGET: AtomicU32 = AtomicU32::new(0);
 static VOICE_TRIGGER_DURATION: AtomicI32 = AtomicI32::new(DEFAULT_TRIGGER_BITS);
 static VOICE_CHARGE_DELAY: AtomicI32 = AtomicI32::new(DEFAULT_CHARGE_DELAY_BITS);
 
@@ -41,6 +42,7 @@ pub struct VoiceInputStoppedEvent {
 #[derive(Clone, Serialize)]
 pub struct VoiceInputAsrDoneEvent {
     pub text: String,
+    pub island_request: Option<u32>,
 }
 
 #[derive(Clone, Serialize)]
@@ -73,22 +75,13 @@ fn transcribe_pcm_samples(samples: Vec<f32>) -> Result<String, String> {
     model_init::transcribe_pcm(samples).map_err(|e| format!("Transcription failed: {}", e))
 }
 
-/// A single mono, 16 kHz utterance from the island microphone.
 #[tauri::command]
-pub async fn transcribe_voice_pcm(request: tauri::ipc::Request<'_>) -> Result<String, String> {
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("Expected signed 16-bit PCM".into());
-    };
-    if bytes.is_empty() || bytes.len() % 2 != 0 || bytes.len() > 16_000 * 2 * 30 {
-        return Err("Invalid voice clip length".into());
+pub fn set_island_voice_target(request: u32) -> Result<(), String> {
+    if request != 0 && !GLOBAL_VOICE_INPUT_RUNNING.load(Ordering::SeqCst) {
+        return Err("请先在语音设置中开启全局语音输入".into());
     }
-    let samples = bytes
-        .chunks_exact(2)
-        .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0)
-        .collect();
-    tokio::task::spawn_blocking(move || transcribe_pcm_samples(samples))
-        .await
-        .map_err(|e| e.to_string())?
+    ISLAND_VOICE_TARGET.store(request, Ordering::SeqCst);
+    Ok(())
 }
 
 fn emit_voice_input_started(app: &tauri::AppHandle, screen_x: i32, screen_y: i32) {
@@ -166,6 +159,7 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
     let mut last_charge_emit = Instant::now() - Duration::from_secs(1);
     let mut capture_session: Option<AudioCaptureSession> = None;
     let mut recording_started_at: Option<Instant> = None;
+    let mut island_request = 0;
 
     let record_trigger_secs: f32 = i32_bits_to_f32(VOICE_TRIGGER_DURATION.load(Ordering::SeqCst));
     let charge_show_delay_secs: f32 = i32_bits_to_f32(VOICE_CHARGE_DELAY.load(Ordering::SeqCst));
@@ -219,6 +213,7 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
                         last_charge_emit = Instant::now();
                     }
                     if elapsed_secs >= record_trigger_secs {
+                        island_request = ISLAND_VOICE_TARGET.swap(0, Ordering::SeqCst);
                         match AudioCaptureSession::start_default_input() {
                             Ok(session) => {
                                 charge_active = false;
@@ -260,14 +255,22 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
                                 Ok(text) => {
                                     let normalized = text.trim().to_string();
                                     if !normalized.is_empty() {
-                                        match inject_text_with_enigo(&normalized) {
-                                            Ok(_) => {
-                                                emit_voice_input_asr_done(
+                                        if island_request != 0 {
+                                            emit_voice_input_asr_done(&app, VoiceInputAsrDoneEvent {
+                                                text: normalized,
+                                                island_request: Some(island_request),
+                                            });
+                                        } else {
+                                            match inject_text_with_enigo(&normalized) {
+                                                Ok(_) => emit_voice_input_asr_done(
                                                     &app,
-                                                    VoiceInputAsrDoneEvent { text: normalized },
-                                                );
+                                                    VoiceInputAsrDoneEvent {
+                                                        text: normalized,
+                                                        island_request: None,
+                                                    },
+                                                ),
+                                                Err(e) => emit_voice_input_error(&app, e, x, y),
                                             }
-                                            Err(e) => emit_voice_input_error(&app, e, x, y),
                                         }
                                     }
                                 }
