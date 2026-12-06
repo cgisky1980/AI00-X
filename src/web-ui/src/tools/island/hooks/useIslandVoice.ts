@@ -14,7 +14,7 @@ export function useIslandVoice(visible: boolean, onText: (text: string) => Promi
   const callback = useRef(onText)
   callback.current = onText
   function cancel() {
-    if (request.current) void invoke('set_island_voice_target', { request: 0 }).catch(() => {})
+    if (request.current) void invoke('set_island_voice_target', { request: request.current, clear: true }).catch(() => {})
     request.current = 0
     window.clearTimeout(timeout.current)
     session.current?.abort()
@@ -41,10 +41,11 @@ export function useIslandVoice(visible: boolean, onText: (text: string) => Promi
   useEffect(() => {
     if (!visible || !isTauri()) return
     let closed = false
-    const stop = listenEvent<{ text: string; island_request?: number }>('voice_input_asr_done', async ({ payload }) => {
-      if (closed || !request.current || payload.island_request !== request.current) return
+    const stop = listenEvent<{ text: string | null; error: string | null; request: number }>('island_voice_result', async ({ payload }) => {
+      if (closed || !request.current || payload.request !== request.current) return
       request.current = 0
       window.clearTimeout(timeout.current)
+      if (payload.error || !payload.text) { cancel(); setError(payload.error ?? '没有识别到文字'); return }
       const controller = session.current
       if (!controller) return
       setCaption(payload.text)
@@ -55,8 +56,16 @@ export function useIslandVoice(visible: boolean, onText: (text: string) => Promi
         if (!controller.signal.aborted) setError(String(e))
       } finally { if (session.current === controller) cancel() }
     })
-    void stop.catch(e => { if (!closed) setError(String(e)) })
-    return () => { closed = true; void stop.then(unlisten => unlisten()).catch(() => {}) }
+    const started = listenEvent<number>('island_voice_started', ({ payload }) => {
+      if (!closed && payload === request.current) setCaption('正在收音…')
+    })
+    for (const subscription of [stop, started]) {
+      void subscription.catch(e => { if (!closed) setError(String(e)) })
+    }
+    return () => {
+      closed = true
+      for (const subscription of [stop, started]) void subscription.then(unlisten => unlisten()).catch(() => {})
+    }
   }, [visible])
   async function listen() {
     cancel()
@@ -68,14 +77,18 @@ export function useIslandVoice(visible: boolean, onText: (text: string) => Promi
     request.current = id
     try {
       setMode('listening')
-      await invoke('set_island_voice_target', { request: id })
+      setCaption('继续按住，等待录音开始…')
+      await invoke('set_island_voice_target', { request: id, clear: false })
+      if (controller.signal.aborted || request.current !== id) {
+        await invoke('set_island_voice_target', { request: id, clear: true })
+      }
     } catch (e) {
       if (session.current === controller) { cancel(); setError(String(e)) }
     }
   }
   function release() {
     if (!request.current) return
-    void invoke('set_island_voice_target', { request: 0 }).catch(() => {})
+    void invoke('set_island_voice_target', { request: request.current, clear: true }).catch(() => {})
     setMode('processing')
     setCaption('正在等待语音识别…')
     timeout.current = window.setTimeout(() => { cancel(); setError('没有收到识别结果，请按住至录音提示出现后再讲话。') }, 30000)

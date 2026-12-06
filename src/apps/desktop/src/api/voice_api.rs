@@ -23,6 +23,28 @@ static GLOBAL_VOICE_INPUT_RUNNING: AtomicBool = AtomicBool::new(false);
 static GLOBAL_VOICE_INPUT_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static GLOBAL_VOICE_INPUT_RECORDING: AtomicBool = AtomicBool::new(false);
 static ISLAND_VOICE_TARGET: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Clone, Serialize)]
+struct IslandVoiceEvent {
+    request: u32,
+    text: Option<String>,
+    error: Option<String>,
+}
+
+fn finish_island_voice(app: &tauri::AppHandle, request: u32, result: Result<String, String>) {
+    let (text, error) = match result {
+        Ok(text) => (Some(text), None),
+        Err(error) => (None, Some(error)),
+    };
+    let _ = app.emit(
+        "island_voice_result",
+        IslandVoiceEvent {
+            request,
+            text,
+            error,
+        },
+    );
+}
 static VOICE_TRIGGER_DURATION: AtomicI32 = AtomicI32::new(DEFAULT_TRIGGER_BITS);
 static VOICE_CHARGE_DELAY: AtomicI32 = AtomicI32::new(DEFAULT_CHARGE_DELAY_BITS);
 
@@ -42,7 +64,6 @@ pub struct VoiceInputStoppedEvent {
 #[derive(Clone, Serialize)]
 pub struct VoiceInputAsrDoneEvent {
     pub text: String,
-    pub island_request: Option<u32>,
 }
 
 #[derive(Clone, Serialize)]
@@ -76,8 +97,13 @@ fn transcribe_pcm_samples(samples: Vec<f32>) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn set_island_voice_target(request: u32) -> Result<(), String> {
-    if request != 0 && !GLOBAL_VOICE_INPUT_RUNNING.load(Ordering::SeqCst) {
+pub fn set_island_voice_target(request: u32, clear: bool) -> Result<(), String> {
+    if clear {
+        let _ =
+            ISLAND_VOICE_TARGET.compare_exchange(request, 0, Ordering::SeqCst, Ordering::SeqCst);
+        return Ok(());
+    }
+    if !GLOBAL_VOICE_INPUT_RUNNING.load(Ordering::SeqCst) {
         return Err("请先在语音设置中开启全局语音输入".into());
     }
     ISLAND_VOICE_TARGET.store(request, Ordering::SeqCst);
@@ -171,6 +197,8 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
         let (x, y) = mouse.coords;
 
         if left_pressed {
+            let global_feedback =
+                island_request == 0 && ISLAND_VOICE_TARGET.load(Ordering::SeqCst) == 0;
             if press_started_at.is_none() {
                 press_started_at = Some(Instant::now());
                 press_origin = Some((x, y));
@@ -198,6 +226,7 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
                     if charge_active
                         && !charge_visual_started
                         && elapsed_secs >= charge_show_delay_secs
+                        && global_feedback
                     {
                         emit_voice_input_charging(&app, x, y, 0.0);
                         charge_visual_started = true;
@@ -218,7 +247,11 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
                             Ok(session) => {
                                 charge_active = false;
                                 charge_visual_started = false;
-                                emit_voice_input_started(&app, x, y);
+                                if island_request == 0 {
+                                    emit_voice_input_started(&app, x, y);
+                                } else {
+                                    let _ = app.emit("island_voice_started", island_request);
+                                }
                                 GLOBAL_VOICE_INPUT_RECORDING.store(true, Ordering::SeqCst);
                                 recording_started_at = Some(Instant::now());
                                 capture_session = Some(session);
@@ -232,8 +265,12 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
                                 }
                                 charge_active = false;
                                 charge_visual_started = false;
-                                press_started_at = None;
-                                emit_voice_input_error(&app, e, x, y);
+                                moved = true;
+                                if island_request == 0 {
+                                    emit_voice_input_error(&app, e, x, y);
+                                } else {
+                                    finish_island_voice(&app, island_request, Err(e));
+                                }
                             }
                         }
                     }
@@ -244,41 +281,49 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
                 let elapsed = recording_started_at
                     .map(|start| start.elapsed().as_millis() as u64)
                     .unwrap_or(0);
-                emit_voice_input_stopped(&app, x, y, elapsed);
+                if island_request == 0 {
+                    emit_voice_input_stopped(&app, x, y, elapsed);
+                }
                 GLOBAL_VOICE_INPUT_RECORDING.store(false, Ordering::SeqCst);
                 recording_started_at = None;
 
-                match session.stop_and_take_samples() {
-                    Ok(samples) => {
-                        if samples.len() > 1600 {
-                            match transcribe_pcm_samples(samples) {
-                                Ok(text) => {
-                                    let normalized = text.trim().to_string();
-                                    if !normalized.is_empty() {
-                                        if island_request != 0 {
-                                            emit_voice_input_asr_done(&app, VoiceInputAsrDoneEvent {
-                                                text: normalized,
-                                                island_request: Some(island_request),
-                                            });
-                                        } else {
+                let samples = session.stop_and_take_samples();
+                if island_request != 0 {
+                    let result = samples.and_then(|samples| {
+                        if samples.len() <= 1600 {
+                            return Err("录音太短，请按住后再讲话".into());
+                        }
+                        let text = transcribe_pcm_samples(samples)?.trim().to_string();
+                        if text.is_empty() {
+                            Err("没有识别到文字".into())
+                        } else {
+                            Ok(text)
+                        }
+                    });
+                    finish_island_voice(&app, island_request, result);
+                } else {
+                    match samples {
+                        Ok(samples) => {
+                            if samples.len() > 1600 {
+                                match transcribe_pcm_samples(samples) {
+                                    Ok(text) => {
+                                        let normalized = text.trim().to_string();
+                                        if !normalized.is_empty() {
                                             match inject_text_with_enigo(&normalized) {
                                                 Ok(_) => emit_voice_input_asr_done(
                                                     &app,
-                                                    VoiceInputAsrDoneEvent {
-                                                        text: normalized,
-                                                        island_request: None,
-                                                    },
+                                                    VoiceInputAsrDoneEvent { text: normalized },
                                                 ),
                                                 Err(e) => emit_voice_input_error(&app, e, x, y),
                                             }
                                         }
                                     }
+                                    Err(e) => emit_voice_input_error(&app, e, x, y),
                                 }
-                                Err(e) => emit_voice_input_error(&app, e, x, y),
                             }
                         }
+                        Err(e) => emit_voice_input_error(&app, e, x, y),
                     }
-                    Err(e) => emit_voice_input_error(&app, e, x, y),
                 }
             }
             if charge_active && charge_visual_started {
@@ -289,6 +334,7 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
             press_started_at = None;
             press_origin = None;
             moved = false;
+            island_request = 0;
         }
 
         std::thread::sleep(Duration::from_millis(20));
