@@ -15,11 +15,17 @@ import { WindowAPI } from '@/infrastructure/windows/WindowAPI'
 import { refreshRegions } from '../../../infrastructure/overlay'
 import { IslandEyes } from './activities/IslandEyes'
 import { IslandChat } from './IslandChat'
+import { attention } from '../store/concierge'
+import { useConcierge } from '../store/conciergeStore'
 import './DynamicIsland.scss'
 
 export const DynamicIsland: React.FC = () => {
   const { t } = useI18n('vrm')
   const radio = useRadioState()
+  const tickets = useConcierge(s => s.desk.tickets)
+  const pending = tickets.filter(attention)
+  const [target, select] = React.useState<string>()
+  const eyes = useRef<HTMLButtonElement>(null)
   const hasOtherBgm = useAudioPlaybackStore((s) => s.channels.some((channel) => channel.kind === 'Bgm' && channel.state !== 'Stopped' && channel.duration_secs > 0))
   const channels = useAudioPlaybackStore((s) => s.channels)
   const scroll = useHorizontalScroll()
@@ -118,6 +124,7 @@ export const DynamicIsland: React.FC = () => {
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
     const island = event.currentTarget
     if (state === 'expanded') expansionTimerRef.current = setTimeout(() => {
+      if (island.dataset.panel === 'chat') return
       if (island.querySelector('.network-radio__search-form :is(input, select):focus')) return
       setState('compact')
     }, 300)
@@ -160,7 +167,7 @@ export const DynamicIsland: React.FC = () => {
         onMouseLeave={onMouseLeave}
         data-level={state === 'compact' ? 1 : panel ? 3 : 2}
         data-panel={panel}
-        onKeyDown={e => { if (e.key === 'Escape') { if (panel) setPanel(null); else setState('compact') } }}
+        onKeyDown={e => { if (e.key === 'Escape') { eyes.current?.focus(); if (panel) setPanel(null); else setState('compact') } }}
       >
         {/* Single-page three-row layout: music / sfx / tools dock all
             rendered at once in the expanded panel. The Tools row hosts
@@ -177,10 +184,11 @@ export const DynamicIsland: React.FC = () => {
                   event.stopPropagation()
                 }
               }}>
-              <button type="button" className="island-eyes-action" aria-label={panel ? '返回功能组' : '开启 AI 对话'}
+              <button ref={eyes} type="button" className="island-eyes-action" aria-label={panel ? '返回功能组' : '开启总管家'}
                 onFocus={() => { if (state === 'compact' && !dragRef.current) setState('expanded') }}
                 onClick={() => panel ? setPanel(null) : openPanel('chat')}><IslandEyes playing={isPlaying} /></button>
-              {panel && <strong>{{radio:'音乐电台', sounds:'环境音效', tools:'工具', chat:'AI 对话'}[panel]}</strong>}
+              {panel && <strong>{{radio:'音乐电台', sounds:'环境音效', tools:'工具', chat:'总管家'}[panel]}</strong>}
+              {!panel && pending.length > 0 && <button className="island-alert" onClick={() => { select(pending[0].id); openPanel('chat') }}>需要你 · {pending.length}</button>}
             </div>
             {(overview || panel === 'radio') && <div className="dynamic-island__row dynamic-island__row--music">
               {hasOtherBgm && radio.status === 'idle' ? <MusicActivity onOpenWindow={openMusicWindow} /> : <RadioIslandRow onBrowse={overview ? () => openPanel('radio') : undefined} />}
@@ -213,7 +221,7 @@ export const DynamicIsland: React.FC = () => {
             {state === 'expanded' && soundsOpen && <section id="island-sound-cards" className="island-sound-panel" aria-label={t('networkRadio.effects')} onClick={(event) => event.stopPropagation()}>
               <SfxSection />
             </section>}
-            <IslandChat visible={panel === 'chat'} />
+            <IslandChat visible={panel === 'chat'} target={target} select={select} />
             <div hidden={!overview && panel !== 'tools'} className="dynamic-island__row dynamic-island__row--tools">
               <ToolsActivity />
             </div>

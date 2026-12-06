@@ -281,6 +281,24 @@
 }
 .island-chat form { display: flex; gap: var(--size-gap-2); }
 .island-chat input { min-width: 0; flex: 1; }
+.dynamic-island[data-level='1']:has(.island-alert) { width: auto; padding-inline: var(--size-gap-3); }
+.island-chat { gap: var(--size-gap-2); user-select: text; cursor: default; }
+.island-chat__scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.island-chat__meta, .island-chat__ticket { display: flex; align-items: center; justify-content: space-between; gap: var(--size-gap-3); }
+.island-chat button, .island-alert {
+  color: var(--island-accent); background: transparent; border: 0; cursor: pointer; text-align: start;
+  &:focus-visible { outline: var(--style-stroke-width) solid var(--island-accent); }
+  &:disabled { opacity: .5; }
+}
+.island-chat__ticket { width: 100%; padding: var(--size-gap-2); }
+.island-chat__ticket strong { overflow-wrap: anywhere; }
+.island-chat__ticket[aria-pressed='true'], .island-chat__detail { background: color-mix(in oklab, var(--island-accent) 10%, transparent); }
+.island-chat small { display: block; color: var(--color-text-muted); }
+.island-chat__detail { padding: var(--size-gap-3); white-space: pre-wrap; }
+.island-chat__detail button { margin-inline: var(--size-gap-1); }
+.island-chat__scroll [role='log'] { overflow: visible; }
+.island-chat form input { padding: var(--size-gap-2); border-radius: var(--size-radius-lg); }
+.island-chat__notice, .island-chat__target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dynamic-island .network-radio { width: 100%; display: flex; flex-direction: column; overflow: auto; min-height: 0; }
 .dynamic-island .network-radio__grid { overflow-y: auto; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--size-gap-2); }
 .dynamic-island .network-radio__row { flex-wrap: wrap; padding: var(--size-gap-2); }
