@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Mic, MicOff } from 'lucide-react'
+import { ArrowUp, Mic } from 'lucide-react'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import { active, assistants, attention, labels, question, submit, transition } from '../store/concierge'
 import { advanceDesk, updateTicket, useConcierge } from '../store/conciergeStore'
@@ -77,12 +77,19 @@ export function IslandChat({ visible, target, select }: {
     {ticket && <button className="island-chat__target" onClick={() => select(undefined)}>补充给：{ticket.title} ×</button>}
     {ticket?.phase === 'question' && <strong>{question(ticket)}</strong>}
     {(error || voice.error) && <small role="alert">{error || voice.error}</small>}
-    {voice.mode !== 'idle' && <div role="status">{voice.mode === 'listening' ? voice.caption || '正在收音…' : '正在播报'}
-      <button onClick={voice.cancel}>{voice.mode === 'listening' ? '取消本句' : '打断播报'}</button></div>}
+    {voice.mode !== 'idle' && <div role="status">{voice.mode === 'speaking' ? '正在播报' : voice.caption || '正在收音…'}
+      <button onClick={voice.cancel}>{voice.mode === 'speaking' ? '停止播报' : '取消本句'}</button></div>}
+    <button className="island-chat__talk" type="button" aria-pressed={voice.mode === 'listening'}
+      onContextMenu={e => e.preventDefault()}
+      onPointerDown={e => { if (e.isPrimary && e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); void voice.listen() } }}
+      onPointerUp={e => { if (e.isPrimary) voice.release() }} onPointerCancel={voice.cancel}
+      onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (!e.repeat) void voice.listen() } }}
+      onKeyUp={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); voice.release() } }}
+      onBlur={() => { if (voice.mode === 'listening') voice.cancel() }}>
+      <Mic aria-hidden="true"/>{voice.mode === 'listening' ? '松开发送' : '按住说话'}
+    </button>
     <form onSubmit={e => { e.preventDefault(); if (draft.trim()) send(draft, '文字') }}>
       <input ref={input} aria-label="给总管家的消息" placeholder={ticket ? '补充这项委托…' : '有什么事交给我？'} value={draft} onChange={e => setDraft(e.target.value)} />
-      <button type="button" aria-label={voice.mode === 'listening' ? '取消收音' : '开启语音或插话'} onClick={voice.mode === 'listening' ? voice.cancel : voice.listen}>
-        {voice.mode === 'listening' ? <MicOff/> : <Mic/>}</button>
       <button disabled={!draft.trim()} aria-label="发送"><ArrowUp/></button>
     </form>
   </section>

@@ -141,6 +141,7 @@ export const DynamicIsland: React.FC = () => {
   const overview = state === 'expanded' && !panel
   const soundsOpen = panel === 'sounds'
   function openPanel(next: NonNullable<typeof panel>) {
+    if (expansionTimerRef.current) clearTimeout(expansionTimerRef.current)
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
     setState('expanded')
     setSoundsTouched(true)
@@ -167,7 +168,7 @@ export const DynamicIsland: React.FC = () => {
         onMouseLeave={onMouseLeave}
         data-level={state === 'compact' ? 1 : panel ? 3 : 2}
         data-panel={panel}
-        onKeyDown={e => { if (e.key === 'Escape') { eyes.current?.focus(); if (panel) setPanel(null); else setState('compact') } }}
+        onKeyDown={e => { if (e.key === 'Escape') { if (panel) { setPanel(null); requestAnimationFrame(() => eyes.current?.focus()) } else setState('compact') } }}
       >
         {/* Single-page three-row layout: music / sfx / tools dock all
             rendered at once in the expanded panel. The Tools row hosts
@@ -184,10 +185,12 @@ export const DynamicIsland: React.FC = () => {
                   event.stopPropagation()
                 }
               }}>
+              {panel === 'chat' ? <><IslandEyes playing={isPlaying}/><button className="island-chat-exit" type="button"
+                onPointerDown={e => e.stopPropagation()} onClick={() => { setPanel(null); requestAnimationFrame(() => eyes.current?.focus()) }}>退出</button></> :
               <button ref={eyes} type="button" className="island-eyes-action" aria-label={panel ? '返回功能组' : '开启总管家'}
                 onFocus={() => { if (state === 'compact' && !dragRef.current) setState('expanded') }}
-                onClick={() => panel ? setPanel(null) : openPanel('chat')}><IslandEyes playing={isPlaying} /></button>
-              {panel && <strong>{{radio:'音乐电台', sounds:'环境音效', tools:'工具', chat:'总管家'}[panel]}</strong>}
+                onClick={() => panel ? setPanel(null) : openPanel('chat')}><IslandEyes playing={isPlaying} /></button>}
+              {panel && panel !== 'chat' && <strong>{{radio:'音乐电台', sounds:'环境音效', tools:'工具'}[panel]}</strong>}
               {!panel && pending.length > 0 && <button className="island-alert" onClick={() => { select(pending[0].id); openPanel('chat') }}>需要你 · {pending.length}</button>}
             </div>
             {(overview || panel === 'radio') && <div className="dynamic-island__row dynamic-island__row--music">

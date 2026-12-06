@@ -284,6 +284,17 @@
 .dynamic-island[data-level='1']:has(.island-alert) { width: auto; padding-inline: var(--size-gap-3); }
 .island-chat { gap: var(--size-gap-2); user-select: text; cursor: default; }
 .island-chat__scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.dynamic-island[data-panel='chat'] .island-level-head {
+  position: relative; justify-content: center;
+  .island-eyes { width: calc(var(--size-gap-12) * 2); height: auto; }
+  .island-chat-exit { position: absolute; inset-inline-end: var(--size-gap-4); top: var(--size-gap-2); }
+}
+.island-chat .island-chat__talk {
+  display: flex; align-items: center; justify-content: center; gap: var(--size-gap-2);
+  min-height: var(--size-gap-12); touch-action: none; user-select: none;
+  border-radius: var(--size-radius-lg); background: color-mix(in oklab, var(--island-accent) 14%, transparent);
+  &[aria-pressed='true'] { color: var(--color-bg-primary); background: var(--island-accent); }
+}
 .island-chat__meta, .island-chat__ticket { display: flex; align-items: center; justify-content: space-between; gap: var(--size-gap-3); }
 .island-chat button, .island-alert {
   color: var(--island-accent); background: transparent; border: 0; cursor: pointer; text-align: start;

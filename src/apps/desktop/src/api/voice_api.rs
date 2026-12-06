@@ -73,6 +73,24 @@ fn transcribe_pcm_samples(samples: Vec<f32>) -> Result<String, String> {
     model_init::transcribe_pcm(samples).map_err(|e| format!("Transcription failed: {}", e))
 }
 
+/// A single mono, 16 kHz utterance from the island microphone.
+#[tauri::command]
+pub async fn transcribe_voice_pcm(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected signed 16-bit PCM".into());
+    };
+    if bytes.is_empty() || bytes.len() % 2 != 0 || bytes.len() > 16_000 * 2 * 30 {
+        return Err("Invalid voice clip length".into());
+    }
+    let samples = bytes
+        .chunks_exact(2)
+        .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0)
+        .collect();
+    tokio::task::spawn_blocking(move || transcribe_pcm_samples(samples))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 fn emit_voice_input_started(app: &tauri::AppHandle, screen_x: i32, screen_y: i32) {
     let payload = VoiceInputPositionEvent {
         x: screen_x as f64,
