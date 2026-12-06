@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Mic } from 'lucide-react'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
+import { ModelSelector } from '@/shared/components/ModelSelector'
 import { active, assistants, attention, labels, question, submit, transition } from '../store/concierge'
 import { advanceDesk, updateTicket, useConcierge } from '../store/conciergeStore'
 import { followWorkbench, openReview } from '../store/conciergeWorkbench'
@@ -12,6 +13,7 @@ export function IslandChat({ visible, target, select }: {
   const { desk, update } = useConcierge()
   const ticket = desk.tickets.find(t => t.id === target)
   const [draft, setDraft] = useState('')
+  const [model, setModel] = useState(() => localStorage.getItem('ai00-x:island-model') || 'primary')
   const [error, setError] = useState('')
   const [opening, setOpening] = useState(false)
   const input = useRef<HTMLInputElement>(null)
@@ -27,8 +29,8 @@ export function IslandChat({ visible, target, select }: {
     let answer: string
     try {
       const history = next.messages.slice(-20, -1).filter(m => !m.needsAnswer)
-      answer = (await aiApi.completeOnce({ userPrompt: history.map(m => m.role + '：' + m.text).join('\n') })).text
-    } catch { answer = '本次回答未送达，请重新发送问题。' }
+      answer = (await aiApi.completeOnce({ modelId: model, userPrompt: history.map(m => m.role + '：' + m.text).join('\n') })).text
+    } catch { answer = '模型回答失败，可以切换模型后重试。' }
     update(d => ({ ...d, messages: d.messages.map(m => m.id === response.id ? { ...m, text: answer, needsAnswer: false } : m) }))
     return answer
   }
@@ -86,6 +88,15 @@ export function IslandChat({ visible, target, select }: {
       onBlur={() => { if (voice.mode === 'listening') voice.cancel() }}>
       <Mic aria-hidden="true"/>{voice.mode === 'listening' ? '松开发送' : '按住说话'}
     </button>
+    <div className="island-chat__meta">
+      <ModelSelector currentMode="agent-composer" controlledValue={model === 'primary' ? null : model}
+        displayLabel={model === 'primary' ? '默认对话模型' : model} showEffortBadge={false}
+        onControlledSelect={ref => { setModel(ref); localStorage.setItem('ai00-x:island-model', ref) }} />
+      {model !== 'primary' && <button type="button" onClick={() => {
+        localStorage.removeItem('ai00-x:island-model')
+        setModel('primary')
+      }}>恢复默认模型</button>}
+    </div>
     <form onSubmit={e => { e.preventDefault(); if (draft.trim()) send(draft, '文字') }}>
       <input ref={input} aria-label="给总管家的消息" placeholder={ticket ? '补充这项委托…' : '有什么事交给我？'} value={draft} onChange={e => setDraft(e.target.value)} />
       <button disabled={!draft.trim()} aria-label="发送"><ArrowUp/></button>

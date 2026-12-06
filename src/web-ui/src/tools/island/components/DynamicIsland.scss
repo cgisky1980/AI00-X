@@ -296,7 +296,7 @@
   &[aria-pressed='true'] { color: var(--color-bg-primary); background: var(--island-accent); }
 }
 .island-chat__meta, .island-chat__ticket { display: flex; align-items: center; justify-content: space-between; gap: var(--size-gap-3); }
-.island-chat button, .island-alert {
+.island-chat button:not(.ai00-x-model-selector__trigger), .island-alert {
   color: var(--island-accent); background: transparent; border: 0; cursor: pointer; text-align: start;
   &:focus-visible { outline: var(--style-stroke-width) solid var(--island-accent); }
   &:disabled { opacity: .5; }

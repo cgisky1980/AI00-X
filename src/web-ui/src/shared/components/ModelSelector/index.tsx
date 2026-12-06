@@ -930,7 +930,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
           side="top"
           align="start"
           sideOffset={6}
-          className="ai00-x-model-selector__dropdown"
+          className="ai00-x-model-selector__dropdown no-penetrate"
         >
           {/* 模型组合：按阶段分配模型（规划/执行/评审/兜底/调研），
               既支持本地+云端，也支持云端高低价模型混搭 */}
@@ -1117,7 +1117,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               side="right"
               align="start"
               sideOffset={8}
-              className="ai00-x-model-selector__submenu"
+              className="ai00-x-model-selector__submenu no-penetrate"
               onOpenAutoFocus={event => event.preventDefault()}
               onMouseEnter={openSingleMenu}
               onMouseLeave={scheduleCloseSingleMenu}
