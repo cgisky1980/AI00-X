@@ -248,7 +248,7 @@
   color: inherit;
   cursor: pointer;
 }
-.island-level-head { flex: none; min-height: var(--size-gap-12); }
+.island-level-head { flex: none; min-height: var(--size-gap-12); cursor: ew-resize; touch-action: none; }
 .dynamic-island[data-level='3'] .island-level-head {
   justify-content: flex-start;
   padding: var(--size-gap-2) var(--size-gap-4);

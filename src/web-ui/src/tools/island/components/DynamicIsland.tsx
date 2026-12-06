@@ -39,6 +39,57 @@ export const DynamicIsland: React.FC = () => {
 
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const expansionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const islandRef = useRef<HTMLDivElement>(null)
+  const centerRef = useRef(0.5)
+  const dragRef = useRef<{ id: number; startX: number; center: number; moved: boolean } | null>(null)
+  const suppressClick = useRef(false)
+
+  useEffect(() => {
+    const island = islandRef.current
+    if (!island) return
+    const position = () => {
+      const half = island.offsetWidth / 2
+      const left = Math.max(half, Math.min(window.innerWidth - half, centerRef.current * window.innerWidth))
+      island.style.left = `${left}px`
+      refreshRegions()
+    }
+    const observer = new ResizeObserver(position)
+    observer.observe(island)
+    window.addEventListener('resize', position)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', position)
+    }
+  }, [])
+
+  function startDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || !event.isPrimary || !islandRef.current) return
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
+    if (expansionTimerRef.current) clearTimeout(expansionTimerRef.current)
+    suppressClick.current = false
+    const rect = islandRef.current.getBoundingClientRect()
+    dragRef.current = { id: event.pointerId, startX: event.clientX, center: rect.left + rect.width / 2, moved: false }
+    if (event.target instanceof Element) event.target.setPointerCapture(event.pointerId)
+  }
+
+  function moveDrag(event: React.PointerEvent<HTMLDivElement>) {
+    const drag = dragRef.current
+    const island = islandRef.current
+    if (!drag || drag.id !== event.pointerId || !island) return
+    const dx = event.clientX - drag.startX
+    if (!drag.moved && Math.abs(dx) < 6) return
+    drag.moved = true
+    suppressClick.current = true
+    const half = island.offsetWidth / 2
+    const center = Math.max(half, Math.min(window.innerWidth - half, drag.center + dx))
+    centerRef.current = center / window.innerWidth
+    island.style.left = `${center}px`
+    refreshRegions()
+  }
+
+  function endDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (dragRef.current?.id === event.pointerId) dragRef.current = null
+  }
 
   // Sync island expanded state with audioPlaybackStore for polling
   useEffect(() => {
@@ -57,11 +108,13 @@ export const DynamicIsland: React.FC = () => {
   }, [])
 
   const onMouseEnter = () => {
+    if (dragRef.current) return
     if (expansionTimerRef.current) clearTimeout(expansionTimerRef.current)
     if (state === 'compact') hoverTimerRef.current = setTimeout(() => setState('expanded'), 300)
   }
 
   const onMouseLeave = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (dragRef.current) return
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
     const island = event.currentTarget
     if (state === 'expanded') expansionTimerRef.current = setTimeout(() => {
@@ -99,6 +152,7 @@ export const DynamicIsland: React.FC = () => {
   return createPortal(
     <>
       <div
+        ref={islandRef}
         className={`dynamic-island no-penetrate ${stateClass}${playingClass}`}
         data-sounds-open={state === 'expanded' && panel !== null}
         data-sounds-touched={soundsTouched}
@@ -115,9 +169,16 @@ export const DynamicIsland: React.FC = () => {
             at startup and must not lose it. */}
         <div className="dynamic-island__content">
           <div className="dynamic-island__rows">
-            <div className="island-level-head">
+            <div className="island-level-head" onPointerDown={startDrag} onPointerMove={moveDrag}
+              onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}
+              onClickCapture={event => {
+                if (event.detail && suppressClick.current) {
+                  suppressClick.current = false
+                  event.stopPropagation()
+                }
+              }}>
               <button type="button" className="island-eyes-action" aria-label={panel ? '返回功能组' : '开启 AI 对话'}
-                onFocus={() => { if (state === 'compact') setState('expanded') }}
+                onFocus={() => { if (state === 'compact' && !dragRef.current) setState('expanded') }}
                 onClick={() => panel ? setPanel(null) : openPanel('chat')}><IslandEyes playing={isPlaying} /></button>
               {panel && <strong>{{radio:'音乐电台', sounds:'环境音效', tools:'工具', chat:'AI 对话'}[panel]}</strong>}
             </div>
