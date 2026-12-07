@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/infrastructure/api/service-api/AIApi', () => ({ aiApi: {} }))
 vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({}))
 vi.mock('../src/tools/todo/store/todoStore', () => ({}))
-import { fullLaunch, navigationUrl, runIslandTurn } from '../src/tools/island/store/islandDispatch'
+import { baiduNavigation, fullLaunch, navigationUrl, runIslandTurn } from '../src/tools/island/store/islandDispatch'
 import type { IslandRoute } from '../src/tools/island/store/desktop'
 
 const launch = (label: string): IslandRoute => ({
@@ -12,6 +12,9 @@ const launch = (label: string): IslandRoute => ({
 
 describe('灵动岛对话回放', () => {
   it('百度导航允许路由省略地址或协议，未知地址则要求澄清', () => {
+    expect(baiduNavigation('打开浏览器，然后访问百度搜索“RWKV”。')?.url).toBe('https://www.baidu.com/s?wd=RWKV')
+    expect(baiduNavigation('打开浏览器，浏览百度。')?.url).toBe('https://www.baidu.com/')
+    expect(baiduNavigation('不要打开百度')).toBeUndefined()
     expect(navigationUrl(undefined, '打开浏览器，浏览百度。')).toBe('https://www.baidu.com/')
     expect(navigationUrl('www.baidu.com', '访问百度搜索“RWKV”。')).toBe('https://www.baidu.com/')
     expect(navigationUrl(undefined, '打开那个网站')).toBeUndefined()

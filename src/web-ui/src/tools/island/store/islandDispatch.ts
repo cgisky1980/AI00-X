@@ -33,6 +33,17 @@ export interface Decision {
   question?: string
 }
 
+export function baiduNavigation(text: string): Decision | undefined {
+  const phrase = text.trim().replace(/^(?:请)?(?:帮我)?/, '').replace(/[。！!]+$/, '')
+  const match = /^(?:打开浏览器[，,、\s]*(?:然后|再)?\s*)?(?:打开|访问|浏览|用|在)?百度(?:[，,、\s]*(?:然后|再)?\s*(?:搜索|搜一下|查一下)(?:一下)?\s*[“「"]?([^”」"。，,；;！？]{1,100})[”」"]?)?$/.exec(phrase)
+  if (!match || (match[1] && /然后|并且|接着/.test(match[1]))) return
+  let query = match[1]?.trim()
+  if (query && /^(?:[A-Z]\s+)+[A-Z]$/.test(query)) query = query.replace(/\s+/g, '')
+  const url = new URL(query ? 'https://www.baidu.com/s' : 'https://www.baidu.com/')
+  if (query) url.searchParams.set('wd', query)
+  return { kind: 'navigate', url: url.href, steps: [] }
+}
+
 /**
  * 决策缓存：同一句话在同一话题里重复出现时不必再付一次 LLM 判别（~2.5s）。
  *
@@ -87,6 +98,8 @@ export function takeDecisionLatency(): number | undefined {
 }
 
 export async function decideIslandRequest(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[], model: string): Promise<Decision> {
+  const navigation = baiduNavigation(text)
+  if (navigation) return navigation
   await initWorkbenchRegistry()
   if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
   const { projects, tasks } = useTodoStore.getState().data

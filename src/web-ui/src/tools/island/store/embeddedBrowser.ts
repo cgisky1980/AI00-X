@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import { WindowAPI } from '@/infrastructure/windows/WindowAPI'
 import { publishWindowMessage, queueWindowIntent } from '@/infrastructure/windows/windowBus'
-import { islandModel } from './islandDispatch'
+import { baiduNavigation, islandModel } from './islandDispatch'
 import { updateTicket, useConcierge } from './conciergeStore'
 
 interface Observation {
@@ -40,6 +40,15 @@ export async function runEmbeddedBrowser(id: string, url: string, goal: string) 
     catch (e) { lastError = e; await new Promise(resolve => setTimeout(resolve, 250)) }
   }
   if (!page) throw Error('无法连接任务页面：' + String(lastError))
+  const expected = new URL(url)
+  const actual = new URL(page.url)
+  const query = expected.searchParams.get('wd')
+  if (expected.hostname === 'www.baidu.com' && actual.hostname === expected.hostname &&
+      actual.pathname === '/s' && query && actual.searchParams.get('wd') === query &&
+      page.title.toLowerCase().includes(query.toLowerCase()) && page.text.toLowerCase().includes(query.toLowerCase()) &&
+      baiduNavigation(goal)?.url === url) return page.title
+  if (!query && baiduNavigation(goal)?.url === url && actual.origin === expected.origin &&
+      actual.pathname === '/' && page.title.includes('百度')) return page.title
   const actions: string[] = []
   for (let step = 0; step < 20; step++) {
     checkActive()
