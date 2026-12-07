@@ -149,18 +149,6 @@ export const SETTINGS_TAB_SEARCH_CONTENT: Record<ConfigTab, readonly SettingsTab
     { ns: 'settings/basics', key: 'smartDesktop.underlay.enabledHint' },
   ],
 
-  account: [
-    { ns: 'settings/account', key: 'title' },
-    { ns: 'settings/account', key: 'username' },
-    { ns: 'settings/account', key: 'logout' },
-  ],
-
-  about: [
-    { ns: 'settings/about', key: 'title' },
-    { ns: 'settings/about', key: 'version' },
-    { ns: 'settings/about', key: 'checkUpdate' },
-    { ns: 'settings/about', key: 'license' },
-  ],
   'island-assistant': [
     { ns: 'settings', key: 'configCenter.tabs.islandAssistant' },
     { ns: 'settings', key: 'configCenter.tabDescriptions.islandAssistant' },

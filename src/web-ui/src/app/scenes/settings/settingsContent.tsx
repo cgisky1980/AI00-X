@@ -12,9 +12,6 @@ import UiSettingsConfig from '../../../infrastructure/config/components/UiSettin
 import SystemSettingsConfig from '../../../infrastructure/config/components/SystemSettingsConfig';
 import VoiceModelsConfig from '../../../infrastructure/config/components/VoiceModelsConfig';
 import VoiceSettingsConfig from '../../../infrastructure/config/components/VoiceSettingsConfig';
-import { IslandAssistantPage, IslandDiagnosticsPage } from '../../../infrastructure/config/components/IslandAssistantConfig';
-import AccountConfig from '../../../infrastructure/config/components/AccountConfig';
-import AboutConfig from '../../../infrastructure/config/components/AboutConfig';
 import GestureSettings from './gesture/GestureSettings';
 import GestureConfigSettings from './gesture/GestureConfigSettings';
 import GestureTemplateSettings from './gesture/GestureTemplateSettings';
@@ -25,6 +22,7 @@ import PluginsConfig from '../../../infrastructure/config/components/PluginsConf
 import DshPluginsConfig from '../../../infrastructure/config/components/DshPluginsConfig';
 import DshOrchestrationConfig from '../../../infrastructure/config/components/DshOrchestrationConfig';
 import ApprovalRulesConfig from '../../../infrastructure/config/components/ApprovalRulesConfig';
+import { IslandAssistantPage, IslandDiagnosticsPage } from '../../../infrastructure/config/components/IslandAssistantConfig';
 
 const SETTINGS_TAB_CONTENT: Partial<Record<ConfigTab, ComponentType>> = {
   ui: UiSettingsConfig,
@@ -45,8 +43,6 @@ const SETTINGS_TAB_CONTENT: Partial<Record<ConfigTab, ComponentType>> = {
   plugins: PluginsConfig,
   'island-assistant': IslandAssistantPage,
   'island-diagnostics': IslandDiagnosticsPage,
-  account: AccountConfig,
-  about: AboutConfig,
 };
 
 /** 取设置 tab 对应的内容组件（未知 tab 返回 null）。 */

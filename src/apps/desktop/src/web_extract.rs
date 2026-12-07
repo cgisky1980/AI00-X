@@ -864,10 +864,12 @@ async fn screen_page(query: &str, page: &FetchedPage, markdown: &str) -> Option<
     let turn = |q: &str, content: &str| {
         format!("判断网页内容与查询「{q}」是否相关并提取要点，只输出一行 JSON。\n网页内容：\n<content>\n{content}\n</content>")
     };
+    // 网页正文同样不能把空行/角色标记带进对话块（与摘要同因，2026-12-01）。
+    let content = sanitize_prompt_text(markdown);
     let prompt = format!(
         "User: {}\n\nAssistant: {{\"relevant\":true,\"summary\":\"RWKV 是结合 RNN 与 Transformer 优点的大模型架构，推理快、省显存\"}}\n\nUser: {}\n\nAssistant: ",
         turn("RWKV 是什么", "RWKV 是一种结合了 RNN 和 Transformer 优点的大模型架构，推理快速、节省显存，支持无限上下文。"),
-        turn(&query_clean, markdown),
+        turn(&query_clean, &content),
     );
     let started = std::time::Instant::now();
     let infer = async {
@@ -971,7 +973,26 @@ pub struct SummarizeResult {
     pub degraded: bool,
 }
 
+/// 摘要采样档：贪心（top_k=1）。
+///
+/// 2026-12-01 同提示词 A/B（3k 真实技术文档，n=3）：top_k=1 三次逐字相同且内容
+/// 正确；top_k=5 三次均出现字级错乱/复读（唯一字符占比 0.23–0.33 vs 0.52）。
+/// 摘要任务要事实保真、不需要多样性，故与工具轮同档贪心；可用
+/// `AI00X_SUMMARIZE_TOPK` 覆盖排查。
+fn summarize_top_k() -> usize {
+    static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *K.get_or_init(|| {
+        std::env::var("AI00X_SUMMARIZE_TOPK")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1)
+    })
+}
+
 /// 单次本地总结推理：Instruction 格式。返回 (文本, hit_len)。
+///
+/// 采样：贪心 top_k=1 + presence/frequency 0.3（网关非工具档同值）。旧配置
+/// top_k=0→50、0.5/0.5 在真实文档上会退化出字级乱码（见 `summarize_top_k`）。
 async fn summarize_once(
     prompt: String,
     max_tokens: usize,
@@ -982,9 +1003,9 @@ async fn summarize_once(
         prompt,
         max_tokens,
         top_p,
-        0,
-        0.5,
-        0.5,
+        summarize_top_k(),
+        0.3,
+        0.3,
         0.996,
         Some(rwkv_stop()),
         None, // 零状态临时会话
@@ -1074,13 +1095,16 @@ async fn summarize_chunk(
         (Some(f), false) => format!(", focus on \"{f}\""),
         (None, _) => String::new(),
     };
+    // 正文入 prompt 前清洗（空行折叠/标记转义）：`\n\n` 是块分隔符，不能出现在
+    // `Input:` 内部；切块仍用原始 chunk（Markdown 语义切分依赖空行）。
+    let input = sanitize_prompt_text(chunk);
     let prompt = if cjk {
         format!(
-            "Instruction: 以下是长文的第 {idx}/{total} 部分，请总结其要点{focus_clause}，控制在 {SUMMARIZE_CHUNK_TARGET} 字以内。\n\nInput: {chunk}\n\nResponse: "
+            "Instruction: 以下是长文的第 {idx}/{total} 部分，请总结其要点{focus_clause}，控制在 {SUMMARIZE_CHUNK_TARGET} 字以内。\n\nInput: {input}\n\nResponse: "
         )
     } else {
         format!(
-            "Instruction: The following is part {idx}/{total} of a long text. Summarize its key points{focus_clause} in under {SUMMARIZE_CHUNK_TARGET} characters.\n\nInput: {chunk}\n\nResponse: "
+            "Instruction: The following is part {idx}/{total} of a long text. Summarize its key points{focus_clause} in under {SUMMARIZE_CHUNK_TARGET} characters.\n\nInput: {input}\n\nResponse: "
         )
     };
     for top_p in [0.3, 0.5] {
@@ -1116,21 +1140,94 @@ async fn summarize_chunk(
     )
 }
 
-/// 文本主语言：CJK 字数 ≥ 拉丁字母数的一半 → 中文，否则英文。
+/// 文本主语言：中文散文占比 ≥30% → 中文，否则英文。
 ///
 /// 摘要提示词此前写死中文，实测英文 3k 字文档输出 83% 是汉字（2026-11-25 探针）：
 /// 国际用户看到的摘要直接跑偏。按正文语言选提示词，输出语言跟随原文。
+///
+/// 2026-12-01 修正：旧判定直接数原始字符（`CJK×2 ≥ 拉丁字母数`），技术中文文档
+/// 会被路径/字段名/表格淹没而误判成英文（实测 3k 重构记录 CJK 283 / Latin 1656
+/// → 走英文「摘录→重写」路径，重写被语言闸门拒掉后降级成标题）。新判定先在
+/// 散文视图（去代码围栏/行内代码/表格行/代码型 token）上按**字母占比**判定。
 fn is_cjk_text(text: &str) -> bool {
+    let prose = prose_view(text);
     let mut cjk = 0usize;
     let mut latin = 0usize;
-    for c in text.chars().take(3000) {
+    for c in prose.chars().take(3000) {
         if ('\u{4e00}'..='\u{9fff}').contains(&c) {
             cjk += 1;
         } else if c.is_ascii_alphabetic() {
             latin += 1;
         }
     }
-    cjk * 2 >= latin.max(1)
+    if cjk + latin >= 20 {
+        return (cjk as f32) / ((cjk + latin) as f32) >= 0.30;
+    }
+    // 散文太短（短英文/日俄混排）：退回原始字符判定，保持旧行为。
+    let mut cjk_raw = 0usize;
+    let mut latin_raw = 0usize;
+    for c in text.chars().take(3000) {
+        if ('\u{4e00}'..='\u{9fff}').contains(&c) {
+            cjk_raw += 1;
+        } else if c.is_ascii_alphabetic() {
+            latin_raw += 1;
+        }
+    }
+    cjk_raw * 2 >= latin_raw.max(1)
+}
+
+/// 散文视图（语言判定专用）：去掉代码围栏、行内代码、Markdown 表格行与
+/// 代码型 token（含 `_` / `/` / `\` / `:`，或字母数字混排），只留自然语言。
+fn prose_view(text: &str) -> String {
+    let mut code_free = String::with_capacity(text.len());
+    let mut in_fence = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || trimmed.starts_with('|') {
+            continue;
+        }
+        code_free.push_str(line);
+        code_free.push('\n');
+    }
+    let mut inline_free = String::with_capacity(code_free.len());
+    let mut in_tick = false;
+    for c in code_free.chars() {
+        if c == '`' {
+            in_tick = !in_tick;
+            continue;
+        }
+        if !in_tick {
+            inline_free.push(c);
+        }
+    }
+    let mut result = String::with_capacity(inline_free.len());
+    let mut run = String::new();
+    let flush = |run: &mut String, result: &mut String| {
+        if run.is_empty() {
+            return;
+        }
+        let code_like = run.contains(['_', '/', '\\', ':'])
+            || (run.chars().any(|c| c.is_ascii_digit())
+                && run.chars().any(|c| c.is_ascii_alphabetic()));
+        if !code_like {
+            result.push_str(run);
+        }
+        run.clear();
+    };
+    for c in inline_free.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '\\' | ':' | '.' | '-') {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut result);
+            result.push(c);
+        }
+    }
+    flush(&mut run, &mut result);
+    result
 }
 
 /// 按中英文句末标点切句（保留终止符）。英文 `.` 只在后面是空白/引号/结尾时算
@@ -1165,7 +1262,56 @@ fn split_sentences(text: &str) -> Vec<String> {
     out
 }
 
-/// focus 命中句摘录（确定性）：把「含 focus 的原文句子」补进摘要。
+/// 虚词/疑问词（不参与 focus 关键词匹配）。
+fn is_common_cjk(c: char) -> bool {
+    "的了是在和与把被对从到为有就也都而及或个们中上下内外这那什么多少怎如何哪些吗呢吧啊着过又很更最会能要可将已并且但还一同".contains(c)
+}
+
+/// focus 关键词：中文实词二元组 + 英文 ≥3 字母单词（去掉疑问/停用词）。
+///
+/// 2026-12-01 实测：问句整串几乎不会原样出现在正文（「这次重构把目录和字段
+/// 改成了什么？」），旧的整串 `contains` 匹配永远落空，降级摘录只剩标题。
+/// 按二元组打分后，`.worktrees/ → .tasks/`、`worktree_branch → task_branch`
+/// 这类真正回答问题的句子能被选中。
+fn focus_terms(focus: &str) -> Vec<String> {
+    const STOP_EN: [&str; 16] = [
+        "the", "and", "for", "with", "this", "that", "are", "was", "were", "from", "into", "about",
+        "what", "which", "how", "many",
+    ];
+    let mut terms: Vec<String> = Vec::new();
+    for word in focus.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if word.len() < 3 {
+            continue;
+        }
+        let w = word.to_ascii_lowercase();
+        if STOP_EN.contains(&w.as_str()) || terms.contains(&w) {
+            continue;
+        }
+        terms.push(w);
+    }
+    let cjk: Vec<char> = focus
+        .chars()
+        .filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c))
+        .collect();
+    for pair in cjk.windows(2) {
+        if is_common_cjk(pair[0]) || is_common_cjk(pair[1]) {
+            continue;
+        }
+        let term: String = pair.iter().collect();
+        if !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    terms
+}
+
+/// 句子与 focus 关键词的重合数（0 = 不相关）。
+fn focus_score(sentence: &str, terms: &[String]) -> usize {
+    let lower = sentence.to_lowercase();
+    terms.iter().filter(|t| lower.contains(t.as_str())).count()
+}
+
+/// focus 命中句摘录（确定性）：把「与 focus 关键词重合最多」的原文句子补进摘要。
 ///
 /// 实测（2026-11-25，12 对 3.8k 字材料，埋入编号）：无论是否给 focus，3B 摘要
 /// 都不保留编号（0/12），且半数输出撞 500 字上限或降级为原文截断——研究/问答
@@ -1177,13 +1323,19 @@ fn split_sentences(text: &str) -> Vec<String> {
 fn focus_evidence(text: &str, focus: &str) -> Option<String> {
     const MAX_SENTENCES: usize = 3;
     const MAX_CHARS: usize = 300;
-    let needle = focus.to_lowercase();
+    let terms = focus_terms(focus);
+    if terms.is_empty() {
+        return None;
+    }
+    let mut scored: Vec<(usize, String)> = split_sentences(text)
+        .into_iter()
+        .map(|s| (focus_score(&s, &terms), s))
+        .filter(|(score, _)| *score > 0)
+        .collect();
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     let mut out = String::new();
     let mut count = 0usize;
-    for sentence in split_sentences(text) {
-        if !sentence.to_lowercase().contains(&needle) {
-            continue;
-        }
+    for (_, sentence) in scored {
         // 英文句子之间补空格；纯 CJK 句子直接连写。
         let sep = if !out.is_empty() && sentence.chars().any(|c| c.is_ascii_alphabetic()) {
             " "
@@ -1191,7 +1343,7 @@ fn focus_evidence(text: &str, focus: &str) -> Option<String> {
             ""
         };
         if out.chars().count() + sep.len() + sentence.chars().count() > MAX_CHARS {
-            break;
+            continue;
         }
         out.push_str(sep);
         out.push_str(&sentence);
@@ -1327,17 +1479,17 @@ fn extractive_summary(text: &str, focus: Option<&str>, max_chars: usize) -> Stri
         picks.push(0);
     }
     if let Some(f) = focus {
-        let needle = f.to_lowercase();
-        let mut extra = 0usize;
-        for (i, s) in sentences.iter().enumerate() {
-            if extra >= 2 {
-                break;
-            }
-            if picks.contains(&i) || !s.to_lowercase().contains(&needle) {
-                continue;
-            }
+        // 问句按关键词打分选句（整串匹配对问句永远落空，见 `focus_terms`）。
+        let terms = focus_terms(f);
+        let mut scored: Vec<(usize, usize)> = sentences
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i, focus_score(s, &terms)))
+            .filter(|(i, score)| *score > 0 && !picks.contains(i))
+            .collect();
+        scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        for (i, _) in scored.into_iter().take(2) {
             picks.push(i);
-            extra += 1;
         }
     }
     if sentences.len() > 1 && !picks.contains(&1) {
@@ -1478,13 +1630,14 @@ async fn reduce_points(
         .map(|(i, s)| format!("{}. {}", i + 1, s))
         .collect::<Vec<_>>()
         .join("\n");
+    let input = sanitize_prompt_text(&joined);
     let prompt = if cjk {
         format!(
-            "Instruction: 以下是一篇长文各部分的要点，请合并成一篇连贯的总结{focus_clause}，控制在 {max_length} 字以内，不要逐条编号罗列。\n\nInput: {joined}\n\nResponse: "
+            "Instruction: 以下是一篇长文各部分的要点，请合并成一篇连贯的总结{focus_clause}，控制在 {max_length} 字以内，不要逐条编号罗列。\n\nInput: {input}\n\nResponse: "
         )
     } else {
         format!(
-            "Instruction: Below are the key points of each part of a long text. Merge them into one coherent summary{focus_clause} in under {max_length} characters. Write plain prose, no numbered list.\n\nInput: {joined}\n\nResponse: "
+            "Instruction: Below are the key points of each part of a long text. Merge them into one coherent summary{focus_clause} in under {max_length} characters. Write plain prose, no numbered list.\n\nInput: {input}\n\nResponse: "
         )
     };
     // 质量门重试换采样：80k 文档的最终归并在 top_p=0.3 下偶发退化（复读/过短），
@@ -1539,6 +1692,48 @@ fn join_points(points: &[String], cjk: bool, max_length: usize) -> Option<String
     }
     out.push(if cjk { '。' } else { '.' });
     Some(out)
+}
+
+/// 摘要提示词输入清洗（2026-12-01）：网关路径有 `sanitize`，摘要路径此前直接把
+/// 原文内联进 `Input:`。两个实测缺陷：① 真实文档的空行进入 `Input:` 后变成
+/// `\n\n`，与 RWKV 提示词的块分隔符（`Instruction:`/`Input:`/`Response:` 之间）
+/// 同形，模型把正文当块边界续写，输出字级错乱；② 正文出现 `<|`×11、`User:`
+/// 等同形标记，且 Windows 文档带 CRLF。这里与网关 `sanitize` 对齐：统一 LF、
+/// **所有连续换行折叠成单个 `\n`**（prompt 里唯一的空行只留块分隔符）、去控制
+/// 字符，并把同形标记转成全角形态。
+fn sanitize_prompt_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.replace("\r\n", "\n").replace('\r', "\n").chars() {
+        match c {
+            '\t' => out.push(' '),
+            c if c.is_control() && c != '\n' => {}
+            _ => out.push(c),
+        }
+    }
+    while out.contains("\n\n") {
+        out = out.replace("\n\n", "\n");
+    }
+    out.replace("<|", "〈|")
+        .replace("|>", "|〉")
+        .replace("</assistant>", "〈/assistant〉")
+        .replace("<assistant>", "〈assistant〉")
+        .replace("</user>", "〈/user〉")
+        .replace("<user>", "〈user〉")
+        .replace("User:", "User：")
+        .replace("Assistant:", "Assistant：")
+        .replace("System:", "System：")
+        .replace("Instruction:", "Instruction：")
+        .replace("Response:", "Response：")
+}
+
+/// 单次摘要失败时的确定性兜底：优先按 focus 选句摘录，整篇摘不出再退原文前 N 字。
+fn degraded_extract(text: &str, focus: Option<&str>, max_length: usize) -> String {
+    let extract = extractive_summary(text, focus, max_length);
+    if extract.trim().is_empty() {
+        text.chars().take(max_length).collect()
+    } else {
+        extract
+    }
 }
 
 /// 长文总结主流程：≤6000 单次；>6000 切块并发 map → 合并 reduce。
@@ -1605,13 +1800,14 @@ pub async fn summarize(
     }
 
     if char_count <= SUMMARIZE_SINGLE_SHOT_CHARS {
+        let input = sanitize_prompt_text(text);
         let prompt = if cjk {
             format!(
-                "Instruction: 请总结以下文本{focus_clause}，控制在 {max_length} 字以内。\n\nInput: {text}\n\nResponse: "
+                "Instruction: 请总结以下文本{focus_clause}，控制在 {max_length} 字以内。\n\nInput: {input}\n\nResponse: "
             )
         } else {
             format!(
-                "Instruction: Summarize the following text{focus_clause} in under {max_length} characters. Write plain prose.\n\nInput: {text}\n\nResponse: "
+                "Instruction: Summarize the following text{focus_clause} in under {max_length} characters. Write plain prose.\n\nInput: {input}\n\nResponse: "
             )
         };
         return attach_focus(
@@ -1629,7 +1825,7 @@ pub async fn summarize(
                     None => {
                         log::warn!("[text-summarize] single-shot failed/degraded");
                         SummarizeResult {
-                            summary: text.chars().take(max_length).collect(),
+                            summary: degraded_extract(text, focus, max_length),
                             degraded: true,
                         }
                     }
@@ -1637,7 +1833,7 @@ pub async fn summarize(
                 _ => {
                     log::warn!("[text-summarize] single-shot failed/degraded");
                     SummarizeResult {
-                        summary: text.chars().take(max_length).collect(),
+                        summary: degraded_extract(text, focus, max_length),
                         degraded: true,
                     }
                 }
@@ -1765,6 +1961,68 @@ mod tests {
         assert!(!is_cjk_text(
             "RWKV 3B model with 少量中文 mixed text and more English words here."
         ));
+    }
+
+    /// 技术中文文档（路径/字段名/表格占多数）不得被判成英文（2026-12-01 实测：
+    /// 3k 重构记录 CJK 283 / Latin 1656 被误判，走英文重写后降级成标题）。
+    #[test]
+    fn detects_technical_chinese_with_paths_and_tables() {
+        let doc = "# 2026-05-02 重构：Branch vs Worktree 概念澄清\n\n\
+            ## 修改概要\n\n\
+            全项目范围内澄清 Git branch 和 worktree 概念：\n\n\
+            | 文件 | 修改 |\n|---|---|\n\
+            | `src/crates/core/src/service/git/git_service.rs` | `.worktrees` → `.tasks` |\n\
+            | `src/apps/desktop/src/api/agent_api.rs` | 全部重命名 + delete_branch |\n\n\
+            - 目录 `.worktrees/` → `.tasks/`\n\
+            - 字段 `worktree_branch` → `task_branch`（后端） / `taskBranch`（前端）\n";
+        assert!(is_cjk_text(doc), "technical Chinese must stay CJK");
+    }
+
+    /// 摘要输入清洗：CRLF→LF、去控制字符、对话/特殊标记转全角。
+    #[test]
+    fn sanitize_prompt_text_normalizes_markers() {
+        let raw =
+            "第一行\r\n第二行 <|end|> 与 </assistant>、<user>、User: 角色\r\n\r\n\r\n尾巴\u{0007}";
+        let out = sanitize_prompt_text(raw);
+        assert!(!out.contains('\r'), "{out}");
+        assert!(!out.contains("<|"), "{out}");
+        assert!(out.contains("〈|end|〉"), "{out}");
+        assert!(out.contains("〈/assistant〉"), "{out}");
+        assert!(out.contains("User："), "{out}");
+        assert!(!out.contains('\u{0007}'), "{out}");
+        // 与网关 sanitize 对齐：正文不得残留空行（`\n\n` 只留给块分隔符）。
+        assert!(!out.contains("\n\n"), "{out}");
+    }
+
+    /// 摘要提示词必须通过 `pool_infer` 出口的格式自检：未清洗的正文空行会被
+    /// 判成块分隔符（NO_ROLE_LABEL），清洗后只留 `Instruction/Input/Response`。
+    #[test]
+    fn summarize_prompt_passes_format_audit() {
+        let raw = "# 标题\n\n第一段。\n\n第二段。\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+        let bad = format!("Instruction: 请总结以下文本。\n\nInput: {raw}\n\nResponse: ");
+        assert!(
+            !rwkv_rsv::prompt_format::scan_violations(&bad).is_empty(),
+            "uncleaned blank lines must be flagged"
+        );
+        let input = sanitize_prompt_text(raw);
+        let good = format!("Instruction: 请总结以下文本。\n\nInput: {input}\n\nResponse: ");
+        assert!(
+            rwkv_rsv::prompt_format::scan_violations(&good).is_empty(),
+            "{good}"
+        );
+    }
+
+    /// 降级摘录按 focus 关键词选句：问句不再落空，返回回答问题的列表项。
+    #[test]
+    fn extractive_summary_matches_focus_terms() {
+        let text = "# 2026-05-02 重构：Branch vs Worktree 概念澄清\n\n\
+            ## 修改概要\n\n\
+            全项目范围内澄清概念：\n\
+            - 目录 `.worktrees/` → `.tasks/`\n\
+            - 字段 `worktree_branch` → `task_branch`（后端） / `taskBranch`（前端）\n";
+        let out = extractive_summary(text, Some("这次重构把目录和字段改成了什么？"), 200);
+        assert!(out.contains(".tasks/"), "{out}");
+        assert!(out.contains("task_branch"), "{out}");
     }
 
     /// 英文切句：句点后是空白才算句末；小数/域名不切。

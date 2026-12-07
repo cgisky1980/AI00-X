@@ -2,9 +2,9 @@ pub mod channel;
 pub mod commands;
 pub mod decoder;
 pub mod mixer;
-pub mod radio;
 #[cfg(target_os = "windows")]
 pub mod mixer_wasapi;
+pub mod radio;
 pub mod sound_library;
 
 pub use channel::{ChannelInfo, ChannelKind, ChannelState, MixerChannel};

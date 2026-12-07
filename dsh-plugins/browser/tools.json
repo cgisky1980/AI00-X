@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "comment": "受控浏览器工具定义（单一真源）。插件按此注册工具，并在派发前做参数校验：缺字段、类型错、枚举越界、@ref 形状不对都在工具边界直接拒绝，不进浏览器。",
+  "tools": [
+    {
+      "name": "browser_navigate",
+      "description": "Open a URL in the controlled browser owned by this session and wait until the page is ready. Use it instead of spawning a browser CLI. Only http/https URLs are allowed. Returns the final URL, page title and elapsed ms.",
+      "concurrencySafe": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string", "minLength": 1, "description": "Absolute http/https URL." },
+          "wait_until": {
+            "type": "string",
+            "enum": ["load", "domcontentloaded", "networkidle"],
+            "description": "Readiness condition; defaults to load."
+          }
+        },
+        "required": ["url"],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string" },
+          "title": { "type": "string" },
+          "durationMs": { "type": "number" }
+        },
+        "required": []
+      },
+      "summary": "已打开 {url}"
+    },
+    {
+      "name": "browser_snapshot",
+      "description": "Read the current page: interactive elements (each with a stable @eN ref for click/fill) plus the visible page text for verification. ALWAYS call this after navigating or after any action that changes the page — refs from an earlier snapshot are invalid once the page changed. Pass `scope` (CSS selector) to limit the scan.",
+      "concurrencySafe": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "scope": { "type": "string", "description": "Optional CSS selector to limit the scan." },
+          "since_revision": {
+            "type": "number",
+            "description": "Revision from your previous snapshot: when the page is unchanged the tool answers `unchanged: true` instead of re-sending everything."
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string" },
+          "title": { "type": "string" },
+          "text": { "type": "string" },
+          "truncated": { "type": "boolean" },
+          "unchanged": { "type": "boolean" },
+          "revision": { "type": "number" },
+          "elements": { "type": "array", "items": { "type": "object" } }
+        },
+        "required": []
+      },
+      "summary": "已读取界面内容（{count} 个可交互元素）"
+    },
+    {
+      "name": "browser_click",
+      "description": "Click an element in the controlled browser. Prefer a ref from the latest browser_snapshot (`@e12`); a CSS selector also works. Re-snapshot afterwards to confirm the result.",
+      "concurrencySafe": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(@e[0-9]+|.+)$",
+            "description": "Snapshot ref like @e12, or a CSS selector."
+          }
+        },
+        "required": ["target"],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string" },
+          "text": { "type": "string" },
+          "durationMs": { "type": "number" }
+        },
+        "required": []
+      },
+      "summary": "已点击 {target}"
+    },
+    {
+      "name": "browser_fill",
+      "description": "Clear a field and type text into it. Prefer a ref from the latest browser_snapshot (`@e12`); a CSS selector also works. Sensitive fields (password / card) are gated by the host approval flow.",
+      "concurrencySafe": false,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(@e[0-9]+|.+)$",
+            "description": "Snapshot ref like @e12, or a CSS selector."
+          },
+          "text": { "type": "string", "description": "Text to type after clearing the field." },
+          "field_type": {
+            "type": "string",
+            "description": "Field kind hint (e.g. password, email) used by the host approval gate."
+          }
+        },
+        "required": ["target", "text"],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string" },
+          "text": { "type": "string" },
+          "durationMs": { "type": "number" }
+        },
+        "required": []
+      },
+      "summary": "已输入到 {target}"
+    },
+    {
+      "name": "browser_screenshot",
+      "description": "Capture the controlled browser page to a PNG file and return its path. Pass annotate=true to draw the @eN ref labels on the image. Use it when text is unreadable (canvas, images) or when you need visual evidence.",
+      "concurrencySafe": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "full_page": { "type": "boolean", "description": "Capture the whole scrollable page." },
+          "annotate": { "type": "boolean", "description": "Overlay @eN ref labels on the capture." }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "bytes": { "type": "number" },
+          "annotated": { "type": "boolean" }
+        },
+        "required": []
+      },
+      "summary": "已截图"
+    },
+    {
+      "name": "browser_eval",
+      "description": "Evaluate a JavaScript expression in the controlled page and return its JSON value. Use it for reading computed state (e.g. document.title, a table's rows) that the snapshot does not expose. Arbitrary script execution is gated by the host approval flow.",
+      "concurrencySafe": true,
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "expression": { "type": "string", "minLength": 1, "description": "JavaScript expression to evaluate." }
+        },
+        "required": ["expression"],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "value": { "type": "string" },
+          "durationMs": { "type": "number" }
+        },
+        "required": []
+      },
+      "summary": "已执行脚本"
+    },
+    {
+      "name": "browser_close",
+      "description": "Close the controlled browser page owned by this session. Safe no-op when no page is open. Call it when the browser task is finished so the host can reclaim the browser process.",
+      "concurrencySafe": true,
+      "parameters": { "type": "object", "properties": {}, "required": [], "additionalProperties": false },
+      "output": {
+        "type": "object",
+        "properties": { "ok": { "type": "boolean" } },
+        "required": []
+      },
+      "summary": "已关闭受控页面"
+    }
+  ]
+}

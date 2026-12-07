@@ -16,21 +16,28 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CalendarClock, FolderKanban, House, LayoutGrid, MessageSquare, PanelRight, PanelRightClose, Settings, SquareKanban } from 'lucide-react';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
-import { useWorkbenches } from '@/infrastructure/plugins/workbenchRegistry';
+import {
+  localizedWorkbenchTitle,
+  useWorkbenches,
+} from '@/infrastructure/plugins/workbenchRegistry';
 import {
   WORKBENCH_FOCUS_TASK,
   WORKBENCH_OPEN_SCENE,
   WORKBENCH_OPEN_SESSION,
   WORKBENCH_SETTINGS_SCENE_ID,
+  subscribeWorkbenchSceneRequest,
   type WorkbenchFocusTaskIntent,
   type WorkbenchOpenSceneIntent,
   type WorkbenchOpenSessionIntent,
-  subscribeWorkbenchSceneRequest,
 } from '@/infrastructure/plugins/workbenchSession';
 import {
   subscribeWindowMessage,
   takePendingIntents,
 } from '@/infrastructure/windows/windowBus';
+import { useMemberChatStore } from './member-chat/store/memberChatStore';
+import { SettingsPage } from './member-chat/settings/SettingsPage';
+import { WorkbenchAccountMenu } from './WorkbenchAccountMenu';
+import CreditsScene from './scenes/credits/CreditsScene';
 import WorkbenchHome from './WorkbenchHome';
 import WorkbenchScene from './scenes/workbench/WorkbenchScene';
 import TaskScene from './scenes/tasks/TaskScene';
@@ -39,6 +46,8 @@ import { TASKS_SCENE_ID } from './scenes/tasks/taskSession';
 import ProjectsScene, { PROJECTS_SCENE_ID } from './scenes/projects/ProjectsScene';
 import AutomationsScene, { AUTOMATIONS_SCENE_ID } from './scenes/automations/AutomationsScene';
 import SettingsScene from './scenes/settings/SettingsScene';
+import { normalizeSettingsTab } from './scenes/settings/settingsConfig';
+import { useSettingsStore } from './scenes/settings/settingsStore';
 import { initTodoWindowSync } from '@/tools/todo/sync/todoWindowSync';
 import { useTodoStore } from '@/tools/todo/store/todoStore';
 import { NotificationContainer } from '@/shared/notification-system';
@@ -46,8 +55,12 @@ import './WorkbenchWindowApp.scss';
 
 /** 窄窗口断点：低于它 AI 区以浮层形式出现（与样式表保持一致）。 */
 const NARROW_QUERY = '(max-width: 980px)';
-import { normalizeSettingsTab } from './scenes/settings/settingsConfig';
-import { useSettingsStore } from './scenes/settings/settingsStore';
+
+/** 侧栏头像进入的「我的账号」场景（会员资料/安全/外观/通知/关于）。 */
+const ACCOUNT_SCENE_ID = '@account';
+
+/** 账号面板「升级权益/邀请好友」进入的积分中心场景。 */
+const CREDITS_SCENE_ID = '@credits';
 
 const CHAT_KEY = 'workbench.chatVisible';
 
@@ -69,7 +82,7 @@ function writeFlag(key: string, value: boolean): void {
 }
 
 const WorkbenchWindowApp: React.FC = () => {
-  const { t } = useI18n('common');
+  const { t, currentLanguage } = useI18n('common');
   const workbenches = useWorkbenches();
   // null = 首页；否则为打开的工作台 id
   const [activeId, setActiveId] = useState<string | null>(() => {
@@ -90,6 +103,10 @@ const WorkbenchWindowApp: React.FC = () => {
   const [taskFocus, setTaskFocus] = useState<string | null>(null);
   /** 通知 →「项目」场景的任务交接（项目任务在上面那个场景里没有列表行）。 */
   const [projectFocus, setProjectFocus] = useState<string | null>(null);
+  /** 会员账号（头像/资料页共用 store；这里只做轻量初始化，不建 WS）。 */
+  const memberSession = useMemberChatStore((s) => s.session);
+  const myProfile = useMemberChatStore((s) => s.myProfile);
+  const initAccount = useMemberChatStore((s) => s.initAccount);
 
   /** 接收外部会话：直接展开 AI 区，不建会话、不改 cwd。 */
   const applyExternalSession = useCallback((intent: WorkbenchOpenSessionIntent | null): void => {
@@ -161,17 +178,6 @@ const WorkbenchWindowApp: React.FC = () => {
    * - 窗口未开（冷启动从 pending 取回，TTL 120s）。
    * 只接受白名单内置场景 id，避免外部字符串把 stage 引到未知分支。
    */
-  useEffect(() => {
-    const pending = takePendingIntents<WorkbenchOpenSceneIntent>(WORKBENCH_OPEN_SCENE);
-    if (pending[0]) applySceneIntent(pending[0]);
-    const offLocal = subscribeWorkbenchSceneRequest(applySceneIntent);
-    const offBus = subscribeWindowMessage((message) => {
-      if (message.type !== WORKBENCH_OPEN_SCENE) return;
-      applySceneIntent(message.payload as WorkbenchOpenSceneIntent | undefined);
-      takePendingIntents<WorkbenchOpenSceneIntent>(WORKBENCH_OPEN_SCENE);
-    });
-  }, []);
-
   const applySceneIntent = useCallback((intent: WorkbenchOpenSceneIntent | undefined): void => {
     if (!intent || intent.sceneId !== WORKBENCH_SETTINGS_SCENE_ID) return;
     setExternalSession(null);
@@ -184,6 +190,21 @@ const WorkbenchWindowApp: React.FC = () => {
     setActiveId(intent.sceneId);
   }, []);
 
+  useEffect(() => {
+    const pending = takePendingIntents<WorkbenchOpenSceneIntent>(WORKBENCH_OPEN_SCENE);
+    if (pending[0]) applySceneIntent(pending[0]);
+    const offLocal = subscribeWorkbenchSceneRequest(applySceneIntent);
+    const offBus = subscribeWindowMessage((message) => {
+      if (message.type !== WORKBENCH_OPEN_SCENE) return;
+      applySceneIntent(message.payload as WorkbenchOpenSceneIntent | undefined);
+      takePendingIntents<WorkbenchOpenSceneIntent>(WORKBENCH_OPEN_SCENE);
+    });
+    return () => {
+      offLocal();
+      offBus();
+    };
+  }, [applySceneIntent]);
+
   // 工作台窗口持有工作台任务（看板/任务场景）：订阅策的跨窗口数据广播，
   // 别处（如插件工作台会话补登的任务卡、设置窗口）写入后这里能即时对齐。
   useEffect(() => initTodoWindowSync('ui'), []);
@@ -194,11 +215,30 @@ const WorkbenchWindowApp: React.FC = () => {
     void import('@/infrastructure/config/services/ai00sTier')
       .then(({ fetchAi00sModels }) => fetchAi00sModels())
       .catch(() => undefined);
-    return () => {
-      offLocal();
-      offBus();
+  }, []);
+
+  // 会员账号轻量初始化：只装会话 + 资料（头像/昵称），不建立聊天 WS——
+  // 工作台与社区窗口同时开时不会重复收消息/重复弹桌面通知。
+  // 窗口重新聚焦时刷新，保证在别处改完头像切回来立即同步。
+  useEffect(() => {
+    void initAccount();
+    const onFocus = (): void => {
+      void initAccount();
     };
-  }, [applySceneIntent]);
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [initAccount]);
+
+  // 积分中心入口（账号面板升级/邀请、我的账号页积分按钮）：requestCreditsTab
+  // 会派发 `credits:open-tab`，工作台据此切到本窗口的积分中心场景。
+  useEffect(() => {
+    const onOpenCredits = (): void => {
+      setActiveId(CREDITS_SCENE_ID);
+      setExternalSession(null);
+    };
+    window.addEventListener('credits:open-tab', onOpenCredits);
+    return () => window.removeEventListener('credits:open-tab', onOpenCredits);
+  }, []);
 
   const activeEntry = activeId ? workbenches.find(w => w.id === activeId) : undefined;
 
@@ -338,19 +378,20 @@ const WorkbenchWindowApp: React.FC = () => {
           <div className="ai00-x-workbench-window__divider" role="separator" />
           {workbenches.map(workbench => {
             const isActive = workbench.id === activeEntry?.id;
+            const title = localizedWorkbenchTitle(workbench, currentLanguage);
             return (
               <button
                 key={workbench.id}
                 type="button"
                 className={`ai00-x-workbench-window__item${isActive ? ' is-active' : ''}`}
-                title={workbench.title}
+                title={title}
                 aria-current={isActive ? 'page' : undefined}
                 onClick={() => setActiveId(workbench.id)}
               >
                 <span className="ai00-x-workbench-window__item-icon" aria-hidden="true">
                   <LayoutGrid size={15} />
                 </span>
-                <span className="ai00-x-workbench-window__item-label">{workbench.title}</span>
+                <span className="ai00-x-workbench-window__item-label">{title}</span>
               </button>
             );
           })}
@@ -396,6 +437,23 @@ const WorkbenchWindowApp: React.FC = () => {
               {t('nav.workbenchWindow.settings.rail')}
             </span>
           </button>
+          {/* 账号头像（原社区窗口 rail 顶部，2026-12-03 移入）：导航最下方，
+              点击向上弹出账号面板（参照 Trae）。 */}
+          <WorkbenchAccountMenu
+            displayName={
+              myProfile?.nickname || myProfile?.username || memberSession?.username || ''
+            }
+            avatarSnapshot={myProfile?.avatarSnapshot ?? null}
+            active={activeId === ACCOUNT_SCENE_ID}
+            onOpenAccount={() => {
+              setActiveId(ACCOUNT_SCENE_ID);
+              setExternalSession(null);
+            }}
+            onOpenSettings={() => {
+              setActiveId(WORKBENCH_SETTINGS_SCENE_ID);
+              setExternalSession(null);
+            }}
+          />
         </div>
       </aside>
 
@@ -421,6 +479,10 @@ const WorkbenchWindowApp: React.FC = () => {
           />
         ) : activeId === WORKBENCH_SETTINGS_SCENE_ID ? (
           <SettingsScene />
+        ) : activeId === ACCOUNT_SCENE_ID ? (
+          <SettingsPage />
+        ) : activeId === CREDITS_SCENE_ID ? (
+          <CreditsScene />
         ) : activeEntry ? (
           <WorkbenchScene
             workbenchId={activeEntry.id}
@@ -442,6 +504,8 @@ const WorkbenchWindowApp: React.FC = () => {
           activeId !== PROJECTS_SCENE_ID &&
           activeId !== AUTOMATIONS_SCENE_ID &&
           activeId !== WORKBENCH_SETTINGS_SCENE_ID &&
+          activeId !== ACCOUNT_SCENE_ID &&
+          activeId !== CREDITS_SCENE_ID &&
           (Boolean(externalSession) || Boolean(activeEntry?.bindsSession)) && (
           <button
             type="button"

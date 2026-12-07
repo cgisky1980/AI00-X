@@ -53,12 +53,11 @@ macro_rules! debug_print {
 }
 
 use super::assets::Assets;
-use super::cache;
-use super::onnx::{AudioDecoder, AudioEncoder, SpeakerEncoder};
 use super::prompt::PromptBuilder;
 use super::tokenizer::Tokenizer;
 use super::voice_file::VoiceFile;
 use crate::asr::llama::{LlamaBatch, LlamaContext, LlamaModel, LlamaSampler};
+use crate::asr::mtmd::MtmdContext;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::Hasher;
@@ -207,10 +206,8 @@ pub struct SpeakerInfo {
 pub struct TtsEngine {
     assets: Assets,
     tokenizer: Tokenizer,
-    // ONNX Models
-    encoder: Option<AudioEncoder>,
-    speaker_encoder: Option<SpeakerEncoder>,
-    decoder: Arc<Mutex<AudioDecoder>>,
+    // Official Qwen3-TTS mmproj code2wav decoder (mtmd GEN_WAV, CUDA).
+    mtmd_decoder: Arc<Mutex<MtmdContext>>,
     // Llama: Contexts MUST be listed before models for correct drop order
     talker_ctx: LlamaContext,
     predictor_ctx: LlamaContext,
@@ -269,28 +266,7 @@ impl TtsEngine {
         let tokenizer =
             Tokenizer::load(model_dir).map_err(|e| format!("Failed to load tokenizer: {}", e))?;
 
-        // 3. Initialize ONNX Runtime (must be called before any ONNX session)
-        println!("Initializing ONNX Runtime...");
-        crate::runtime::init_onnx_runtime()
-            .map_err(|e| format!("Failed to init ONNX Runtime: {}", e))?;
-
-        // 4. ONNX Models (Optional for preset mode, but good to have)
-        let onnx_dir = model_dir.join("onnx");
-        let encoder = AudioEncoder::load(
-            &onnx_dir
-                .join("qwen3_tts_codec_encoder.onnx")
-                .to_string_lossy(),
-        )
-        .ok();
-
-        let speaker_encoder = SpeakerEncoder::load(
-            &onnx_dir
-                .join("qwen3_tts_speaker_encoder.onnx")
-                .to_string_lossy(),
-        )
-        .ok();
-
-        // 5. Load GGUF Models
+        // 3. Load GGUF Models
         let talker_path = model_dir.join(quant_dir).join("qwen3_tts_talker.gguf");
         let predictor_path = model_dir.join(quant_dir).join("qwen3_tts_predictor.gguf");
 
@@ -307,7 +283,7 @@ impl TtsEngine {
                 .map_err(|e| format!("Failed to load Predictor: {}", e))?,
         );
 
-        // 5. Create Contexts
+        // 4. Create Contexts
         // talker: n_ctx=4096, n_batch=2048, embeddings=1, threads=-1 (auto)
         let talker_ctx = LlamaContext::new(&talker_model, 4096, 2048, 1, -1)
             .map_err(|e| format!("Failed to create Talker context: {}", e))?;
@@ -316,22 +292,28 @@ impl TtsEngine {
         let predictor_ctx = LlamaContext::new(&predictor_model, 512, 32, 0, 4)
             .map_err(|e| format!("Failed to create Predictor context: {}", e))?;
 
-        // 6. 预加载 decoder（预热）
-        println!("Pre-loading AudioDecoder...");
-        let decoder =
-            AudioDecoder::load(&onnx_dir.join("qwen3_tts_decoder.onnx").to_string_lossy())
-                .map_err(|e| format!("Failed to load AudioDecoder: {}", e))?;
-        let decoder = Arc::new(Mutex::new(decoder));
-        println!("AudioDecoder pre-loaded and warmed up.");
+        // 5. Load the official mmproj code2wav decoder (mtmd GEN_WAV, CUDA).
+        let mmproj_path = model_dir
+            .join("mtmd")
+            .join("mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf");
+        if !mmproj_path.is_file() {
+            return Err(format!(
+                "TTS mmproj decoder not found at: {} (re-download the tts models)",
+                mmproj_path.display()
+            ));
+        }
+        println!("Loading TTS code2wav decoder (mmproj)...");
+        let mtmd_decoder = MtmdContext::load(&mmproj_path, &talker_model, true)
+            .map_err(|e| format!("Failed to load TTS mmproj decoder: {}", e))?;
+        let mtmd_decoder = Arc::new(Mutex::new(mtmd_decoder));
+        println!("TTS code2wav decoder loaded.");
 
         println!("TtsEngine loaded successfully.");
 
         let mut engine = Self {
             assets,
             tokenizer,
-            encoder,
-            speaker_encoder,
-            decoder,
+            mtmd_decoder,
             talker_model,
             predictor_model,
             talker_ctx,
@@ -559,68 +541,6 @@ impl TtsEngine {
         Ok(())
     }
 
-    /// Generate speech from text using a reference audio.
-    pub fn generate(
-        &mut self,
-        text: &str,
-        ref_audio_path: impl AsRef<Path>,
-        ref_text: &str,
-        instruct: Option<&str>,
-    ) -> Result<AudioSample, String> {
-        let ref_audio_path = ref_audio_path.as_ref();
-
-        // 1. Process Reference Audio
-        let (ref_codes, spk_emb) = self.process_reference(ref_audio_path)?;
-
-        // 2. Build Prompt
-        // lang_id = 2055 (Chinese) hardcoded for now or parameterize later
-        let ref_text_ids = self.tokenizer.encode(ref_text);
-        let ref_codes_i32: Vec<i32> = ref_codes.iter().map(|&c| c as i32).collect();
-
-        let prompt_data = PromptBuilder::build_clone_prompt(
-            text,
-            &self.tokenizer,
-            &self.assets,
-            &ref_codes_i32,
-            &ref_text_ids,
-            &spk_emb,
-            2055,
-            instruct,
-        );
-
-        self.run_inference(prompt_data)
-    }
-
-    /// Process reference audio to get codes and speaker embedding, using cache if available.
-    fn process_reference(&mut self, audio_path: &Path) -> Result<(Vec<i64>, Vec<f32>), String> {
-        let cache_path = audio_path.with_extension("cache");
-        if cache_path.exists() {
-            if let Ok((c, e)) = cache::load_cache(&cache_path) {
-                return Ok((c, e));
-            }
-        }
-
-        let audio = AudioSample::load_wav(audio_path)
-            .map_err(|e| format!("Failed to load audio: {}", e))?;
-
-        let ref_codes = self
-            .encoder
-            .as_mut()
-            .ok_or("AudioEncoder not loaded (required for processing raw audio)".to_string())?
-            .encode(&audio.samples)
-            .map_err(|e| format!("Audio encode failed: {}", e))?;
-        let spk_emb = self
-            .speaker_encoder
-            .as_mut()
-            .ok_or("SpeakerEncoder not loaded (required for processing raw audio)".to_string())?
-            .encode(&audio.samples)
-            .map_err(|e| format!("Speaker extraction failed: {}", e))?;
-
-        let _ = cache::save_cache(&cache_path, &ref_codes, &spk_emb);
-
-        Ok((ref_codes, spk_emb))
-    }
-
     // --- Helpers ---
 
     fn qwen3_position(start: i32, len: usize) -> Vec<i32> {
@@ -635,75 +555,6 @@ impl TtsEngine {
 
     fn normal_position(cur_pos: usize, n_tokens: usize) -> Vec<i32> {
         (0..n_tokens).map(|i| (cur_pos + i) as i32).collect()
-    }
-
-    /// Create a VoiceFile from a reference audio file and its text.
-    ///
-    /// Requires that AudioEncoder and SpeakerEncoder are loaded.
-    /// The reference audio MUST be 24000Hz.
-    pub fn create_voice_file(
-        &mut self,
-        audio_path: impl AsRef<Path>,
-        ref_text: String,
-    ) -> Result<super::voice_file::VoiceFile, String> {
-        let encoder = self.encoder.as_mut().ok_or(
-            "AudioEncoder not loaded. Please ensure models/onnx/qwen3_tts_codec_encoder.onnx exists.",
-        )?;
-        let speaker_encoder = self.speaker_encoder.as_mut().ok_or(
-            "SpeakerEncoder not loaded. Please ensure models/onnx/qwen3_tts_speaker_encoder.onnx exists.",
-        )?;
-
-        // 1. Load Audio
-        let mut reader =
-            hound::WavReader::open(audio_path).map_err(|e| format!("WAV error: {}", e))?;
-        let spec = reader.spec();
-
-        if spec.sample_rate != 24000 {
-            return Err(format!(
-                "Expected 24000Hz audio, found {}Hz",
-                spec.sample_rate
-            ));
-        }
-
-        let audio: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
-            (hound::SampleFormat::Float, 32) => {
-                reader.samples::<f32>().map(|s| s.unwrap_or(0.0)).collect()
-            }
-            (hound::SampleFormat::Int, 16) => reader
-                .samples::<i16>()
-                .map(|s| (s.unwrap_or(0) as f32) / 32768.0)
-                .collect(),
-            (hound::SampleFormat::Int, 32) => reader
-                .samples::<i32>()
-                .map(|s| (s.unwrap_or(0) as f32) / 2147483648.0)
-                .collect(),
-            _ => {
-                return Err(format!(
-                    "Unsupported WAV format: {:?} {} bits",
-                    spec.sample_format, spec.bits_per_sample
-                ))
-            }
-        };
-
-        // If stereo, take channel 1
-        let audio = if spec.channels > 1 {
-            audio.chunks(spec.channels as usize).map(|c| c[0]).collect()
-        } else {
-            audio
-        };
-
-        // 2. Run Encoders
-        println!("Extracting audio codes...");
-        let audio_codes = encoder.encode(&audio).map_err(|e| e.to_string())?;
-
-        println!("Extracting speaker embedding...");
-        let speaker_embedding = speaker_encoder.encode(&audio).map_err(|e| e.to_string())?;
-
-        Ok(super::voice_file::VoiceFile::new(
-            ref_text,
-            audio_codes,
-            speaker_embedding,
-        ))
     }
 
     /// Generate speech using a pre-loaded VoiceFile.
@@ -765,13 +616,6 @@ impl TtsEngine {
         };
 
         self.run_inference_stream(prompt_data, stream_tx, Some(debug_info))
-    }
-
-    fn run_inference(
-        &mut self,
-        prompt_data: crate::tts::prompt::PromptData,
-    ) -> Result<AudioSample, String> {
-        self.run_inference_stream(prompt_data, None, None)
     }
 
     fn run_inference_stream(
@@ -856,54 +700,59 @@ impl TtsEngine {
         let (tx, rx) = std::sync::mpsc::channel::<(Vec<i64>, bool)>();
 
         let tts_pad = self.assets.tts_pad.clone();
-        let decoder_arc = self.decoder.clone();
+        let decoder_arc = self.mtmd_decoder.clone();
 
         let decoder_handle = std::thread::spawn(move || {
             let mut full_audio = Vec::new();
-            let mut state = AudioDecoder::create_state();
+            let mut local_decoder = match decoder_arc.lock() {
+                Ok(g) => g,
+                Err(e) => {
+                    eprintln!("[Decoder] lock failed: {}", e);
+                    return full_audio;
+                }
+            };
+            local_decoder.reset_gen_state();
+
+            // The qwen3tts code2wav decoder is a sliding-window model: its
+            // KV/position state assumes full windows (wav_tfm_swa = 72 frames).
+            // A shorter mid-stream call advances the state by the padded window
+            // and corrupts the next window, so buffer up to one full window and
+            // only flush the tail once at the end.
+            const WINDOW_FRAMES: usize = 72;
+            const CODES_PER_FRAME: usize = 16;
+            const WINDOW_CODES: usize = WINDOW_FRAMES * CODES_PER_FRAME;
+            let mut pending: Vec<i32> = Vec::with_capacity(WINDOW_CODES);
+
+            let emit = |samples: Vec<f32>, full_audio: &mut Vec<f32>| {
+                if samples.is_empty() {
+                    return;
+                }
+                if let Some(ref stx) = stream_tx {
+                    let _ = stx.send(samples.clone());
+                }
+                full_audio.extend(samples);
+            };
 
             while let Ok((codes, is_final)) = rx.recv() {
-                let n_frames = codes.len() / 16;
-                // debug_print!("[Decoder] Received {} frames (is_final={})", n_frames, is_final);
+                pending.extend(codes.iter().map(|&c| c.clamp(0, 2047) as i32));
 
-                if n_frames == 0 {
-                    if is_final {
-                        let mut local_decoder = decoder_arc.lock().unwrap();
-                        if let Ok(samples) = local_decoder.decode(&[], &mut state, true) {
-                            if !samples.is_empty() {
-                                debug_print!("[Decoder] Final flush: {} samples", samples.len());
-                                if let Some(ref stx) = stream_tx {
-                                    let _ = stx.send(samples.clone());
-                                }
-                                full_audio.extend(samples);
-                            }
-                        }
-                        break;
+                while pending.len() >= WINDOW_CODES {
+                    let chunk: Vec<i32> = pending.drain(..WINDOW_CODES).collect();
+                    match local_decoder.gen_wav(&chunk) {
+                        Ok(samples) => emit(samples, &mut full_audio),
+                        Err(e) => debug_print!("[Decoder] Decode failed: {}", e),
                     }
-                    continue;
                 }
 
-                let safe_codes: Vec<i64> = codes.iter().map(|&c| c.clamp(0, 2047)).collect();
-
-                let mut local_decoder = decoder_arc.lock().unwrap();
-                match local_decoder.decode(&safe_codes, &mut state, is_final) {
-                    Ok(samples) => {
-                        if !samples.is_empty() {
-                            // debug_print!("[Decoder] Decoded {} samples", samples.len());
-                            if let Some(ref stx) = stream_tx {
-                                let _ = stx.send(samples.clone());
-                            }
-                            full_audio.extend(samples);
-                        } else {
-                            debug_print!(
-                                "[Decoder] Decoded 0 samples (input frames: {})",
-                                n_frames
-                            );
+                if is_final {
+                    if !pending.is_empty() {
+                        match local_decoder.gen_wav(&pending) {
+                            Ok(samples) => emit(samples, &mut full_audio),
+                            Err(e) => debug_print!("[Decoder] Final decode failed: {}", e),
                         }
+                        pending.clear();
                     }
-                    Err(e) => {
-                        debug_print!("[Decoder] Decode failed: {}", e);
-                    }
+                    break;
                 }
             }
             full_audio

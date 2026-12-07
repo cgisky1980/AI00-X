@@ -1,15 +1,15 @@
 /**
- * RechargeView — 积分充值页。
+ * RechargeView — 积分包页（锚定页）。
  *
- * 手游充值九宫格风格：档位卡片网格（数据全部来自 GET /recharge/specs）。
- * 当前积分余额展示已迁至消耗首页（UsageView）。
- * 支付未接入：点击档位仅弹确认提示。
+ * 积分包 = 永久积分：立即到账、永久有效；会员 = 会员积分（31 天内有效）+ 每日签到有奖。
+ * 档位数据全部来自 GET /recharge/specs。
  * 纪律：积分只以积分数字展示，严禁出现任何"积分↔人民币换算率"。
  */
 
 import React, { useEffect } from 'react';
-import { Sparkles, Gift } from 'lucide-react';
+import { Gift, Sparkles } from 'lucide-react';
 import { confirmDialog, Skeleton } from '@/component-library';
+import { useI18n } from '@/infrastructure/i18n';
 import { useCreditsStore } from './creditsStore';
 import type { RechargeSpec } from '@/infrastructure/api/service-api/BillingApi';
 
@@ -20,6 +20,7 @@ function fmtYuan(priceCents: number): string {
 }
 
 const RechargeView: React.FC = () => {
+  const { t } = useI18n('scenes/credits');
   const { specs, loadingSpecs, loadSpecs } = useCreditsStore();
 
   useEffect(() => {
@@ -28,23 +29,35 @@ const RechargeView: React.FC = () => {
 
   const handlePickSpec = async (spec: RechargeSpec) => {
     const totalCredits = spec.credits + (spec.bonus_credits || 0);
-    const bonusNote = spec.bonus_credits > 0 ? `（含赠送 ${spec.bonus_credits} 积分）` : '';
+    const bonusNote =
+      spec.bonus_credits > 0
+        ? t('recharge.confirm.bonus', { credits: spec.bonus_credits.toLocaleString('en-US') })
+        : '';
     await confirmDialog({
-      title: '确认充值',
-      message: `将购买「${spec.label}」：${totalCredits} 积分${bonusNote}，售价 ¥${fmtYuan(spec.price_cents)}。支付渠道接入后即可完成购买。
-把 Ai00-X 分享给好友，TA 每次充值你都拿分红——首年 10%，之后年年有。`,
+      title: t('recharge.confirm.title'),
+      message: t('recharge.confirm.message', {
+        credits: totalCredits.toLocaleString('en-US'),
+        bonus: bonusNote,
+        price: fmtYuan(spec.price_cents),
+      }),
       type: 'info',
-      confirmText: '知道了',
+      confirmText: t('recharge.confirm.ok'),
       showCancel: false,
     });
   };
 
   return (
     <div className="ai00-x-credits-recharge">
+      <p className="ai00-x-credits-recharge__lead">
+        {t('recharge.leadPrefix')}
+        <strong>{t('recharge.leadStrong')}</strong>
+        {t('recharge.leadSuffix')}
+      </p>
+
       {/* 档位九宫格 */}
-      <section className="ai00-x-credits-recharge__grid" aria-label="充值档位">
+      <section className="ai00-x-credits-recharge__grid" aria-label={t('recharge.gridAria')}>
         {loadingSpecs && specs.length === 0
-          ? Array.from({ length: 6 }, (_, i) => (
+          ? Array.from({ length: 3 }, (_, i) => (
               <Skeleton key={i} style={{ height: 'var(--size-gap-12)' }} />
             ))
           : specs.map(spec => {
@@ -56,18 +69,19 @@ const RechargeView: React.FC = () => {
                   className="ai00-x-credits-recharge__card ds-hover-glow"
                   onClick={() => handlePickSpec(spec)}
                 >
+                  <span className="ai00-x-credits-recharge__instant">{t('recharge.instant')}</span>
                   {hasBonus && (
                     <span className="ai00-x-credits-recharge__bonus">
                       <Gift size={12} aria-hidden />
-                      含赠送 {spec.bonus_credits}
+                      {t('recharge.bonus', { credits: spec.bonus_credits })}
                     </span>
                   )}
                   <span className="ai00-x-credits-recharge__credits ds-data">
-                    {spec.credits + (spec.bonus_credits || 0)}
+                    {(spec.credits + (spec.bonus_credits || 0)).toLocaleString('en-US')}
                   </span>
                   <span className="ai00-x-credits-recharge__credits-unit">
                     <Sparkles size={12} aria-hidden />
-                    积分
+                    {t('recharge.creditsUnit')}
                   </span>
                   <span className="ai00-x-credits-recharge__price ds-data">
                     ¥{fmtYuan(spec.price_cents)}
@@ -78,7 +92,7 @@ const RechargeView: React.FC = () => {
       </section>
 
       {!loadingSpecs && specs.length === 0 && (
-        <p className="ai00-x-credits-recharge__empty">充值档位暂未开放，敬请期待。</p>
+        <p className="ai00-x-credits-recharge__empty">{t('recharge.empty')}</p>
       )}
     </div>
   );

@@ -313,7 +313,7 @@ fn finish(app: &AppHandle, buffer: &Arc<LiveBuffer>) {
     if session
         .current
         .as_ref()
-        .is_some_and(|(active, _)| Arc::ptr_eq(active, &buffer))
+        .is_some_and(|(active, _)| Arc::ptr_eq(active, buffer))
     {
         let replaced = buffer.cancelled();
         if let Some((_, channel)) = session.current.take() {
@@ -324,7 +324,7 @@ fn finish(app: &AppHandle, buffer: &Arc<LiveBuffer>) {
         if replaced {
             session.state.station = None;
         }
-        set_status(&mut session, &app, if replaced { "idle" } else { "error" });
+        set_status(&mut session, app, if replaced { "idle" } else { "error" });
     }
 }
 

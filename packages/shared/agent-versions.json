@@ -6,6 +6,7 @@
   "npmRegistry": "https://registry.npmmirror.com",
   "bundledPlugins": [
     { "dir": "ai-bridge", "npmName": "@ai00-x/dsh-ai-bridge" },
-    { "dir": "tools", "npmName": "@ai00-x/dsh-tools" }
+    { "dir": "tools", "npmName": "@ai00-x/dsh-tools" },
+    { "dir": "browser", "npmName": "@ai00-x/dsh-browser" }
   ]
 }

@@ -81,6 +81,7 @@
   "avatarProfile.saved": "头像已保存。",
   "avatarProfile.conflict": "资料已在其他窗口更新，请重试。",
   "profileLoadFailed": "无法读取会员资料，请重试。",
+  "profileRateLimited": "请求过于频繁，已进入自动重试；约 1 分钟后会自动恢复。",
   "retry": "重试",
   "nickname": "昵称",
   "nicknamePlaceholder": "请输入昵称",

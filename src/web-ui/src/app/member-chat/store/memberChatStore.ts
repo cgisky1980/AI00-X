@@ -103,6 +103,8 @@ interface MemberChatState {
   // 动作
   setRailTab(tab: RailTab): void;
   initSession(): Promise<void>;
+  /** 轻量初始化：只装会话 + 本机资料（头像/昵称），不建 WS/不拉频道。 */
+  initAccount(): Promise<void>;
   loadMyProfile(): Promise<void>;
   saveMyProfile(input: UpdateMyProfileInput): Promise<boolean>;
   refreshChannels(): Promise<void>;
@@ -331,6 +333,13 @@ export const useMemberChatStore = create<MemberChatState>((set, get) => {
           if (next.length !== prev.length) set({ typing: next });
         }, 1000);
       }
+    },
+
+    initAccount: async () => {
+      const s = await getMemberSession();
+      set({ session: s });
+      if (!s.hasToken) return;
+      await get().loadMyProfile();
     },
 
     loadMyProfile: async () => {

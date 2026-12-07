@@ -1238,6 +1238,8 @@ fn classify_extract_hidden(
     initial_state: &[f32],
     request: &str,
 ) -> Result<Vec<f32>, String> {
+    // 分类输入是原始用户文本（非对话提示词）：只做换行归一，不套块规则。
+    let request = rwkv_rsv::prompt_format::normalize_raw(request);
     let mut tokens = tokenizer
         .encode(request.as_bytes())
         .map_err(|e| format!("failed to encode classify request: {}", e))?;
@@ -1364,17 +1366,26 @@ fn choose_with_engine(
 
 /// 按模型规模动态核减生成槽位数：RWKV state 显存随模型规模线性放大，
 /// 大模型少开槽位避免 OOM。int8 下参数量≈文件字节数：
-/// ≤6GB（3B 级）→ 16 槽；≤11GB（7B 级）→ 8 槽；更大（13B 级）→ 4 槽。
+/// ≤6GB（3B 级）→ 16 槽；≤11GB（7B 级）→ 8 槽；更大（13B 级）→ **2 槽**。
+///
+/// 13B 级此前给 4 槽，22GB 卡上批量 prefill/decode 缓冲会把空闲吃到 6–15%，
+/// 推理报 `CUDA_ERROR_ILLEGAL_ADDRESS(700)`（2026-12-01 实测；独立进程
+/// `generate` 单槽正常）。可用 `AI00X_RWKV_SLOTS` 覆盖（1..=16）现场调。
 fn slot_count_for_model(model_path: &Path) -> usize {
     let size_gb = std::fs::metadata(model_path).map(|m| m.len()).unwrap_or(0) as f64
         / (1024.0 * 1024.0 * 1024.0);
-    if size_gb <= 0.0 || size_gb < 6.0 {
+    let base = if size_gb <= 0.0 || size_gb < 6.0 {
         MAX_SLOTS
     } else if size_gb < 11.0 {
         8
     } else {
-        4
-    }
+        2
+    };
+    let slots = std::env::var("AI00X_RWKV_SLOTS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(base);
+    slots.clamp(1, MAX_SLOTS)
 }
 
 /// 加载模型并创建批量解码状态 + 单序列 prefill 状态。
@@ -1768,7 +1779,9 @@ fn prefill_step(task: &mut InferenceTask, engine: &mut PoolEngine) -> Result<boo
     }
 
     if end < task.input_tokens.len() {
-        engine.model.advance_seq_with_state(&mut engine.prefill_state, &chunk)
+        engine
+            .model
+            .advance_seq_with_state(&mut engine.prefill_state, &chunk)
             .map_err(|e| format!("prefill failed: {e}"))?;
         task.prefill_cursor = end;
         return Ok(false);
@@ -2296,7 +2309,11 @@ fn match_stop(buffer: &str, stops: &[String]) -> Option<String> {
 /// 采样后处理：stop 串判定 + 流式增量发射 + 结束判定。
 fn post_sample(engine: &PoolEngine, task: &mut InferenceTask) {
     if task.acc_ids.len() == 1 && std::env::var("PREFILL_TRACE").as_deref() == Ok("1") {
-        log::info!("prefill_ttft input={} ms={:.2}", task.input_tokens.len(), task.queued_at.elapsed().as_secs_f64() * 1000.0);
+        log::info!(
+            "prefill_ttft input={} ms={:.2}",
+            task.input_tokens.len(),
+            task.queued_at.elapsed().as_secs_f64() * 1000.0
+        );
     }
     let last_id = task.acc_ids.last().copied().unwrap_or(0);
     let decoded = engine.tokenizer.decode(&[last_id]).unwrap_or_default();
@@ -2609,6 +2626,34 @@ pub async fn pool_infer(
     is_vrm: bool,
     model_text: String,
 ) -> Result<mpsc::UnboundedReceiver<InferenceEvent>, String> {
+    // 所有送入本地模型的文本提示词唯一出口：格式检查 + 自动修复。
+    // 规则实现位于 `rwkv-rsv::prompt_format`（引擎层默认能力，所有消费方共用）。
+    // 修复不了的（首个标签前还有正文 / 结尾不是生成点等）直接阻断并返回错误，
+    // 由调用方回退（网关回落远程、摘要降级、分类回远程）。
+    let mut prompt = prompt;
+    let repaired = rwkv_rsv::prompt_format::repair(&prompt);
+    if !repaired.remaining.is_empty() {
+        log::error!(
+            "[rwkv] prompt format unrepairable, blocking: violations={:?} remaining={:?}",
+            repaired.violations,
+            repaired.remaining
+        );
+        return Err(format!("prompt format invalid: {:?}", repaired.remaining));
+    }
+    if !repaired.violations.is_empty() {
+        log::warn!(
+            "[rwkv] prompt format auto-repaired: {:?}",
+            repaired.violations
+        );
+        prompt = repaired.prompt;
+    }
+    if let Ok(path) = std::env::var("AI00X_RWKV_PROMPT_DEBUG") {
+        if !path.trim().is_empty() {
+            if let Err(e) = std::fs::write(&path, &prompt) {
+                log::warn!("[rwkv] dump RWKV prompt to {path} failed: {e}");
+            }
+        }
+    }
     // Lazy-init：启动不再预加载主 LLM，首个使用方（网关 / 对话 / 划词翻译 /
     // 网页摘要）在此触发加载。app 传 None：池内加载完成即置 LLM_READY，无需事件。
     if !LLM_READY.load(Ordering::SeqCst) {
@@ -2990,7 +3035,13 @@ fn assets_models_dir() -> PathBuf {
 }
 
 fn resolve_default_paths() -> (String, String) {
-    let llm_vocab_path = assets_models_dir().join("vocab.json");
+    // 测试/运维参数：词表可用环境变量覆盖（模型路径见 `scan_model_file`）。
+    let llm_vocab_path = std::env::var("AI00X_RWKV_VOCAB_PATH")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| assets_models_dir().join("vocab.json"));
     (llm_vocab_path.to_string_lossy().into_owned(), String::new())
 }
 
@@ -3333,6 +3384,30 @@ pub async fn rwkv_builtin_download(key: String) -> Result<Vec<String>, String> {
 /// 实际加载文件（否则同一台机器行为随下载历史漂移）。
 fn scan_model_file() -> Option<String> {
     let models_dir = assets_models_dir();
+    // 测试/运维参数：`AI00X_RWKV_MODEL_PATH` 指定本次加载的模型，无需改常量重编译。
+    // 相对路径按 models/rwkv/ 解析，绝对路径原样使用（模型可放在任意磁盘）。
+    if let Ok(raw) = std::env::var("AI00X_RWKV_MODEL_PATH") {
+        let raw = raw.trim();
+        if !raw.is_empty() {
+            let path = Path::new(raw);
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                models_dir.join(raw)
+            };
+            if path.is_file() {
+                log::info!(
+                    "[rwkv] model override (AI00X_RWKV_MODEL_PATH): {}",
+                    path.display()
+                );
+                return Some(path.to_string_lossy().into_owned());
+            }
+            log::warn!(
+                "[rwkv] AI00X_RWKV_MODEL_PATH is not a file, falling back: {}",
+                path.display()
+            );
+        }
+    }
     for builtin in BUILTIN_RWKV.iter().filter(|m| m.required) {
         let path = models_dir.join(builtin.file);
         if path.is_file() {

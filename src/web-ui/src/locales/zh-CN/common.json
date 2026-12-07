@@ -89,6 +89,10 @@
         "bindFailed": "会话准备失败：{{message}}",
         "dismiss": "关闭",
         "exitExternal": "返回当前工作台",
+        "history": "历史对话",
+        "newChat": "新对话",
+        "untitled": "对话 {{n}}",
+        "conversationFailed": "新建对话失败：{{message}}",
         "reconnecting": "与引擎的连接中断，正在重连…",
         "turnInterrupted": "与引擎的连接已中断，当前回合未完成（引擎可能已重启）。可重试同一句话。",
         "pluginUnavailable": "该工作台页面加载失败，AI 对话已暂停。请在上方错误面板重试，或检查插件是否启用。"
@@ -453,7 +457,6 @@
         "executingNow": "正在执行："
       },
       "usage": {
-        "round": "本轮",
         "local": "本地",
         "cloud": "云端",
         "cached": "缓存",
@@ -498,7 +501,9 @@
         "loadingKernel": "加载预览内核…",
         "truncated": "文件较大，仅显示前 256KB",
         "unsupported": "该文件类型暂不支持内置预览",
-        "fileTooLarge": "文件超过 {{size}}MB，不支持内置预览"
+        "fileTooLarge": "文件超过 {{size}}MB，不支持内置预览",
+        "preview": "预览",
+        "source": "源码"
       },
       "planCard": {
         "generating": "Ai00-X 正在拆解目标…",
@@ -694,7 +699,13 @@
     "minimize": "最小化",
     "maximize": "最大化",
     "restore": "还原",
-    "close": "关闭"
+    "close": "关闭",
+    "titles": {
+      "workbench": "工作台",
+      "community": "社区",
+      "music": "乐",
+      "settings": "设置"
+    }
   },
   "newProject": {
     "title": "新建工作区",
@@ -1293,6 +1304,47 @@
     "later": "忽略",
     "installing": "正在下载安装…",
     "autoRestart": "完成后自动重启"
+  },
+  "memberChat": {
+    "railMyAccount": "我的账号与设置",
+    "notLoggedInShort": "未登录",
+    "creditsRemaining": "剩余积分",
+    "upgradeBenefits": "升级权益",
+    "dailyDraw": "签到有奖",
+    "dailySignin": "每日签到",
+    "dailyDrawHint": "今日奖励 {{range}} 点",
+    "dailyDrawHintNoRange": "今日签到有奖",
+    "dailySigninHint": "今日 {{range}} 点 · 仅指定模型",
+    "dailySigninHintNoRange": "仅可用于指定模型",
+    "drawDone": "今日已签",
+    "signedIn": "已签到",
+    "drawOnce": "去签到",
+    "signin": "签到",
+    "inviteFriends": "邀请好友",
+    "menuAccount": "我的账户",
+    "menuMessages": "消息",
+    "menuLanguage": "语言",
+    "menuTheme": "主题",
+    "menuPet": "显示桌宠",
+    "menuSettings": "设置",
+    "menuReport": "报告问题",
+    "logout": "退出登录",
+    "logoutTitle": "退出登录",
+    "logoutConfirm": "将登出当前会员账号（本机聊天记录保留）。确认？",
+    "loggedOut": "已退出登录",
+    "petShown": "桌宠已显示",
+    "petHidden": "桌宠已隐藏",
+    "petToggleFailed": "桌宠开关失败",
+    "reportFailed": "无法打开反馈页面",
+    "planFree": "免费版",
+    "planBasic": "标准版",
+    "planPro": "进阶版",
+    "planFlagship": "旗舰版",
+    "skins": {
+      "soot-lime": "煤黑青柠·暗",
+      "graphite-orange": "石墨信号橙·暗",
+      "teal-paper": "纸上青·亮"
+    }
   },
   "engine": {
     "envInstallFailed": "引擎环境安装失败，可在 设置 → dsh 扩展 → 引擎健康 中尝试恢复快照"

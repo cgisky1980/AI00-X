@@ -34,8 +34,11 @@ import {
   type DshStatus,
   type DshUsageSummary,
 } from '@/infrastructure/api/service-api/DshAPI';
+import { useTranslation } from 'react-i18next';
 import { isApprovalAllowed } from '@/shared/agent-approval-rules';
 import { reportRuntimeFailure } from '@/infrastructure/api/service-api/DshMarketApi';
+import { moderateUserPrompt } from '@/infrastructure/account/promptModeration';
+import { showPromptModerationDialog } from '@/app/components/ai/promptModerationDialog';
 
 /** 审批/提问办结记录（批后塌缩为一行只读记录，留在消息流尾部可回溯）。 */
 export interface DshResolutionEntry {
@@ -89,6 +92,7 @@ export interface DshChatState {
 }
 
 export function useDshChat() {
+  const tDsh = useTranslation('scenes/dsh').t;
   const [state, setState] = useState<DshChatState>({
     status: null,
     phase: null,
@@ -229,6 +233,11 @@ export function useDshChat() {
     async (text: string) => {
       const sessionId = currentSessionRef.current;
       if (!sessionId || !text.trim()) return;
+      const action = await moderateUserPrompt(text);
+      if (action !== 'allow') {
+        await showPromptModerationDialog(action, tDsh);
+        return;
+      }
       patch({ sending: true, error: null });
       try {
         await dshSession.prompt(sessionId, text);
@@ -238,7 +247,7 @@ export function useDshChat() {
         patch({ sending: false });
       }
     },
-    [patch],
+    [patch, tDsh],
   );
 
   // ---- 停止 ----

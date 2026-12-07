@@ -18,4 +18,5 @@ export const AGENT_NPM_REGISTRY = 'https://registry.npmmirror.com';
 export const AGENT_BUNDLED_PLUGINS: ReadonlyArray<{ dir: string; npmName: string }> = [
   { dir: 'ai-bridge', npmName: '@ai00-x/dsh-ai-bridge' },
   { dir: 'tools', npmName: '@ai00-x/dsh-tools' },
+  { dir: 'browser', npmName: '@ai00-x/dsh-browser' },
 ];

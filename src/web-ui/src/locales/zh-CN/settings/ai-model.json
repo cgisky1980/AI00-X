@@ -245,6 +245,36 @@
     "templateName": "{{provider}} - {{modelName}}",
     "templateDescription": "{{description}} - {{modelName}}"
   },
+  "localModelVram": {
+    "title": "本地模型显存",
+    "description": "RWKV 本地模型与智能路由共用显存；不用时可释放，下次真正用到时自动重新加载",
+    "status": {
+      "label": "当前状态",
+      "resident": "已驻留{{size}}",
+      "idle": "未加载（不占用显存）",
+      "busy": "推理中",
+      "unknown": "引擎未注册（暂不可用）"
+    },
+    "release": "立即释放",
+    "releasing": "释放中…",
+    "released": "已释放本地模型显存",
+    "releaseFailed": "释放失败：{{error}}",
+    "saved": "显存策略已保存",
+    "saveFailed": "保存失败：{{error}}",
+    "keepAlive": {
+      "label": "闲置释放",
+      "description": "超过所选时间未使用本地模型时自动卸载并释放显存；下次真正调用时自动重新加载",
+      "forever": "常驻（保持加载）",
+      "tenMinutes": "闲置 10 分钟后释放",
+      "fiveMinutes": "闲置 5 分钟后释放",
+      "oneMinute": "闲置 1 分钟后释放",
+      "immediate": "用完立即释放"
+    },
+    "predictiveWarmup": {
+      "label": "预测预热",
+      "description": "进入 Agent 会话时提前加载本地模型，减少首个本地工具轮的等待；只用云端模型时建议关闭"
+    }
+  },
   "advancedSettings": {
     "title": "高级设置",
     "inlineThinkInText": {

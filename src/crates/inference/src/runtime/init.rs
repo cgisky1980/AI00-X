@@ -1,9 +1,8 @@
 use once_cell::sync::OnceCell;
 use std::path::{Path, PathBuf};
 
-use super::downloader::{LLAMA_CPP_VERSION, MNN_VERSION, ORT_VERSION};
+use super::{LLAMA_CPP_VERSION, MNN_VERSION};
 
-static ONNX_INITIALIZED: OnceCell<bool> = OnceCell::new();
 static LLAMA_INITIALIZED: OnceCell<bool> = OnceCell::new();
 static RUNTIME_DIR: OnceCell<PathBuf> = OnceCell::new();
 static MODELS_DIR: OnceCell<PathBuf> = OnceCell::new();
@@ -50,10 +49,6 @@ pub fn get_models_dir() -> PathBuf {
             dir
         })
         .clone()
-}
-
-pub fn get_ort_dir() -> PathBuf {
-    get_runtime_dir().join("onnx").join(ORT_VERSION)
 }
 
 /// Compile-time path to the llama.cpp build output directory, set by
@@ -191,16 +186,6 @@ fn collect_versioned_search_paths() -> Vec<PathBuf> {
     let runtime_dir = get_runtime_dir();
     let mut paths = Vec::new();
 
-    let ort_dir = get_ort_dir();
-    if ort_dir.exists() {
-        paths.push(ort_dir);
-    } else if runtime_dir.join("onnxruntime.dll").exists()
-        || runtime_dir.join("libonnxruntime.so").exists()
-        || runtime_dir.join("libonnxruntime.dylib").exists()
-    {
-        paths.push(runtime_dir.clone());
-    }
-
     if let Some(llama_dir) = find_llama_lib_dir() {
         paths.push(llama_dir);
     }
@@ -315,40 +300,6 @@ fn resolve_dll_path(versioned_dir: &Path, dll_name: &str, runtime_dir: &Path) ->
     versioned
 }
 
-pub fn init_onnx_runtime() -> Result<(), String> {
-    ONNX_INITIALIZED.get_or_try_init(|| {
-        log::info!("[Runtime] Initializing ONNX Runtime...");
-
-        set_library_search_path()?;
-
-        let dll_name = if cfg!(target_os = "windows") {
-            "onnxruntime.dll"
-        } else if cfg!(target_os = "macos") {
-            "libonnxruntime.dylib"
-        } else {
-            "libonnxruntime.so"
-        };
-
-        let dll_path = resolve_dll_path(&get_ort_dir(), dll_name, &get_runtime_dir());
-
-        if !dll_path.exists() {
-            return Err(format!(
-                "ONNX Runtime library not found at: {}",
-                dll_path.display()
-            ));
-        }
-
-        let dll_path_str = dll_path.to_string_lossy().to_string();
-        std::env::set_var("ORT_DYLIB_PATH", &dll_path_str);
-        log::info!("[Runtime] Set ORT_DYLIB_PATH: {}", dll_path_str);
-
-        log::info!("[Runtime] ONNX Runtime initialized: {}", dll_path.display());
-        Ok(true)
-    })?;
-
-    Ok(())
-}
-
 pub fn init_llama_ffi() -> Result<(), String> {
     LLAMA_INITIALIZED.get_or_try_init(|| {
         log::info!(
@@ -420,7 +371,6 @@ pub fn init_all_runtimes() -> Result<(), String> {
     // both llama.dll and acestep_c.dll load the same GGML version.
     sync_ggml_dlls();
 
-    init_onnx_runtime()?;
     init_llama_ffi()?;
     log::info!("[Runtime] All runtimes initialized successfully.");
     Ok(())

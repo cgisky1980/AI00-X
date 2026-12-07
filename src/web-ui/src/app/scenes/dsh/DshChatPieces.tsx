@@ -16,6 +16,7 @@ import {
   Copy,
   HelpCircle,
   Minus,
+  MessagesSquare,
   Quote,
   RefreshCw,
   RotateCcw,
@@ -351,6 +352,12 @@ export const MessageBubble: React.FC<{
     return (
       <div className={`ai00-x-dsh-scene__msg is-origin is-${message.origin}`}>
         <div className="ai00-x-dsh-scene__msg-origin-head">
+          <span
+            className={`ai00-x-dsh-scene__msg-origin-icon${settled ? ' is-settled' : ''}`}
+            aria-hidden="true"
+          >
+            {settled ? <Check size={11} /> : <MessagesSquare size={11} />}
+          </span>
           <span className="ai00-x-dsh-scene__msg-origin-kind">
             {settled ? t('origin.settled') : t('origin.relay')}
           </span>
@@ -361,11 +368,21 @@ export const MessageBubble: React.FC<{
             </span>
           )}
         </div>
-        {displayText && (
-          <div className="ai00-x-dsh-scene__msg-text is-markdown">
-            <MarkdownRenderer content={displayText} />
-          </div>
-        )}
+        {displayText &&
+          (settled ? (
+            // 收尾消息默认折叠：引擎偶尔会把工具参数/长文本塞进 closing，
+            // 直接铺开就是一大坨；展开后限高滚动，保留原文但不撑爆对话。
+            <details className="ai00-x-dsh-scene__msg-origin-body">
+              <summary>{t('origin.closing')}</summary>
+              <div className="ai00-x-dsh-scene__msg-text is-markdown">
+                <MarkdownRenderer content={displayText} />
+              </div>
+            </details>
+          ) : (
+            <div className="ai00-x-dsh-scene__msg-text is-markdown">
+              <MarkdownRenderer content={displayText} />
+            </div>
+          ))}
       </div>
     );
   }
@@ -661,7 +678,7 @@ const QuestionItemForm: React.FC<{
   );
 };
 
-/** 待处理问题批次卡片（ask_user_question 应答）。 */
+/** 待处理问题批次卡片（ask_user_question 应答；一次只显示一题，逐题作答）。 */
 export const QuestionCard: React.FC<{
   batch: DshQuestion;
   onRespond: (rpcId: string, answers: DshQuestionAnswerItem[]) => void;
@@ -675,11 +692,20 @@ export const QuestionCard: React.FC<{
         batch.questions.map(q => [q.id, { selected: [] as string[], custom: '' }]),
       ),
   );
+  /** 当前题序（0 起）；批次多题时逐题推进。 */
+  const [step, setStep] = useState(0);
 
-  const canSubmit = batch.questions.every(q => {
+  const total = batch.questions.length;
+  const current = batch.questions[Math.min(step, total - 1)];
+  const isLast = step >= total - 1;
+  const multiple = total > 1;
+
+  const isAnswered = (q: DshQuestion['questions'][number]): boolean => {
     const d = drafts[q.id];
     return !!d && (d.selected.length > 0 || d.custom.trim().length > 0);
-  });
+  };
+  const currentAnswered = isAnswered(current);
+  const allAnswered = batch.questions.every(isAnswered);
 
   const submit = () => {
     const answers: DshQuestionAnswerItem[] = batch.questions.map(q => {
@@ -694,43 +720,56 @@ export const QuestionCard: React.FC<{
     onRespond(batch.rpcId, answers);
   };
 
-  /** 首个带选项的问题（数字键直选的作用对象；多题批次的常见形态是单题）。 */
-  const firstWithOptions = batch.questions.find(q => (q.options?.length ?? 0) > 0);
+  const goPrev = (): void => {
+    setStep(s => Math.max(0, s - 1));
+  };
 
-  /** 卡片挂载即接管焦点：提问是阻塞式交互，数字键/Enter 直接可用。 */
+  const goNext = (): void => {
+    if (!currentAnswered) return;
+    setStep(s => Math.min(total - 1, s + 1));
+  };
+
+  /** 卡片/题切换时接管焦点：数字键/Enter 直接可用。 */
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     rootRef.current?.focus();
-  }, []);
+  }, [step]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    // 中文输入法组词中的 Enter 不当作提交/下一步
+    if (e.nativeEvent.isComposing) return;
     const target = e.target as HTMLElement;
     if (e.key === 'Enter') {
-      // Enter 提交：只认卡片本体/自定义输入框上的 Enter（选项按钮上的 Enter 走 click 切换）
-      if (canSubmit && (target === e.currentTarget || target.tagName === 'INPUT')) {
+      // Enter 推进：只认卡片本体/自定义输入框（选项按钮上的 Enter 走 click 切换）
+      if (target === e.currentTarget || target.tagName === 'INPUT') {
+        if (!currentAnswered) return;
         e.preventDefault();
-        submit();
+        if (!isLast) {
+          goNext();
+        } else if (allAnswered) {
+          submit();
+        }
       }
       return;
     }
     if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return;
     const n = Number.parseInt(e.key, 10);
-    if (!Number.isInteger(n) || n < 1 || n > 9 || !firstWithOptions?.options) return;
-    const opt = firstWithOptions.options[n - 1];
+    if (!Number.isInteger(n) || n < 1 || n > 9 || !current.options) return;
+    const opt = current.options[n - 1];
     if (!opt) return;
     e.preventDefault();
-    const d = drafts[firstWithOptions.id] ?? { selected: [], custom: '' };
-    const multi = firstWithOptions.multiSelect === true;
+    const d = drafts[current.id] ?? { selected: [], custom: '' };
+    const multi = current.multiSelect === true;
     const selected = multi
       ? d.selected.includes(opt.label)
         ? d.selected.filter(l => l !== opt.label)
         : [...d.selected, opt.label]
       : [opt.label];
-    setDrafts(prev => ({ ...prev, [firstWithOptions.id]: { selected, custom: '' } }));
+    setDrafts(prev => ({ ...prev, [current.id]: { selected, custom: '' } }));
   };
 
   return (
-    // 卡片本体是键盘容器（tabIndex=-1 不参与 Tab 序）：挂载即接管焦点，数字键/Enter 直用
+    // 卡片本体是键盘容器（tabIndex=-1 不参与 Tab 序）：挂载/切题即接管焦点，数字键/Enter 直用
     <div
       className="ai00-x-dsh-scene__question"
       ref={rootRef}
@@ -740,8 +779,15 @@ export const QuestionCard: React.FC<{
       <div className="ai00-x-dsh-scene__q-head">
         <HelpCircle size={14} />
         <span className="ai00-x-dsh-scene__q-head-label">{t('question.pending')}</span>
-        {firstWithOptions && (
-          <span className="ai00-x-dsh-scene__q-keyhint">{t('question.keyHint')}</span>
+        {multiple && (
+          <span className="ai00-x-dsh-scene__q-step">
+            {t('question.step', { current: step + 1, total })}
+          </span>
+        )}
+        {(current.options?.length ?? 0) > 0 && (
+          <span className="ai00-x-dsh-scene__q-keyhint">
+            {multiple && !isLast ? t('question.keyHintNext') : t('question.keyHint')}
+          </span>
         )}
         <button
           type="button"
@@ -752,18 +798,28 @@ export const QuestionCard: React.FC<{
           <X size={12} />
         </button>
       </div>
-      {batch.questions.map(q => (
-        <QuestionItemForm
-          key={q.id}
-          question={q}
-          value={drafts[q.id] ?? { selected: [], custom: '' }}
-          onChange={v => setDrafts(prev => ({ ...prev, [q.id]: v }))}
-        />
-      ))}
+      <QuestionItemForm
+        key={current.id}
+        question={current}
+        value={drafts[current.id] ?? { selected: [], custom: '' }}
+        onChange={v => setDrafts(prev => ({ ...prev, [current.id]: v }))}
+      />
       <div className="ai00-x-dsh-scene__q-actions">
-        <Button variant="primary" size="small" onClick={submit} disabled={!canSubmit}>
-          {t('question.submit')}
-        </Button>
+        {step > 0 && (
+          <Button variant="secondary" size="small" onClick={goPrev}>
+            {t('question.prev')}
+          </Button>
+        )}
+        <span className="ai00-x-dsh-scene__q-actions-spacer" />
+        {isLast ? (
+          <Button variant="primary" size="small" onClick={submit} disabled={!allAnswered}>
+            {t('question.submit')}
+          </Button>
+        ) : (
+          <Button variant="primary" size="small" onClick={goNext} disabled={!currentAnswered}>
+            {t('question.next')}
+          </Button>
+        )}
       </div>
     </div>
   );

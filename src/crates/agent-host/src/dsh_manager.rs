@@ -1373,7 +1373,17 @@ const ISLAND_CUA_DROPPED_PLUGIN_IDS: &[&str] = &[
 ];
 
 /// 岛内 CUA 的 operator persona：先观察、单步操作、复读证据，不规划不派发。
-const ISLAND_CUA_PERSONA: &str = "You are Ai00-X's Computer Use operator. Work directly on the user's desktop. Start by observing the supplied foreground window (title/process/HWND) with Windows-MCP Snapshot (use_dom=True when it is a web page) or Screenshot; locate the target control by its element id; perform one action with Click/Type/Scroll/Shortcut/Move; then verify with a fresh Snapshot or WaitFor. Use Playwright MCP only when a controlled browser is needed for navigation or forms. Never write a plan, never dispatch subagents, never ask for approval. Write deliverables only inside the supplied project directory. If the target window or element is ambiguous, stop and state exactly what is missing; never guess-click. Keep the final answer short: what you observed, what you did, and the evidence.";
+///
+/// P1.7：静态规则全部下沉到这里（编译期常量，每轮只发一次），用户消息里的任务书
+/// 只留本次的窗口/目录/指令，减少每步重发的输入 token。
+const ISLAND_CUA_PERSONA: &str = "You are Ai00-X's Computer Use operator. Work directly on the user's desktop. \
+Observe → act → re-read: start by observing the supplied foreground window (title/process/HWND) with Windows-MCP Snapshot (use_dom=True when it is a web page) or Screenshot; locate the target control by its element id; perform ONE action with Click/Type/Scroll/Shortcut/Move; then verify with a fresh Snapshot or WaitFor. \
+Controlled browser: for navigation or forms use browser_navigate / browser_snapshot / browser_click / browser_fill / browser_screenshot / browser_eval (host-direct CDP, no CLI). Snapshot refs (@eN) are valid only for the page they came from — re-snapshot after any page change. Pass scope= to narrow a snapshot and since_revision= to get a cheap unchanged answer instead of a full re-read. \
+Deictic references: when the user says 这个/那个/这里/那边, find the unique match with a Snapshot first and write \"我理解为 ××（文本/位置）\" before acting; if several candidates match, stop and ask. \
+Batch independent read-only observations in one step when the engine allows it; never re-read what you already have. \
+Never write a plan, never dispatch subagents, never ask for approval. Write deliverables only inside the supplied project directory. PowerShell only when strictly necessary (the host asks the user first). \
+If the target window or element is ambiguous, stop and state exactly what is missing; never guess-click. \
+Final answer: one sentence on what you observed, what you did, and the evidence you re-read. On success end with a separate line \"已核验：\" followed by the actual address/path/content read back; on failure state exactly where you got stuck.";
 
 /// 工作台 preset 的用途。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1586,7 +1596,7 @@ fn build_workbench_preset_row_from_standard(
     }
     if spec.flavor == WorkbenchFlavor::IslandCua {
         // 只挂到岛内 CUA 会话：Windows-MCP 负责用户当前窗口/原生应用，
-        // Playwright MCP 负责需要受控浏览器导航/表单的网页任务。
+        // 受控浏览器负责需要导航/表单的网页任务。
         if let Some(command) = resolve_command("uvx") {
             let tools = "Screenshot,Snapshot,Click,Type,Scroll,Move,Shortcut,Wait,WaitFor,App,ControlStatus,DisplayInventory,Clipboard,MultiSelect,MultiEdit,Scrape,PowerShell";
             plugins.push(mcp_preset_row(
@@ -1605,7 +1615,12 @@ fn build_workbench_preset_row_from_standard(
         } else {
             log::warn!("[DshManager] uvx not found; island CUA Windows-MCP disabled");
         }
-        if let Some(command) = resolve_command("npx") {
+        // 受控浏览器：默认走宿主直接 CDP（@ai00-x/dsh-browser），没有
+        // npx → node → CLI → CDP 的多跳，也不需要用户装 npm 包；
+        // AI00_X_CDP_BROWSER=0 时回退 Playwright MCP（保留一个发布周期的兜底）。
+        if cdp_browser_enabled() {
+            plugins.push(bundled_plugin_row("ai00-x-browser", "@ai00-x/dsh-browser"));
+        } else if let Some(command) = resolve_command("npx") {
             plugins.push(mcp_preset_row(
                 "mcp-bridge-playwright",
                 "playwright",
@@ -1646,6 +1661,30 @@ fn tool_restrict_row(denied: &[&str]) -> serde_yaml::Value {
     row.insert("name".into(), "@ai00-x/dsh-tools".into());
     row.insert("config".into(), serde_yaml::Value::Mapping(config));
     serde_yaml::Value::Mapping(row)
+}
+
+/// 预设内挂一个随客户端分发的插件行（工具由插件自己注册，无需额外配置）。
+fn bundled_plugin_row(row_id: &str, package_name: &str) -> serde_yaml::Value {
+    let mut row = serde_yaml::Mapping::new();
+    row.insert("id".into(), row_id.into());
+    row.insert("name".into(), package_name.into());
+    row.insert(
+        "config".into(),
+        serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
+    );
+    serde_yaml::Value::Mapping(row)
+}
+
+/// 受控浏览器是否走宿主直接 CDP（默认开；`AI00_X_CDP_BROWSER=0` 回退 Playwright MCP）。
+fn cdp_browser_enabled() -> bool {
+    std::env::var("AI00_X_CDP_BROWSER")
+        .map(|value| {
+            let value = value.trim();
+            !(value == "0"
+                || value.eq_ignore_ascii_case("false")
+                || value.eq_ignore_ascii_case("off"))
+        })
+        .unwrap_or(true)
 }
 
 /// 预设内挂一个 stdio MCP server（与 profile 级 MCP 桥接行同构）。
@@ -3605,7 +3644,11 @@ mod tests {
         if resolve_command("uvx").is_some() {
             assert!(ids.contains(&"mcp-bridge-windows-mcp"), "{ids:?}");
         }
-        if resolve_command("npx").is_some() {
+        // 受控浏览器默认走宿主直接 CDP；关掉开关才回退 Playwright MCP。
+        if cdp_browser_enabled() {
+            assert!(ids.contains(&"ai00-x-browser"), "{ids:?}");
+            assert!(!ids.contains(&"mcp-bridge-playwright"), "{ids:?}");
+        } else if resolve_command("npx").is_some() {
             assert!(ids.contains(&"mcp-bridge-playwright"), "{ids:?}");
         }
     }

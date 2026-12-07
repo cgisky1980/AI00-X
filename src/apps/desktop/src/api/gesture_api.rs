@@ -118,7 +118,6 @@ impl PatternTracker {
         }
     }
 
-
     pub fn is_active(&self) -> bool {
         self.state == TrackerState::Active
     }
@@ -478,7 +477,6 @@ fn contains_direction_sequence(code: &str, first: char, second: char) -> bool {
     }
     false
 }
-
 
 fn sync_tracker_config(app: &tauri::AppHandle, config: &GestureConfig) {
     if let Some(gesture_state) = app.try_state::<GestureState>() {

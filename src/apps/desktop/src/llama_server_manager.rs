@@ -237,7 +237,9 @@ fn read_gguf_meta(path: &Path) -> (String, u64) {
 
 pub fn gguf_context_window(path: &Path) -> Option<u32> {
     let (_, trained_context) = read_gguf_meta(path);
-    u32::try_from(trained_context).ok().filter(|tokens| *tokens > 0)
+    u32::try_from(trained_context)
+        .ok()
+        .filter(|tokens| *tokens > 0)
 }
 
 /// GGUF 是否含 MTP（nextn）投机解码层。b10837 起 llama-server 带
@@ -559,14 +561,19 @@ const PARTIAL_FIXED_OVERHEAD_BYTES: u64 = 1024 * 1024 * 1024;
 /// 按当前可用显存计算可行的 GPU 卸载层数（-ngl）。
 /// 每层显存 ≈ 权重均摊（文件字节/层数）+ KV cache（q8_0：K+V 每层每 token
 /// 2×kv_heads×head_dim 字节 × 运行上下文）。返回错误 = 连一层都放不下。
-fn compute_partial_ngl(gguf_path: &str, file_bytes: u64, context_window: u32) -> Result<u32, String> {
+fn compute_partial_ngl(
+    gguf_path: &str,
+    file_bytes: u64,
+    context_window: u32,
+) -> Result<u32, String> {
     let meta = crate::gguf_meta::read_llm_meta(std::path::Path::new(gguf_path))?;
     if file_bytes == 0 {
         return Err("GGUF file size unknown".into());
     }
     let avail = crate::vram_manager::free_after_reserve(None)
         .ok_or_else(|| "VRAM monitor unavailable".to_string())?;
-    let kv_per_layer = 2u64 * meta.n_kv_heads as u64 * meta.head_dim as u64 * u64::from(context_window);
+    let kv_per_layer =
+        2u64 * meta.n_kv_heads as u64 * meta.head_dim as u64 * u64::from(context_window);
     let weights_per_layer = file_bytes / meta.n_layers as u64;
     let per_layer = weights_per_layer + kv_per_layer;
     let detail = format!(

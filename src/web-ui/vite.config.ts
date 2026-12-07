@@ -105,6 +105,8 @@ export default defineConfig(({ mode, command }) => {
   optimizeDeps: {
     // Exclude dependencies that need to be dynamically loaded
     exclude: [
+      '@betteroffice/docx-react', '@betteroffice/xlsx-react', '@betteroffice/pptx-react',
+      '@betteroffice/docx', '@betteroffice/xlsx', '@betteroffice/pptx', '@betteroffice/fonts',
       // workspace 源码包必须排除：预构建(esbuild)会丢弃包内组件的 .scss 副作用导入，
       // 导致 dev 下 design-system 组件样式整体丢失（按钮裸奔）。
       '@ai00-x/design-system',

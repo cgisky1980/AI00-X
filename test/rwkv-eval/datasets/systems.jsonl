@@ -1,0 +1,6 @@
+{"id":"systems.bad-json","group":"systems","suite":"quick","tags":["systems","http"],"action":"custom","check":"bad_json","input":{}}
+{"id":"systems.stop-boundary","group":"systems","suite":"quick","tags":["systems","stop"],"action":"custom","check":"stop","input":{}}
+{"id":"systems.tools-nonarray","group":"systems","suite":"standard","tags":["systems","http"],"action":"custom","check":"tools_nonarray","input":{}}
+{"id":"systems.empty-messages","group":"systems","suite":"standard","tags":["systems","http"],"action":"custom","check":"empty_messages","input":{}}
+{"id":"systems.session-cache","group":"systems","suite":"standard","tags":["systems","cache"],"action":"custom","check":"session_cache","input":{}}
+{"id":"systems.parallel-isolation","group":"systems","suite":"full","tags":["systems","concurrency"],"action":"custom","check":"parallel","input":{}}

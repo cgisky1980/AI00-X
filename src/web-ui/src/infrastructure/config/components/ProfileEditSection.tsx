@@ -1,21 +1,18 @@
+/**
+ * ProfileEditSection — 会员资料编辑表单（昵称/签名/联系方式）。
+ *
+ * 2026-12-03 从「设置·账户」搬到「我的账号 · 账号资料」：改为两列紧凑网格，
+ * 不再一项一行；形象编辑器已拆到「个人形象」独立页，这里不包含头像。
+ */
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  ConfigInput,
-  ConfigTextarea,
-  ConfigSelect,
-  ConfigActions,
-  ConfigActionButtons,
-  ConfigStatus,
-  type ConfigSelectOption,
-} from './form-controls';
-import { ConfigPageRow } from './common';
-import { AvatarProfileEditor } from './AvatarProfileEditor';
+import { Button, Input, Select } from '@/component-library';
 import {
   updateMemberProfile,
   type MemberProfileV1Response,
   type ProfileUpdateFields,
 } from '@/infrastructure/account/api';
+import './ProfileEditSection.scss';
 
 export interface ProfileEditSectionProps {
   profile: MemberProfileV1Response;
@@ -33,7 +30,11 @@ export interface ProfileEditSectionProps {
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
-export const ProfileEditSection: React.FC<ProfileEditSectionProps> = ({ profile, details, onUpdated }) => {
+export const ProfileEditSection: React.FC<ProfileEditSectionProps> = ({
+  profile,
+  details,
+  onUpdated,
+}) => {
   const { t } = useTranslation('settings/account');
   const original = {
     nickname: profile.nickname ?? '',
@@ -102,119 +103,155 @@ export const ProfileEditSection: React.FC<ProfileEditSectionProps> = ({ profile,
     setErrorMsg('');
   };
 
-  const genderOptions: ConfigSelectOption[] = [
-    { value: '', label: t('profileEdit.genderPreferNotToSay', { defaultValue: 'Prefer not to say' }) },
-    { value: 'male', label: t('profileEdit.genderMale', { defaultValue: 'Male' }) },
-    { value: 'female', label: t('profileEdit.genderFemale', { defaultValue: 'Female' }) },
-    { value: 'other', label: t('profileEdit.genderOther', { defaultValue: 'Other' }) },
+  const genderOptions = [
+    { value: '', label: t('profileEdit.genderPreferNotToSay', { defaultValue: '不愿透露' }) },
+    { value: 'male', label: t('profileEdit.genderMale', { defaultValue: '男' }) },
+    { value: 'female', label: t('profileEdit.genderFemale', { defaultValue: '女' }) },
+    { value: 'other', label: t('profileEdit.genderOther', { defaultValue: '其他' }) },
   ];
-  const languageOptions: ConfigSelectOption[] = [
+  const languageOptions = [
     { value: 'zh-CN', label: '简体中文' },
     { value: 'en-US', label: 'English' },
   ];
 
   return (
     <div className="ai00-x-profile-edit-section">
-      <AvatarProfileEditor key={profile.avatarRevision} profile={profile} onUpdated={onUpdated} />
+      <div className="ai00-x-profile-edit-grid">
+        <label className="ai00-x-profile-field">
+          <span className="ai00-x-profile-field__label">
+            {t('profileEdit.nickname', { defaultValue: '昵称' })}
+          </span>
+          <Input
+            value={nickname}
+            onChange={(event) => setNickname(event.target.value)}
+            placeholder={t('profileEdit.nickname', { defaultValue: '昵称' })}
+          />
+        </label>
 
-      <ConfigPageRow label={t('profileEdit.nickname', { defaultValue: 'Nickname' })} align="center">
-        <ConfigInput
-          value={nickname}
-          onChange={(event) => setNickname(event.target.value)}
-          placeholder={t('profileEdit.nickname', { defaultValue: 'Nickname' })}
-        />
-      </ConfigPageRow>
+        <label className="ai00-x-profile-field">
+          <span className="ai00-x-profile-field__label">
+            {t('profileEdit.phone', { defaultValue: '手机' })}
+          </span>
+          <Input
+            value={phone}
+            onChange={(event) => setPhone(event.target.value)}
+            placeholder={t('profileEdit.phone', { defaultValue: '手机' })}
+          />
+        </label>
 
-      <ConfigPageRow label={t('profileEdit.bio', { defaultValue: 'Bio' })} align="start">
-        <ConfigTextarea
-          value={bio}
-          onChange={(event) => setBio(event.target.value)}
-          placeholder={t('profileEdit.bio', { defaultValue: 'Bio' })}
-          minHeight={80}
-        />
-      </ConfigPageRow>
+        <label className="ai00-x-profile-field">
+          <span className="ai00-x-profile-field__label">
+            {t('profileEdit.location', { defaultValue: '位置' })}
+          </span>
+          <Input
+            value={location}
+            onChange={(event) => setLocation(event.target.value)}
+            placeholder={t('profileEdit.location', { defaultValue: '位置' })}
+          />
+        </label>
 
-      <ConfigPageRow label={t('profileEdit.phone', { defaultValue: 'Phone' })} align="center">
-        <ConfigInput
-          value={phone}
-          onChange={(event) => setPhone(event.target.value)}
-          placeholder={t('profileEdit.phone', { defaultValue: 'Phone' })}
-        />
-      </ConfigPageRow>
+        <label className="ai00-x-profile-field">
+          <span className="ai00-x-profile-field__label">
+            {t('profileEdit.website', { defaultValue: '网站' })}
+          </span>
+          <Input
+            value={website}
+            onChange={(event) => {
+              const value = event.target.value;
+              setWebsite(value);
+              setUrlError(
+                validateUrl(value)
+                  ? ''
+                  : t('profileEdit.invalidUrl', {
+                      defaultValue: '网址需以 http:// 或 https:// 开头',
+                    }),
+              );
+            }}
+            placeholder="https://"
+            error={Boolean(urlError)}
+            errorMessage={urlError || undefined}
+          />
+        </label>
 
-      <ConfigPageRow label={t('profileEdit.location', { defaultValue: 'Location' })} align="center">
-        <ConfigInput
-          value={location}
-          onChange={(event) => setLocation(event.target.value)}
-          placeholder={t('profileEdit.location', { defaultValue: 'Location' })}
-        />
-      </ConfigPageRow>
+        <label className="ai00-x-profile-field">
+          <span className="ai00-x-profile-field__label">
+            {t('profileEdit.birthdate', { defaultValue: '生日' })}
+          </span>
+          <Input
+            type="date"
+            value={birthdate}
+            onChange={(event) => setBirthdate(event.target.value)}
+            max={new Date().toISOString().split('T')[0]}
+          />
+        </label>
 
-      <ConfigPageRow label={t('profileEdit.website', { defaultValue: 'Website' })} align="center">
-        <ConfigInput
-          value={website}
-          onChange={(event) => {
-            const value = event.target.value;
-            setWebsite(value);
-            setUrlError(validateUrl(value) ? '' : t('profileEdit.invalidUrl', { defaultValue: 'URL must start with http:// or https://' }));
-          }}
-          placeholder="https://"
-          error={urlError || undefined}
-        />
-      </ConfigPageRow>
+        <label className="ai00-x-profile-field">
+          <span className="ai00-x-profile-field__label">
+            {t('profileEdit.gender', { defaultValue: '性别' })}
+          </span>
+          <Select
+            value={gender}
+            onChange={(value) => setGender(String(value))}
+            options={genderOptions}
+          />
+        </label>
 
-      <ConfigPageRow label={t('profileEdit.birthdate', { defaultValue: 'Birthdate' })} align="center">
-        <ConfigInput
-          type="date"
-          value={birthdate}
-          onChange={(event) => setBirthdate(event.target.value)}
-          max={new Date().toISOString().split('T')[0]}
-        />
-      </ConfigPageRow>
+        <label className="ai00-x-profile-field">
+          <span className="ai00-x-profile-field__label">
+            {t('profileEdit.preferredLanguage', { defaultValue: '偏好语言' })}
+          </span>
+          <Select
+            value={preferredLanguage}
+            onChange={(value) => setPreferredLanguage(String(value))}
+            options={languageOptions}
+          />
+        </label>
 
-      <ConfigPageRow label={t('profileEdit.gender', { defaultValue: 'Gender' })} align="center">
-        <ConfigSelect
-          value={gender}
-          onChange={(value) => setGender(String(value))}
-          options={genderOptions}
-        />
-      </ConfigPageRow>
+        <label className="ai00-x-profile-field ai00-x-profile-field--full">
+          <span className="ai00-x-profile-field__label">
+            {t('profileEdit.bio', { defaultValue: '个人简介' })}
+          </span>
+          <textarea
+            className="ai00-x-profile-field__textarea"
+            value={bio}
+            onChange={(event) => setBio(event.target.value)}
+            placeholder={t('profileEdit.bio', { defaultValue: '个人简介' })}
+            rows={3}
+          />
+        </label>
+      </div>
 
-      <ConfigPageRow
-        label={t('profileEdit.preferredLanguage', { defaultValue: 'Preferred Language' })}
-        align="center"
-      >
-        <ConfigSelect
-          value={preferredLanguage}
-          onChange={(value) => setPreferredLanguage(String(value))}
-          options={languageOptions}
-        />
-      </ConfigPageRow>
-
-      <ConfigActions align="end">
-        <ConfigActionButtons
-          showCancel={false}
-          showReset
-          showSave
-          hasChanges={hasChanges}
-          isSaving={saveStatus === 'saving'}
-          onSave={handleSave}
-          onReset={handleReset}
-          saveText={t('profileEdit.save', { defaultValue: 'Save' })}
-          resetText={t('profileEdit.reset', { defaultValue: 'Reset' })}
-        />
+      <div className="ai00-x-profile-edit-actions">
         {saveStatus === 'saved' && (
-          <ConfigStatus icon="" type="success" message={t('profileEdit.saved', { defaultValue: 'Saved' })} />
+          <span className="ai00-x-profile-edit-status is-success">
+            {t('profileEdit.saved', { defaultValue: '已保存' })}
+          </span>
         )}
         {saveStatus === 'error' && (
-          <ConfigStatus
-            icon=""
-            type="error"
-            message={t('profileEdit.saveFailed', { defaultValue: 'Save failed' }) + (errorMsg ? `: ${errorMsg}` : '')}
-            multiline
-          />
+          <span className="ai00-x-profile-edit-status is-error">
+            {t('profileEdit.saveFailed', { defaultValue: '保存失败' })}
+            {errorMsg ? `: ${errorMsg}` : ''}
+          </span>
         )}
-      </ConfigActions>
+        <Button
+          variant="secondary"
+          size="small"
+          onClick={handleReset}
+          disabled={!hasChanges || saveStatus === 'saving'}
+        >
+          {t('profileEdit.reset', { defaultValue: '重置' })}
+        </Button>
+        <Button
+          variant="primary"
+          size="small"
+          onClick={() => void handleSave()}
+          disabled={!hasChanges || Boolean(urlError) || saveStatus === 'saving'}
+        >
+          {saveStatus === 'saving'
+            ? t('profileEdit.saving', { defaultValue: '保存中…' })
+            : t('profileEdit.save', { defaultValue: '保存' })}
+        </Button>
+      </div>
     </div>
   );
 };

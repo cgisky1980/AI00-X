@@ -1,0 +1,5 @@
+# @ai00-x/dsh-browser bundle patch:
+# 注册 Ai00-X 受控浏览器工具（直接 CDP：navigate / snapshot / click / fill / screenshot）。
+- insert:
+    - id: ai00-x-browser
+      name: '@ai00-x/dsh-browser'

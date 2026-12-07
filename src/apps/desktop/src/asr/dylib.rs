@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 
-use crate::runtime::init::{find_gguf_lib_dir, get_llama_dir, get_mnn_dir, get_ort_dir};
+use crate::runtime::init::{
+    find_gguf_lib_dir, get_llama_dir, get_mnn_dir, get_runtime_dir as rt_get_runtime_dir,
+};
 
 pub fn get_runtime_dir() -> PathBuf {
-    get_ort_dir()
+    rt_get_runtime_dir()
 }
 
 pub fn get_llama_runtime_dir() -> PathBuf {
@@ -11,7 +13,6 @@ pub fn get_llama_runtime_dir() -> PathBuf {
 }
 
 pub fn set_library_search_path() -> Result<(), String> {
-    let ort_dir = get_ort_dir();
     let llama_dir = get_llama_dir();
     let mnn_dir = get_mnn_dir();
     // GGML DLLs now live in runtime/gguf/ (shared single copy). Both
@@ -19,10 +20,9 @@ pub fn set_library_search_path() -> Result<(), String> {
     // still needed for acestep_c.dll itself.
     let gguf_dir = find_gguf_lib_dir();
 
-    if !ort_dir.exists() && !llama_dir.exists() && !mnn_dir.exists() {
+    if !llama_dir.exists() && !mnn_dir.exists() {
         return Err(format!(
-            "No runtime directories found. ONNX: {}, Llama: {}, MNN: {}",
-            ort_dir.display(),
+            "No runtime directories found. Llama: {}, MNN: {}",
             llama_dir.display(),
             mnn_dir.display()
         ));
@@ -44,9 +44,6 @@ pub fn set_library_search_path() -> Result<(), String> {
         }
         if mnn_dir.exists() {
             dirs_to_add.push(mnn_dir.clone());
-        }
-        if ort_dir.exists() {
-            dirs_to_add.push(ort_dir.clone());
         }
 
         if let Some(primary) = dirs_to_add.first() {
@@ -87,9 +84,6 @@ pub fn set_library_search_path() -> Result<(), String> {
         if mnn_dir.exists() {
             entries.push(mnn_dir.to_string_lossy().to_string());
         }
-        if ort_dir.exists() {
-            entries.push(ort_dir.to_string_lossy().to_string());
-        }
         let new_entries = entries.join(":");
         let new_path = if ld_path.is_empty() {
             new_entries
@@ -111,9 +105,6 @@ pub fn set_library_search_path() -> Result<(), String> {
         }
         if mnn_dir.exists() {
             entries.push(mnn_dir.to_string_lossy().to_string());
-        }
-        if ort_dir.exists() {
-            entries.push(ort_dir.to_string_lossy().to_string());
         }
         let new_entries = entries.join(":");
         let new_path = if dyld_path.is_empty() {

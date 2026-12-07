@@ -11,7 +11,7 @@ import { Bookmark, LayoutGrid, Plus, Search, Store, X } from 'lucide-react';
 import { EMBEDDED_SERVER_PORT } from '@ai00-x/shared';
 import { Modal } from '@/component-library';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
-import type { WorkbenchEntry } from '@/infrastructure/plugins/workbenchRegistry';
+import { localizedWorkbenchTitle, type WorkbenchEntry } from '@/infrastructure/plugins/workbenchRegistry';
 
 type HomeTab = 'market' | 'favorites' | 'installed';
 
@@ -21,7 +21,7 @@ interface WorkbenchHomeProps {
 }
 
 export const WorkbenchHome: React.FC<WorkbenchHomeProps> = ({ workbenches, onOpen }) => {
-  const { t } = useI18n('common');
+  const { t, currentLanguage } = useI18n('common');
   const [tab, setTab] = useState<HomeTab>('installed');
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
@@ -33,11 +33,11 @@ export const WorkbenchHome: React.FC<WorkbenchHomeProps> = ({ workbenches, onOpe
     const q = query.trim().toLowerCase();
     if (!q) return workbenches;
     return workbenches.filter(w =>
-      [w.title, w.author, w.pluginId, w.description]
+      [localizedWorkbenchTitle(w, currentLanguage), w.title, w.author, w.pluginId, w.description]
         .filter(Boolean)
         .some(text => text!.toLowerCase().includes(q)),
     );
-  }, [workbenches, query]);
+  }, [workbenches, query, currentLanguage]);
 
   const tabs: Array<{ id: HomeTab; label: string; count: number | null }> = [
     { id: 'market', label: t('nav.workbenchWindow.home.market'), count: null },
@@ -143,7 +143,9 @@ export const WorkbenchHome: React.FC<WorkbenchHomeProps> = ({ workbenches, onOpe
                     )}
                   </span>
                   <span className="ai00-x-workbench-home__card-body">
-                    <span className="ai00-x-workbench-home__card-title">{w.title}</span>
+                    <span className="ai00-x-workbench-home__card-title">
+                      {localizedWorkbenchTitle(w, currentLanguage)}
+                    </span>
                     <span className="ai00-x-workbench-home__card-meta">
                       {w.author || w.pluginId} · v{w.version}
                     </span>

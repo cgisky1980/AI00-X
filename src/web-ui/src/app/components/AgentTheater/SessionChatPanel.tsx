@@ -31,6 +31,8 @@ import {
 import { useDraggable, refreshRegions, setDragging } from '../../../infrastructure/overlay';
 import { usePopupResize } from '../../../tools/island/hooks/usePopupResize';
 import { isApprovalAllowed } from '@/shared/agent-approval-rules';
+import { moderateUserPrompt } from '@/infrastructure/account/promptModeration';
+import { showPromptModerationDialog } from '@/app/components/ai/promptModerationDialog';
 import { ApprovalCard, MessageBubble, QuestionCard, ResolutionLogLine } from '../../scenes/dsh/DshChatPieces';
 import type { DshResolutionEntry } from '../../scenes/dsh/hooks/useDshChat';
 import { groupMessagesForDisplay } from '../../scenes/dsh/messageGroups';
@@ -241,6 +243,11 @@ export const SessionChatPanel: React.FC<SessionChatPanelProps> = ({
   const handleSend = async (): Promise<void> => {
     const text = draft.trim();
     if (!text || sending) return;
+    const action = await moderateUserPrompt(text);
+    if (action !== 'allow') {
+      await showPromptModerationDialog(action, tDsh);
+      return;
+    }
     setSending(true);
     setError(null);
     try {

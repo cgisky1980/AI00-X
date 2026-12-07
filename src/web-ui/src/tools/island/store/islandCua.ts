@@ -1,4 +1,5 @@
 import { getWorkbenchById } from '@/infrastructure/plugins/workbenchRegistry'
+import { createLogger } from '@/shared/utils/logger'
 import { useIslandTopicStore } from './islandTopicStore'
 import { islandModel } from './islandDispatch'
 /**
@@ -9,15 +10,22 @@ import { islandModel } from './islandDispatch'
  * 不建工作台任务卡，不走计划/批准/子代理。
  */
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import {
-  connectMux, dshApproval, dshSession,
+  broadcastHostFrame, connectMux, dshApproval, dshSession,
   type DshMuxConnection, type DshMuxFrame,
 } from '@/infrastructure/api/service-api/DshAPI'
 import { createWorkbenchPresetSession } from '@/infrastructure/plugins/workbenchSession'
+import { parseToolResult } from '@/shared/types/tool-result'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { transition, type Ticket } from './concierge'
 import { updateTicket, useConcierge } from './conciergeStore'
+import { takeDecisionLatency } from './islandDispatch'
+
+const log = createLogger('IslandCua')
+/** 工具回执写进 waiting 的前缀；assistant 流式刷新不得覆盖它。 */
+const PROGRESS_PREFIX = '执行中：'
 
 export interface WindowContext {
   windowId: string
@@ -45,20 +53,99 @@ export async function listIslandWindows(): Promise<WindowBrief[]> {
 let mux: DshMuxConnection | null = null
 const watched = new Set<string>()
 type Observation = { id: string; tool: string; text: string }
+
+/** 一次工具调用的跟踪：独立计时与独立超时，一个卡住的工具不再拖垮整轮。 */
+interface ToolCallTracker {
+  callId: string
+  name: string
+  revision: number
+  /** 解析后的调用参数（进度摘要与审批分级用）。 */
+  args: Record<string, unknown>
+  startedAt: number
+  timer: ReturnType<typeof setTimeout>
+  /** 已发出的超时提醒次数（最多 2 次，即共 3 次尝试）。 */
+  nudges: number
+  resolved: boolean
+}
+
 interface ExecutionTrace {
-  calls: Map<string, { name: string; revision: number }>
+  calls: Map<string, ToolCallTracker>
   revision: number
   observations: Observation[]
   error?: string
   timer?: ReturnType<typeof setTimeout>
+  /** 本轮工作流总超时（按窗口进程与指令复杂度估算）。 */
+  timeoutMs: number
+  startedAt: number
+  /** 轻量埋点：每个工具耗时、是否超时。 */
+  tools: Array<{ tool: string; durationMs: number; timedOut?: boolean }>
+  /** 超时的工具名（不直接判失败，交给验收决定）。 */
+  timeouts: string[]
+  /** 引擎并发派发证据：新调用到达时仍有未回执调用（并行执行度量）。 */
+  parallelOverlaps: number
+  /** 最近一次工具调用的名字与参数：审批帧先于 tool/call 到达时兜底分级。 */
+  lastCall?: { name: string; args: Record<string, unknown> }
+  muxWaitMs?: number
+  verifyMs?: number
+  /** P1.1 全链路 span。 */
+  spans: CuaSpans
+  /** 票据 id（遥测记录用）。 */
+  ticketId: string
+  /** 派发 prompt 的时刻（first_response 与首个 gap 的起点）。 */
+  dispatchedAt?: number
+  /** 上一次工具回执时刻（模型 gap 的起点）。 */
+  lastResultAt?: number
+  /** 首个 assistant 流式文本是否已记录。 */
+  firstResponseSeen: boolean
+  /** 信封命中/兜底计数（P1.2 验收）。 */
+  envelopeHits: number
+  envelopeFallbacks: number
+}
+
+/** P1.1：一轮 CUA 的阶段耗时（毫秒），整轮结束或超时时一次性落盘。 */
+interface CuaSpans {
+  intent_ms?: number
+  scope_ms?: number
+  capture_ms?: number
+  session_create_ms?: number
+  mux_wait_ms?: number
+  first_response_ms?: number
+  tool_ms: number[]
+  gap_ms: number[]
+  verify_ms?: number
+  /** 每次工具回执到界面可见刷新的延迟。 */
+  ui_feedback_delay_ms: number[]
+  total_ms?: number
 }
 const traces = new Map<string, ExecutionTrace>()
 const readTool = /(?:^|__)(?:get_window_state|snapshot|browser_snapshot|read_document)$/i
+/** 只读/幂等工具：超时后可以放心让执行器换方式重试。 */
+const idempotentTool = /(?:^|__)(?:get_window_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_processes)$/i
+
+function clearCallTimers(trace: ExecutionTrace | undefined) {
+  for (const call of trace?.calls.values() ?? []) clearTimeout(call.timer)
+}
+
+/** 人在确认时不算工具耗时：暂停所有待回执调用的超时计时。 */
+function pauseCalls(trace: ExecutionTrace | undefined) {
+  clearCallTimers(trace)
+}
+
+/** 确认结束后重新计时（预算重置，不把等人的时间算进工具耗时）。 */
+function resumeCalls(sessionId: string, ticket: Ticket, trace: ExecutionTrace | undefined) {
+  for (const call of trace?.calls.values() ?? []) {
+    if (call.resolved) continue
+    call.startedAt = Date.now()
+    call.timer = setTimeout(() => onToolTimeout(sessionId, ticket, call.callId), calculateToolTimeout(call.name))
+  }
+}
 
 function forgetSession(id: string) {
   watched.delete(id)
   clearTimeout(traces.get(id)?.timer)
+  clearCallTimers(traces.get(id))
   traces.delete(id)
+  abortBrowserSession(id)
 }
 
 function publish(ticket: Ticket, message: string) {
@@ -67,19 +154,188 @@ function publish(ticket: Ticket, message: string) {
   })
 }
 
+/**
+ * 工作流总超时：按窗口进程与指令复杂度估算，上限 5 分钟。
+ *
+ * Office 启动慢、浏览器导航有等待、IDE 操作偏长；「启动/安装/下载」与
+ * 「搜索全部」再加权，多步指令再加 20%。
+ */
+export function calculateWorkflowTimeout(instruction: string, processName: string): number {
+  let multiplier = 1
+  if (/excel|word|powerpoint|outlook|office/i.test(processName)) multiplier = 2
+  else if (/chrome|firefox|edge|browser/i.test(processName)) multiplier = 1.3
+  else if (/vscode|idea|studio/i.test(processName)) multiplier = 1.5
+  if (/启动|打开|安装|下载/.test(instruction)) multiplier *= 1.5
+  if (/搜索|查找/.test(instruction) && /所有|全部/.test(instruction)) multiplier *= 1.4
+  if (instruction.split(/[，。；]/).filter(step => step.trim()).length > 3) multiplier *= 1.2
+  return Math.min(Math.round(120_000 * multiplier), 300_000)
+}
+
+/** 单个工具的超时预算：观察类 15s、交互类 10s、命令类 30s、导航类 20s。 */
+function calculateToolTimeout(name: string): number {
+  if (/get_window_state|snapshot|screenshot|read_document/i.test(name)) return 15_000
+  if (/click|type|fill|scroll|move|shortcut/i.test(name)) return 10_000
+  if (/powershell|cmd|shell|run_command/i.test(name)) return 30_000
+  if (/navigate|open|goto|launch/i.test(name)) return 20_000
+  return 15_000
+}
+
+/** 单个调用占用工作流的上限（P2.1：任何工具都不得超过 30s）。 */
+const TOOL_OCCUPANCY_CAP_MS = 30_000
+
+function parseArgs(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object') return raw as Record<string, unknown>
+  if (typeof raw !== 'string' || !raw.trim()) return {}
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
+
+function pickText(args: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = args[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  }
+  return ''
+}
+
+function shorten(text: string, max = 24): string {
+  const chars = Array.from(text.replace(/\s+/g, ' ').trim())
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('')
+}
+
+/** 把一次工具调用翻成岛上一句话（只取关键参数，不回显长文本）。 */
+function toolSummary(name: string, args: Record<string, unknown>): string {
+  const tool = name.split('__').at(-1) ?? name
+  if (/screenshot/i.test(tool)) return '已截图'
+  if (/get_window_state|snapshot|read_document/i.test(tool)) return '已读取界面内容'
+  if (/list_windows/i.test(tool)) return '已列出窗口'
+  if (/list_processes/i.test(tool)) return '已列出进程'
+  if (/click/i.test(tool)) {
+    const target = shorten(pickText(args, ['elementText', 'text', 'name', 'label', 'title', 'target']))
+    return target ? `已点击「${target}」` : '已点击'
+  }
+  if (/type|fill/i.test(tool)) {
+    const text = shorten(pickText(args, ['text', 'value', 'input']))
+    return text ? `已输入「${text}」` : '已输入文字'
+  }
+  if (/shortcut|key|press/i.test(tool)) {
+    const keys = shorten(pickText(args, ['keys', 'key', 'shortcut']))
+    return keys ? `已按 ${keys}` : '已按快捷键'
+  }
+  if (/scroll/i.test(tool)) return '已滚动'
+  if (/move/i.test(tool)) return '已移动指针'
+  if (/wait/i.test(tool)) return '已等待界面响应'
+  if (/navigate|goto|open|launch/i.test(tool)) {
+    const url = shorten(pickText(args, ['url', 'target']), 40)
+    return url ? `已打开 ${url}` : '已打开页面'
+  }
+  if (/powershell|cmd|shell|run_command/i.test(tool)) return '已执行命令'
+  return `已完成 ${friendlyTool(name)}`
+}
+
+const SAFE_TOOL = /(?:^|__)(?:get_window_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_processes|get_title|get_url|wait_for)$/i
+const HIGH_RISK_TOOL = /(?:^|__)(?:powershell|cmd|shell|run_command|file_delete|file_write|registry|browser_eval|eval)/i
+const DANGER_WORDS = ['delete', 'remove', 'uninstall', 'format', 'erase', '删除', '卸载', '格式化', '清空']
+const SENSITIVE_FIELD = /password|passwd|密码|credit|card|银行卡|身份证|secret|token/i
+
+/**
+ * 审批分级：只读与普通交互自动放行；改系统、危险点击、敏感字段输入必须由人确认。
+ *
+ * 宿主无法重放单个工具，所以「自动放行」只针对可逆动作；
+ * 删除类点击与敏感输入即使工具本身是 click/type 也要拦下。
+ */
+function requiresApproval(toolName: string, args: Record<string, unknown>, reason?: string): { required: boolean; reason?: string } {
+  if (SAFE_TOOL.test(toolName)) return { required: false }
+  if (HIGH_RISK_TOOL.test(toolName)) {
+    return { required: true, reason: reason || `${friendlyTool(toolName)} 可能修改系统` }
+  }
+  if (/click/i.test(toolName)) {
+    const element = pickText(args, ['elementText', 'text', 'name', 'label', 'title']).toLowerCase()
+    if (DANGER_WORDS.some(word => element.includes(word))) {
+      return { required: true, reason: `点击「${shorten(element)}」按钮` }
+    }
+  }
+  if (/type|fill/i.test(toolName)) {
+    const field = pickText(args, ['fieldType', 'name', 'label', 'placeholder', 'selector'])
+    if (SENSITIVE_FIELD.test(field)) return { required: true, reason: '在敏感字段输入内容' }
+  }
+  return { required: false }
+}
+
 function monitor(sessionId: string, ticket: Ticket) {
   const trace = traces.get(sessionId)
   if (!trace) return
   clearTimeout(trace.timer)
   trace.timer = setTimeout(() => {
     if (!watched.delete(sessionId)) return
+    clearCallTimers(trace)
     traces.delete(sessionId)
     void dshSession.cancel(sessionId).catch(() => {})
-    const reason = trace.error || '执行器长时间没有返回可核验的结果'
+    const reason = trace.error || trace.timeouts.at(-1) || '执行器长时间没有返回可核验的结果'
     const message = '目标尚未核验：' + reason
+    reportTelemetry(trace, 'timeout')
     updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
     publish(ticket, message)
-  }, 120_000)
+  }, trace.timeoutMs)
+}
+
+/**
+ * P1.1：整轮结束或超时时输出一行汇总日志，并把完整 span 记录落盘
+ * （`island_cua_telemetry` → `<user_data>/island_cua/island_cua_telemetry.ndjson`）。
+ */
+function reportTelemetry(trace: ExecutionTrace, outcome: string) {
+  const spans = trace.spans
+  spans.total_ms = Date.now() - trace.startedAt
+  spans.mux_wait_ms = trace.muxWaitMs
+  spans.verify_ms = trace.verifyMs
+  spans.tool_ms = trace.tools.map(item => item.durationMs)
+  const gaps = spans.gap_ms
+  const tools = spans.tool_ms
+  const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
+  log.info(
+    `cua run ${trace.ticketId} total=${spans.total_ms}ms gaps=${sum(gaps)}ms tools=${sum(tools)}ms verify=${spans.verify_ms ?? 0}ms`
+      + ` outcome=${outcome} envelope=${trace.envelopeHits}/${trace.envelopeHits + trace.envelopeFallbacks}`,
+  )
+  const record = {
+    at: new Date().toISOString(),
+    ticketId: trace.ticketId,
+    outcome,
+    workflowTimeoutMs: trace.timeoutMs,
+    spans,
+    toolCount: trace.tools.length,
+    tools: trace.tools,
+    timeouts: trace.timeouts,
+    parallelOverlaps: trace.parallelOverlaps,
+    observations: trace.observations.length,
+    envelopeHits: trace.envelopeHits,
+    envelopeFallbacks: trace.envelopeFallbacks,
+    uiFeedbackMaxMs: Math.max(0, ...spans.ui_feedback_delay_ms),
+  }
+  void invoke('island_cua_telemetry', { record }).catch(() => {
+    // 遥测落盘失败不阻断岛上回执。
+  })
+}
+
+/** 记录「工具回执到达 → 界面可见刷新」的延迟（rAF 兜底 250ms，防后台窗口不绘制）。 */
+function measureFeedback(trace: ExecutionTrace | undefined, arrivedAt: number) {
+  if (!trace) return
+  let settled = false
+  const finish = () => {
+    if (settled) return
+    settled = true
+    trace.spans.ui_feedback_delay_ms.push(Math.round(performance.now() - arrivedAt))
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(finish)
+    setTimeout(finish, 250)
+  } else {
+    queueMicrotask(finish)
+  }
 }
 
 async function verifyGoal(ticket: Ticket, observations: Observation[]): Promise<string | undefined> {
@@ -102,6 +358,92 @@ function ensureMux() {
   if (!mux) mux = connectMux(handleFrame)
 }
 
+let progressListener: Promise<() => void> | null = null
+let muxWatchdog: ReturnType<typeof setInterval> | null = null
+
+/**
+ * 宿主受控浏览器（直接 CDP）的进度事件 → `tool/progress` 帧。
+ *
+ * 引擎没有 tool/progress 帧：宿主把自己的 CDP 阶段（打开/已连接/加载/就绪）经
+ * Tauri 事件推回来，这里转成帧进 mux 管道，与引擎帧走同一条渲染路径（P3.3）。
+ */
+function ensureProgressListener() {
+  progressListener ??= listen<{ session: string; stage: string; message: string; percent?: number }>(
+    'browser-cdp://progress',
+    ({ payload }) => {
+      if (!payload?.session) return
+      broadcastHostFrame({
+        type: 'tool/progress',
+        sessionId: payload.session,
+        toolName: 'browser',
+        progress: {
+          stage: payload.stage,
+          message: payload.message,
+          ...(typeof payload.percent === 'number' ? { percent: payload.percent } : {}),
+        },
+      })
+    },
+  ).catch(() => () => {})
+}
+
+/**
+ * 静默看门狗（P2.6）：引擎换进程后 WS 不会报 close，事件永久断流。
+ * 有会话在跑且 45 秒没有任何帧时主动 restart 一次。
+ */
+function ensureMuxWatchdog() {
+  if (muxWatchdog) return
+  muxWatchdog = setInterval(() => {
+    if (!mux || !watched.size) return
+    if (Date.now() - mux.lastActivity() > 45_000) {
+      log.warn('mux stream silent while a run is active; restarting')
+      mux.restart()
+    }
+  }, 30_000)
+}
+
+/** 停止/换窗口时连受控浏览器页面一起收掉（长导航 500ms 内中止）。 */
+function abortBrowserSession(sessionId: string | undefined) {
+  if (!sessionId) return
+  void invoke('island_browser_close', { sessionId }).catch(() => {})
+}
+
+const subscribed = new Set<string>()
+const subscriptionWaiters = new Map<string, Set<() => void>>()
+
+/** mux 的 follow 快照到达 = 该会话已订阅，首轮事件不会再漏。 */
+function markSubscribed(sessionId: string) {
+  subscribed.add(sessionId)
+  const waiters = subscriptionWaiters.get(sessionId)
+  if (!waiters) return
+  subscriptionWaiters.delete(sessionId)
+  for (const resolve of waiters) resolve()
+}
+
+/**
+ * 等 mux 订阅确认，替代固定 400ms 等待。
+ *
+ * 已订阅立即返回（0ms）；订阅回执迟到最多等 `timeoutMs`，超时也放行——
+ * 宁可晚一点看到首轮事件，也不因回执慢而卡住派发。
+ */
+function waitMuxSubscribed(sessionId: string, timeoutMs = 1200): Promise<number> {
+  const started = performance.now()
+  ensureMux()
+  if (subscribed.has(sessionId)) return Promise.resolve(0)
+  return new Promise(resolve => {
+    const waiters = subscriptionWaiters.get(sessionId) ?? new Set<() => void>()
+    const state: { timer?: ReturnType<typeof setTimeout> } = {}
+    const finish = () => {
+      clearTimeout(state.timer)
+      waiters.delete(finish)
+      if (!waiters.size) subscriptionWaiters.delete(sessionId)
+      resolve(Math.round(performance.now() - started))
+    }
+    state.timer = setTimeout(finish, timeoutMs)
+    waiters.add(finish)
+    subscriptionWaiters.set(sessionId, waiters)
+  })
+}
+
 function ticketOf(sessionId: string): Ticket | undefined {
   return useConcierge.getState().desk.tickets.find(t => t.agentSessionId === sessionId && t.cua)
 }
@@ -118,19 +460,78 @@ function turnError(event: { data?: unknown }): string | undefined {
   return reason.error?.message ?? reason.error?.code ?? '界面代理回合失败'
 }
 
+/**
+ * 单个工具超时（P2.1）：
+ * - 只读工具：提醒执行器换一种观察方式（steer），并把该调用从待回执集合里摘掉，
+ *   工作流带着剩余观察继续走，不因一次卡死整轮失败；
+ * - 交互类工具不重试（避免重复点击/输入），只记录；
+ * - 任何单个调用占用工作流都不超过 30s。
+ */
+function onToolTimeout(sessionId: string, ticket: Ticket, callId: string) {
+  const trace = traces.get(sessionId)
+  const call = trace?.calls.get(callId)
+  if (!trace || !call || call.resolved) return
+  const label = friendlyTool(call.name)
+  const waitedMs = Date.now() - call.startedAt
+  trace.timeouts.push(label)
+  trace.tools.push({ tool: call.name, durationMs: waitedMs, timedOut: true })
+  log.warn('tool timeout', { tool: call.name, waitedMs, nudges: call.nudges })
+  const remaining = TOOL_OCCUPANCY_CAP_MS - waitedMs
+  const retryable = idempotentTool.test(call.name) && call.nudges < 1 && remaining > 3_000
+  if (retryable) {
+    call.nudges += 1
+    call.timer = setTimeout(() => onToolTimeout(sessionId, ticket, callId), Math.min(remaining, calculateToolTimeout(call.name)))
+    updateTicket(ticket.id, t => ({
+      ...t,
+      waiting: `${label} 超时，正在中止该步并让执行器换一种方式…`,
+      notes: [...t.notes, `⚠ ${label} 超时`].slice(-20),
+    }))
+    // 宿主不能重放单个工具：改用 steer 插话，并明确禁止重复同一调用。
+    void dshSession.prompt(
+      sessionId,
+      `${label} 已超过 ${Math.round(waitedMs / 1000)} 秒没有返回。请换一种观察方式（例如目标窗口截图）继续，`
+        + '不要重复同一调用；确实无法继续就在回复里说明卡点。',
+      { mode: 'steer' },
+    ).catch(() => {})
+    return
+  }
+  call.resolved = true
+  trace.calls.delete(callId)
+  updateTicket(ticket.id, t => ({
+    ...t,
+    waiting: `${label} 超时，已跳过这一步…`,
+    notes: [...t.notes, `✗ ${label} 超时`].slice(-20),
+  }))
+  publish(ticket, `${label} 超时，已跳过这一步。`)
+}
+
 async function handleFrame(frame: DshMuxFrame, rpcId: string) {
   const sessionId = (frame as { sessionId?: string }).sessionId
-  if (!sessionId || !watched.has(sessionId)) return
+  if (!sessionId) return
+  if (frame.type === 'session/subscribed') {
+    markSubscribed(sessionId)
+    return
+  }
+  if (!watched.has(sessionId)) return
   const ticket = ticketOf(sessionId)
   if (!ticket) return
 
   const trace = traces.get(sessionId)
+  if (frame.type === 'tool/progress') {
+    updateTicket(ticket.id, t => ({ ...t, waiting: PROGRESS_PREFIX + frame.progress.message }))
+    return
+  }
   if (frame.type === 'session/assistant-stream') {
     const text = frame.live.text?.trim()
+    if (text && trace && !trace.firstResponseSeen && trace.dispatchedAt) {
+      trace.firstResponseSeen = true
+      trace.spans.first_response_ms = Date.now() - trace.dispatchedAt
+    }
     if (text && text !== ticket.cua?.liveText) {
       updateTicket(ticket.id, t => ({
         ...t,
-        waiting: '界面代理执行中…',
+        // 工具回执比「执行中…」具体，不被流式刷新覆盖。
+        waiting: t.waiting?.startsWith(PROGRESS_PREFIX) ? t.waiting : '界面代理执行中…',
         cua: t.cua ? { ...t.cua, liveText: text.slice(-1600) } : t.cua,
       }))
     }
@@ -138,18 +539,25 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
   }
 
   if (frame.type === 'approval/requested') {
-    if (/powershell/i.test(frame.toolName)) {
+    const call = frame.callId ? trace?.calls.get(frame.callId) : undefined
+    const args = call?.args ?? (trace?.lastCall?.name === frame.toolName ? trace.lastCall.args : {})
+    const decision = requiresApproval(frame.toolName, args, frame.reason)
+    if (decision.required) {
       clearTimeout(trace?.timer)
+      pauseCalls(trace)
       updateTicket(ticket.id, t => transition({
         ...t,
-        waiting: '界面代理请求执行 PowerShell，请在岛上确认。',
+        waiting: `请确认：${decision.reason ?? friendlyTool(frame.toolName)}`,
         cua: t.cua ? {
           ...t.cua,
-          approval: { rpcId, approvalId: frame.approvalId, toolName: frame.toolName },
+          approval: {
+            rpcId, approvalId: frame.approvalId, toolName: frame.toolName,
+            ...(decision.reason ? { reason: decision.reason } : {}),
+          },
         } : t.cua,
       }, 'question'))
     } else {
-      // UI 观察/点击/输入/滚动与 Playwright 自动放行；危险工具由白名单挡在会话外。
+      // 只读与普通交互自动放行；改系统/危险点击/敏感输入由 requiresApproval 拦下。
       void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'allowed-once')
     }
     return
@@ -157,6 +565,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
 
   if (frame.type === 'approval/resolved') {
     monitor(sessionId, ticket)
+    resumeCalls(sessionId, ticket, trace)
     updateTicket(ticket.id, t => ({
       ...t,
       waiting: t.cua?.approval ? '界面代理继续执行…' : t.waiting,
@@ -170,12 +579,23 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
   if (event.type === 'tool/call') {
     const callId = (event.data as {callId?: string})?.callId
     const name = String((event.data as { name?: string } | undefined)?.name ?? '')
+    const args = parseArgs((event.data as { arguments?: unknown } | undefined)?.arguments)
     if (trace && callId) {
+      trace.lastCall = { name, args }
+      // 模型 gap：上一次回执（或派发）到这次调用之间的等待。
+      const gapStart = trace.lastResultAt ?? trace.dispatchedAt
+      if (gapStart) trace.spans.gap_ms.push(Date.now() - gapStart)
+      // 并行度量：上一个调用还没回执就又来一个 = 引擎确实并发派发。
+      if ([...trace.calls.values()].some(call => !call.resolved)) trace.parallelOverlaps += 1
       if (!readTool.test(name) && !/(?:^|__)(?:list_windows|list_processes|screenshot)$/i.test(name)) {
         trace.revision++
         trace.observations = []
       }
-      trace.calls.set(callId, { name, revision: trace.revision })
+      const timeoutMs = calculateToolTimeout(name)
+      trace.calls.set(callId, {
+        callId, name, revision: trace.revision, args, startedAt: Date.now(), nudges: 0, resolved: false,
+        timer: setTimeout(() => onToolTimeout(sessionId, ticket, callId), timeoutMs),
+      })
     }
     updateTicket(ticket.id, t => ({
       ...t,
@@ -184,6 +604,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     return
   }
   if (event.type === 'tool/result' && trace) {
+    const arrivedAt = performance.now()
     const data = event.data as { error?: unknown; message?: {toolCallId?: string; source?: { callId?: string }; isError?: boolean; content?: {type: string; text?: string; toolCallId?: string; isError?: boolean}[]} }
     const msg = data?.message
     const id = msg?.toolCallId ?? msg?.content?.[0]?.toolCallId ?? msg?.source?.callId
@@ -191,14 +612,38 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     if (!id || !call) return
     const tool = call.name
     trace.calls.delete(id)
+    clearTimeout(call.timer)
+    call.resolved = true
+    trace.lastResultAt = Date.now()
     const value = msg?.content?.filter(c => c.type === 'text').map(c => c.text).join('\n') ?? ''
-    if (data.error || msg?.isError || msg?.content?.some(c => c.isError) || /^(?:Error:|Error capturing|Not connected)/i.test(value.trim())) {
-      trace.error = friendlyTool(tool) + '：' + (value.trim().slice(0, 180) || '失败')
+    // P1.2：优先解析统一信封；没有信封的旧工具只认引擎错误标志，不再猜文本前缀。
+    const envelope = parseToolResult(value)
+    if (envelope) trace.envelopeHits += 1
+    else trace.envelopeFallbacks += 1
+    const durationMs = envelope?.duration_ms ?? Date.now() - call.startedAt
+    trace.tools.push({ tool, durationMs })
+    const engineFailed = Boolean(data.error) || msg?.isError === true || msg?.content?.some(c => c.isError) === true
+    const failed = envelope ? !envelope.success : engineFailed
+    if (failed) {
+      trace.error = friendlyTool(tool) + '：' + (envelope?.error?.message ?? value.trim().slice(0, 180) ?? '失败')
     } else {
       monitor(sessionId, ticket)
+      // 工具回执即时回显：waiting 写当前动作，progressSteps 留最近 8 步。
+      const summary = envelope?.summary?.trim() || toolSummary(tool, call.args)
+      updateTicket(ticket.id, t => ({
+        ...t,
+        waiting: PROGRESS_PREFIX + summary,
+        notes: [...t.notes, `✓ ${summary}`].slice(-20),
+        cua: t.cua ? {
+          ...t.cua,
+          progressSteps: [...(t.cua.progressSteps ?? []), summary].slice(-8),
+        } : t.cua,
+      }))
+      measureFeedback(trace, arrivedAt)
+      publish(ticket, summary)
       if (readTool.test(tool) && call.revision === trace.revision && value.trim()) {
-        trace.observations.push({ id, tool, text: value.slice(0, 4000) + (value.length > 4000 ? value.slice(-4000) : '') })
-        trace.observations = trace.observations.slice(-4)
+        trace.observations.push({ id, tool, text: value.slice(0, 6000) + (value.length > 6000 ? value.slice(-6000) : '') })
+        trace.observations = trace.observations.slice(-8)
       }
     }
     return
@@ -208,11 +653,23 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     watched.delete(sessionId)
     const output = ticket.cua?.liveText?.trim() ?? ''
     clearTimeout(trace?.timer)
+    clearCallTimers(trace)
     traces.delete(sessionId)
+    // P3.4：先按话题存下浏览器状态（登录态不因验收失败而丢），再收页面。
+    const stateTopicId = ticket.goal?.topicId
+    if (stateTopicId) {
+      await invoke('island_browser_state_save', { topicId: stateTopicId, sessionId }).catch(() => false)
+    }
+    abortBrowserSession(sessionId)
     updateTicket(ticket.id, t => ({ ...t, waiting: '正在核对目标与界面结果…' }))
+    const verifyStarted = performance.now()
     const evidence = !error && !trace?.calls.size && await verifyGoal(ticket, trace?.observations ?? []).catch(() => undefined)
+    if (trace) {
+      trace.verifyMs = Math.round(performance.now() - verifyStarted)
+      reportTelemetry(trace, evidence ? 'verified' : error ? 'turn-error' : 'unverified')
+    }
     if (ticketOf(sessionId)?.phase === 'stopped' || !ticketOf(sessionId)) return
-    const blocked = error || (!evidence && (trace?.error || '尚未从界面观察中核实用户要求的结果'))
+    const blocked = error || (!evidence && (trace?.error || trace?.timeouts.at(-1) || '尚未从界面观察中核实用户要求的结果'))
     let taskId: string | undefined
     let handoffFailure: string | undefined
     if (!blocked && ticket.handoff) {
@@ -359,6 +816,8 @@ interface PreparedCua {
   refs: ScopeRefs
   windowPending: boolean
   projectBlocked: boolean
+  /** P1.1：建会话前的阶段耗时（意图判别 / 范围分析 / 窗口采集）。 */
+  spans?: { capture_ms?: number; scope_ms?: number }
 }
 
 const prepared = new Map<string, PreparedCua>()
@@ -369,6 +828,17 @@ function abort(ticketId: string, waiting: string | undefined, note: string, phas
     waiting,
     notes: [...t.notes, note].slice(-20),
   }, phase))
+}
+
+/** 宿主采集错误是类型化对象（P2.4）：`{kind, reason}`。 */
+function captureErrorKind(error: unknown): string | undefined {
+  const value = error as { kind?: unknown } | null
+  return typeof value?.kind === 'string' ? value.kind : undefined
+}
+
+function captureErrorReason(error: unknown): string {
+  const value = error as { reason?: unknown } | null
+  return typeof value?.reason === 'string' ? value.reason : String(error)
 }
 
 /** 有目标窗口和工作目录时直接执行。 */
@@ -393,18 +863,25 @@ export async function startIslandCua(
   updateTicket(ticketId, t => transition({ ...t, waiting: '正在分析指令与目标窗口…' }, 'working'))
 
   let context: WindowContext | undefined
+  const captureStarted = performance.now()
   try {
     context = windowId
       ? await invoke<WindowContext>('island_capture_window', { windowId })
       : await invoke<WindowContext>('island_capture_context')
   } catch (error) {
+    // P2.4：截图硬失败（宿主已重试 3 次）→ 建会话前中止并让用户处理，绝不盲跑。
+    if (captureErrorKind(error) === 'screenshotUnavailable') {
+      abort(ticketId, '无法截取目标窗口，请还原窗口或改选窗口。', `界面操作未启动：${captureErrorReason(error)}`, 'question')
+      return 'failed'
+    }
     if (windowId) {
-      abort(ticketId, '指定的窗口不可用，请重新选择。', `界面操作未启动：${String(error)}`, 'question')
+      abort(ticketId, '指定的窗口不可用，请重新选择。', `界面操作未启动：${captureErrorReason(error)}`, 'question')
       return 'failed'
     }
     // 前台没有可操作窗口：仍进门禁，让用户先选窗口。
     context = undefined
   }
+  const captureMs = Math.round(performance.now() - captureStarted)
 
   const todo = useTodoStore.getState()
   if (!todo.loaded) await todo.load()
@@ -421,6 +898,7 @@ export async function startIslandCua(
     }
   }
 
+  const scopeStarted = performance.now()
   const refs: ScopeRefs = windowId && ticket.cua?.scope
     // 用户已明确点选窗口：沿用已分析结果，不再调用模型。
     ? {
@@ -431,6 +909,7 @@ export async function startIslandCua(
         missing: ticket.cua.scope.missing,
       }
     : await analyzeCuaScope(text)
+  const scopeMs = Math.round(performance.now() - scopeStarted)
   let resolvedWindow = Boolean(windowId)
   if (!resolvedWindow) {
     const windows = (await listIslandWindows().catch(() => [])) || []
@@ -455,6 +934,7 @@ export async function startIslandCua(
     refs,
     windowPending,
     projectBlocked,
+    spans: { capture_ms: captureMs, scope_ms: scopeMs },
   }
   const needsTarget = windowPending || projectBlocked
   if (needsTarget) prepared.set(ticketId, entry)
@@ -554,7 +1034,14 @@ export async function confirmIslandCuaScope(ticketId: string): Promise<void> {
       try {
         context = await invoke<WindowContext>('island_capture_window', { windowId: cua.windowId })
       } catch (error) {
-        abort(ticketId, '目标窗口已关闭或不可用，请重新选择。', `界面操作未启动：${String(error)}`, 'question')
+        abort(
+          ticketId,
+          captureErrorKind(error) === 'screenshotUnavailable'
+            ? '无法截取目标窗口，请还原窗口或改选窗口。'
+            : '目标窗口已关闭或不可用，请重新选择。',
+          `界面操作未启动：${captureErrorReason(error)}`,
+          'question',
+        )
         return
       }
     }
@@ -587,7 +1074,13 @@ export async function confirmIslandCuaScope(ticketId: string): Promise<void> {
   try {
     context = await invoke<WindowContext>('island_capture_window', { windowId: entry.context.windowId })
   } catch (error) {
-    abort(ticketId, '目标窗口已关闭或不可用，请重新选择。', `界面操作未启动：${String(error)}`, 'question')
+    const screenshotFailed = captureErrorKind(error) === 'screenshotUnavailable'
+    abort(
+      ticketId,
+      screenshotFailed ? '无法截取目标窗口，请还原窗口或改选窗口。' : '目标窗口已关闭或不可用，请重新选择。',
+      `界面操作未启动：${captureErrorReason(error)}`,
+      'question',
+    )
     return
   }
   entry.context = context
@@ -748,6 +1241,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     }
     throw Error('等待代理启动超时，未找到本次请求的会话。')
   }
+  const createStarted = performance.now()
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       sessionId = await createWorkbenchPresetSession(sessionDir, 'island-cua', islandModel('computer'), recoverCreate)
@@ -758,6 +1252,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       await new Promise(resolve => setTimeout(resolve, 1200))
     }
   }
+  const sessionCreateMs = Math.round(performance.now() - createStarted)
   if (!sessionId) {
     updateTicket(ticketId, t => transition({
       ...t,
@@ -773,13 +1268,39 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     await dshSession.cancel(sessionId).catch(() => {})
     return
   }
-  traces.set(sessionId, { calls: new Map(), observations: [], revision: 0 })
+  const timeoutMs = calculateWorkflowTimeout(text, context.processName)
+  const trace: ExecutionTrace = {
+    calls: new Map(), observations: [], revision: 0,
+    timeoutMs, startedAt: Date.now(), tools: [], timeouts: [], parallelOverlaps: 0,
+    ticketId,
+    firstResponseSeen: false,
+    envelopeHits: 0,
+    envelopeFallbacks: 0,
+    spans: {
+      intent_ms: takeDecisionLatency(),
+      capture_ms: entry.spans?.capture_ms,
+      scope_ms: entry.spans?.scope_ms,
+      session_create_ms: sessionCreateMs,
+      tool_ms: [],
+      gap_ms: [],
+      ui_feedback_delay_ms: [],
+    },
+  }
+  traces.set(sessionId, trace)
   monitor(sessionId, ticket)
   ensureMux()
+  ensureProgressListener()
+  ensureMuxWatchdog()
+  // P3.4：绑定话题浏览器状态（惰性恢复；用户明确要「干净/全新」会话时不恢复）。
+  const topicId = ticket.goal?.topicId
+  if (topicId) {
+    const clean = /干净|全新|无痕|重新登录|clean|fresh|incognito/i.test(text)
+    void invoke('island_browser_state_bind', { sessionId, topicId, clean }).catch(() => {})
+  }
   updateTicket(ticketId, t => ({
     ...t,
     agentSessionId: sessionId,
-    waiting: '界面代理观察窗口中…',
+    waiting: `界面代理观察窗口中…（预计最长 ~${Math.round(timeoutMs / 60_000)} 分钟）`,
     cua: t.cua ? {
       ...t.cua,
       windowTitle: context.title,
@@ -787,6 +1308,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       processName: context.processName,
       ...(context.screenshotPath ? { screenshotPath: context.screenshotPath } : {}),
       ...(projectDir ? { projectDir } : {}),
+      progressSteps: [],
+      timeoutMs,
     } : t.cua,
   }))
 
@@ -800,18 +1323,17 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       ? `目标窗口截图：${context.screenshotPath}`
       : '窗口截图：未采集到；请先调用 Screenshot/Snapshot 观察。',
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),
-    `首选 cua_driver_native__get_window_state，以 pid=${context.processId}、window_id=${Number(context.windowId)} 直接读取指定窗口。超时后改用目标窗口截图或其他可用观察工具；连续失败时说明卡点。最终操作后重新读取目标窗口，保留可核验的文字。`
-      + '按元素 id 单步操作（Click/Type/Scroll/Shortcut/Move），每次操作后用新的 Snapshot 或 WaitFor 复读结果；'
-      + '需要受控浏览器导航/表单时用 Playwright MCP。不要写计划、不要派子代理；窗口或控件不明确时停下并在回复里说明缺什么，绝不猜测点击。'
-      + '用户用「这个/那个/这里/那边」指代屏幕元素时，第一次操作前必须先用 Snapshot 找到唯一匹配，'
-      + '并在回复里写明「我理解为 ××（文本/位置）」，再执行；有多个候选就停下让用户选。'
-      + 'PowerShell 只在确有必要时使用，执行前会由宿主确认。',
-    '完成标准：按用户指令完成操作；最后用一句话说明观察到的对象、执行的动作和复读到的证据。成功时最后独立一行写「已核验：」并给出实际读到的目标地址、路径或内容；失败时说明卡在哪一步。',
+    // P1.7：静态操作规则已下沉到 island-cua preset 的 persona（编译期常量，每轮只发一次），
+    // 这里只留本次的窗口定位参数与完成标准，减少每步重发的输入 token。
+    `首选 cua_driver_native__get_window_state，以 pid=${context.processId}、window_id=${Number(context.windowId)} 直接读取指定窗口；超时后改用目标窗口截图。`,
+    '完成标准：按用户指令完成操作，最后复读目标窗口保留可核验的文字。',
   ].join('\n\n')
 
-  // 让 mux 的初始 follow 先订阅到新会话，避免漏掉首轮事件。
-  await new Promise(resolve => setTimeout(resolve, 400))
+  // 等 mux 的 follow 订阅确认（事件驱动），避免漏掉首轮事件又不必固定等待。
+  trace.muxWaitMs = await waitMuxSubscribed(sessionId)
+  log.debug('mux subscribed', { sessionId, waitMs: trace.muxWaitMs })
   if (!watched.has(sessionId) || alreadyDispatched) return
+  trace.dispatchedAt = Date.now()
   try {
     await dshSession.prompt(sessionId, brief, { requestId: ticketId })
   } catch (error) {
@@ -822,6 +1344,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     }
     watched.delete(sessionId)
     clearTimeout(traces.get(sessionId)?.timer)
+    clearCallTimers(traces.get(sessionId))
     traces.delete(sessionId)
     updateTicket(ticketId, t => transition({
       ...t,
@@ -831,7 +1354,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
   }
 }
 
-/** 岛内确认/拒绝危险操作（目前是 PowerShell）。 */
+/** 岛内确认/拒绝需要人点头的操作（改系统命令、危险点击、敏感字段输入）。 */
 export async function respondCuaApproval(ticketId: string, allow: boolean): Promise<void> {
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   const approval = ticket?.cua?.approval

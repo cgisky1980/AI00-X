@@ -15,6 +15,8 @@ import { wallpaperAPI } from '@/infrastructure/api/service-api/WallpaperAPI';
 import { configAPI } from '@/infrastructure/api';
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI';
 import { useTheaterStore } from '@/app/components/AgentTheater/theaterStore';
+import { moderateUserPrompt } from '@/infrastructure/account/promptModeration';
+import { showPromptModerationDialog } from '@/app/components/ai/promptModerationDialog';
 import './WallpaperDesignView.scss';
 
 interface StyleCardData {
@@ -91,6 +93,11 @@ export const WallpaperDesignView: React.FC = () => {
   // Start a wallpaper design session
   const startDesign = useCallback(async (prompt: string, name?: string) => {
     if (!prompt.trim()) return;
+    const action = await moderateUserPrompt(prompt);
+    if (action !== 'allow') {
+      await showPromptModerationDialog(action, key => t(`scenes/dsh:${key}`));
+      return;
+    }
     setError(null);
     setIsCreating(true);
 
@@ -109,7 +116,7 @@ ${prompt}`;
     } finally {
       setIsCreating(false);
     }
-  }, []);
+  }, [t]);
 
   const handleStyleClick = useCallback((style: StyleCardData) => {
     setSelectedStyle(style.id);

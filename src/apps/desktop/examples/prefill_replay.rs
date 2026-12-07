@@ -1,5 +1,5 @@
 //! Replay paired requests through the desktop inference pool. Run once per bucket setting.
-use ai00_x_desktop_lib::rwkv_llm::{InferenceEvent, init_engine_internal, pool_infer};
+use ai00_x_desktop_lib::rwkv_llm::{init_engine_internal, pool_infer, InferenceEvent};
 use rwkv_rsv::tokenizer::Tokenizer;
 use std::error::Error;
 

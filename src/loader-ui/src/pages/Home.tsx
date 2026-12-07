@@ -108,6 +108,15 @@ export function HomePage() {
 
   useEffect(() => () => profileControllerRef.current?.abort(), []);
 
+  // 429 限流：60 秒后自动重试，避免用户卡在门禁页。
+  useEffect(() => {
+    if (!profileError || !/rate limit/i.test(profileError)) return;
+    const timer = window.setTimeout(() => {
+      void loadProfile();
+    }, 60_000);
+    return () => window.clearTimeout(timer);
+  }, [profileError, loadProfile]);
+
   // 进入主应用：用户点击"进入"后触发
   const [entering, setEntering] = useState(false);
   const enteringRef = useRef(false);
@@ -150,6 +159,15 @@ export function HomePage() {
     overlayOpenedRef.current = true;
 
     let cancelled = false;
+
+    // overlay 页面会先 show_main_window 再 emit close-loader：收到事件时桌面已就绪，
+    // 此时才开工作台，避免工作台先于 overlay 出现。
+    const openWorkbench = () => {
+      invoke("open_app_window", { id: "workbench" }).catch((e) => {
+        console.warn("[HomePage] open workbench failed:", e);
+      });
+    };
+
     const openMainAndListen = async () => {
       try {
         await invoke("open_overlay_force");
@@ -161,6 +179,7 @@ export function HomePage() {
       try {
         const unlisten = await listen('close-loader', async () => {
           unlisten();
+          openWorkbench();
           try {
             const currentWindow = await getCurrentWindow();
             await currentWindow.close();
@@ -171,6 +190,7 @@ export function HomePage() {
       } catch {
         setTimeout(async () => {
           if (cancelled) return;
+          openWorkbench();
           try {
             const currentWindow = await getCurrentWindow();
             await currentWindow.close();

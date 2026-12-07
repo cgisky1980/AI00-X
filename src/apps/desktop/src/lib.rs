@@ -9,6 +9,8 @@ pub mod audio_capture;
 pub mod audio_playback;
 pub mod auth;
 pub mod auth_vault;
+pub mod browser_api;
+pub mod browser_state;
 pub mod desktop;
 pub mod download_manager;
 mod local_models;
@@ -23,8 +25,9 @@ pub mod gguf_meta;
 pub mod headless_fetch;
 pub mod internal_api;
 pub mod island_cua;
-mod island_summon;
 pub mod island_launch;
+mod island_summon;
+pub mod island_telemetry;
 pub mod jev;
 pub mod kv_store;
 pub mod llama_server_manager;
@@ -61,6 +64,7 @@ pub mod vram_monitor;
 pub mod web_extract;
 pub mod window_registry;
 pub mod window_template;
+pub mod workbench_preview;
 pub mod zip_serve;
 
 use ai00_x_core::infrastructure::ai::AIClientFactory;
@@ -85,8 +89,8 @@ use api::config_api::*;
 use api::diff_api::*;
 use api::git_api::*;
 use api::i18n_api::*;
-use api::lsp_api::*;
 use api::island_launch_api::*;
+use api::lsp_api::*;
 use api::lsp_workspace_api::*;
 use api::mcp_api::*;
 use api::runtime_api::*;
@@ -225,11 +229,11 @@ pub async fn run() {
         .manage(overlay::OverlayState::default())
         .manage(api::gesture_api::GestureState::default())
         .setup(move |app| {
-            #[cfg(target_os = "macos")]
             // 岛内 Computer Use：低频记录最后一个非本应用前台窗口，
             // 用户点开岛输入后仍能定位到刚才在看的窗口。
             island_cua::start_foreground_tracker();
             island_summon::start(app.handle().clone());
+            #[cfg(target_os = "macos")]
             {
                 app.on_menu_event(|app, event| {
                     let event_name =
@@ -528,7 +532,6 @@ pub async fn run() {
             api::voice_api::stop_global_voice_input_service,
             api::voice_api::get_global_voice_input_status,
             api::voice_api::set_island_voice_target,
-            api::voice_api::get_audio_input_devices,
             api::jev_api::jev_status,
             api::jev_api::jev_classify_wav,
             api::jev_api::jev_debug_trace,
@@ -541,12 +544,19 @@ pub async fn run() {
             island_summon::island_read_attachments,
             island_summon::island_read_document,
             island_cua_workspace,
+            island_telemetry::island_cua_telemetry,
+            browser_state::island_browser_state_bind,
+            browser_state::island_browser_state_save,
+            browser_state::island_browser_state_restore,
+            browser_state::island_browser_state_delete,
+            browser_state::island_browser_close,
             island_launch_target,
             island_list_aliases,
             island_set_alias,
             island_delete_alias,
             island_list_learning_events,
             island_clear_learning_events,
+            api::voice_api::get_audio_input_devices,
             api::voice_api::get_audio_output_devices,
             auth::set_auth_info,
             auth::set_auth_info_pair,
@@ -697,6 +707,7 @@ pub async fn run() {
             api::skill_api::validate_skill_path,
             api::skill_api::add_skill,
             api::skill_api::delete_skill,
+            api::skill_api::plugin_sync_skills,
             api::skill_api::list_skill_market,
             api::skill_api::search_skill_market,
             api::skill_api::download_skill_market,
@@ -734,6 +745,7 @@ pub async fn run() {
             api::plugin_api::plugin_emit_event,
             api::plugin_api::plugin_data_dir,
             api::workbench_api::workbench_prepare_project,
+            api::workbench_api::workbench_get_root,
             api::todo_api::todo_store_get,
             api::todo_api::todo_store_set,
             api::todo_api::todo_focus_append,

@@ -19,7 +19,8 @@
   },
   "origin": {
     "relay": "子代理消息",
-    "settled": "子代理完成"
+    "settled": "子代理完成",
+    "closing": "收尾消息"
   },
   "permission": {
     "pending": "请求权限：{{scope}}",
@@ -55,6 +56,16 @@
     "queueRetry": "重试",
     "queueStopKeeps": "停止只结束当前回合，{{count}} 条排队会继续执行",
     "queueActionFailed": "队列操作失败：{{message}}",
+    "promptModeration": {
+      "title": "内容审核",
+      "guidance": "请勿提交涉及色情、暴力血腥、仇恨言论、危害未成年人、深度伪造或冒充他人，以及侵犯版权或商标的内容。",
+      "terms": "服务条款",
+      "policy": "可接受使用政策",
+      "blocked": "这段输入未通过内容审核。请修改后再发送。",
+      "review": "这段输入需要人工复核，暂未发送。你可以修改后重试。",
+      "tooLong": "输入超过 10,000 字符，请缩短后再发送。",
+      "unavailable": "内容审核暂不可用，输入已保留。请稍后重试。"
+    },
     "queueItemClaimed": "该消息已开始执行",
     "queueSteerUnavailable": "当前无法插话，消息仍在排队",
     "stopTurn": "停止当前回合",
@@ -124,10 +135,14 @@
   },
   "question": {
     "pending": "等待回答",
+    "step": "第 {{current}} / {{total}} 题",
+    "prev": "上一题",
+    "next": "下一题",
     "customPlaceholder": "其他（自定义回答）",
     "submit": "提交回答",
     "cancel": "取消",
     "keyHint": "按数字键直选，Enter 提交",
+    "keyHintNext": "按数字键直选，Enter 下一题",
     "logAnswered": "已回答：{{summary}}",
     "logCancelled": "提问已取消"
   },

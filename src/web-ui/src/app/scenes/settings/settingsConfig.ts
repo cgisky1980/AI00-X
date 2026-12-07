@@ -13,8 +13,6 @@ import {
   Palette,
   Terminal,
   Volume2,
-  User,
-  Info,
   Puzzle,
   ShieldCheck,
 } from 'lucide-react';
@@ -37,8 +35,6 @@ export type ConfigTab =
   | 'plugins'
   | 'island-assistant'
   | 'island-diagnostics'
-  | 'account'
-  | 'about'
   | 'basics';
 
 export interface ConfigTabDef {
@@ -264,31 +260,6 @@ export const SETTINGS_CATEGORIES: ConfigCategoryDef[] = [
           'recording',
         ],
       },
-      {
-        id: 'account',
-        labelKey: 'configCenter.tabs.account',
-        descriptionKey: 'configCenter.tabDescriptions.account',
-        icon: User,
-        keywords: [
-          'account',
-          'user',
-          'username',
-          'logout',
-          'sign out',
-        ],
-      },
-      {
-        id: 'about',
-        labelKey: 'configCenter.tabs.about',
-        descriptionKey: 'configCenter.tabDescriptions.about',
-        icon: Info,
-        keywords: [
-          'version',
-          'update',
-          'license',
-          'about',
-        ],
-      },
     ],
   },
   {
@@ -345,12 +316,12 @@ export const DEFAULT_SETTINGS_TAB: ConfigTab = 'ui';
 const KNOWN_TABS: ConfigTab[] = SETTINGS_CATEGORIES.flatMap((c) => c.tabs.map((t) => t.id));
 
 export function normalizeSettingsTab(section: string): ConfigTab {
-  if (section === 'island') return 'island-assistant';
   if (section === 'basics' || section === 'theme' || section === 'logging' || section === 'terminal' || section === 'system') return 'ui';
   if (section === 'lsp' || section === 'shortcuts' || section === 'keybindings' || section === 'hotkeys'
     || section === 'session-config' || section === 'ai-context' || section === 'mcp-tools' || section === 'editor'
     || section === 'keyboard') return DEFAULT_SETTINGS_TAB;
   if (section === 'vrm' || section === 'persona' || section === 'character' || section === 'assistant') return DEFAULT_SETTINGS_TAB;
+  if (section === 'island') return 'island-assistant';
   if ((KNOWN_TABS as readonly string[]).includes(section)) return section as ConfigTab;
   return DEFAULT_SETTINGS_TAB;
 }

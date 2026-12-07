@@ -7,12 +7,24 @@ pub fn start(app: tauri::AppHandle) {
 pub fn start(_: tauri::AppHandle) {}
 
 #[tauri::command]
-pub async fn island_capture_region(left: i32, top: i32, width: i32, height: i32) -> Result<String, String> {
+pub async fn island_capture_region(
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+) -> Result<String, String> {
     #[cfg(windows)]
     {
-        tokio::task::spawn_blocking(move || crate::island_cua::region_image(
-            crate::island_cua::WindowRect { left, top, width, height }
-        )).await.map_err(|error| error.to_string())?
+        tokio::task::spawn_blocking(move || {
+            crate::island_cua::region_image(crate::island_cua::WindowRect {
+                left,
+                top,
+                width,
+                height,
+            })
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
     #[cfg(not(windows))]
     {
@@ -26,30 +38,55 @@ pub async fn island_read_attachments(paths: Vec<String>) -> Result<Vec<String>, 
     tokio::task::spawn_blocking(move || {
         use std::io::Read;
         let mut remaining = 48_000u64;
-        paths.into_iter().take(20).map(|path| {
-            let file = std::path::Path::new(&path);
-            let extension = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            if !file.is_absolute() || !matches!(extension.as_str(), "txt" | "md" | "csv" | "tsv" | "json" | "xml" | "log" | "yaml" | "yml") || remaining == 0 {
-                return format!("{path}：仅提供路径");
-            }
-            let mut bytes = Vec::new();
-            match std::fs::File::open(file).and_then(|f| f.take(remaining.min(16_000)).read_to_end(&mut bytes)) {
-                Ok(size) => {
-                    remaining -= size as u64;
-                    format!("{path}（最多 16 KB）：\n{}", String::from_utf8_lossy(&bytes))
+        paths
+            .into_iter()
+            .take(20)
+            .map(|path| {
+                let file = std::path::Path::new(&path);
+                let extension = file
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !file.is_absolute()
+                    || !matches!(
+                        extension.as_str(),
+                        "txt" | "md" | "csv" | "tsv" | "json" | "xml" | "log" | "yaml" | "yml"
+                    )
+                    || remaining == 0
+                {
+                    return format!("{path}：仅提供路径");
                 }
-                Err(_) => format!("{path}：无法读取"),
-            }
-        }).collect()
-    }).await.map_err(|error| error.to_string())
+                let mut bytes = Vec::new();
+                match std::fs::File::open(file)
+                    .and_then(|f| f.take(remaining.min(16_000)).read_to_end(&mut bytes))
+                {
+                    Ok(size) => {
+                        remaining -= size as u64;
+                        format!(
+                            "{path}（最多 16 KB）：\n{}",
+                            String::from_utf8_lossy(&bytes)
+                        )
+                    }
+                    Err(_) => format!("{path}：无法读取"),
+                }
+            })
+            .collect()
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub async fn island_read_document(window_id: String, process_id: u32) -> Result<Option<String>, String> {
+pub async fn island_read_document(
+    window_id: String,
+    process_id: u32,
+) -> Result<Option<String>, String> {
     #[cfg(windows)]
     {
         tokio::task::spawn_blocking(move || native::read_document(&window_id, process_id))
-            .await.map_err(|error| error.to_string())
+            .await
+            .map_err(|error| error.to_string())
     }
     #[cfg(not(windows))]
     {
@@ -67,35 +104,65 @@ mod native {
         core::Interface,
         Win32::{
             Foundation::{LPARAM, LRESULT, POINT, WPARAM},
-            System::{Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED}, Variant::VARIANT},
+            System::{
+                Com::{
+                    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL,
+                    COINIT_APARTMENTTHREADED,
+                },
+                Variant::VARIANT,
+            },
             UI::{
-                Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId},
-                Input::KeyboardAndMouse::{GetDoubleClickTime, VK_CONTROL, VK_LCONTROL, VK_RCONTROL},
-                Shell::{IWebBrowser2, IShellFolderViewDual, IShellWindows, ShellWindows},
+                Accessibility::{
+                    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+                },
+                Input::KeyboardAndMouse::{
+                    GetDoubleClickTime, VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
+                },
+                Shell::{IShellFolderViewDual, IShellWindows, IWebBrowser2, ShellWindows},
                 WindowsAndMessaging::*,
             },
         },
     };
 
     pub(super) fn read_document(window_id: &str, process_id: u32) -> Option<String> {
-        use windows::Win32::{Foundation::HWND, UI::Accessibility::{
-            TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
-        }};
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::Accessibility::{
+                TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+            },
+        };
         let handle = usize::from_str_radix(window_id.strip_prefix("0x")?, 16).ok()?;
         let hwnd = HWND(handle as *mut _);
         unsafe {
             let mut current_pid = 0;
-            if GetWindowThreadProcessId(hwnd, Some(&mut current_pid)) == 0 || current_pid != process_id {
+            if GetWindowThreadProcessId(hwnd, Some(&mut current_pid)) == 0
+                || current_pid != process_id
+            {
                 return None;
             }
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
             let result = (|| {
-                let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL).ok()?;
+                let automation: IUIAutomation =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL).ok()?;
                 let root = automation.ElementFromHandle(hwnd).ok()?;
-                let condition = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_DocumentControlTypeId.0)).ok()?;
+                let condition = automation
+                    .CreatePropertyCondition(
+                        UIA_ControlTypePropertyId,
+                        &VARIANT::from(UIA_DocumentControlTypeId.0),
+                    )
+                    .ok()?;
                 let document = root.FindFirst(TreeScope_Descendants, &condition).ok()?;
-                let pattern = document.GetCurrentPattern(UIA_TextPatternId).ok()?.cast::<IUIAutomationTextPattern>().ok()?;
-                let text = pattern.DocumentRange().ok()?.GetText(24000).ok()?.to_string();
+                let pattern = document
+                    .GetCurrentPattern(UIA_TextPatternId)
+                    .ok()?
+                    .cast::<IUIAutomationTextPattern>()
+                    .ok()?;
+                let text = pattern
+                    .DocumentRange()
+                    .ok()?
+                    .GetText(24000)
+                    .ok()?
+                    .to_string();
                 (!text.trim().is_empty()).then_some(text)
             })();
             CoUninitialize();
@@ -121,48 +188,68 @@ mod native {
     unsafe extern "system" fn mouse(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if n >= 0 {
             let event = unsafe { &*(l.0 as *const MSLLHOOKSTRUCT) };
-            if event.flags & LLMHF_INJECTED == 0 && HOOK_STATE.with(|state| {
-                let mut state = state.borrow_mut();
-                let Some((chord, sender)) = state.as_mut() else { return false };
-                match w.0 as u32 {
-                    WM_RBUTTONDOWN => {
-                        chord.origin = Some(event.pt);
-                        chord.first = None;
-                        chord.ready = false;
-                    }
-                    WM_LBUTTONDOWN if chord.origin.is_some() => {
-                        if !chord.left_down && !chord.ready {
-                            let second = chord.first.is_some_and(|(first, time)| unsafe {
-                                event.time.wrapping_sub(time) <= GetDoubleClickTime()
-                                    && first.x.abs_diff(event.pt.x) <= GetSystemMetrics(SM_CXDOUBLECLK).max(1) as u32
-                                    && first.y.abs_diff(event.pt.y) <= GetSystemMetrics(SM_CYDOUBLECLK).max(1) as u32
-                            });
-                            chord.ready = second;
-                            chord.first = Some((event.pt, event.time));
+            if event.flags & LLMHF_INJECTED == 0
+                && HOOK_STATE.with(|state| {
+                    let mut state = state.borrow_mut();
+                    let Some((chord, sender)) = state.as_mut() else {
+                        return false;
+                    };
+                    match w.0 as u32 {
+                        WM_RBUTTONDOWN => {
+                            chord.origin = Some(event.pt);
+                            chord.first = None;
+                            chord.ready = false;
                         }
-                        chord.left_down = true;
-                        return true;
-                    }
-                    WM_LBUTTONUP if chord.left_down => { chord.left_down = false; return true; }
-                    WM_LBUTTONDOWN => { chord.drag = Some(event.pt); chord.selection = None; }
-                    WM_LBUTTONUP => {
-                        if let Some(start) = chord.drag.take() {
-                            if start.x.abs_diff(event.pt.x).max(start.y.abs_diff(event.pt.y)) >= 12 {
-                                chord.selection = Some(event.pt);
+                        WM_LBUTTONDOWN if chord.origin.is_some() => {
+                            if !chord.left_down && !chord.ready {
+                                let second = chord.first.is_some_and(|(first, time)| unsafe {
+                                    event.time.wrapping_sub(time) <= GetDoubleClickTime()
+                                        && first.x.abs_diff(event.pt.x)
+                                            <= GetSystemMetrics(SM_CXDOUBLECLK).max(1) as u32
+                                        && first.y.abs_diff(event.pt.y)
+                                            <= GetSystemMetrics(SM_CYDOUBLECLK).max(1) as u32
+                                });
+                                chord.ready = second;
+                                chord.first = Some((event.pt, event.time));
                             }
-                        }
-                    }
-                    WM_RBUTTONUP => {
-                        let origin = chord.origin.take();
-                        if let Some(origin) = origin.filter(|_| chord.ready && !chord.left_down) {
-                            let _ = sender.send((origin, event.pt, false));
+                            chord.left_down = true;
                             return true;
                         }
+                        WM_LBUTTONUP if chord.left_down => {
+                            chord.left_down = false;
+                            return true;
+                        }
+                        WM_LBUTTONDOWN => {
+                            chord.drag = Some(event.pt);
+                            chord.selection = None;
+                        }
+                        WM_LBUTTONUP => {
+                            if let Some(start) = chord.drag.take() {
+                                if start
+                                    .x
+                                    .abs_diff(event.pt.x)
+                                    .max(start.y.abs_diff(event.pt.y))
+                                    >= 12
+                                {
+                                    chord.selection = Some(event.pt);
+                                }
+                            }
+                        }
+                        WM_RBUTTONUP => {
+                            let origin = chord.origin.take();
+                            if let Some(origin) = origin.filter(|_| chord.ready && !chord.left_down)
+                            {
+                                let _ = sender.send((origin, event.pt, false));
+                                return true;
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                }
-                false
-            }) { return LRESULT(1); }
+                    false
+                })
+            {
+                return LRESULT(1);
+            }
         }
         unsafe { CallNextHookEx(None, n, w, l) }
     }
@@ -173,14 +260,23 @@ mod native {
             if event.flags.0 & LLKHF_INJECTED.0 == 0 {
                 HOOK_STATE.with(|state| {
                     let mut state = state.borrow_mut();
-                    let Some((chord, sender)) = state.as_mut() else { return };
-                    let ctrl = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL].iter().any(|key| u32::from(key.0) == event.vkCode);
+                    let Some((chord, sender)) = state.as_mut() else {
+                        return;
+                    };
+                    let ctrl = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL]
+                        .iter()
+                        .any(|key| u32::from(key.0) == event.vkCode);
                     match w.0 as u32 {
                         WM_KEYDOWN | WM_SYSKEYDOWN if ctrl => chord.ctrl = true,
-                        WM_KEYDOWN | WM_SYSKEYDOWN if chord.ctrl => { chord.ctrl = false; chord.selection = None; }
+                        WM_KEYDOWN | WM_SYSKEYDOWN if chord.ctrl => {
+                            chord.ctrl = false;
+                            chord.selection = None;
+                        }
                         WM_KEYUP | WM_SYSKEYUP if ctrl && chord.ctrl => {
                             chord.ctrl = false;
-                            if let Some(point) = chord.selection.take() { let _ = sender.send((point, point, true)); }
+                            if let Some(point) = chord.selection.take() {
+                                let _ = sender.send((point, point, true));
+                            }
                         }
                         _ => {}
                     }
@@ -205,16 +301,39 @@ mod native {
         let wanted = usize::from_str_radix(window_id.trim_start_matches("0x"), 16).ok()?;
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
         for index in 0..windows.Count().ok()? {
-            let Ok(dispatch) = windows.Item(&VARIANT::from(index)) else { continue };
-            let Ok(browser) = dispatch.cast::<IWebBrowser2>() else { continue };
-            if browser.HWND().ok().map(|h| h.0 as usize) != Some(wanted) { continue; }
-            let view = browser.Document().ok()?.cast::<IShellFolderViewDual>().ok()?;
+            let Ok(dispatch) = windows.Item(&VARIANT::from(index)) else {
+                continue;
+            };
+            let Ok(browser) = dispatch.cast::<IWebBrowser2>() else {
+                continue;
+            };
+            if browser.HWND().ok().map(|h| h.0 as usize) != Some(wanted) {
+                continue;
+            }
+            let view = browser
+                .Document()
+                .ok()?
+                .cast::<IShellFolderViewDual>()
+                .ok()?;
             let items = view.SelectedItems().ok()?;
             let paths = (0..items.Count().ok()?.min(100))
-                .filter_map(|i| items.Item(&VARIANT::from(i)).ok()?.Path().ok().map(|s| s.to_string()))
-                .filter(|s| std::path::Path::new(s).is_absolute()).collect();
-            let folder = view.Folder().ok()?.cast::<windows::Win32::UI::Shell::Folder2>().ok()
-                .and_then(|f| f.Self_().ok()?.Path().ok()).map(|s| s.to_string())
+                .filter_map(|i| {
+                    items
+                        .Item(&VARIANT::from(i))
+                        .ok()?
+                        .Path()
+                        .ok()
+                        .map(|s| s.to_string())
+                })
+                .filter(|s| std::path::Path::new(s).is_absolute())
+                .collect();
+            let folder = view
+                .Folder()
+                .ok()?
+                .cast::<windows::Win32::UI::Shell::Folder2>()
+                .ok()
+                .and_then(|f| f.Self_().ok()?.Path().ok())
+                .map(|s| s.to_string())
                 .filter(|s| std::path::Path::new(s).is_absolute());
             return Some((paths, folder));
         }
@@ -225,15 +344,23 @@ mod native {
         let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL).ok()?;
         let element = automation.GetFocusedElement().ok()?;
         let under = automation.ElementFromPoint(point).ok()?;
-        if element.CurrentProcessId().ok()? != under.CurrentProcessId().ok()? { return None; }
-        let pattern = element.GetCurrentPattern(UIA_TextPatternId).ok()?.cast::<IUIAutomationTextPattern>().ok()?;
+        if element.CurrentProcessId().ok()? != under.CurrentProcessId().ok()? {
+            return None;
+        }
+        let pattern = element
+            .GetCurrentPattern(UIA_TextPatternId)
+            .ok()?
+            .cast::<IUIAutomationTextPattern>()
+            .ok()?;
         let ranges = pattern.GetSelection().ok()?;
         let mut text = String::new();
         for index in 0..ranges.Length().ok()?.min(8) {
             let range = ranges.GetElement(index).ok()?;
             let part = range.GetText(8000).ok()?.to_string();
             if !part.trim().is_empty() {
-                if !text.is_empty() { text.push('\n'); }
+                if !text.is_empty() {
+                    text.push('\n');
+                }
                 text.push_str(&part);
             }
         }
@@ -243,19 +370,36 @@ mod native {
     pub fn start(app: tauri::AppHandle) {
         let (sender, receiver) = mpsc::channel::<(POINT, POINT, bool)>();
         std::thread::spawn(move || unsafe {
-            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() { return; }
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return;
+            }
             while let Ok((origin, release, selection_only)) = receiver.recv() {
                 let window = crate::island_cua::reference_at(origin.x, origin.y);
                 let (mut files, mut folder, mut selection) = (Vec::new(), None, None);
                 if let Some(target) = &window {
-                    if matches!(target.class_name.as_str(), "CabinetWClass" | "ExploreWClass") {
+                    if matches!(
+                        target.class_name.as_str(),
+                        "CabinetWClass" | "ExploreWClass"
+                    ) {
                         (files, folder) = explorer(&target.window_id).unwrap_or_default();
                     } else {
                         selection = selected_text(origin);
                     }
                 }
-                if selection_only && files.is_empty() && selection.is_none() { continue; }
-                let _ = app.emit("island_summon", Summon { x: release.x, y: release.y, window, files, folder, selection });
+                if selection_only && files.is_empty() && selection.is_none() {
+                    continue;
+                }
+                let _ = app.emit(
+                    "island_summon",
+                    Summon {
+                        x: release.x,
+                        y: release.y,
+                        window,
+                        files,
+                        folder,
+                        selection,
+                    },
+                );
             }
             CoUninitialize();
         });
@@ -270,7 +414,9 @@ mod native {
                         DispatchMessageW(&message);
                     }
                     let _ = UnhookWindowsHookEx(hook);
-                    if let Ok(hook) = keyboard_hook { let _ = UnhookWindowsHookEx(hook); }
+                    if let Ok(hook) = keyboard_hook {
+                        let _ = UnhookWindowsHookEx(hook);
+                    }
                 }
                 Err(error) => log::warn!("Island summon mouse hook: {error}"),
             }

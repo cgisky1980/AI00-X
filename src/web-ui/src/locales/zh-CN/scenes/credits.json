@@ -1,0 +1,292 @@
+{
+  "title": "积分中心",
+  "subtitle": "积分包永久有效；会员积分 31 天内有效，每日签到有奖",
+  "tabs": {
+    "usage": "积分消耗",
+    "recharge": "积分包",
+    "membership": "会员",
+    "invite": "邀请好友"
+  },
+  "newcomer": {
+    "aria": "新人权益",
+    "badge": "邀请制专属",
+    "text": "你通过好友邀请加入内测"
+  },
+  "plan": {
+    "free": "免费版",
+    "basic": "标准版",
+    "pro": "进阶版",
+    "flagship": "旗舰版",
+    "membership": "会员"
+  },
+  "usage": {
+    "signin": {
+      "ariaPlan": "签到有奖",
+      "ariaFree": "每日签到",
+      "titlePlan": "签到有奖",
+      "titleFree": "每日签到",
+      "descPlanSigned": "今日已签到，明天再来。",
+      "descPlanUnsigned": "今日签到奖励 {{range}} 点，账期内每天一次。",
+      "descFreeSigned": "今日已签到，明天再来吧。",
+      "descFreeUnsigned": "今日 {{range}} 点，仅可用于指定模型。",
+      "buttonPlanSigned": "今日已签",
+      "buttonPlanUnsigned": "去签到",
+      "buttonFreeSigned": "已签到",
+      "buttonFreeUnsigned": "立即签到",
+      "calendarLabel": "本月签到记录",
+      "daySigned": "{{date}} 已签到"
+    },
+    "weekdays": {
+      "mon": "一",
+      "tue": "二",
+      "wed": "三",
+      "thu": "四",
+      "fri": "五",
+      "sat": "六",
+      "sun": "日"
+    },
+    "balance": {
+      "aria": "当前积分余额",
+      "label": "当前积分",
+      "memberUntil": "会员至 {{date}}",
+      "table": {
+        "order": "顺序",
+        "type": "积分类型",
+        "balance": "余额",
+        "expiry": "过期时间"
+      },
+      "type": {
+        "reward": "奖励积分",
+        "member": "会员积分",
+        "permanent": "永久积分"
+      },
+      "expiry": {
+        "reward": "最后获得后 7 天内有效",
+        "member": "到账后 31 天内有效",
+        "permanent": "永久有效",
+        "date": "{{date}} 到期"
+      },
+      "note": "扣减顺序：奖励积分 → 会员积分 → 永久积分。余额按类型累计，每日签到积分自动累加。"
+    },
+    "stats": {
+      "aria": "用量统计（本地推理与远端消费分开）",
+      "monthLabel": "本月远端消耗（积分）",
+      "monthNote": "服务端账本 · 近 30 日窗口",
+      "loginSync": "登录后同步",
+      "localLabel": "本地推理 Token · 近 30 日",
+      "localNote": "{{calls}} 次调用 · 估算",
+      "localFailed": "本机记录读取失败",
+      "todayLabel": "今日远端消耗（积分）",
+      "todayNote": "本地推理不扣积分"
+    },
+    "chart": {
+      "aria": "远端积分消耗趋势",
+      "title": "远端积分消耗趋势",
+      "rangeLabel": "时间范围",
+      "range7": "近 7 日",
+      "range30": "近 30 日",
+      "loadFailed": "消耗数据加载失败",
+      "retry": "重试",
+      "empty": "还没有远端计费记录。本地推理不扣积分，其 token 用量见上方统计。",
+      "seriesAria": "近 {{days}} 日远端积分消耗趋势"
+    },
+    "models": {
+      "aria": "模型用量",
+      "title": "远端模型用量",
+      "note": "仅计费模型 · 近 {{days}} 日累计 {{credits}} 积分",
+      "callsTitle": "{{model}} · {{calls}} 次调用",
+      "cost": "{{credits}} 积分 · {{pct}}%"
+    },
+    "recent": {
+      "aria": "最近消耗",
+      "title": "最近消耗",
+      "charged": "已扣 {{credits}}",
+      "pending": "· 待结清 {{credits}}",
+      "total": "· 共 {{count}} 条",
+      "refresh": "刷新",
+      "emptyFailed": "最近记录加载失败",
+      "empty": "最近没有计费记录。",
+      "col": {
+        "time": "时间",
+        "model": "模型",
+        "type": "积分类型",
+        "cost": "扣减积分"
+      },
+      "flag": {
+        "pending": "待结清",
+        "estimated": "估算"
+      }
+    },
+    "creditType": {
+      "reward": "奖励积分",
+      "member": "会员积分",
+      "permanent": "永久积分",
+      "memberReward": "会员/奖励"
+    }
+  },
+  "recharge": {
+    "gridAria": "积分包档位",
+    "leadPrefix": "积分包 = ",
+    "leadStrong": "永久积分",
+    "leadSuffix": "，立即到账、永久有效。会员 = 同等额度会员积分（31 天内有效）+ 每日签到有奖。",
+    "instant": "立即到账 · 永久有效",
+    "bonus": "含赠送 {{credits}}",
+    "creditsUnit": "积分",
+    "empty": "积分包暂未开放，敬请期待。",
+    "confirm": {
+      "title": "确认购买",
+      "message": "将购买 {{credits}} 积分{{bonus}}，售价 ¥{{price}}，立即到账、永久有效。支付渠道接入后即可完成购买。",
+      "bonus": "（含赠送 {{credits}} 积分）",
+      "ok": "知道了"
+    }
+  },
+  "membership": {
+    "plansAria": "会员套餐",
+    "leadPrefix": "会员 = ",
+    "leadStrong": "会员积分",
+    "leadSuffix": "立即到账（31 天内有效，额度同同价积分包）；账期内每天还能签到有奖，额外赠送。",
+    "accessPrefix": "模型权限：",
+    "accessFreeSuffix": "仅可使用指定模型；",
+    "accessMemberSuffix": "可使用全部模型。",
+    "position": {
+      "free": {
+        "level": "适合先体验",
+        "detail": "顺手再升级"
+      },
+      "basic": {
+        "level": "适合轻量使用",
+        "detail": "日常问答、写作润色"
+      },
+      "pro": {
+        "level": "适合高频使用",
+        "detail": "编程开发、长文处理"
+      },
+      "flagship": {
+        "level": "适合重度使用",
+        "detail": "大规模代码、深度研究"
+      },
+      "fallback": {
+        "level": "按需选择",
+        "detail": "适合你的使用强度"
+      }
+    },
+    "priceUnit": "/ {{days}} 天",
+    "free": "免费",
+    "freeSigninNote": "点 / 天 · 每日签到",
+    "instantNote": "点立即到账 · {{days}} 天有效",
+    "perks": {
+      "allModels": "全部模型可用",
+      "signin": "每日签到有奖 · {{multiplier}} 倍奖励",
+      "signinOnly": "每日签到有奖"
+    },
+    "freeNote": "仅可使用指定模型",
+    "freeHint": "升级会员，解锁全部模型",
+    "footnote": "签到奖励为区间随机，需在账期内每日领取；会员积分为到账后 31 天内有效；积分包为永久积分；奖励积分在最后一次获得后 7 天内有效，每日签到可续期。",
+    "upgrade": "升级",
+    "current": "使用中",
+    "currentBadge": "当前套餐",
+    "upgradeSoon": "「{{name}}」升级即将开放，敬请期待"
+  },
+  "draw": {
+    "title": {
+      "plan": "签到有奖",
+      "free": "每日签到"
+    },
+    "range": {
+      "plan": "今日签到奖励 {{range}} 点",
+      "free": "今日可领 {{range}} 点 · 仅指定模型"
+    },
+    "unit": "点",
+    "spinning": "签到中…",
+    "button": {
+      "plan": "签到领取",
+      "free": "立即签到"
+    },
+    "result": {
+      "already": "今日已签到，明天再来。",
+      "prefix": "签到获得",
+      "suffix": "点"
+    },
+    "close": "收下",
+    "error": "签到失败，请稍后重试",
+    "retry": "再试一次",
+    "note": {
+      "plan": "奖励积分在最后一次获得后 7 天内有效；每日签到可持续续期。",
+      "free": "签到积分仅可用于指定模型；奖励积分在最后一次获得后 7 天内有效。"
+    }
+  },
+  "invite": {
+    "aria": {
+      "codes": "我的邀请码",
+      "rewards": "邀请奖励",
+      "rules": "邀请规则",
+      "records": "邀请记录"
+    },
+    "codes": {
+      "title": "我的邀请码",
+      "left": "还可生成 {{left}} 个",
+      "quotaNote": "名额 {{total}} = 基础 {{base}} + 消费解锁 {{unlocked}} + 好友激活回补 {{refunded}}（上限 20）",
+      "quotaEmpty": "名额已用完：消费每满 5000 分 +1；好友首次购买积分 +1；撤销未使用的邀请码可立即返还名额。",
+      "generate": "生成邀请码",
+      "generateWithCost": "生成邀请码（{{cost}} 积分）",
+      "generating": "生成中…",
+      "costNote": "每次生成消耗 {{cost}} 积分（免费模型专用积分不可用）；撤销或过期只返还名额，不退还积分。",
+      "copy": "复制",
+      "copySuccess": "邀请信息已复制",
+      "copySuccessDesc": "发给好友，注册时填写即可绑定",
+      "copyFailed": "复制失败，请手动复制邀请码",
+      "revoke": "撤销",
+      "revoking": "撤销中…",
+      "revokeConfirm": "撤销后该邀请码立即失效，名额返还，但消耗的积分不退还。确定撤销？",
+      "revokeSuccess": "已撤销，名额已返还",
+      "revokeFailed": "撤销失败，请稍后重试",
+      "generateSuccess": "邀请码已生成",
+      "generateFailed": "生成失败，请稍后重试",
+      "insufficientCredits": "积分不足，无法生成邀请码",
+      "empty": "还没有邀请码。生成后发给好友，好友在注册页填码即可绑定。",
+      "loadFailed": "邀请服务暂不可用，请稍后重试",
+      "expiresNever": "不设过期",
+      "expiresAt": "有效期至 {{date}}",
+      "usedBy": "{{name}} · 注册于 {{date}}",
+      "copyText": "我在用 Ai00-X，一个能跑本地 RWKV 的 AI 编程助手，目前邀请制内测、名额有限。用我的邀请码 {{code}} 注册 → {{url}}"
+    },
+    "codeStatus": {
+      "available": "未使用",
+      "using": "注册中",
+      "used": "已使用",
+      "expired": "已过期",
+      "revoked": "已撤销"
+    },
+    "rewards": {
+      "title": "邀请奖励",
+      "month": "本月已入账",
+      "monthNote": "实时入账",
+      "available": "可用奖励积分",
+      "availableNote": "{{date}} 前有效 · 仅用于 AI 消耗",
+      "availableNoExpiry": "仅用于 AI 消耗",
+      "availableNone": "暂无可用奖励",
+      "inRewardCredits": "计入奖励积分",
+      "total": "累计已入账",
+      "example": "好友每购买 1000 积分，你计 100 奖励积分（首年）"
+    },
+    "rules": {
+      "title": "邀请规则",
+      "item1": "好友用你的邀请码注册后 365 天内，每笔购买积分（积分包或会员立刻到账积分，含附赠）的 10% 计为你的奖励积分，单笔封顶 500 分；签到、抽奖等奖励积分不计入。",
+      "item2": "满一年后，每年仍有 3%，每位好友每年封顶 500 分。",
+      "item3": "好友的好友（二代）首年购买积分，额外得一代奖励的 30%。",
+      "item4": "好友购买积分后奖励实时入账；奖励积分按最后一次获得后 7 天有效，每日签到或新奖励可续期；仅用于 AI 消耗。",
+      "item5": "单账号每月奖励上限 5000 分（超出转人工审核）；邀请码一次性使用，刷单转人工审核。"
+    },
+    "records": {
+      "title": "邀请记录",
+      "empty": "还没有邀请记录。生成邀请码邀请好友加入吧！",
+      "registered": "注册于 {{date}}",
+      "paid": "已入账 {{credits}}",
+      "accrued": "待结算 {{credits}}"
+    },
+    "status": {
+      "pending": "未购买",
+      "activated": "已购买"
+    }
+  }
+}

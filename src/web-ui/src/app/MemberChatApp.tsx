@@ -2,7 +2,8 @@
  * MemberChatApp — 会员聊天窗口（桌面端独立 Tauri 窗口，免登陆）
  *
  * 薄壳：只负责布局组装与弹窗挂载，业务状态/动作全部在 memberChatStore。
- * 布局（QQ9 结构）：最左 rail 导航（头像/消息/联系人/频道/空间/设置），
+ * 布局（QQ9 结构）：最左 rail 导航（广场/消息/联系人/频道；账号头像与个人设置
+ * 已移到工作台侧栏，2026-12-03），
  * 列表面板（会话/联系人/频道树），中=频道头+频道主页（容器）或
  * 置顶+消息流+输入区（房间/私聊），右=信息面板（公告+成员，可开关）。
  */
@@ -12,7 +13,6 @@ import { Empty, toast, toastError, toastSuccess } from '@/component-library';
 import { ConnectionBanner } from './member-chat/components/ConnectionBanner';
 import { RailNav } from './member-chat/components/RailNav';
 import { Sidebar } from './member-chat/components/Sidebar';
-import { SettingsPage } from './member-chat/settings/SettingsPage';
 import { ChatHeader } from './member-chat/components/ChatHeader';
 import { PinBar } from './member-chat/components/PinBar';
 import { MessageList } from './member-chat/components/MessageList';
@@ -32,6 +32,8 @@ import {
 import { findChannelIn, useMemberChatStore } from './member-chat/store/memberChatStore';
 import { CommunityView } from './member-chat/community/CommunityView';
 import { useCommunityStore } from './member-chat/community/communityStore';
+import { subscribeWindowMessage, takePendingIntents } from '@/infrastructure/windows/windowBus';
+import { COMMUNITY_OPEN_RAIL, type CommunityOpenRailPayload } from './member-chat/railIntents';
 import './MemberChatApp.scss';
 
 const MemberChatApp: React.FC = () => {
@@ -45,8 +47,6 @@ const MemberChatApp: React.FC = () => {
   const friends = useMemberChatStore((s) => s.friends);
   const currentId = useMemberChatStore((s) => s.currentId);
   const unread = useMemberChatStore((s) => s.unread);
-  const connection = useMemberChatStore((s) => s.connection);
-  const myProfile = useMemberChatStore((s) => s.myProfile);
   const error = useMemberChatStore((s) => s.error);
   const notice = useMemberChatStore((s) => s.notice);
   const initSession = useMemberChatStore((s) => s.initSession);
@@ -72,6 +72,20 @@ const MemberChatApp: React.FC = () => {
     void initSession();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 工作台账号面板「消息」→ 落到指定 rail 页签：运行中走广播，冷启动取 pending。
+  useEffect(() => {
+    const apply = (payload?: CommunityOpenRailPayload): void => {
+      if (payload?.tab) setRailTab(payload.tab);
+    };
+    const pending = takePendingIntents<CommunityOpenRailPayload>(COMMUNITY_OPEN_RAIL);
+    if (pending[0]) apply(pending[0]);
+    return subscribeWindowMessage((message) => {
+      if (message.type !== COMMUNITY_OPEN_RAIL) return;
+      takePendingIntents<CommunityOpenRailPayload>(COMMUNITY_OPEN_RAIL);
+      apply(message.payload as CommunityOpenRailPayload | undefined);
+    });
+  }, [setRailTab]);
 
   // 通知统一走 DS toast
   useEffect(() => {
@@ -129,15 +143,10 @@ const MemberChatApp: React.FC = () => {
           unreadChats={unreadChats}
           friendReqCount={friendReqs.length}
           communityUnread={communityUnread}
-          connection={connection}
-          username={session?.username || '?'}
-          avatarSnapshot={myProfile?.avatarSnapshot}
         />
 
-        {/* 个人设置 / 社区广场：整页替换聊天区 */}
-        {railTab === 'settings' ? (
-          <SettingsPage />
-        ) : railTab === 'community' ? (
+        {/* 社区广场：整页替换聊天区（账号设置已移到工作台侧栏头像） */}
+        {railTab === 'community' ? (
           <CommunityView />
         ) : (
           <>

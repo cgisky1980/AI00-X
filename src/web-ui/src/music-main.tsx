@@ -7,5 +7,5 @@ import { bootstrapWindowPage } from './infrastructure/windows/bootstrapWindowPag
 void bootstrapWindowPage({
   name: 'MusicWindow',
   load: () => import('./app/MusicWindowApp'),
-  titleBar: { title: '乐' },
+  titleBar: { titleKey: 'window.titles.music' },
 });

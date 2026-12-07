@@ -245,6 +245,36 @@
     "templateName": "{{provider}} - {{modelName}}",
     "templateDescription": "{{description}} - {{modelName}}"
   },
+  "localModelVram": {
+    "title": "Local Model VRAM",
+    "description": "RWKV shares VRAM with smart routing; release it when unused and it reloads automatically on the next real call",
+    "status": {
+      "label": "Current Status",
+      "resident": "Resident{{size}}",
+      "idle": "Not loaded (no VRAM used)",
+      "busy": "Running inference",
+      "unknown": "Engine not registered (unavailable)"
+    },
+    "release": "Release Now",
+    "releasing": "Releasing…",
+    "released": "Local model VRAM released",
+    "releaseFailed": "Release failed: {{error}}",
+    "saved": "VRAM policy saved",
+    "saveFailed": "Save failed: {{error}}",
+    "keepAlive": {
+      "label": "Idle Release",
+      "description": "Unload the local model and free VRAM after the selected idle period; it reloads automatically on the next real call",
+      "forever": "Keep resident",
+      "tenMinutes": "Release after 10 minutes idle",
+      "fiveMinutes": "Release after 5 minutes idle",
+      "oneMinute": "Release after 1 minute idle",
+      "immediate": "Release immediately after use"
+    },
+    "predictiveWarmup": {
+      "label": "Predictive Warmup",
+      "description": "Preload the local model when an Agent session starts to shorten the first local tool round; turn off if you only use cloud models"
+    }
+  },
   "advancedSettings": {
     "title": "Advanced Settings",
     "inlineThinkInText": {

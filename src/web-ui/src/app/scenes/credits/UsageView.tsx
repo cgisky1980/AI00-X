@@ -16,9 +16,10 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarCheck, RefreshCw } from 'lucide-react';
-import { Button, Skeleton, toast, toastSuccess, toastWarning } from '@/component-library';
+import { Button, Skeleton } from '@/component-library';
 import {
   listMyLedger,
+  type BillingEntry,
   type MyLedgerResponse,
 } from '@/infrastructure/api/service-api/BillingApi';
 import {
@@ -27,7 +28,9 @@ import {
   type LocalUsage,
   type ServerUsage,
 } from '@/tools/todo/ai/usageApi';
+import { useI18n } from '@/infrastructure/i18n';
 import { useCreditsStore } from './creditsStore';
+import CreditsDrawModal from './CreditsDrawModal';
 import './UsageView.scss';
 
 /** 服务端聚合窗口（天数）；今日/本月/近 N 日均取自该窗口的日桶 */
@@ -51,24 +54,69 @@ function shortTime(iso: string): string {
   return iso.slice(11, 16);
 }
 
-/** token 数中文缩写（3.4 亿 / 326.9 万 / 9,820） */
-function fmtTokens(n: number): string {
-  if (n >= 1_0000_0000) return `${(n / 1_0000_0000).toFixed(1)} 亿`;
-  if (n >= 1_0000) return `${(n / 1_0000).toFixed(1)} 万`;
-  return n.toLocaleString('en-US');
+/** 积分：千分位 + 最多两位小数 */
+function fmtCredits(n: number): string {
+  return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+/** 扣减积分：固定两位小数（口径：精确到 0.01） */
+function fmtCost(n: number): string {
+  return n.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+type Translate = (key: string, options?: Record<string, unknown>) => string;
+
+/** 到期日展示 */
+function expiryLabel(
+  iso: string | null | undefined,
+  fallback: string,
+  t: Translate
+): string {
+  return iso ? t('usage.balance.expiry.date', { date: iso.slice(0, 10) }) : fallback;
+}
+
+/** 最近消耗：标注本次扣除的积分类型（旧数据回退到套餐/充值口径） */
+function creditTypeLabel(entry: BillingEntry, t: Translate): string {
+  const reward = entry.deducted_reward ?? 0;
+  const plan = entry.deducted_plan ?? 0;
+  const recharge = entry.deducted_recharge ?? 0;
+  if (reward + plan + recharge > 0) {
+    const labels: string[] = [];
+    if (reward > 0) labels.push(t('usage.creditType.reward'));
+    if (plan > 0) labels.push(t('usage.creditType.member'));
+    if (recharge > 0) labels.push(t('usage.creditType.permanent'));
+    return labels.join(' + ');
+  }
+  if (entry.deducted_from_recharge > 0) return t('usage.creditType.permanent');
+  if (entry.deducted_from_subscription > 0) return t('usage.creditType.memberReward');
+  return '—';
 }
 
 const RANGE_DAYS = { 7: 7, 30: 30 } as const;
 type RangeKey = keyof typeof RANGE_DAYS;
 
-const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
+const WEEKDAY_KEYS = [
+  'usage.weekdays.mon',
+  'usage.weekdays.tue',
+  'usage.weekdays.wed',
+  'usage.weekdays.thu',
+  'usage.weekdays.fri',
+  'usage.weekdays.sat',
+  'usage.weekdays.sun',
+];
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
 /** 纯 SVG 消耗趋势折线（黛青描边 + 淡充填，mono 坐标） */
-const UsageTrendChart: React.FC<{ series: { day: string; cost: number }[] }> = ({ series }) => {
+const UsageTrendChart: React.FC<{
+  series: { day: string; cost: number }[];
+  ariaLabel: string;
+}> = ({ series, ariaLabel }) => {
   const W = 600;
   const H = 160;
   const PAD_X = 8;
@@ -97,7 +145,7 @@ const UsageTrendChart: React.FC<{ series: { day: string; cost: number }[] }> = (
         className="ai00-x-credits-usage__chart"
         viewBox={`0 0 ${W} ${H}`}
         role="img"
-        aria-label={`近 ${series.length} 日远端积分消耗趋势`}
+        aria-label={ariaLabel}
         preserveAspectRatio="none"
       >
         <path className="ai00-x-credits-usage__chart-area" d={areaPath} />
@@ -125,6 +173,7 @@ const UsageTrendChart: React.FC<{ series: { day: string; cost: number }[] }> = (
 };
 
 const UsageView: React.FC = () => {
+  const { t, formatNumber } = useI18n('scenes/credits');
   const {
     summary,
     signinStatus,
@@ -132,7 +181,6 @@ const UsageView: React.FC = () => {
     loadingSignin,
     loadSummary,
     loadSignin,
-    doSignin,
   } = useCreditsStore();
   const [serverUsage, setServerUsage] = useState<ServerUsage | null>(null);
   const [ledger, setLedger] = useState<MyLedgerResponse | null>(null);
@@ -140,7 +188,7 @@ const UsageView: React.FC = () => {
   const [loadFailed, setLoadFailed] = useState(false);
   const [localUsage, setLocalUsage] = useState<LocalUsage | null>(null);
   const [range, setRange] = useState<RangeKey>(7);
-  const [signingIn, setSigningIn] = useState(false);
+  const [drawOpen, setDrawOpen] = useState(false);
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -173,26 +221,12 @@ const UsageView: React.FC = () => {
   }, [load, loadSummary, loadSignin, loadLocal]);
 
   const todaySigned = signinStatus?.today_signed ?? false;
-
-  const handleSignin = async () => {
-    if (signingIn || todaySigned) return;
-    setSigningIn(true);
-    try {
-      const result = await doSignin();
-      if (result.already_signed) {
-        toastWarning('今日已签到过啦');
-      } else {
-        // 只展示服务端返回的实发积分与连签天数；不做「明日可领」预估（服务端唯一权威）
-        toastSuccess(`签到成功，连签 ${result.streak ?? 1} 天，获得 ${result.credits_granted} 积分`, {
-          description: '邀请好友充值，你也拿分红',
-        });
-      }
-    } catch {
-      toast('签到失败，请稍后重试', { variant: 'error' });
-    } finally {
-      setSigningIn(false);
-    }
-  };
+  /** 会员走 plan_return（签到有奖）；免费走 free_reward（每日签到，仅指定模型）。 */
+  const isPlanDraw = signinStatus?.source === 'plan_return';
+  const todayMin = signinStatus?.today_min_credits;
+  const todayMax = signinStatus?.today_max_credits;
+  const rangeText =
+    todayMin != null && todayMax != null ? `${todayMin}–${todayMax}` : null;
 
   // 本月签到日历数据
   const calendar = useMemo(() => {
@@ -243,13 +277,10 @@ const UsageView: React.FC = () => {
       series.push({ day: key, cost: perDay.get(key) ?? 0 });
     }
 
-    // 模型聚合：服务端 byModel（credits 降序）
+    // 模型聚合：服务端 byModel（credits 降序）；只展示积分与调用次数
     const models = (serverUsage?.byModel ?? []).map(m => ({
       model: m.model,
       cost: m.credits,
-      // prompt 已含 cached（OpenAI 口径），另处单列 cached，避免重复计数。
-      tokens: Math.max(0, m.promptTokens - m.cachedTokens) + m.completionTokens,
-      cachedTokens: m.cachedTokens,
       calls: m.calls,
     }));
     const modelTotal = models.reduce((s, m) => s + m.cost, 0);
@@ -264,7 +295,6 @@ const UsageView: React.FC = () => {
       models,
       modelTotal,
       recent,
-      cachedTokens: serverUsage?.totals.cachedTokens ?? 0,
       hasRemoteData: (serverUsage?.totals.calls ?? 0) > 0 || (serverUsage?.totals.credits ?? 0) > 0,
     };
   }, [serverUsage, ledger, range]);
@@ -275,34 +305,59 @@ const UsageView: React.FC = () => {
   const ledgerTotal = ledger?.total ?? 0;
 
   const nextReset = summary?.next_reset_at ? summary.next_reset_at.slice(0, 10) : null;
-  const expiringSoon = summary?.expiring?.[0] ?? null;
+  const memberCredits = summary?.plan_remaining ?? 0;
+  const permanentCredits = summary?.recharge_remaining ?? 0;
+  const rewardCredits = summary?.reward_remaining ?? 0;
+  const totalCredits = summary?.total ?? 0;
+  const planLabel = summary?.plan_tier
+    ? t(`plan.${summary.plan_tier}`, {
+        defaultValue: summary.plan_display_name ?? summary.plan_tier,
+      })
+    : t('plan.free');
 
   return (
     <div className="ai00-x-credits-usage">
-      {/* 每日签到（自会员页迁入） */}
-      <section className="ai00-x-credits-usage__signin" aria-label="每日签到">
+      {/* 会员签到有奖 / 免费每日签到（按接口 source 切换） */}
+      <section
+        className="ai00-x-credits-usage__signin"
+        aria-label={t(isPlanDraw ? 'usage.signin.ariaPlan' : 'usage.signin.ariaFree')}
+      >
         <div className="ai00-x-credits-usage__signin-info">
           <h3 className="ai00-x-credits-usage__signin-title">
             <CalendarCheck size={16} aria-hidden />
-            每日签到
+            {t(isPlanDraw ? 'usage.signin.titlePlan' : 'usage.signin.titleFree')}
           </h3>
           <p className="ai00-x-credits-usage__signin-desc">
-            {todaySigned ? '今日已签到，明天再来吧。' : '签到领取积分奖励，连续签到不间断。'}
+            {isPlanDraw
+              ? todaySigned
+                ? t('usage.signin.descPlanSigned')
+                : t('usage.signin.descPlanUnsigned', { range: rangeText ?? '—' })
+              : todaySigned
+                ? t('usage.signin.descFreeSigned')
+                : t('usage.signin.descFreeUnsigned', { range: rangeText ?? '—' })}
           </p>
           <Button
             variant="primary"
             size="small"
-            onClick={handleSignin}
+            onClick={() => setDrawOpen(true)}
             disabled={todaySigned}
-            isLoading={signingIn}
           >
-            {todaySigned ? '已签到' : '立即签到'}
+            {todaySigned
+              ? isPlanDraw
+                ? t('usage.signin.buttonPlanSigned')
+                : t('usage.signin.buttonFreeSigned')
+              : isPlanDraw
+                ? t('usage.signin.buttonPlanUnsigned')
+                : t('usage.signin.buttonFreeUnsigned')}
           </Button>
         </div>
-        <div className="ai00-x-credits-usage__signin-calendar" aria-label="本月签到记录">
+        <div
+          className="ai00-x-credits-usage__signin-calendar"
+          aria-label={t('usage.signin.calendarLabel')}
+        >
           <div className="ai00-x-credits-usage__signin-grid">
-            {WEEKDAY_LABELS.map(w => (
-              <span key={w} className="ai00-x-credits-usage__signin-weekday">{w}</span>
+            {WEEKDAY_KEYS.map(key => (
+              <span key={key} className="ai00-x-credits-usage__signin-weekday">{t(key)}</span>
             ))}
             {Array.from({ length: calendar.leadingBlanks }, (_, i) => (
               <span key={`blank-${i}`} />
@@ -315,7 +370,11 @@ const UsageView: React.FC = () => {
                   cell.signed && 'ai00-x-credits-usage__signin-day--signed',
                   cell.isToday && 'ai00-x-credits-usage__signin-day--today',
                 ].filter(Boolean).join(' ')}
-                title={cell.signed ? `${cell.dateStr} 已签到` : cell.dateStr}
+                title={
+                  cell.signed
+                    ? t('usage.signin.daySigned', { date: cell.dateStr })
+                    : cell.dateStr
+                }
               >
                 {cell.day}
               </span>
@@ -327,74 +386,139 @@ const UsageView: React.FC = () => {
         </div>
       </section>
 
-      {/* 当前积分余额（自充值页迁入） */}
-      <section className="ai00-x-credits-usage__balance" aria-label="当前积分余额">
-        <div className="ai00-x-credits-usage__balance-main">
-          <span className="ai00-x-credits-usage__balance-label">当前积分</span>
+      {/* 当前积分：三类积分 + 各自过期时间 */}
+      <section
+        className="ai00-x-credits-usage__balance"
+        aria-label={t('usage.balance.aria')}
+      >
+        <header className="ai00-x-credits-usage__balance-head">
+          <span className="ai00-x-credits-usage__balance-label">
+            {t('usage.balance.label')}
+          </span>
           {loadingSummary && !summary ? (
             <Skeleton style={{ width: '160px', height: '32px' }} />
           ) : (
             <span className="ai00-x-credits-usage__balance-value ds-data">
-              {summary?.total ?? 0}
+              {fmtCredits(totalCredits)}
             </span>
           )}
-        </div>
-        <div className="ai00-x-credits-usage__balance-meta">
-          {summary?.plan_display_name && (
-            <span className="ai00-x-credits-usage__meta-item">{summary.plan_display_name}</span>
-          )}
-          {nextReset && (
-            <span className="ai00-x-credits-usage__meta-item ds-data">
-              套餐剩余 {summary?.plan_remaining ?? 0} 分 · {nextReset} 重置
-            </span>
-          )}
-          {(summary?.reward_remaining ?? 0) > 0 && (
-            <span className="ai00-x-credits-usage__meta-item ds-data">
-              分红 {summary?.reward_remaining} 分 · 仅限 AI 消耗
-            </span>
-          )}
-          {expiringSoon && (
-            <span className="ai00-x-credits-usage__meta-item ai00-x-credits-usage__meta-item--warn ds-data">
-              到期提醒：{expiringSoon.amount} 分 {expiringSoon.expires_at.slice(0, 10)} 前用掉
-            </span>
-          )}
-        </div>
+          <span className="ai00-x-credits-usage__balance-plan">
+            {planLabel}
+            {nextReset ? ` · ${t('usage.balance.memberUntil', { date: nextReset })}` : ''}
+          </span>
+        </header>
+
+        <table className="ai00-x-credits-usage__balance-table">
+          <thead>
+            <tr>
+              <th scope="col">{t('usage.balance.table.order')}</th>
+              <th scope="col">{t('usage.balance.table.type')}</th>
+              <th scope="col">{t('usage.balance.table.balance')}</th>
+              <th scope="col">{t('usage.balance.table.expiry')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>
+                <span className="ai00-x-credits-usage__balance-order ds-data">1</span>
+              </td>
+              <th scope="row">{t('usage.balance.type.reward')}</th>
+              <td className="ds-data">{fmtCredits(rewardCredits)}</td>
+              <td>
+                {expiryLabel(
+                  summary?.reward_expires_at,
+                  t('usage.balance.expiry.reward'),
+                  t
+                )}
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <span className="ai00-x-credits-usage__balance-order ds-data">2</span>
+              </td>
+              <th scope="row">{t('usage.balance.type.member')}</th>
+              <td className="ds-data">{fmtCredits(memberCredits)}</td>
+              <td>
+                {expiryLabel(
+                  summary?.plan_expires_at,
+                  t('usage.balance.expiry.member'),
+                  t
+                )}
+              </td>
+            </tr>
+            <tr>
+              <td>
+                <span className="ai00-x-credits-usage__balance-order ds-data">3</span>
+              </td>
+              <th scope="row">{t('usage.balance.type.permanent')}</th>
+              <td className="ds-data">{fmtCredits(permanentCredits)}</td>
+              <td>{t('usage.balance.expiry.permanent')}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <p className="ai00-x-credits-usage__balance-note">{t('usage.balance.note')}</p>
       </section>
 
       {/* 顶部统计条：本地推理 token 与远端积分并列，不做合并总量 */}
-      <section className="ai00-x-credits-usage__stats" aria-label="用量统计（本地推理与远端消费分开）">
+      <section
+        className="ai00-x-credits-usage__stats"
+        aria-label={t('usage.stats.aria')}
+      >
         <div className="ai00-x-credits-usage__stat">
           <span className="ai00-x-credits-usage__stat-value ds-data">
-            {loadFailed ? '—' : stats.monthCost}
+            {loadFailed ? '—' : fmtCredits(stats.monthCost)}
           </span>
-          <span className="ai00-x-credits-usage__stat-label">本月远端消耗（积分）</span>
+          <span className="ai00-x-credits-usage__stat-label">
+            {t('usage.stats.monthLabel')}
+          </span>
           <span className="ai00-x-credits-usage__stat-note">
-            {loadFailed ? '登录后同步' : '服务端账本 · 近 30 日窗口'}
+            {loadFailed ? t('usage.stats.loginSync') : t('usage.stats.monthNote')}
           </span>
         </div>
         <div className="ai00-x-credits-usage__stat">
           <span className="ai00-x-credits-usage__stat-value ds-data">
-            {localUsage ? fmtTokens(localUsage.totals.localTokens) : '—'}
+            {localUsage
+              ? formatNumber(localUsage.totals.localTokens, {
+                  notation: 'compact',
+                  maximumFractionDigits: 1,
+                })
+              : '—'}
           </span>
-          <span className="ai00-x-credits-usage__stat-label">本地推理 Token · 近 30 日</span>
+          <span className="ai00-x-credits-usage__stat-label">
+            {t('usage.stats.localLabel')}
+          </span>
           <span className="ai00-x-credits-usage__stat-note">
-            {localUsage ? `${localUsage.totals.localCalls} 次调用 · 估算` : '本机记录读取失败'}
+            {localUsage
+              ? t('usage.stats.localNote', { calls: localUsage.totals.localCalls })
+              : t('usage.stats.localFailed')}
           </span>
         </div>
         <div className="ai00-x-credits-usage__stat">
           <span className="ai00-x-credits-usage__stat-value ds-data">
-            {loadFailed ? '—' : stats.todayCost}
+            {loadFailed ? '—' : fmtCredits(stats.todayCost)}
           </span>
-          <span className="ai00-x-credits-usage__stat-label">今日远端消耗（积分）</span>
-          <span className="ai00-x-credits-usage__stat-note">本地推理不扣积分</span>
+          <span className="ai00-x-credits-usage__stat-label">
+            {t('usage.stats.todayLabel')}
+          </span>
+          <span className="ai00-x-credits-usage__stat-note">
+            {t('usage.stats.todayNote')}
+          </span>
         </div>
       </section>
 
       {/* 每日远端积分消耗趋势（本地推理不产生积分，不混入） */}
-      <section className="ai00-x-credits-usage__chart-card" aria-label="远端积分消耗趋势">
+      <section
+        className="ai00-x-credits-usage__chart-card"
+        aria-label={t('usage.chart.aria')}
+      >
         <header className="ai00-x-credits-usage__card-head">
-          <h3 className="ai00-x-credits-usage__card-title">远端积分消耗趋势</h3>
-          <div className="ai00-x-credits-usage__range" role="tablist" aria-label="时间范围">
+          <h3 className="ai00-x-credits-usage__card-title">{t('usage.chart.title')}</h3>
+          <div
+            className="ai00-x-credits-usage__range"
+            role="tablist"
+            aria-label={t('usage.chart.rangeLabel')}
+          >
             {(Object.keys(RANGE_DAYS) as unknown as string[]).map(key => (
               <button
                 key={key}
@@ -407,7 +531,7 @@ const UsageView: React.FC = () => {
                 ].filter(Boolean).join(' ')}
                 onClick={() => setRange(Number(key) as RangeKey)}
               >
-                近 {key} 日
+                {t(`usage.chart.range${key}`)}
               </button>
             ))}
           </div>
@@ -416,29 +540,35 @@ const UsageView: React.FC = () => {
           <Skeleton style={{ height: '160px' }} />
         ) : loadFailed ? (
           <div className="ai00-x-credits-usage__failed">
-            <p>消耗数据加载失败</p>
+            <p>{t('usage.chart.loadFailed')}</p>
             <Button variant="secondary" size="small" onClick={() => void load()}>
-              重试
+              {t('usage.chart.retry')}
             </Button>
           </div>
         ) : !hasData ? (
-          <p className="ai00-x-credits-usage__empty">
-            还没有远端计费记录。本地推理不扣积分，其 token 用量见上方统计。
-          </p>
+          <p className="ai00-x-credits-usage__empty">{t('usage.chart.empty')}</p>
         ) : (
-          <UsageTrendChart series={stats.series} />
+          <UsageTrendChart
+            series={stats.series}
+            ariaLabel={t('usage.chart.seriesAria', { days: stats.series.length })}
+          />
         )}
       </section>
 
       {hasData && (
         <>
           {/* 模型用量占比 */}
-          <section className="ai00-x-credits-usage__chart-card" aria-label="模型用量">
+          <section
+            className="ai00-x-credits-usage__chart-card"
+            aria-label={t('usage.models.aria')}
+          >
             <header className="ai00-x-credits-usage__card-head">
-              <h3 className="ai00-x-credits-usage__card-title">远端模型用量</h3>
+              <h3 className="ai00-x-credits-usage__card-title">{t('usage.models.title')}</h3>
               <span className="ai00-x-credits-usage__card-note ds-data">
-                仅计费模型 · 近 {USAGE_WINDOW_DAYS} 日累计 {stats.modelTotal} 积分
-                {stats.cachedTokens > 0 && ` · 缓存命中 ${fmtTokens(stats.cachedTokens)} tokens`}
+                {t('usage.models.note', {
+                  days: USAGE_WINDOW_DAYS,
+                  credits: fmtCredits(stats.modelTotal),
+                })}
               </span>
             </header>
             <ul className="ai00-x-credits-usage__models">
@@ -450,12 +580,18 @@ const UsageView: React.FC = () => {
                       <span className="ai00-x-credits-usage__model-dot" data-rank={Math.min(i, 3)} />
                       <span
                         className="ai00-x-credits-usage__model-name"
-                        title={`${m.model} · ${fmtTokens(m.tokens)} tokens${m.cachedTokens > 0 ? `（缓存 ${fmtTokens(m.cachedTokens)}）` : ''} · ${m.calls} 次调用`}
+                        title={t('usage.models.callsTitle', {
+                          model: m.model,
+                          calls: m.calls,
+                        })}
                       >
                         {m.model}
                       </span>
                       <span className="ai00-x-credits-usage__model-cost ds-data">
-                        {m.cost} 积分 · {pct.toFixed(pct < 10 && pct >= 1 ? 1 : 0)}%
+                        {t('usage.models.cost', {
+                          credits: fmtCredits(m.cost),
+                          pct: pct.toFixed(pct < 10 && pct >= 1 ? 1 : 0),
+                        })}
                       </span>
                     </div>
                     <div className="ai00-x-credits-usage__model-bar">
@@ -472,13 +608,17 @@ const UsageView: React.FC = () => {
           </section>
 
           {/* 最近消耗记录 */}
-          <section className="ai00-x-credits-usage__chart-card" aria-label="最近消耗">
+          <section
+            className="ai00-x-credits-usage__chart-card"
+            aria-label={t('usage.recent.aria')}
+          >
             <header className="ai00-x-credits-usage__card-head">
-              <h3 className="ai00-x-credits-usage__card-title">最近消耗</h3>
+              <h3 className="ai00-x-credits-usage__card-title">{t('usage.recent.title')}</h3>
               <span className="ai00-x-credits-usage__card-note ds-data">
-                已扣 {chargedCredits}
-                {pendingCredits > 0 && ` · 待结清 ${pendingCredits}`}
-                {ledgerTotal > 0 && ` · 共 ${ledgerTotal} 条`}
+                {t('usage.recent.charged', { credits: fmtCredits(chargedCredits) })}
+                {pendingCredits > 0 &&
+                  ` ${t('usage.recent.pending', { credits: fmtCredits(pendingCredits) })}`}
+                {ledgerTotal > 0 && ` ${t('usage.recent.total', { count: ledgerTotal })}`}
               </span>
               <Button
                 variant="ghost"
@@ -490,42 +630,65 @@ const UsageView: React.FC = () => {
                 }}
               >
                 <RefreshCw size={13} aria-hidden />
-                刷新
+                {t('usage.recent.refresh')}
               </Button>
             </header>
             {stats.recent.length === 0 ? (
               <p className="ai00-x-credits-usage__empty">
-                {ledger === null ? '最近记录加载失败' : '最近没有计费记录。'}
+                {ledger === null
+                  ? t('usage.recent.emptyFailed')
+                  : t('usage.recent.empty')}
               </p>
             ) : (
-              <ul className="ai00-x-credits-usage__records">
-                {stats.recent.map(e => (
-                  <li key={e.id} className="ai00-x-credits-usage__record">
-                    <span className="ai00-x-credits-usage__record-model" title={e.model}>{e.model}</span>
-                    {e.status === 'pending' && (
-                      <span className="ai00-x-credits-usage__flag ai00-x-credits-usage__flag--pending">待结清</span>
-                    )}
-                    {e.is_estimated && (
-                      <span className="ai00-x-credits-usage__flag ai00-x-credits-usage__flag--estimated">估算</span>
-                    )}
-                    <span className="ai00-x-credits-usage__record-tokens ds-data">
-                      {fmtTokens(e.prompt_tokens + e.completion_tokens)} tokens
-                      {e.cached_tokens > 0 && ` · 缓存 ${fmtTokens(e.cached_tokens)}`}
-                    </span>
-                    <span className="ai00-x-credits-usage__record-source ds-data">
-                      {e.deducted_from_subscription > 0 ? '套餐' : e.deducted_from_recharge > 0 ? '充值' : '—'}
-                    </span>
-                    <span className="ai00-x-credits-usage__record-time ds-data">
-                      {shortDate(e.created_at.slice(0, 10))} {shortTime(e.created_at)}
-                    </span>
-                    <span className="ai00-x-credits-usage__record-cost ds-data">-{e.cost_credits}</span>
-                  </li>
-                ))}
-              </ul>
+              <>
+                <div className="ai00-x-credits-usage__record-head" aria-hidden>
+                  <span>{t('usage.recent.col.time')}</span>
+                  <span>{t('usage.recent.col.model')}</span>
+                  <span>{t('usage.recent.col.type')}</span>
+                  <span>{t('usage.recent.col.cost')}</span>
+                </div>
+                <ul className="ai00-x-credits-usage__records">
+                  {stats.recent.map(e => (
+                    <li key={e.id} className="ai00-x-credits-usage__record">
+                      <span className="ai00-x-credits-usage__record-time ds-data">
+                        {shortDate(e.created_at.slice(0, 10))} {shortTime(e.created_at)}
+                      </span>
+                      <span className="ai00-x-credits-usage__record-model" title={e.model}>
+                        <span className="ai00-x-credits-usage__record-model-name">{e.model}</span>
+                        {e.status === 'pending' && (
+                          <span className="ai00-x-credits-usage__flag ai00-x-credits-usage__flag--pending">
+                            {t('usage.recent.flag.pending')}
+                          </span>
+                        )}
+                        {e.is_estimated && (
+                          <span className="ai00-x-credits-usage__flag ai00-x-credits-usage__flag--estimated">
+                            {t('usage.recent.flag.estimated')}
+                          </span>
+                        )}
+                      </span>
+                      <span className="ai00-x-credits-usage__record-source ds-data">
+                        {creditTypeLabel(e, t)}
+                      </span>
+                      <span className="ai00-x-credits-usage__record-cost ds-data">
+                        -{fmtCost(e.cost_credits)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
           </section>
         </>
       )}
+
+      <CreditsDrawModal
+        isOpen={drawOpen}
+        onClose={() => setDrawOpen(false)}
+        source={isPlanDraw ? 'plan_return' : 'free_reward'}
+        min={todayMin ?? 0}
+        max={todayMax ?? 0}
+        todaySigned={todaySigned}
+      />
     </div>
   );
 };

@@ -609,7 +609,9 @@ async fn chat_completions(req: &mut Request, res: &mut Response) {
                     res.body(json!({"error": {"message": error}}).to_string());
                 }
             }
-            Ok(reference) => forward_to_ai00_salvo(body, res, &reference, usage.with_route("local")).await,
+            Ok(reference) => {
+                forward_to_ai00_salvo(body, res, &reference, usage.with_route("local")).await
+            }
             Err(error) => {
                 res.status_code(StatusCode::BAD_GATEWAY);
                 res.body(json!({"error": {"message": error}}).to_string());
@@ -1901,7 +1903,8 @@ async fn forward_to_ai00_salvo(
                     } else {
                         res.status_code(StatusCode::BAD_GATEWAY);
                         res.body(
-                            json!({"error": {"message": text, "status": status.as_u16()}}).to_string(),
+                            json!({"error": {"message": text, "status": status.as_u16()}})
+                                .to_string(),
                         );
                     }
                     return;
@@ -2178,13 +2181,15 @@ fn openai_messages_to_rwkv_prompt(messages: &[Value], tools: Option<&[Value]>) -
             let path_hint = hinted_path(messages);
             let file_hint = hinted_file_path(messages);
             let content_hint = hinted_content(messages);
+            let keyword_hint = hinted_keyword(messages);
             let focus = focus_tool(tool_defs, messages);
             // 观测：few-shot 的路径/正文回声是否命中（3B 会逐字照抄示例值）。
             log::debug!(
-                "[ai-gateway] fewshot hints: path={:?} file={:?} content={:?} focus={:?}",
+                "[ai-gateway] fewshot hints: path={:?} file={:?} content={:?} keyword={:?} focus={:?}",
                 path_hint,
                 file_hint,
                 content_hint,
+                keyword_hint,
                 focus
             );
             if let Some(fewshot) = tool_fewshot_block(
@@ -2193,6 +2198,7 @@ fn openai_messages_to_rwkv_prompt(messages: &[Value], tools: Option<&[Value]>) -
                 path_hint.as_deref(),
                 file_hint.as_deref(),
                 content_hint.as_deref(),
+                keyword_hint.as_deref(),
                 focus,
             ) {
                 prompt.push_str(&fewshot);
@@ -2301,7 +2307,8 @@ fn openai_messages_to_rwkv_prompt(messages: &[Value], tools: Option<&[Value]>) -
     } else {
         prompt.push_str("Assistant: ");
     }
-    audit_prompt_format(&prompt);
+    // 格式自检下沉到 `rwkv_llm::pool_infer`（所有送入本地模型的提示词唯一出口），
+    // 摘要/网页筛选等直连路径也能被检出（2026-12-01 实测摘要空行曾绕过自检）。
     prompt
 }
 
@@ -2321,88 +2328,8 @@ fn push_prompt_block(blocks: &mut Vec<(bool, String)>, is_user: bool, text: Stri
     blocks.push((is_user, text));
 }
 
-/// 提示词格式自检（对齐 rwkv-pf 的关键规则，常开、零依赖）。
-///
-/// 为什么要有：`rwkv-prompt-format` 仓库里已有完整检查器，但推理链路此前
-/// **一次都没调用**——格式问题只能靠模型表现反推。这里把最致命且可判定的几条
-/// 内建到构造出口：连续 User / 连续 Assistant / 多 System / 生成点位置 / CRLF /
-/// 块内空行。违规只记 warn（不阻断推理），并支持 `AI00X_RWKV_PROMPT_DEBUG`
-/// 把真实提示词落盘，便于直接用 rwkv-pf 复查。
-fn audit_prompt_format(prompt: &str) {
-    let violations = scan_prompt_violations(prompt);
-    if !violations.is_empty() {
-        log::warn!("[ai-gateway] RWKV prompt format violations: {violations:?}");
-    }
-    if let Ok(path) = std::env::var("AI00X_RWKV_PROMPT_DEBUG") {
-        if !path.trim().is_empty() {
-            if let Err(e) = std::fs::write(&path, prompt) {
-                log::warn!("[ai-gateway] dump RWKV prompt to {path} failed: {e}");
-            }
-        }
-    }
-}
-
-/// 扫描提示词里的格式违规（返回 rwkv-pf 风格的规则名）。
-fn scan_prompt_violations(prompt: &str) -> Vec<String> {
-    const LABELS: [&str; 6] = [
-        "System:",
-        "Instruction:",
-        "User:",
-        "Assistant:",
-        "Input:",
-        "Response:",
-    ];
-    let mut violations: Vec<String> = Vec::new();
-    if prompt.contains("\r\n") {
-        violations.push("CRLF".to_string());
-    }
-    if prompt.contains("\n\n\n") {
-        violations.push("EXTRA_BLANK_SEPARATOR".to_string());
-    }
-    // 块边界恒为单个空行（sanitize 已折叠块内空行），按 "\n\n" 切分即等于块
-    let chunks: Vec<&str> = prompt
-        .split("\n\n")
-        .filter(|c| !c.trim().is_empty())
-        .collect();
-    let label_of = |chunk: &str| -> Option<&'static str> {
-        LABELS
-            .iter()
-            .copied()
-            .find(|label| chunk.starts_with(label))
-    };
-    let mut system_blocks = 0usize;
-    let mut previous: Option<&'static str> = None;
-    for chunk in &chunks {
-        let Some(label) = label_of(chunk) else {
-            violations.push("NO_ROLE_LABEL".to_string());
-            continue;
-        };
-        if label == "System:" {
-            system_blocks += 1;
-        }
-        if matches!(label, "User:" | "Assistant:") && previous == Some(label) {
-            violations.push(
-                if label == "User:" {
-                    "TWO_USER_TURNS"
-                } else {
-                    "TWO_ASSISTANT_TURNS"
-                }
-                .to_string(),
-            );
-        }
-        previous = Some(label);
-    }
-    if system_blocks > 1 {
-        violations.push("MULTIPLE_SYSTEM".to_string());
-    }
-    if !chunks
-        .last()
-        .is_some_and(|chunk| chunk.starts_with("Assistant:") || chunk.starts_with("Response:"))
-    {
-        violations.push("ENDS_ON_NON_ASSISTANT".to_string());
-    }
-    violations
-}
+// 提示词格式自检/修复已下沉到 `rwkv-rsv::prompt_format`（引擎层默认能力，
+// 所有送入 RWKV 的文本提示词共用；见 `rwkv_llm::pool_infer` 出口）。
 
 /// 取消息文本（兼容 string content 与数组 content 的 text 部分）。
 pub(crate) fn message_text(msg: &Value) -> Option<String> {
@@ -2589,6 +2516,37 @@ const FILE_EXTS: [&str; 8] = [".txt", ".md", ".json", ".csv", ".py", ".js", ".ts
 fn looks_like_known_file(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     FILE_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+/// brief 里「关键词 X」/「keyword X」的 X——grep 示例 pattern 的回声值。
+///
+/// 1130 权重会逐字复读示例里的 pattern（s2 实测抄固定样例 "TODO"，搜不到 brief
+/// 里的 ZQ）。示例回显 brief 的关键词后，即使照抄也正确。
+fn hinted_keyword(messages: &[Value]) -> Option<String> {
+    const MARKERS: [&str; 4] = ["关键词", "keyword", "搜索词", "pattern"];
+    for text in user_texts(messages).iter().rev() {
+        // ASCII 大小写折叠不改变字节长度，中文 marker 的偏移可直接复用。
+        let lower = text.to_ascii_lowercase();
+        for marker in MARKERS {
+            let Some(pos) = lower.find(marker) else {
+                continue;
+            };
+            let after = &text[pos + marker.len()..];
+            let token = after
+                .trim_start_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, ':' | '：' | '`' | '"' | '\'' | '「' | '『')
+                })
+                .split(|c: char| c.is_whitespace() || "，。；：、！？,;:!?`\"'（）()".contains(c))
+                .next()
+                .unwrap_or("")
+                .trim();
+            let chars = token.chars().count();
+            if (2..=24).contains(&chars) {
+                return Some(token.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn hinted_path(messages: &[Value]) -> Option<String> {
@@ -2902,6 +2860,7 @@ fn tool_fewshot_block(
     path_hint: Option<&str>,
     file_hint: Option<&str>,
     content_hint: Option<&str>,
+    keyword_hint: Option<&str>,
     focus: Option<&str>,
 ) -> Option<String> {
     // 优先选能合成出非空参数的工具做示例：空参数（{}）示例会让模型在需要
@@ -2917,7 +2876,13 @@ fn tool_fewshot_block(
     //
     // 2026-11-23 补 focus：3B 逐字模仿「最靠近真实任务」的示例，末位示例几乎
     // 决定工具选择——README 任务 2/2 选了 read_image，只因示例末位恰好是
-    // read_image。focus = brief 意图推断出的工具，其示例排进前四并挪到**末位**。
+    // read_image。focus = brief 意图推断出的工具，其示例排进前四。
+    //
+    // 2026-12-01（1130 权重 A/B）：示例里的 `User: Use the {name} tool.` 被 3B
+    // 当成**指令**执行，而不仅学格式。s15（read + summarize 两工具、brief 要
+    // 长文暗号）旧权重按末位示例选 summarize（6/8），新权重 7/8 直接照靠前的
+    // read 指令走。focus 已由 brief 意图确定时只保留 focus 一个示例——竞争
+    // 工具的指令示例会压过意图判定；hint（brief 点名工具）不受影响。
     let priority = |index: usize| -> u8 {
         let name = tools[index]
             .get("function")
@@ -2989,7 +2954,8 @@ fn tool_fewshot_block(
                             key,
                             path_hint,
                             file_hint,
-                            content_hint
+                            content_hint,
+                            keyword_hint
                         ))
                     }
                     "number" | "integer" => json!(1),
@@ -3001,7 +2967,8 @@ fn tool_fewshot_block(
                         key,
                         path_hint,
                         file_hint,
-                        content_hint
+                        content_hint,
+                        keyword_hint
                     )]),
                     _ => continue,
                 };
@@ -3024,14 +2991,13 @@ fn tool_fewshot_block(
     if examples.is_empty() {
         return empty_candidate;
     }
-    // 意图工具（focus）的示例挪到末位：最靠近真实任务的示例对 3B 的工具选择
-    // 影响最大；brief 点名了工具（hint）时不重排——点名工具的示例已在首位，
-    // 且它的名字会被直接照抄。
+    // 意图工具（focus）：brief 点名了工具（hint）时不裁剪——点名工具的示例已在
+    // 首位且名字会被直接照抄；否则只留 focus 的示例，避免其他工具的
+    // `Use the X tool.` 指令把 3B 带向错误工具（见上方 2026-12-01 说明）。
     if hint.is_none() {
         if let Some(name) = focus {
-            if let Some(pos) = examples.iter().position(|(n, _)| n == name) {
-                let item = examples.remove(pos);
-                examples.push(item);
+            if examples.iter().any(|(n, _)| n == name) {
+                examples.retain(|(n, _)| n == name);
             }
         }
     }
@@ -3043,18 +3009,27 @@ fn tool_fewshot_block(
 /// 示例里的固定文件名。
 /// `content_hint` = brief 里引号包起来的正文：write 的 content 优先用它
 /// （3B 会把示例正文逐字抄进真实写入内容）。
+/// `keyword_hint` = brief 里「关键词 X」的 X：grep 的 pattern 优先用它。
 fn sample_string_arg(
     tool: &str,
     key: &str,
     path_hint: Option<&str>,
     file_hint: Option<&str>,
     content_hint: Option<&str>,
+    keyword_hint: Option<&str>,
 ) -> String {
     // 检索类：pattern 的示例必须是能直接用的真实表达式（旧值恒为 "hello"，
     // 3B 会把 "hello" 当 glob 模式照抄，搜不到目标文件）。
     match (tool, key) {
         ("glob", "pattern") => return "**/*.md".to_string(),
-        ("grep", "pattern") => return "TODO".to_string(),
+        // 1130 权重会逐字复读示例 pattern（s2 实测 6–7/8 抄了 "TODO"）：
+        // brief 给了「关键词 X」时示例回显 X，抄也抄对。
+        ("grep", "pattern") => {
+            return keyword_hint
+                .filter(|k| !k.trim().is_empty())
+                .unwrap_or("TODO")
+                .to_string();
+        }
         ("grep", "include") | ("grep", "glob") => return "*.rs".to_string(),
         ("write", "content") => {
             return content_hint
@@ -3906,6 +3881,7 @@ fn tool_retry_plan(
     } else {
         narrowed
     };
+    let keyword_hint = hinted_keyword(messages);
     let example = focus.and_then(|name| {
         let required = required_params(Some(&narrowed), name);
         if required.is_empty() {
@@ -3914,7 +3890,8 @@ fn tool_retry_plan(
         let args = required
             .iter()
             .map(|(key, is_array)| {
-                let value = sample_string_arg(name, key, path_hint, None, None);
+                let value =
+                    sample_string_arg(name, key, path_hint, None, None, keyword_hint.as_deref());
                 if *is_array {
                     format!("\"{key}\": [\"{value}\"]")
                 } else {
@@ -5376,7 +5353,10 @@ mod tests {
         );
         assert!(prompt.contains("The working directory changed to C:/ws"));
         assert!(prompt.contains("Current runtime context snapshot."));
-        assert!(scan_prompt_violations(&prompt).is_empty(), "{prompt}");
+        assert!(
+            rwkv_rsv::prompt_format::scan_violations(&prompt).is_empty(),
+            "{prompt}"
+        );
     }
 
     #[test]
@@ -5398,30 +5378,29 @@ mod tests {
             "parallel calls must live in one assistant block: {prompt}"
         );
         assert_eq!(prompt.matches("User: Function output:").count(), 1);
-        assert!(scan_prompt_violations(&prompt).is_empty(), "{prompt}");
+        assert!(
+            rwkv_rsv::prompt_format::scan_violations(&prompt).is_empty(),
+            "{prompt}"
+        );
     }
 
     #[test]
     fn scan_flags_two_user_turns_and_multiple_system() {
         let bad = "System: a\n\nSystem: b\n\nUser: x\n\nUser: y\n\nAssistant: ";
-        let violations = scan_prompt_violations(bad);
-        assert!(
-            violations.contains(&"MULTIPLE_SYSTEM".to_string()),
-            "{violations:?}"
-        );
-        assert!(
-            violations.contains(&"TWO_USER_TURNS".to_string()),
-            "{violations:?}"
-        );
+        let violations = rwkv_rsv::prompt_format::scan_violations(bad);
+        assert!(violations.contains(&"MULTIPLE_SYSTEM"), "{violations:?}");
+        assert!(violations.contains(&"TWO_USER_TURNS"), "{violations:?}");
     }
 
     #[test]
     fn scan_accepts_wellformed_prompt() {
         let good = "System: a\n\nUser: x\n\nAssistant: ```json\n{\"name\": \"";
-        assert!(scan_prompt_violations(good).is_empty());
+        assert!(rwkv_rsv::prompt_format::scan_violations(good).is_empty());
         // 不以 Assistant 结尾 → 报错
         let truncated = "System: a\n\nUser: x\n\n";
-        assert!(scan_prompt_violations(truncated).contains(&"ENDS_ON_NON_ASSISTANT".to_string()));
+        assert!(
+            rwkv_rsv::prompt_format::scan_violations(truncated).contains(&"ENDS_ON_NON_ASSISTANT")
+        );
     }
 
     #[test]
@@ -5448,6 +5427,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap_or_default();
         assert!(
@@ -5458,8 +5438,8 @@ mod tests {
         assert!(block.contains("\"queries\": ["));
     }
 
-    /// 长文总结意图优先于「按 .md 判读」：summarize 在表内时 focus 必须是它
-    /// （末位示例决定 3B 的工具选择）；不在表内时退回原有规则，不丢示例。
+    /// 长文总结意图优先于「按 .md 判读」：summarize 在表内时 focus 必须是它；
+    /// 不在表内时退回原有规则，不丢示例。
     #[test]
     fn focus_prefers_summarize_for_summary_brief() {
         let read = json!({"type": "function", "function": {
@@ -5485,5 +5465,63 @@ mod tests {
         );
         // 工具集没有 summarize（编排者的只读轮）：仍按扩展名落到 read。
         assert_eq!(focus_tool(&[read], &messages), Some("read"));
+    }
+
+    /// focus 已由 brief 意图锁定 summarize 时，few-shot 不得再出现 read 的
+    /// `Use the read tool.` 指令——1130 权重会把指令示例当命令执行（s15 实测
+    /// 7/8 选 read 而非 summarize）。
+    #[test]
+    fn focus_example_excludes_competing_tools() {
+        let tools = vec![
+            json!({"type": "function", "function": {
+                "name": "read",
+                "description": "Read a file",
+                "parameters": {"properties": {"file_path": {"type": "string"}}}
+            }}),
+            json!({"type": "function", "function": {
+                "name": "ai00_text_summarize",
+                "description": "Summarize a long text LOCALLY",
+                "parameters": {"properties": {
+                    "path": {"type": "string"},
+                    "focus": {"type": "string"}
+                }}
+            }}),
+        ];
+        let block = tool_fewshot_block(
+            &tools,
+            None,
+            None,
+            Some("C:\\ws\\notes-long.md"),
+            None,
+            None,
+            Some("ai00_text_summarize"),
+        )
+        .unwrap_or_default();
+        assert!(
+            block.contains("User: Use the ai00_text_summarize tool."),
+            "{block}"
+        );
+        assert!(!block.contains("User: Use the read tool."), "{block}");
+        // 示例路径回显 brief 里的完整路径（s12 的路径纠偏依赖同一 hint）
+        assert!(block.contains("notes-long.md"), "{block}");
+    }
+
+    /// grep 示例回显 brief 关键词：1130 权重照抄示例 pattern（实测抄 "TODO"），
+    /// 回显后即使照抄也正确。
+    #[test]
+    fn keyword_hint_echoes_grep_pattern() {
+        let messages = vec![json!({
+            "role": "user",
+            "content": "请在报告里搜索关键词 暗号ZQ。"
+        })];
+        assert_eq!(hinted_keyword(&messages).as_deref(), Some("暗号ZQ"));
+        let tools = vec![json!({"type": "function", "function": {
+            "name": "grep",
+            "parameters": {"properties": {"pattern": {"type": "string"}}}
+        }})];
+        let block =
+            tool_fewshot_block(&tools, None, None, None, None, Some("暗号ZQ"), Some("grep"))
+                .unwrap_or_default();
+        assert!(block.contains("\"pattern\": \"暗号ZQ\""), "{block}");
     }
 }

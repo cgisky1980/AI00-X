@@ -8,6 +8,7 @@
  * - 状态按 scope（工作台 id）记忆到 localStorage，重载后恢复。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 
 export const HOME_TAB_KEY = 'home';
 const FILE_TAB_PREFIX = 'file:';
@@ -107,6 +108,33 @@ export function useWorkbenchTabs(scope: string): UseWorkbenchTabsResult {
       // 存储不可用只是不记忆，不影响使用
     }
   }, [paths, activeKey, scope]);
+
+  // 恢复的记忆可能指向已删除的文件（项目被删/改名后）：剔除不存在的路径。
+  // 查询失败按「存在」处理（fail-open），不因命令异常误删可打开的标签。
+  useEffect(() => {
+    if (paths.length === 0) return undefined;
+    let cancelled = false;
+    void Promise.all(
+      paths.map(async (path) => {
+        const exists = await invoke<boolean>('check_path_exists', {
+          request: { path },
+        }).catch(() => true);
+        return [path, exists] as const;
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      const alive = results.filter(([, exists]) => exists).map(([path]) => path);
+      if (alive.length === paths.length) return;
+      setPaths(alive);
+      setActiveKeyState((current) =>
+        isKnownTab(current, alive) ? current : HOME_TAB_KEY,
+      );
+      orderRef.current = orderRef.current.filter((item) => alive.includes(item));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [paths]);
 
   const setActiveKey = useCallback((key: string): void => {
     setActiveKeyState(key);

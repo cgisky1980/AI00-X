@@ -13,7 +13,7 @@ const BUNDLED: &str = include_str!("../../../../local-models-manifest.json");
 const SOURCES: &[&str] = &[
     "https://modelscope.cn/models/cgisky/Ai00-X/resolve/master/local-models-manifest.json",
     "https://huggingface.co/cgisky/ai00-x/resolve/main/local-models-manifest.json",
-    "https://raw.githubusercontent.com/cgisky1980/ai00-x-client/master/local-models-manifest.json",
+    "https://raw.githubusercontent.com/cgisky1980/AI00-X/master/local-models-manifest.json",
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

@@ -5,7 +5,7 @@
  * contacts 态 = 好友 + 好友申请入口 + 添加好友
  * channels 态 = 官方频道树（容器→房间）；超管可创建官方频道
  * community 态 = 由 MemberChatApp 整页替换为 CommunityView，不经此处；
- * settings 态由 MemberChatApp 整页替换为 SettingsPage，不经此处
+ * 账号设置已移到工作台侧栏头像（SettingsPage → 工作台「我的账号」场景）
  * 顶部搜索为纯前端本地过滤（不接后端）。
  */
 import React, { useMemo, useState } from 'react';

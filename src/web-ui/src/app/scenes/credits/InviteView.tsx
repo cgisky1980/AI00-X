@@ -1,35 +1,35 @@
 /**
- * InviteView — 邀请有礼页（积分中心第三页签）。
+ * InviteView — 邀请好友页（积分中心页签）。
  *
- * 功能（契约：参考/邀请码机制-实施方案设计.md v2.11）：
- * - 领取制邀请码：未领取态（朱砂 CTA）/ 已领取态（码 + 复制链接），一人一码终身唯一
- * - 本月待结算分红实时展示（accrued，月底结算前不可用）
- * - 邀请记录（昵称打码 + 状态 + 分红）
- * - 会员打折券：分档（basic/pro/flagship），累计付费邀请数解锁，分红兑换，每月限兑
- * - 奖励规则折叠面板
+ * 契约：参考/邀请码机制-实施方案设计.md v3.0（统一邀请码 + 持续积分奖励）
+ * - 我的邀请码：按名额生成一次性邀请码，列表可见、可复制、可撤销
+ * - 邀请奖励：本月已入账 / 可用奖励积分（带到期日）/ 累计已入账（实时入账）
+ * - 邀请规则 + 邀请记录
+ * - 不提供会员打折券（支付与用券链路未接入，后端能力保留但不露出）
  *
- * 视觉纪律（新东方极简）：墨阶 token 表面、衬线标题、mono+tabular 数字
- * （.ds-data）、朱砂 --color-brand-seal 一屏一处（领码/复制 CTA）。
- * 口径纪律：积分只以积分数字展示，严禁出现积分↔人民币换算率。
+ * 口径纪律：
+ * - 用户可见文案统一「邀请奖励 / 奖励积分」，禁用「分红/分成/佣金/返利」。
+ * - 积分只以积分数字展示，严禁出现积分↔人民币换算率。
  *
- * 文案说明：credits 场景现有页面（RechargeView/MembershipView）均为中文硬编码，
- * 本页保持一致；场景整体 i18n 化另行统一处理。
+ * 文案：全部走 `scenes/credits` i18n 命名空间。
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Gift, Link2, Ticket, Users } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Coins, Gift, Link2, Users } from 'lucide-react';
 import { Button, Tag, toast, toastSuccess, Skeleton } from '@/component-library';
+import { useI18n } from '@/infrastructure/i18n';
 import { createLogger } from '@/shared/utils/logger';
 import './InviteView.scss';
 import {
-  claimInviteCode,
-  exchangeCoupon,
-  getInviteCoupons,
+  createInviteCode,
   getInviteSummary,
+  listInviteCodes,
   listInvitees,
-  type InviteCoupon,
-  type InviteCouponTier,
+  revokeInviteCode,
+  type InviteCodeEntry,
+  type InviteCodeStatus,
   type InviteeEntry,
+  type InviteQuota,
   type InviteSummary,
 } from '@/infrastructure/api/service-api/InviteApi';
 
@@ -40,50 +40,66 @@ function track(event: string, data?: Record<string, unknown>): void {
   log.info(`invite_telemetry ${event}`, data);
 }
 
-/** 折扣率 → 「X 折」 */
-function fmtDiscount(discount: number): string {
-  const zhe = Number((discount * 10).toFixed(1));
-  return `${Number.isInteger(zhe) ? zhe : zhe.toFixed(1)} 折`;
-}
-
-function fmtDate(iso: string): string {
+function fmtDate(iso: string | null | undefined): string {
   return iso ? iso.slice(0, 10) : '';
 }
 
+/** 邀请码状态 → 展示 */
+const CODE_STATUS_META: Record<
+  InviteCodeStatus,
+  { key: string; color: 'green' | 'blue' | 'gray' | 'yellow' | 'red' }
+> = {
+  available: { key: 'invite.codeStatus.available', color: 'green' },
+  using: { key: 'invite.codeStatus.using', color: 'blue' },
+  used: { key: 'invite.codeStatus.used', color: 'gray' },
+  expired: { key: 'invite.codeStatus.expired', color: 'yellow' },
+  revoked: { key: 'invite.codeStatus.revoked', color: 'red' },
+};
+
 /** 邀请状态 → 展示 */
-const STATUS_META: Record<InviteeEntry['status'], { label: string; tone: 'done' | 'pending' }> = {
-  pending: { label: '未充值', tone: 'pending' },
-  activated: { label: '已充值', tone: 'done' },
-  retained: { label: '留存达标', tone: 'done' },
+const INVITEE_STATUS_META: Record<
+  InviteeEntry['status'],
+  { key: string; color: 'green' | 'gray' }
+> = {
+  pending: { key: 'invite.status.pending', color: 'gray' },
+  activated: { key: 'invite.status.activated', color: 'green' },
 };
 
 const InviteView: React.FC = () => {
+  const { t } = useI18n('scenes/credits');
   const [summary, setSummary] = useState<InviteSummary | null>(null);
+  const [quota, setQuota] = useState<InviteQuota | null>(null);
+  const [codeCost, setCodeCost] = useState(0);
+  const [codes, setCodes] = useState<InviteCodeEntry[]>([]);
   const [invitees, setInvitees] = useState<InviteeEntry[]>([]);
-  const [tiers, setTiers] = useState<InviteCouponTier[]>([]);
-  const [coupons, setCoupons] = useState<InviteCoupon[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [claiming, setClaiming] = useState(false);
-  const [exchangingKey, setExchangingKey] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [revokingId, setRevokingId] = useState<number | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setLoadFailed(false);
-    const [summaryRes, listRes, couponRes] = await Promise.allSettled([
+    const [summaryRes, codesRes, listRes] = await Promise.allSettled([
       getInviteSummary(),
+      listInviteCodes(),
       listInvitees(),
-      getInviteCoupons(),
     ]);
-    if (summaryRes.status === 'fulfilled') setSummary(summaryRes.value);
-    if (listRes.status === 'fulfilled') setInvitees(listRes.value.items ?? []);
-    if (couponRes.status === 'fulfilled') {
-      setTiers(couponRes.value.tiers ?? []);
-      setCoupons(couponRes.value.coupons ?? []);
+    if (summaryRes.status === 'fulfilled') {
+      setSummary(summaryRes.value);
+      setQuota(summaryRes.value.quota);
+      setCodeCost(summaryRes.value.code_cost_credits ?? 0);
+    } else if (codesRes.status === 'fulfilled') {
+      setQuota(codesRes.value.quota);
+      setCodeCost(codesRes.value.code_cost_credits ?? 0);
     }
+    if (codesRes.status === 'fulfilled') setCodes(codesRes.value.items ?? []);
+    if (listRes.status === 'fulfilled') setInvitees(listRes.value.items ?? []);
     const allRejected =
-      summaryRes.status === 'rejected' && listRes.status === 'rejected' && couponRes.status === 'rejected';
+      summaryRes.status === 'rejected' &&
+      codesRes.status === 'rejected' &&
+      listRes.status === 'rejected';
     setLoadFailed(allRejected);
     setLoading(false);
     if (allRejected) {
@@ -96,250 +112,292 @@ const InviteView: React.FC = () => {
     void load();
   }, [load]);
 
-  const claimed = summary?.code_status === 'claimed';
-  const inviteCode = summary?.invite_code ?? '';
-  const shareUrl = summary?.share_url ?? '';
+  const left = quota?.left ?? 0;
+  const noQuota = !loading && !loadFailed && left <= 0;
 
-  /** 复制分享文案（朱砂 CTA；一屏一处朱砂，两态共用此动作） */
-  const handleCopy = useCallback(async () => {
-    track('invite_copy', { has_url: Boolean(shareUrl) });
-    const text = shareUrl
-      ? `我在用 Ai00-X，一个能跑本地 RWKV 的 AI 编程助手，目前邀请制内测、名额有限。用我的邀请码 ${inviteCode} 注册 → ${shareUrl}`
-      : inviteCode;
-    try {
-      await navigator.clipboard.writeText(text);
-      toastSuccess('已复制邀请信息，快去分享吧', { description: '好友凭邀请码注册充值，你可得分红' });
-    } catch {
-      toast('复制失败，请手动复制邀请码', { variant: 'error' });
-    }
-  }, [inviteCode, shareUrl]);
-
-  const handleClaim = useCallback(async () => {
-    setClaiming(true);
-    try {
-      // 服务端只回 { code_status, invite_code, share_url }，先合并再重拉完整总览
-      const next = await claimInviteCode();
-      setSummary(prev => ({ ...(prev as InviteSummary), ...next }));
-      track('invite_claim_success');
-      toastSuccess('邀请码已领取，终身专属');
-      void getInviteSummary().then(setSummary).catch(() => {});
-    } catch (err) {
-      track('invite_claim_failed');
-      toast(err instanceof Error ? err.message : '领取失败，请稍后重试', { variant: 'error' });
-    } finally {
-      setClaiming(false);
-    }
-  }, []);
-
-  const handleExchange = useCallback(
-    async (tierKey: string) => {
-      setExchangingKey(tierKey);
+  /** 复制分享文案（朱砂 CTA 只在生成按钮，复制用次级按钮） */
+  const handleCopy = useCallback(
+    async (entry: InviteCodeEntry) => {
+      track('invite_copy', { code_id: entry.id });
+      const text = t('invite.codes.copyText', {
+        code: entry.code,
+        url: entry.share_url,
+      });
       try {
-        const payload = await exchangeCoupon(tierKey);
-        setTiers(payload.tiers ?? []);
-        setCoupons(payload.coupons ?? []);
-        track('invite_coupon_exchange', { tier: tierKey });
-        toastSuccess('兑换成功，券已放入券包');
-        // 兑换消耗了分红余额，刷新总览
-        void getInviteSummary().then(setSummary).catch(() => {});
-      } catch (err) {
-        toast(err instanceof Error ? err.message : '兑换失败，请稍后重试', { variant: 'error' });
-      } finally {
-        setExchangingKey(null);
+        await navigator.clipboard.writeText(text);
+        toastSuccess(t('invite.codes.copySuccess'), {
+          description: t('invite.codes.copySuccessDesc'),
+        });
+      } catch {
+        toast(t('invite.codes.copyFailed'), { variant: 'error' });
       }
     },
-    []
+    [t]
   );
 
-  const quota = summary?.quota;
-  const activeCoupons = useMemo(() => coupons.filter(c => c.status === 'active'), [coupons]);
+  const handleGenerate = useCallback(async () => {
+    setCreating(true);
+    try {
+      const payload = await createInviteCode();
+      setCodes(prev => [payload.code, ...prev]);
+      setQuota(payload.quota);
+      track('invite_code_generate');
+      toastSuccess(t('invite.codes.generateSuccess'));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      toast(
+        message.includes('insufficient credits')
+          ? t('invite.codes.insufficientCredits')
+          : message || t('invite.codes.generateFailed'),
+        { variant: 'error' }
+      );
+    } finally {
+      setCreating(false);
+    }
+  }, [t]);
+
+  const handleRevoke = useCallback(
+    async (entry: InviteCodeEntry) => {
+      if (!window.confirm(t('invite.codes.revokeConfirm'))) return;
+      setRevokingId(entry.id);
+      try {
+        const payload = await revokeInviteCode(entry.id);
+        setCodes(prev =>
+          prev.map(item => (item.id === entry.id ? { ...item, status: 'revoked' } : item))
+        );
+        setQuota(payload.quota);
+        track('invite_code_revoke', { code_id: entry.id });
+        toastSuccess(t('invite.codes.revokeSuccess'));
+      } catch (err) {
+        toast(err instanceof Error ? err.message : t('invite.codes.revokeFailed'), {
+          variant: 'error',
+        });
+      } finally {
+        setRevokingId(null);
+      }
+    },
+    [t]
+  );
 
   return (
     <div className="ai00-x-credits-invite">
-      {/* 邀请码卡片（领取制两态） */}
-      <section className="ai00-x-credits-invite__hero" aria-label="我的邀请码">
-        <div className="ai00-x-credits-invite__hero-info">
-          <h3 className="ai00-x-credits-invite__hero-title">好友凭你的邀请码充值，你得分红</h3>
-          <p className="ai00-x-credits-invite__hero-desc">
-            首年 10%，之后年年有；你的分红还能兑换会员打折券
-          </p>
-        </div>
-        {loading ? (
-          <Skeleton style={{ height: 'var(--size-gap-9)', width: '220px' }} />
-        ) : claimed ? (
-          <div className="ai00-x-credits-invite__claimed">
-            <div className="ai00-x-credits-invite__code-block">
-              <span className="ai00-x-credits-invite__code-label">你的邀请码</span>
-              <span className="ai00-x-credits-invite__code ds-data">{inviteCode}</span>
-            </div>
-            <Button variant="primary" size="small" onClick={() => void handleCopy()}>
-              <Link2 size={14} />
-              复制邀请
-            </Button>
-          </div>
-        ) : (
-          <Button
-            variant="primary"
-            size="small"
-            disabled={claiming}
-            onClick={() => void handleClaim()}
-            className="ai00-x-credits-invite__claim-cta"
-          >
-            <Gift size={14} />
-            {claiming ? '领取中…' : '领取我的邀请码'}
-          </Button>
-        )}
-      </section>
+      {/* 我的邀请码（唯一朱砂 CTA = 生成） */}
+      <section className="ai00-x-credits-invite__codes" aria-label={t('invite.aria.codes')}>
+        <header className="ai00-x-credits-invite__section-head">
+          <Gift size={16} aria-hidden />
+          <h4>{t('invite.codes.title')}</h4>
+          {!loading && !loadFailed && (
+            <span className="ai00-x-credits-invite__section-note">
+              {t('invite.codes.left', { left })}
+            </span>
+          )}
+        </header>
 
-      {/* 数据总览：名额 / 邀请 / 本月待结算分红 */}
-      <section className="ai00-x-credits-invite__stats" aria-label="邀请数据">
         {loading ? (
           <Skeleton style={{ height: 'var(--size-gap-13)' }} />
         ) : loadFailed ? (
-          <p className="ai00-x-credits-invite__empty">邀请服务暂不可用，请稍后重试</p>
+          <p className="ai00-x-credits-invite__empty">{t('invite.codes.loadFailed')}</p>
         ) : (
           <>
-            <div className="ai00-x-credits-invite__stat">
-              <span className="ai00-x-credits-invite__stat-label">剩余名额</span>
-              <span className="ai00-x-credits-invite__stat-value ds-data">{quota?.left ?? 0}</span>
+            <div className="ai00-x-credits-invite__quota-row">
+              <p className="ai00-x-credits-invite__quota-note">
+                {quota
+                  ? t('invite.codes.quotaNote', {
+                      total: quota.total,
+                      base: quota.base,
+                      unlocked: quota.unlocked,
+                      refunded: quota.refunded,
+                    })
+                  : ''}
+              </p>
+              <Button
+                variant="primary"
+                size="small"
+                disabled={creating || left <= 0}
+                onClick={() => void handleGenerate()}
+                className="ai00-x-credits-invite__generate"
+              >
+                <Gift size={14} />
+                {creating
+                  ? t('invite.codes.generating')
+                  : codeCost > 0
+                    ? t('invite.codes.generateWithCost', { cost: codeCost })
+                    : t('invite.codes.generate')}
+              </Button>
             </div>
-            <div className="ai00-x-credits-invite__stat">
-              <span className="ai00-x-credits-invite__stat-label">已邀请</span>
-              <span className="ai00-x-credits-invite__stat-value ds-data">
-                {summary?.invited_count ?? 0}
-              </span>
-            </div>
-            <div className="ai00-x-credits-invite__stat">
-              <span className="ai00-x-credits-invite__stat-label">已充值</span>
-              <span className="ai00-x-credits-invite__stat-value ds-data">
-                {summary?.activated_count ?? 0}
-              </span>
-            </div>
-            <div className="ai00-x-credits-invite__stat ai00-x-credits-invite__stat--accrued">
-              <span className="ai00-x-credits-invite__stat-label">本月待结算分红</span>
-              <span className="ai00-x-credits-invite__stat-value ds-data">
-                {summary?.month_accrued ?? 0}
-              </span>
-              <span className="ai00-x-credits-invite__stat-note">月底统一入账</span>
-            </div>
-            <div className="ai00-x-credits-invite__stat">
-              <span className="ai00-x-credits-invite__stat-label">累计已入账</span>
-              <span className="ai00-x-credits-invite__stat-value ds-data">
-                {summary?.rewards_total ?? 0}
-              </span>
-            </div>
+            {codeCost > 0 && (
+              <p className="ai00-x-credits-invite__cost-note">
+                {t('invite.codes.costNote', { cost: codeCost })}
+              </p>
+            )}
+            {noQuota && (
+              <p className="ai00-x-credits-invite__quota-empty">
+                {t('invite.codes.quotaEmpty')}
+              </p>
+            )}
+
+            {codes.length === 0 ? (
+              <p className="ai00-x-credits-invite__empty">{t('invite.codes.empty')}</p>
+            ) : (
+              <ul className="ai00-x-credits-invite__code-list">
+                {codes.map(entry => {
+                  const meta = CODE_STATUS_META[entry.status];
+                  const canRevoke = entry.status === 'available';
+                  return (
+                    <li key={entry.id} className="ai00-x-credits-invite__code-row">
+                      <span className="ai00-x-credits-invite__code ds-data">{entry.code}</span>
+                      <Tag color={meta.color}>{t(meta.key)}</Tag>
+                      <span className="ai00-x-credits-invite__code-expiry">
+                        {entry.expires_at
+                          ? t('invite.codes.expiresAt', { date: fmtDate(entry.expires_at) })
+                          : t('invite.codes.expiresNever')}
+                      </span>
+                      {entry.status === 'used' && entry.used_by_nickname_masked && (
+                        <span className="ai00-x-credits-invite__code-used">
+                          {t('invite.codes.usedBy', {
+                            name: entry.used_by_nickname_masked,
+                            date: fmtDate(entry.used_at),
+                          })}
+                        </span>
+                      )}
+                      <span className="ai00-x-credits-invite__code-actions">
+                        {(entry.status === 'available' || entry.status === 'using') && (
+                          <Button
+                            variant="secondary"
+                            size="small"
+                            onClick={() => void handleCopy(entry)}
+                          >
+                            <Link2 size={14} />
+                            {t('invite.codes.copy')}
+                          </Button>
+                        )}
+                        {canRevoke && (
+                          <Button
+                            variant="secondary"
+                            size="small"
+                            disabled={revokingId === entry.id}
+                            onClick={() => void handleRevoke(entry)}
+                          >
+                            {revokingId === entry.id
+                              ? t('invite.codes.revoking')
+                              : t('invite.codes.revoke')}
+                          </Button>
+                        )}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </>
         )}
       </section>
 
-      {/* 会员打折券：兑换 + 券包 */}
-      <section className="ai00-x-credits-invite__coupons" aria-label="会员打折券">
+      {/* 邀请奖励：本月已入账 / 可用 / 累计 */}
+      <section className="ai00-x-credits-invite__rewards" aria-label={t('invite.aria.rewards')}>
         <header className="ai00-x-credits-invite__section-head">
-          <Ticket size={16} aria-hidden />
-          <h4>会员打折券</h4>
-          <span className="ai00-x-credits-invite__section-note">用分红兑换，兑换即预付折后款</span>
+          <Coins size={16} aria-hidden />
+          <h4>{t('invite.rewards.title')}</h4>
         </header>
         {loading ? (
           <Skeleton style={{ height: 'var(--size-gap-13)' }} />
+        ) : loadFailed ? (
+          <p className="ai00-x-credits-invite__empty">{t('invite.codes.loadFailed')}</p>
         ) : (
-          <div className="ai00-x-credits-invite__coupon-grid">
-            {tiers.map(tier => {
-              const locked = !tier.unlocked;
-              const soldOut = tier.exchanged_this_month >= tier.monthly_limit;
-              return (
-                <article
-                  key={tier.key}
-                  className={[
-                    'ai00-x-credits-invite__coupon-card',
-                    locked && 'ai00-x-credits-invite__coupon-card--locked',
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                >
-                  <div className="ai00-x-credits-invite__coupon-tier">{tier.plan_tier.toUpperCase()}</div>
-                  <div className="ai00-x-credits-invite__coupon-discount ds-data">
-                    {fmtDiscount(tier.discount)}
-                  </div>
-                  <div className="ai00-x-credits-invite__coupon-cost ds-data">
-                    {tier.cost} 分红 / 张
-                  </div>
-                  {locked ? (
-                    <p className="ai00-x-credits-invite__coupon-lock">{tier.lock_hint ?? '邀请更多好友解锁'}</p>
-                  ) : (
-                    <Button
-                      variant="secondary"
-                      size="small"
-                      disabled={soldOut || exchangingKey === tier.key}
-                      onClick={() => void handleExchange(tier.key)}
-                    >
-                      {soldOut ? '本月已兑完' : exchangingKey === tier.key ? '兑换中…' : '用分红兑换'}
-                    </Button>
-                  )}
-                </article>
-              );
-            })}
-          </div>
-        )}
-        {activeCoupons.length > 0 && (
-          <div className="ai00-x-credits-invite__wallet" aria-label="我的券包">
-            <span className="ai00-x-credits-invite__wallet-label">我的券包</span>
-            {activeCoupons.map(c => (
-              <span key={c.id} className="ai00-x-credits-invite__wallet-item">
-                {c.plan_tier.toUpperCase()} {fmtDiscount(c.discount)} · {fmtDate(c.expires_at)} 前有效
-              </span>
-            ))}
-          </div>
+          <>
+            <div className="ai00-x-credits-invite__stats">
+              <div className="ai00-x-credits-invite__stat ai00-x-credits-invite__stat--accrued">
+                <span className="ai00-x-credits-invite__stat-label">
+                  {t('invite.rewards.month')}
+                </span>
+                <span className="ai00-x-credits-invite__stat-value ds-data">
+                  {summary ? (summary.month_paid ?? 0) : '—'}
+                </span>
+                <span className="ai00-x-credits-invite__stat-note">
+                  {t('invite.rewards.monthNote')}
+                </span>
+              </div>
+              <div className="ai00-x-credits-invite__stat">
+                <span className="ai00-x-credits-invite__stat-label">
+                  {t('invite.rewards.available')}
+                </span>
+                <span className="ai00-x-credits-invite__stat-value ds-data">
+                  {summary ? (summary.reward_available ?? 0) : '—'}
+                </span>
+                <span className="ai00-x-credits-invite__stat-note">
+                  {!summary || (summary.reward_available ?? 0) <= 0
+                    ? t('invite.rewards.availableNone')
+                    : `${
+                        summary.reward_expires_at
+                          ? t('invite.rewards.availableNote', {
+                              date: fmtDate(summary.reward_expires_at),
+                            })
+                          : t('invite.rewards.availableNoExpiry')
+                      } · ${t('invite.rewards.inRewardCredits')}`}
+                </span>
+              </div>
+              <div className="ai00-x-credits-invite__stat">
+                <span className="ai00-x-credits-invite__stat-label">
+                  {t('invite.rewards.total')}
+                </span>
+                <span className="ai00-x-credits-invite__stat-value ds-data">
+                  {summary ? (summary.rewards_total ?? 0) : '—'}
+                </span>
+              </div>
+            </div>
+            <p className="ai00-x-credits-invite__example">{t('invite.rewards.example')}</p>
+          </>
         )}
       </section>
 
-      {/* 奖励规则（折叠） */}
-      <section className="ai00-x-credits-invite__rules" aria-label="奖励规则">
+      {/* 邀请规则（折叠） */}
+      <section className="ai00-x-credits-invite__rules" aria-label={t('invite.aria.rules')}>
         <button
           type="button"
           className="ai00-x-credits-invite__rules-toggle"
           onClick={() => setRulesOpen(open => !open)}
         >
-          奖励规则 {rulesOpen ? '▲' : '▼'}
+          {t('invite.rules.title')} {rulesOpen ? '▲' : '▼'}
         </button>
         {rulesOpen && (
           <ul className="ai00-x-credits-invite__rules-list">
-            <li>好友注册起 365 天内每笔充值，你得 10% 分红；之后每年 3%（年度封顶 500 分/人）。</li>
-            <li>好友的好友（二代）首年充值，你得 30% 折算分红；分红只在首年计。</li>
-            <li>分红每月月底统一结算入账，入账当月与次月内有效，次月底未用清零。</li>
-            <li>分红可用于 AI 消耗，也可兑换会员打折券（每月限用 1 张）；不可用于其他消费。</li>
-            <li>单邀请人每月分红上限 5000 分；刷单等异常行为将转人工审核。</li>
+            <li>{t('invite.rules.item1')}</li>
+            <li>{t('invite.rules.item2')}</li>
+            <li>{t('invite.rules.item3')}</li>
+            <li>{t('invite.rules.item4')}</li>
+            <li>{t('invite.rules.item5')}</li>
           </ul>
         )}
       </section>
 
       {/* 邀请记录 */}
-      <section className="ai00-x-credits-invite__records" aria-label="邀请记录">
+      <section className="ai00-x-credits-invite__records" aria-label={t('invite.aria.records')}>
         <header className="ai00-x-credits-invite__section-head">
           <Users size={16} aria-hidden />
-          <h4>邀请记录</h4>
+          <h4>{t('invite.records.title')}</h4>
         </header>
         {loading ? (
           <Skeleton style={{ height: 'var(--size-gap-9)' }} />
         ) : invitees.length === 0 ? (
-          <p className="ai00-x-credits-invite__empty">
-            还没有邀请记录。复制你的邀请码，邀请好友加入吧！
-          </p>
+          <p className="ai00-x-credits-invite__empty">{t('invite.records.empty')}</p>
         ) : (
           <ul className="ai00-x-credits-invite__record-list">
             {invitees.map(item => {
-              const meta = STATUS_META[item.status];
+              const meta = INVITEE_STATUS_META[item.status];
               return (
                 <li key={item.id} className="ai00-x-credits-invite__record">
                   <span className="ai00-x-credits-invite__record-name">{item.nickname_masked}</span>
                   <span className="ai00-x-credits-invite__record-date ds-data">
-                    注册于 {fmtDate(item.registered_at)}
+                    {t('invite.records.registered', {
+                      date: fmtDate(item.registered_at),
+                    })}
                   </span>
-                  <Tag color={meta.tone === 'done' ? 'green' : 'gray'}>{meta.label}</Tag>
+                  <Tag color={meta.color}>{t(meta.key)}</Tag>
                   <span className="ai00-x-credits-invite__record-reward ds-data">
                     {item.reward_paid > 0
-                      ? `已入账 ${item.reward_paid}`
+                      ? t('invite.records.paid', { credits: item.reward_paid })
                       : item.reward_accrued > 0
-                        ? `待结算 ${item.reward_accrued}`
+                        ? t('invite.records.accrued', { credits: item.reward_accrued })
                         : ''}
                   </span>
                 </li>

@@ -24,6 +24,8 @@ export interface WorkbenchEntry {
   pluginId: string;
   /** Display title for the left nav. */
   title: string;
+  /** 本地化名称：locale → 标题；缺省回退 `title`。 */
+  titleI18n?: Record<string, string>;
   /** Plugin description (home card summary). */
   description?: string;
   /** Plugin version (home card meta). */
@@ -37,6 +39,8 @@ export interface WorkbenchEntry {
   /** Declared agent tool names (declaration only). */
   agentTools: string[];
   bindsSession: boolean;
+  /** 会话规约模式：creative = 作品文件即计划（创作工作台）。 */
+  executionMode?: 'delivery' | 'creative';
   /** 这一类工作台自己的 agent.md（宿主写入工作台总目录 `AGENTS.md`）。 */
   agentInstructions?: string;
   /** 空会话示例任务（最多 3 条；点击只填入输入框）。 */
@@ -67,6 +71,7 @@ function toEntry(plugin: PluginInfo): WorkbenchEntry | null {
     id: wb.id,
     pluginId: plugin.manifest.id,
     title: wb.title,
+    ...(wb.titleI18n ? { titleI18n: wb.titleI18n } : {}),
     description: plugin.manifest.description,
     version: plugin.manifest.version,
     author: plugin.manifest.author,
@@ -74,6 +79,7 @@ function toEntry(plugin: PluginInfo): WorkbenchEntry | null {
     dataDir: wb.dataDir ?? wb.id,
     agentTools: wb.agentTools ?? [],
     bindsSession: wb.bindsSession ?? false,
+    ...(wb.executionMode ? { executionMode: wb.executionMode } : {}),
     agentInstructions: wb.agentInstructions,
     starterPrompts: (wb.starterPrompts ?? []).filter(p => typeof p === 'string' && p.trim()).slice(0, 3),
     modulePath: hook.module,
@@ -145,10 +151,32 @@ export function useWorkbench(workbenchId: string | null): WorkbenchEntry | undef
   return workbenchId ? all.find((w) => w.id === workbenchId) : undefined;
 }
 
-/** Synchronous lookup against the last loaded snapshot (for scene labels). */
-export function getWorkbenchById(workbenchId: string): WorkbenchEntry | undefined {
-  return entries.find((w) => w.id === workbenchId);
+/**
+ * 按当前语言解析工作台名称：精确 locale → 语言前缀 → 清单默认 title。
+ * 清单可用 `zh` / `en` 简写，宿主语言是 `zh-CN` / `en-US` 时也能命中。
+ */
+export function localizedWorkbenchTitle(
+  entry: Pick<WorkbenchEntry, 'title' | 'titleI18n'>,
+  language: string | undefined,
+): string {
+  const map = entry.titleI18n;
+  if (!map) return entry.title;
+  const normalized = new Map(
+    Object.entries(map).map(([key, value]) => [key.trim().toLowerCase(), value]),
+  );
+  const lang = (language ?? '').trim().toLowerCase();
+  for (const key of [lang, lang.split('-')[0]]) {
+    const value = key ? normalized.get(key) : undefined;
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return entry.title;
 }
+
+/** Synchronous lookup against the last loaded snapshot (for scene labels). */
 export function listWorkbenchEntries(): readonly WorkbenchEntry[] {
   return entries;
+}
+
+export function getWorkbenchById(workbenchId: string): WorkbenchEntry | undefined {
+  return entries.find((w) => w.id === workbenchId);
 }

@@ -1,0 +1,75 @@
+/* 资料编辑：两列紧凑网格（不再一项一行） */
+.ai00-x-profile-edit-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-4);
+}
+
+.ai00-x-profile-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--spacing-3) var(--spacing-4);
+}
+
+.ai00-x-profile-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  min-width: 0;
+
+  &--full {
+    grid-column: 1 / -1;
+  }
+
+  &__label {
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+  }
+
+  &__textarea {
+    resize: vertical;
+    min-height: 88px;
+    padding: var(--spacing-2) var(--spacing-3);
+    border: var(--style-stroke-width, 1px) solid var(--input-border);
+    border-radius: var(--radius-base);
+    background-color: var(--input-bg);
+    color: var(--input-text);
+    font-family: inherit;
+    font-size: var(--font-size-base);
+    line-height: 1.6;
+    outline: none;
+    transition: border-color var(--motion-fast) var(--easing-standard);
+
+    &:focus {
+      border-color: var(--input-border-focus);
+    }
+  }
+}
+
+@media (max-width: 720px) {
+  .ai00-x-profile-edit-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ai00-x-profile-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--spacing-2);
+}
+
+.ai00-x-profile-edit-status {
+  margin-right: auto;
+  font-size: var(--font-size-xs);
+
+  &.is-success {
+    color: var(--color-success);
+  }
+
+  &.is-error {
+    color: var(--color-error);
+    overflow-wrap: anywhere;
+  }
+}

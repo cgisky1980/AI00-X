@@ -1,108 +1,95 @@
 use crate::asr::audio::{load_audio, resample};
-use crate::asr::encoder::AudioEncoder;
-use crate::asr::gguf::GgufReader;
-use crate::asr::llama::{LlamaBatch, LlamaContext, LlamaModel, LlamaSampler};
-use std::path::Path;
+use crate::asr::llama::{LlamaContext, LlamaModel, LlamaSampler};
+use crate::asr::mtmd::MtmdContext;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub struct AsrEngine {
-    encoder: AudioEncoder,
     model: Arc<LlamaModel>,
     context: LlamaContext,
+    mtmd: MtmdContext,
     sampler: LlamaSampler,
-    embedding_table: Vec<f32>,
     n_ctx: usize,
-    encoder_n_embd: usize,
-    id_im_start: i32,
     id_im_end: i32,
-    id_audio_start: i32,
-    id_audio_end: i32,
-    id_asr_text: i32,
 }
 
 impl AsrEngine {
     pub fn load(model_dir: &Path, use_gpu: bool) -> Result<Self, String> {
-        // println!("[ASR] Loading ASR Engine from {:?}", model_dir);
+        let (llm_path, mmproj_path) = Self::resolve_model_paths(model_dir)?;
 
-        let frontend_path = model_dir.join("qwen3_asr_encoder_frontend.int4.onnx");
-        let backend_path = model_dir.join("qwen3_asr_encoder_backend.int4.onnx");
-        let llm_path = model_dir.join("qwen3_asr_llm.q4_k.gguf");
-
-        if !frontend_path.exists() {
-            return Err(format!("Frontend not found: {:?}", frontend_path));
-        }
-        if !backend_path.exists() {
-            return Err(format!("Backend not found: {:?}", backend_path));
-        }
-        if !llm_path.exists() {
-            return Err(format!("LLM not found: {:?}", llm_path));
-        }
-
-        log::info!("[ASR] Loading LLM decoder...");
+        log::info!(
+            "[ASR] Loading llama model (mtmd): model={} mmproj={}",
+            llm_path.display(),
+            mmproj_path.display()
+        );
         let model = Arc::new(LlamaModel::load(&llm_path, if use_gpu { 99 } else { 0 })?);
 
-        let n_ctx = 2048;
+        let n_ctx = 4096;
         let context = LlamaContext::new(&model, n_ctx as u32, 4096, 0, -1)?;
-        let sampler = LlamaSampler::new(model.n_vocab, 0.4, 50, 1.0, 0.0, 1.15, 0.0, 0.0, 64, 42);
+        let sampler = LlamaSampler::new(model.n_vocab, 0.0, 0, 1.0, 0.0, 1.15, 0.0, 0.0, 64, 42);
 
-        // println!("[ASR] Loading token embeddings...");
-        let gguf_reader =
-            GgufReader::open(&llm_path).map_err(|e| format!("Failed to open GGUF: {}", e))?;
-        let embedding_table = gguf_reader
-            .read_token_embeddings()
-            .map_err(|e| format!("Failed to read embeddings: {}", e))?;
+        log::info!("[ASR] Loading mtmd audio projector...");
+        let mtmd = MtmdContext::load(&mmproj_path, &model, use_gpu)?;
+        if !mtmd.supports_audio() {
+            return Err(format!(
+                "mmproj does not support audio input: {}",
+                mmproj_path.display()
+            ));
+        }
+        if mtmd.sample_rate() != 16000 {
+            log::warn!(
+                "[ASR] mtmd expects {}Hz audio, pipeline feeds 16000Hz",
+                mtmd.sample_rate()
+            );
+        }
 
-        log::info!("[ASR] GPU warmup complete, loading encoder...");
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let encoder = AudioEncoder::load(&frontend_path, &backend_path, use_gpu)
-            .map_err(|e| format!("Failed to load encoder: {}", e))?;
+        let id_im_end = Self::resolve_special_token(&model, &["<|im_end|>"])?;
 
-        let encoder_n_embd = encoder.n_embd_out();
-        // println!(
-        //     "[ASR] Token embeddings loaded: {} floats",
-        //     embedding_table.len()
-        // );
-
-        // println!("[ASR] Engine loaded successfully!");
-        let id_im_start = 151643;
-        let id_audio_start = 151644;
-        let id_im_end = 151645;
-        let id_audio_end = 151646;
-
-        // Try to resolve asr_text, or panic if not found (since we know it's critical)
-        // Previous testing showed it might be 151704 or similar, NOT 151936.
-        // Let's print all special tokens we care about to be sure.
-        // println!("[ASR] Checking special tokens...");
-        let id_asr_text = match Self::resolve_special_token(&model, &["<|asr_text|>", "<asr_text>"])
-        {
-            Ok(id) => {
-                // println!("[ASR] Found <|asr_text|> = {}", id);
-                id
-            }
-            Err(e) => {
-                log::error!("[ASR] Failed to resolve <|asr_text|>: {}", e);
-                log::error!("[ASR] Model: {:?}", llm_path);
-                return Err(format!(
-                    "Failed to resolve <|asr_text|> token in vocab. Model may be incompatible. Error: {}",
-                    e
-                ));
-            }
-        };
-
+        log::info!("[ASR] Engine loaded (mtmd, marker={})", mtmd.marker());
         Ok(Self {
-            encoder,
             model,
             context,
+            mtmd,
             sampler,
-            embedding_table,
             n_ctx,
-            encoder_n_embd,
-            id_im_start,
             id_im_end,
-            id_audio_start,
-            id_audio_end,
-            id_asr_text,
         })
+    }
+
+    /// Resolve the ASR model pair (text GGUF + mmproj GGUF) inside `model_dir`.
+    ///
+    /// The directory also holds the forced-aligner GGUF, so the text model is
+    /// picked from known names instead of "first gguf".
+    fn resolve_model_paths(model_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
+        const TEXT_CANDIDATES: &[&str] = &[
+            "Qwen3-ASR-0.6B-Q8_0.gguf",
+            "Qwen3-ASR-0.6B-BF16.gguf",
+            "Qwen3-ASR-1.7B-Q8_0.gguf",
+        ];
+        const MMPROJ_CANDIDATES: &[&str] = &[
+            "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf",
+            "mmproj-Qwen3-ASR-0.6B-BF16.gguf",
+            "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf",
+        ];
+
+        let text = TEXT_CANDIDATES
+            .iter()
+            .map(|name| model_dir.join(name))
+            .find(|path| path.is_file());
+        let mmproj = MMPROJ_CANDIDATES
+            .iter()
+            .map(|name| model_dir.join(name))
+            .find(|path| path.is_file());
+
+        match (text, mmproj) {
+            (Some(text), Some(mmproj)) => Ok((text, mmproj)),
+            _ => Err(format!(
+                "Qwen3-ASR mtmd model not found in {}: expected {} + {}",
+                model_dir.display(),
+                TEXT_CANDIDATES[0],
+                MMPROJ_CANDIDATES[0]
+            )),
+        }
     }
 
     pub fn transcribe(
@@ -110,8 +97,6 @@ impl AsrEngine {
         audio_path: &Path,
         language: Option<&str>,
     ) -> Result<String, String> {
-        // println!("[ASR] Transcribing: {:?}", audio_path);
-
         let (audio, sample_rate) = load_audio(audio_path)?;
 
         let audio_16k = if sample_rate != 16000 {
@@ -124,7 +109,6 @@ impl AsrEngine {
     }
 
     pub fn decode(&mut self, audio_16k: &[f32], language: Option<&str>) -> Result<String, String> {
-        // 识别入口诊断：样本数/时长/能量（ASR 排障用）
         {
             let sum_sq: f64 = audio_16k.iter().map(|s| (*s as f64) * (*s as f64)).sum();
             let rms = (sum_sq / audio_16k.len().max(1) as f64).sqrt();
@@ -135,17 +119,12 @@ impl AsrEngine {
                 rms
             );
         }
-        let audio_embd = self
-            .encoder
-            .encode(audio_16k)
-            .map_err(|e| format!("Encoding failed: {}", e))?;
 
-        let mut prefix_text = String::new();
+        let prompt = self.build_prompt(language);
         let max_retries = 2;
-        // Greedy decoding first (ASR hallucination loops are amplified by
-        // sampling noise); only heat up after a loop is detected.
         let base_temp = 0.0;
         let base_penalty = 1.15;
+        let mut output = String::new();
 
         for attempt in 0..=max_retries {
             let temp = if attempt == 0 {
@@ -157,15 +136,14 @@ impl AsrEngine {
             self.sampler.set_temperature(temp);
             self.sampler.set_repeat_penalty(penalty);
 
-            let prompt_embd = self.build_prompt_embd(
-                &audio_embd,
-                &prefix_text,
-                "You are a helpful assistant.",
-                language,
-            )?;
-            let (chunk, loop_detected) = self.generate_chunk(&prompt_embd)?;
+            self.context.clear_kv_cache();
+            let n_past =
+                self.mtmd
+                    .eval_prompt(&mut self.context, &prompt, audio_16k, self.n_ctx as i32)?;
+            self.context.n_tokens.set(n_past);
 
-            prefix_text.push_str(&chunk);
+            let (chunk, loop_detected) = self.generate_chunk()?;
+            output = chunk;
 
             if !loop_detected {
                 break;
@@ -182,69 +160,21 @@ impl AsrEngine {
         self.sampler.set_temperature(base_temp);
         self.sampler.set_repeat_penalty(base_penalty);
 
-        let deduped = self.dedup_repetitions(&prefix_text);
-        Ok(deduped)
+        Ok(self.dedup_repetitions(&output))
     }
 
-    fn build_prompt_embd(
-        &self,
-        audio_embd: &[f32],
-        prefix_text: &str,
-        context: &str,
-        language: Option<&str>,
-    ) -> Result<Vec<f32>, String> {
-        if self.encoder_n_embd != self.model.n_embd {
-            return Err(format!(
-                "Embedding dim mismatch: encoder={} model={}",
-                self.encoder_n_embd, self.model.n_embd
-            ));
-        }
-        if !audio_embd.len().is_multiple_of(self.model.n_embd) {
-            return Err("Audio embeddings shape is invalid".to_string());
-        }
-
-        let prefix_tokens = self.build_prompt_prefix(context);
-        let suffix_tokens = self.build_prompt_suffix(language, prefix_text);
-        let n_pre = prefix_tokens.len();
-        let n_aud = audio_embd.len() / self.model.n_embd;
-        let n_suf = suffix_tokens.len();
-        let total_len = n_pre + n_aud + n_suf;
-        if total_len > self.n_ctx {
-            return Err(format!(
-                "Context overflow: total_len={} n_ctx={}",
-                total_len, self.n_ctx
-            ));
-        }
-
-        let mut full_embd = vec![0.0f32; total_len * self.model.n_embd];
-        self.copy_tokens_to_embd(&prefix_tokens, &mut full_embd, 0);
-        self.copy_embeddings_to_embd(audio_embd, &mut full_embd, n_pre * self.model.n_embd);
-        self.copy_tokens_to_embd(
-            &suffix_tokens,
-            &mut full_embd,
-            (n_pre + n_aud) * self.model.n_embd,
+    fn build_prompt(&self, language: Option<&str>) -> String {
+        let mut prompt = format!(
+            "<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
+            self.mtmd.marker()
         );
-        Ok(full_embd)
+        if let Some(lang) = language {
+            prompt.push_str(&format!("language {}", lang));
+        }
+        prompt
     }
 
-    fn generate_chunk(&mut self, full_embd: &[f32]) -> Result<(String, bool), String> {
-        let total_len = full_embd.len() / self.model.n_embd;
-
-        let pos_base: Vec<i32> = (0..total_len as i32).collect();
-        let pos_arr: Vec<i32> = pos_base
-            .iter()
-            .chain(pos_base.iter())
-            .chain(pos_base.iter())
-            .chain(std::iter::repeat_n(&0, total_len))
-            .copied()
-            .collect();
-
-        let mut batch = LlamaBatch::new((total_len * 4).max(8192), self.model.n_embd, 1, 4);
-        batch.set_embd(full_embd, &pos_arr, 0);
-
-        self.context.clear_kv_cache();
-        self.context.decode(&mut batch)?;
-
+    fn generate_chunk(&mut self) -> Result<(String, bool), String> {
         let mut tokens = Vec::new();
         let mut last_token = -1;
         let mut repeat_count = 0;
@@ -263,8 +193,6 @@ impl AsrEngine {
             if token == last_token {
                 repeat_count += 1;
                 if repeat_count > 5 {
-                    // Drop the consecutive repeated tokens so the polluted
-                    // prefix never feeds back into the retry prompt.
                     let keep = tokens.len().saturating_sub(repeat_count);
                     tokens.truncate(keep);
                     loop_detected = true;
@@ -283,7 +211,7 @@ impl AsrEngine {
                 break;
             }
 
-            if let Err(_e) = self.context.decode_token(token) {
+            if self.context.decode_token(token).is_err() {
                 break;
             }
         }
@@ -298,6 +226,7 @@ impl AsrEngine {
         if n < 6 {
             return None;
         }
+
         for period in [2, 3] {
             if n >= period * 3 {
                 let last = &tokens[n - period * 3..];
@@ -317,71 +246,6 @@ impl AsrEngine {
         None
     }
 
-    fn build_prompt_prefix(&self, context: &str) -> Vec<i32> {
-        let mut tokens = vec![self.id_im_start];
-        let system_str = format!("system\n{}", context);
-        tokens.extend(self.model.tokenize(&system_str, false, true));
-        tokens.push(self.id_im_end);
-
-        tokens.push(self.id_im_start);
-        let user_str = "user\n";
-        tokens.extend(self.model.tokenize(user_str, false, true));
-        tokens.push(self.id_audio_start);
-        tokens
-    }
-
-    fn build_prompt_suffix(&self, language: Option<&str>, prefix_text: &str) -> Vec<i32> {
-        let mut tokens = vec![self.id_audio_end];
-        tokens.push(self.id_im_end);
-        tokens.push(self.id_im_start);
-
-        let mut suffix_head = "assistant\n".to_string();
-        // NOTE: In Qwen3 ASR Python code, it just appends "language {lang}".
-        // But some impls might need a newline?
-        // Based on Python `self.tokenizer.encode(f"language {language}")`, it doesn't add explicit newline.
-        if let Some(lang) = language {
-            suffix_head.push_str(&format!("language {}", lang));
-        }
-
-        // IMPORTANT: We must NOT enable special tokens here for normal text!
-        tokens.extend(self.model.tokenize(&suffix_head, false, true));
-
-        // Append <|asr_text|> (critical trigger)
-        tokens.push(self.id_asr_text);
-
-        if !prefix_text.is_empty() {
-            // Prefix text (like previous chunk context)
-            tokens.extend(self.model.tokenize(prefix_text, false, true));
-        }
-
-        tokens
-    }
-
-    fn copy_tokens_to_embd(&self, tokens: &[i32], embd: &mut [f32], offset: usize) {
-        let n_embd = self.model.n_embd;
-        for (i, &token) in tokens.iter().enumerate() {
-            let token_idx = token as usize;
-            if token_idx * n_embd + n_embd > self.embedding_table.len() {
-                continue;
-            }
-            let embd_offset = token_idx * n_embd;
-            for j in 0..n_embd {
-                embd[offset + i * n_embd + j] = self.embedding_table[embd_offset + j];
-            }
-        }
-    }
-
-    fn copy_embeddings_to_embd(&self, src: &[f32], dst: &mut [f32], offset: usize) {
-        let count = src.len().min(dst.len().saturating_sub(offset));
-        log::debug!(
-            "[ASR] Copying {} audio embeddings ({} tokens) at offset {}",
-            count,
-            count / self.encoder_n_embd,
-            offset
-        );
-        dst[offset..offset + count].copy_from_slice(&src[..count]);
-    }
-
     pub fn decode_tokens(&self, tokens: &[i32]) -> String {
         let mut bytes = Vec::new();
         for &token_id in tokens {
@@ -397,17 +261,6 @@ impl AsrEngine {
         let text = text.replace("<|asr_text|>", "");
 
         text.trim().to_string()
-    }
-
-    #[allow(dead_code)]
-    fn qwen3_position(start: i32, len: usize) -> Vec<i32> {
-        let mut pos = Vec::with_capacity(len * 4);
-        let range: Vec<i32> = (start..start + len as i32).collect();
-        pos.extend_from_slice(&range);
-        pos.extend_from_slice(&range);
-        pos.extend_from_slice(&range);
-        pos.extend(std::iter::repeat_n(0, len));
-        pos
     }
 
     fn resolve_special_token(model: &LlamaModel, candidates: &[&str]) -> Result<i32, String> {

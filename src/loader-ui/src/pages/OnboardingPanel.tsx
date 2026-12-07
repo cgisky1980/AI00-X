@@ -52,8 +52,12 @@ export function OnboardingPanel({
           <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center" role={profileError ? 'alert' : 'status'}>
             {profileError ? (
               <>
-                <p className="text-sm" style={{ color: 'var(--color-error)' }}>{t('profileLoadFailed')}</p>
-                {profileError !== t('profileLoadFailed') && <p className="text-xs" style={{ color: 'var(--color-text-muted)' }}>{profileError}</p>}
+                <p className="text-sm" style={{ color: 'var(--color-error)' }}>
+                  {/rate limit/i.test(profileError) ? t('profileRateLimited') : t('profileLoadFailed')}
+                </p>
+                {profileError !== t('profileLoadFailed') && !/rate limit/i.test(profileError) && (
+                  <p className="text-xs" style={{ color: 'var(--color-text-muted)' }}>{profileError}</p>
+                )}
                 <button
                   type="button"
                   onClick={onRetryProfile}

@@ -90,20 +90,19 @@
 
   &__balance {
     display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: var(--size-gap-3) var(--size-gap-6);
+    flex-direction: column;
+    gap: var(--size-gap-4);
     padding: var(--size-gap-5);
     border: var(--style-stroke-width, 1px) solid var(--border-subtle);
     border-radius: var(--size-radius-lg);
     background-color: var(--color-bg-card);
   }
 
-  &__balance-main {
+  &__balance-head {
     display: flex;
-    flex-direction: column;
-    gap: var(--size-gap-1);
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--size-gap-1) var(--size-gap-3);
   }
 
   &__balance-label {
@@ -117,23 +116,107 @@
     color: var(--color-text-primary);
   }
 
-  &__balance-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--size-gap-2) var(--size-gap-4);
+  &__balance-plan {
+    margin-left: auto;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
   }
 
-  &__meta-item {
+  &__balance-table {
+    width: 100%;
+    border-collapse: collapse;
+
+    th,
+    td {
+      padding: var(--size-gap-3) var(--size-gap-2);
+      border-bottom: var(--style-stroke-width, 1px) solid var(--border-subtle);
+      text-align: left;
+      white-space: nowrap;
+    }
+
+    thead th {
+      padding-top: 0;
+      border-bottom: var(--style-stroke-width, 1px) solid var(--border-subtle);
+      background-color: transparent;
+      font-size: var(--font-size-xs);
+      font-weight: 400;
+      color: var(--color-text-muted);
+    }
+
+    tbody tr:last-child th,
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    /* 覆盖全局 table th 底色：本表不需要任何列底色块 */
+    tbody th,
+    tbody td {
+      background-color: transparent;
+    }
+
+    tbody th {
+      font-size: var(--font-size-base);
+      font-weight: 500;
+      color: var(--color-text-primary);
+    }
+
+    th:nth-child(4),
+    td:nth-child(4) {
+      text-align: right;
+    }
+
+    td:nth-child(3) {
+      text-align: left;
+      font-size: var(--font-size-lg);
+      color: var(--color-text-primary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    td:nth-child(4) {
+      font-size: var(--font-size-xs);
+      color: var(--color-text-muted);
+    }
+
+    // 列宽：顺序定宽；类型 / 余额 / 过期时间按 30 / 22 / 42 分配，避免大段空白
+    th:nth-child(1),
+    td:nth-child(1) {
+      width: 56px;
+    }
+
+    th:nth-child(2),
+    td:nth-child(2) {
+      width: 30%;
+    }
+
+    th:nth-child(3),
+    td:nth-child(3) {
+      width: 22%;
+    }
+
+    th:nth-child(4),
+    td:nth-child(4) {
+      width: 42%;
+    }
+  }
+
+  &__balance-order {
     display: inline-flex;
     align-items: center;
-    gap: var(--size-gap-1);
-    font-size: var(--font-size-xs);
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: var(--radius-full);
+    background-color: var(--element-bg-subtle);
+    font-size: var(--font-size-2xs);
+    line-height: 1;
     color: var(--color-text-secondary);
+  }
 
-    &--warn {
-      color: var(--color-warning);
-    }
+  &__balance-note {
+    margin: 0;
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    color: var(--color-text-muted);
   }
 
   // ── 顶部统计条：单面卡 + 竖分隔线 ────────────────────────────────────────
@@ -378,8 +461,25 @@
     list-style: none;
   }
 
+  // 表头与行共用同一套网格：时间 / 模型 / 积分类型 / 扣减积分
+  &__record-head {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr) auto 96px;
+    align-items: center;
+    gap: var(--size-gap-3);
+    padding-bottom: var(--size-gap-2);
+    border-bottom: var(--style-stroke-width, 1px) solid var(--border-subtle);
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+
+    span:last-child {
+      text-align: right;
+    }
+  }
+
   &__record {
-    display: flex;
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr) auto 96px;
     align-items: center;
     gap: var(--size-gap-3);
     padding: var(--size-gap-2) 0;
@@ -392,41 +492,38 @@
   }
 
   &__record-model {
-    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--size-gap-2);
     min-width: 0;
+  }
+
+  &__record-model-name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--color-text-primary);
   }
 
-  &__record-tokens {
-    flex-shrink: 0;
-    font-size: var(--font-size-xs);
-    color: var(--color-text-muted);
-  }
-
   &__record-time {
-    flex-shrink: 0;
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
+    white-space: nowrap;
   }
 
   &__record-cost {
-    flex-shrink: 0;
-    min-width: 4em;
-    text-align: right;
     font-size: var(--font-size-sm);
     color: var(--color-text-primary);
+    text-align: right;
+    white-space: nowrap;
   }
 
-  // 扣款来源（套餐 / 充值），服务端 deducted_from_* 字段
+  // 扣款来源：奖励 / 会员 / 永久积分（服务端按批次来源聚合）
   &__record-source {
-    flex-shrink: 0;
-    min-width: 2.5em;
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
-    text-align: center;
+    text-align: left;
+    white-space: nowrap;
   }
 
   // 状态角标（待结清 / 估算），语义色只表状态

@@ -257,6 +257,20 @@ export type DshMuxFrame =
       reason?: string;
     }
   | { type: 'approval/resolved'; sessionId: string; approvalId: string; outcome: string }
+  /**
+   * 工具进度帧（宿主侧合成）：受控浏览器等长操作的分阶段进度。
+   *
+   * 引擎没有 tool/progress 帧，宿主把自己的 CDP 阶段（navigating / connected /
+   * loading / complete）经 `broadcastHostFrame` 推给所有 mux 消费者，与引擎帧
+   * 走同一条渲染路径。
+   */
+  | {
+      type: 'tool/progress';
+      sessionId: string;
+      callId?: string;
+      toolName?: string;
+      progress: { stage: string; message: string; percent?: number; elapsedMs?: number };
+    }
   | { type: 'question/requested'; sessionId: string; questions: DshQuestionItem[] }
   | {
       type: 'question/resolved';
@@ -453,6 +467,14 @@ function broadcastFrame(frame: DshMuxFrame): void {
       // 单个消费者异常不阻断其余广播
     }
   }
+}
+
+/**
+ * 宿主侧合成帧入口：把非引擎来源的进度（如受控浏览器 CDP 阶段）推进 mux 管道，
+ * 消费者按普通帧渲染。
+ */
+export function broadcastHostFrame(frame: DshMuxFrame): void {
+  broadcastFrame(frame);
 }
 
 export const dshQuestion = {
@@ -1228,6 +1250,11 @@ interface WireSessionState {
   }> | null;
 }
 
+/** 重连延迟加抖动（0.5–1.5 倍），避免多窗口在引擎重启后齐步重连。 */
+function jittered(delayMs: number): number {
+  return Math.round(delayMs * (0.5 + Math.random()));
+}
+
 /** 订阅 mux 事件流（自动重连）。返回连接句柄。rpcId 供可应答帧（approval 等）回显。 */
 export function connectMux(
   onFrame: (frame: DshMuxFrame, rpcId: string) => void,
@@ -1285,8 +1312,8 @@ export function connectMux(
     } catch {
       // 引擎未就绪/暂时不可达（重连时最常见：WS 端口先通、HTTP 还没就绪）：
       // 必须重试，否则所有会话都不被 follow，界面再也收不到事件直到手动刷新。
-      if (closed || attempt >= 4) return;
-      setTimeout(() => void followAllSessions(attempt + 1), 1500 * (attempt + 1));
+      if (closed || attempt >= 8) return;
+      setTimeout(() => void followAllSessions(attempt + 1), jittered(1500 * (attempt + 1)));
     }
   };
 
@@ -1625,8 +1652,8 @@ export function connectMux(
       eventsClientId = null;
       if (!closed) {
         retry += 1;
-        const delay = Math.min(1000 * 2 ** Math.min(retry, 4), 10_000);
-        setTimeout(open, delay);
+        // 抖动：多窗口在引擎重启后不会齐步重连（避免惊群）。
+        setTimeout(open, jittered(Math.min(1000 * 2 ** Math.min(retry, 4), 10_000)));
       }
     };
     sock.onerror = () => sock.close();
@@ -1909,13 +1936,25 @@ export function foldEvents(events: DshSessionEvent[]): DshMessage[] {
             rawText.match(/Its closing message:\s*([\s\S]*)$/i)?.[1]?.trim() ?? '';
           // 引擎在没有真实收尾内容时会塞一句固定英文：
           // "Background subagent <uuid> finished and will do no further work unless you send it more."
-          // 直接展示＝中英混排 + uuid 截断，用户读不到信息。这里丢掉样板句，
-          // 回落到派发时的任务标题（originLabel 已带），正文留空由 UI 只显示标题。
+          // 偶尔还会把最后一个工具调用的参数当成收尾（以 `pwsh", "description": …` 开头）。
+          // 这些都不是给人看的收尾：丢掉正文，只保留派发时的任务标题。
           const boilerplate =
             /^Background subagent\s+\S+\s+finished and will do no further work unless you send it more\.?$/i;
-          const closing = boilerplate.test(closingRaw) ? '' : closingRaw;
-          settled.text = closing || (source.summary ? '' : rawText.trim());
-          if (source.summary) settled.originLabel = source.summary;
+          const internalClosing = (value: string): boolean => {
+            const text = value.trim();
+            if (!text || boilerplate.test(text)) return true;
+            if (/"input_arguments"\s*:/i.test(text)) return true;
+            if (/^[\w.-]+"\s*,\s*"(?:description|prompt|command|files?|paths?)"\s*:/i.test(text)) {
+              return true;
+            }
+            if (/^\{\s*"(?:file_path|files|paths?)"\s*:/i.test(text)) return true;
+            return false;
+          };
+          const closing = internalClosing(closingRaw) ? '' : closingRaw;
+          settled.text = closing;
+          if (source.summary && !internalClosing(source.summary)) {
+            settled.originLabel = source.summary;
+          }
           if (source.senderSessionId) settled.senderSessionId = source.senderSessionId;
           break;
         }

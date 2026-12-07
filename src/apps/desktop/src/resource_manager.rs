@@ -17,7 +17,7 @@ use tokio::sync::Mutex;
 use crate::mirror_hosts::{self, MeasuredSpeed};
 use crate::model_init::DOWNLOAD_MANAGER;
 
-const RELEASE_BASE: &str = "https://github.com/cgisky1980/ai00-x-client/releases/latest/download";
+const RELEASE_BASE: &str = "https://github.com/cgisky1980/AI00-X/releases/latest/download";
 
 /// GitHub mirrors (kept in sync with scripts/pack-runtime.mjs).
 const MIRRORS: &[&str] = &[
@@ -337,7 +337,10 @@ fn extract_zip(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
                 .map_err(|e| format!("create {}: {e}", out_path.display()))?;
             std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
             #[cfg(unix)]
-            if out_path.file_name().is_some_and(|name| name == "llama-server") {
+            if out_path
+                .file_name()
+                .is_some_and(|name| name == "llama-server")
+            {
                 use std::os::unix::fs::PermissionsExt;
                 out.set_permissions(std::fs::Permissions::from_mode(0o755))
                     .map_err(|e| format!("chmod {}: {e}", out_path.display()))?;

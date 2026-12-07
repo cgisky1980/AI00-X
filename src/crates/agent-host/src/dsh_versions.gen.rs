@@ -16,4 +16,5 @@ pub const NPM_REGISTRY: &str = "https://registry.npmmirror.com";
 pub const BUNDLED_PLUGINS: &[(&str, &str)] = &[
     ("ai-bridge", "@ai00-x/dsh-ai-bridge"),
     ("tools", "@ai00-x/dsh-tools"),
+    ("browser", "@ai00-x/dsh-browser"),
 ];

@@ -1,0 +1,292 @@
+{
+  "title": "Credits Center",
+  "subtitle": "Credit packs never expire; member credits are valid for 31 days, with daily check-in rewards",
+  "tabs": {
+    "usage": "Usage",
+    "recharge": "Credit Packs",
+    "membership": "Membership",
+    "invite": "Invite Friends"
+  },
+  "newcomer": {
+    "aria": "Newcomer benefits",
+    "badge": "Invite-only",
+    "text": "You joined the beta through a friend's invite"
+  },
+  "plan": {
+    "free": "Free",
+    "basic": "Standard",
+    "pro": "Pro",
+    "flagship": "Flagship",
+    "membership": "Membership"
+  },
+  "usage": {
+    "signin": {
+      "ariaPlan": "Daily rewards",
+      "ariaFree": "Daily check-in",
+      "titlePlan": "Daily check-in rewards",
+      "titleFree": "Daily check-in",
+      "descPlanSigned": "Checked in today. Come back tomorrow.",
+      "descPlanUnsigned": "Today's reward: {{range}} credits, once per day during your membership.",
+      "descFreeSigned": "Checked in today. See you tomorrow.",
+      "descFreeUnsigned": "Today's reward: {{range}} credits, usable only with the designated model.",
+      "buttonPlanSigned": "Checked in",
+      "buttonPlanUnsigned": "Check in",
+      "buttonFreeSigned": "Checked in",
+      "buttonFreeUnsigned": "Check in now",
+      "calendarLabel": "This month's check-ins",
+      "daySigned": "Checked in on {{date}}"
+    },
+    "weekdays": {
+      "mon": "Mon",
+      "tue": "Tue",
+      "wed": "Wed",
+      "thu": "Thu",
+      "fri": "Fri",
+      "sat": "Sat",
+      "sun": "Sun"
+    },
+    "balance": {
+      "aria": "Current credit balance",
+      "label": "Current credits",
+      "memberUntil": "Member until {{date}}",
+      "table": {
+        "order": "Order",
+        "type": "Credit type",
+        "balance": "Balance",
+        "expiry": "Expires"
+      },
+      "type": {
+        "reward": "Reward credits",
+        "member": "Member credits",
+        "permanent": "Permanent credits"
+      },
+      "expiry": {
+        "reward": "Valid for 7 days after the last reward",
+        "member": "Valid for 31 days after grant",
+        "permanent": "Never expires",
+        "date": "Expires {{date}}"
+      },
+      "note": "Deduction order: reward credits → member credits → permanent credits. Balances accumulate by type; daily check-in credits add up automatically."
+    },
+    "stats": {
+      "aria": "Usage stats (local inference and remote usage shown separately)",
+      "monthLabel": "Remote usage this month (credits)",
+      "monthNote": "Server ledger · last 30 days",
+      "loginSync": "Sign in to sync",
+      "localLabel": "Local inference tokens · last 30 days",
+      "localNote": "{{calls}} calls · estimated",
+      "localFailed": "Failed to read local records",
+      "todayLabel": "Remote usage today (credits)",
+      "todayNote": "Local inference does not consume credits"
+    },
+    "chart": {
+      "aria": "Remote credit usage trend",
+      "title": "Remote credit usage trend",
+      "rangeLabel": "Time range",
+      "range7": "Last 7 days",
+      "range30": "Last 30 days",
+      "loadFailed": "Failed to load usage data",
+      "retry": "Retry",
+      "empty": "No remote billing records yet. Local inference doesn't consume credits; its token usage is shown above.",
+      "seriesAria": "Remote credit usage over the last {{days}} days"
+    },
+    "models": {
+      "aria": "Model usage",
+      "title": "Remote model usage",
+      "note": "Billed models only · {{credits}} credits over the last {{days}} days",
+      "callsTitle": "{{model}} · {{calls}} calls",
+      "cost": "{{credits}} credits · {{pct}}%"
+    },
+    "recent": {
+      "aria": "Recent usage",
+      "title": "Recent usage",
+      "charged": "Charged {{credits}}",
+      "pending": "· Pending {{credits}}",
+      "total": "· {{count}} records",
+      "refresh": "Refresh",
+      "emptyFailed": "Failed to load recent records",
+      "empty": "No recent billing records.",
+      "col": {
+        "time": "Time",
+        "model": "Model",
+        "type": "Credit type",
+        "cost": "Credits used"
+      },
+      "flag": {
+        "pending": "Pending",
+        "estimated": "Estimated"
+      }
+    },
+    "creditType": {
+      "reward": "Reward",
+      "member": "Member",
+      "permanent": "Permanent",
+      "memberReward": "Member / Reward"
+    }
+  },
+  "recharge": {
+    "gridAria": "Credit pack options",
+    "leadPrefix": "Credit packs = ",
+    "leadStrong": "permanent credits",
+    "leadSuffix": ", delivered instantly and never expire. Membership = the same amount of member credits (valid for 31 days) + daily check-in rewards.",
+    "instant": "Instant delivery · Never expires",
+    "bonus": "Includes {{credits}} bonus",
+    "creditsUnit": "credits",
+    "empty": "Credit packs are not available yet. Stay tuned.",
+    "confirm": {
+      "title": "Confirm purchase",
+      "message": "You are purchasing {{credits}} credits{{bonus}} for ¥{{price}}, delivered instantly and valid forever. Purchasing will be available once the payment channel is connected.",
+      "bonus": " (includes {{credits}} bonus credits)",
+      "ok": "Got it"
+    }
+  },
+  "membership": {
+    "plansAria": "Membership plans",
+    "leadPrefix": "Membership = ",
+    "leadStrong": "member credits",
+    "leadSuffix": " delivered instantly (valid for 31 days, same amount as the same-price credit pack); plus daily check-in rewards during the period.",
+    "accessPrefix": "Model access: ",
+    "accessFreeSuffix": " can use the designated model only; ",
+    "accessMemberSuffix": " can use all models.",
+    "position": {
+      "free": {
+        "level": "Start free",
+        "detail": "Upgrade anytime"
+      },
+      "basic": {
+        "level": "Best for light use",
+        "detail": "Everyday Q&A and writing polish"
+      },
+      "pro": {
+        "level": "Best for frequent use",
+        "detail": "Coding and long-form work"
+      },
+      "flagship": {
+        "level": "Best for heavy use",
+        "detail": "Large codebases and deep research"
+      },
+      "fallback": {
+        "level": "Choose your plan",
+        "detail": "Match your usage intensity"
+      }
+    },
+    "priceUnit": "/ {{days}} days",
+    "free": "Free",
+    "freeSigninNote": "credits/day · daily check-in",
+    "instantNote": "credits delivered instantly · valid for {{days}} days",
+    "perks": {
+      "allModels": "All models available",
+      "signin": "Daily check-in · {{multiplier}}× rewards",
+      "signinOnly": "Daily check-in rewards"
+    },
+    "freeNote": "Designated model only",
+    "freeHint": "Upgrade to unlock all models",
+    "footnote": "Check-in rewards are randomized within a range and must be claimed daily during the membership period; member credits are valid for 31 days after grant; credit packs are permanent; reward credits are valid for 7 days after the last reward and are extended by daily check-ins.",
+    "upgrade": "Upgrade",
+    "current": "Current plan",
+    "currentBadge": "Current plan",
+    "upgradeSoon": "“{{name}}” upgrades are coming soon."
+  },
+  "draw": {
+    "title": {
+      "plan": "Daily check-in rewards",
+      "free": "Daily check-in"
+    },
+    "range": {
+      "plan": "Today's reward: {{range}} credits",
+      "free": "Today: {{range}} credits · designated model only"
+    },
+    "unit": "credits",
+    "spinning": "Checking in…",
+    "button": {
+      "plan": "Claim reward",
+      "free": "Check in now"
+    },
+    "result": {
+      "already": "Checked in today. Come back tomorrow.",
+      "prefix": "You received",
+      "suffix": "credits"
+    },
+    "close": "Claim",
+    "error": "Check-in failed. Please try again later.",
+    "retry": "Try again",
+    "note": {
+      "plan": "Reward credits are valid for 7 days after the last reward; daily check-ins keep extending them.",
+      "free": "Check-in credits can only be used with the designated model; reward credits are valid for 7 days after the last reward."
+    }
+  },
+  "invite": {
+    "aria": {
+      "codes": "My invite codes",
+      "rewards": "Invite rewards",
+      "rules": "Invite rules",
+      "records": "Invite records"
+    },
+    "codes": {
+      "title": "My invite codes",
+      "left": "{{left}} more to generate",
+      "quotaNote": "Quota {{total}} = base {{base}} + usage unlocks {{unlocked}} + friend activation refunds {{refunded}} (max 20)",
+      "quotaEmpty": "No quota left: spend 5,000 credits for +1, a friend's first credit purchase for +1, or revoke an unused code to get its quota back immediately.",
+      "generate": "Generate invite code",
+      "generateWithCost": "Generate invite code ({{cost}} credits)",
+      "generating": "Generating…",
+      "costNote": "Each code costs {{cost}} credits (free-model-only credits are not accepted); revoking or expiry only returns the quota, not the credits.",
+      "copy": "Copy",
+      "copySuccess": "Invite info copied",
+      "copySuccessDesc": "Send it to a friend to use when registering",
+      "copyFailed": "Copy failed. Please copy the invite code manually.",
+      "revoke": "Revoke",
+      "revoking": "Revoking…",
+      "revokeConfirm": "This invite code will be invalid immediately and the quota will be returned, but the credits spent will not be refunded. Revoke?",
+      "revokeSuccess": "Revoked. Quota returned.",
+      "revokeFailed": "Failed to revoke. Please try again later.",
+      "generateSuccess": "Invite code generated",
+      "generateFailed": "Failed to generate. Please try again later.",
+      "insufficientCredits": "Not enough credits to generate an invite code.",
+      "empty": "No invite codes yet. Generate one and send it to a friend; they enter it when registering.",
+      "loadFailed": "Invite service is temporarily unavailable. Please try again later.",
+      "expiresNever": "No expiry",
+      "expiresAt": "Valid until {{date}}",
+      "usedBy": "{{name}} · registered {{date}}",
+      "copyText": "I'm using Ai00-X, an AI coding assistant that can run RWKV locally. It's currently in invite-only beta with limited spots. Register with my invite code {{code}} → {{url}}"
+    },
+    "codeStatus": {
+      "available": "Unused",
+      "using": "Registering",
+      "used": "Used",
+      "expired": "Expired",
+      "revoked": "Revoked"
+    },
+    "rewards": {
+      "title": "Invite rewards",
+      "month": "Credited this month",
+      "monthNote": "Real-time",
+      "available": "Available reward credits",
+      "availableNote": "Valid until {{date}} · AI usage only",
+      "availableNoExpiry": "AI usage only",
+      "availableNone": "No available rewards",
+      "inRewardCredits": "Counted as reward credits",
+      "total": "Total credited",
+      "example": "For every 1,000 credits a friend purchases, you earn 100 reward credits (first year)"
+    },
+    "rules": {
+      "title": "Invite rules",
+      "item1": "Within 365 days of your friend's registration, 10% of the credits they purchase (credit packs or membership instant credits, including bonus credits) is granted to you as reward credits, capped at 500 per order. Check-in and lottery rewards do not count.",
+      "item2": "After the first year, you still earn 3% each year, capped at 500 credits per friend per year.",
+      "item3": "When your friend's friend (second generation) purchases credits in the first year, you earn an extra 30% of the first-generation reward.",
+      "item4": "Rewards are credited in real time after your friend purchases credits; reward credits are valid for 7 days after the last reward, and daily check-ins or new rewards extend them. They can only be used for AI usage.",
+      "item5": "Each account can earn up to 5,000 reward credits per month (excess is reviewed manually); invite codes are single-use, and abnormal activity is reviewed manually."
+    },
+    "records": {
+      "title": "Invite records",
+      "empty": "No invites yet. Generate an invite code and invite friends!",
+      "registered": "Registered {{date}}",
+      "paid": "Credited {{credits}}",
+      "accrued": "Pending {{credits}}"
+    },
+    "status": {
+      "pending": "Not purchased",
+      "activated": "Purchased"
+    }
+  }
+}

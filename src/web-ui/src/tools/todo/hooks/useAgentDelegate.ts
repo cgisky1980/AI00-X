@@ -14,6 +14,7 @@
  * 编排 patch 自动承担；讨论模型只属于讨论通道，不泄漏到执行会话。
  */
 import { useCallback, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import {
   dshSession,
@@ -33,9 +34,12 @@ import {
   setDefaultWorkspace,
 } from '../ai/workspace';
 import { RULES_MAX_CHARS, assembleDelegationPrompt, selectRelevantMemories } from '@/agent/orchestrator';
+import { moderateUserPrompt } from '@/infrastructure/account/promptModeration';
+import { showPromptModerationDialog } from '@/app/components/ai/promptModerationDialog';
 
 export function useAgentDelegate() {
   const busyRef = useRef(false);
+  const tDsh = useTranslation('scenes/dsh').t;
 
   const delegate = useCallback(async (task: TodoTask, moduleId?: string) => {
     if (busyRef.current) return false;
@@ -46,6 +50,12 @@ export function useAgentDelegate() {
     // 提升作用域：catch 兜底 cancel 用（会话已创建但后续步骤失败 → 孤儿会话）
     let sessionId: string | null = null;
     try {
+      const action = await moderateUserPrompt(`${task.title}\n${task.notes ?? ''}`.trim());
+      if (action !== 'allow') {
+        await showPromptModerationDialog(action, tDsh);
+        return false;
+      }
+
       // 1. 引擎就绪
       await dshEngine.ensureReady().catch(() => undefined);
 
@@ -151,7 +161,7 @@ export function useAgentDelegate() {
     } finally {
       busyRef.current = false;
     }
-  }, []);
+  }, [tDsh]);
 
   return { delegate };
 }

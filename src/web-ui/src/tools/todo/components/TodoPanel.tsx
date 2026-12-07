@@ -127,7 +127,7 @@ export const TodoPanel: React.FC = () => {
           {/* 美 = 界面美化（主题外观/点击特效/智能桌面/桌面插件） */}
           {view === 'beauty' && <BeautyView />}
 
-          {/* 积 = 积分中心（充值/会员/邀请有礼；标题栏积分徽标点击进入） */}
+          {/* 积 = 积分中心（充值/会员/邀请好友；标题栏积分徽标点击进入） */}
           {view === 'credits' && (
             <div className="todo-panel__credits-view">
               <CreditsScene />
