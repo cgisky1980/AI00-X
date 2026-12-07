@@ -193,9 +193,9 @@ mod windows_impl {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
         GetTopWindow, GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WindowFromPoint, GA_ROOT,
-        GW_HWNDNEXT, PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, ShowWindow, WindowFromPoint,
+        GA_ROOT, GW_HWNDNEXT, PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
     };
 
     use super::{screenshot_dir, CaptureError, WindowBrief, WindowContext, WindowRect};
@@ -350,6 +350,11 @@ mod windows_impl {
                 Err(error) => {
                     last_error = error;
                     if attempt < SCREENSHOT_ATTEMPTS {
+                        // P2.4：最小化窗口无法截图，重试前先把它还原（用户已经点名要操作这个窗口）。
+                        // 只还原，不抢焦点、不置顶；仍最小化则下一轮照旧判失败。
+                        if matches!(last_error, CaptureError::WindowUnavailable { .. }) {
+                            restore_if_iconic(hwnd);
+                        }
                         std::thread::sleep(SCREENSHOT_RETRY_DELAY);
                     }
                 }
@@ -364,9 +369,27 @@ mod windows_impl {
         Err(last_error)
     }
 
+    /// 窗口若处于最小化状态则还原一次，供截图重试使用。
+    ///
+    /// `SW_RESTORE` 只把窗口恢复到最小化前的位置与大小，不改焦点、不置顶。
+    /// 窗口已关闭或句柄失效时 `IsIconic` 为假，什么都不做。
+    fn restore_if_iconic(hwnd: HWND) {
+        // SAFETY: IsIconic 只读；ShowWindow 仅在确认为最小化时调用一次。
+        unsafe {
+            if IsWindow(Some(hwnd)).as_bool() && IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                log::info!(
+                    "island_cua: restored minimized window hwnd=0x{:X} before retry",
+                    hwnd.0 as usize
+                );
+            }
+        }
+    }
+
     /// 单次截图尝试：重新只读探测窗口状态与矩形（窗口可能已移动/缩放），再截图。
     ///
-    /// 只做只读探测，不恢复/最小化/还原用户窗口；窗口仍最小化即判失败。
+    /// 本函数只做只读探测；窗口最小化时判 `WindowUnavailable`，由调用方在重试前
+    /// 调 `restore_if_iconic` 还原一次。
     fn attempt_screenshot(hwnd: HWND) -> Result<(WindowRect, PathBuf), CaptureError> {
         // SAFETY: IsWindow/IsIconic/GetWindowRect 均为只读探测，不改动目标窗口状态。
         let rect = unsafe {

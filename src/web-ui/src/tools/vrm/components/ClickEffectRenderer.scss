@@ -19,9 +19,11 @@
   font-size: var(--font-size-3xl, 22px);
   font-weight: 700;
   white-space: nowrap;
+  // 8 向墨晕描边（--modal-overlay 墨色半透，与歌词浮层同源）：柔和圆润，
+  // 向外不侵字形，明暗背景通吃；末段是上浮时的深度投影。
+  // 注意：注释不能夹在值内部——stylelint 的 declaration-strict-value 按逗号切段，
+  // 值里有注释会被整段当成一个非法值（build:web 会挂）。
   text-shadow:
-    // 8 向墨晕描边（--modal-overlay 墨色半透，与歌词浮层同源）：
-    // 柔和圆润，向外不侵字形，明暗背景通吃
     -1px -1px 1px var(--modal-overlay),
     0 -1px 1px var(--modal-overlay),
     1px -1px 1px var(--modal-overlay),
@@ -30,7 +32,6 @@
     -1px 1px 1px var(--modal-overlay),
     0 1px 1px var(--modal-overlay),
     1px 1px 1px var(--modal-overlay),
-    // 深度投影：上浮时悬空感
     0 2px 8px var(--modal-overlay);
   animation: click-effect-rise calc(var(--motion-slow, 0.6s) * 2) ease-out forwards;
 
