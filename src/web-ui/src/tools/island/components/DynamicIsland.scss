@@ -850,10 +850,17 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   max-height: var(--radix-popover-content-available-height);
   display: flex; flex-direction: column; gap: var(--size-gap-2);
   padding: var(--size-gap-2); box-sizing: border-box;
-  .island-attachment-list { min-height: 0; overflow-y: auto; color: var(--color-text-secondary); font-size: var(--font-size-sm); }
+  .island-attachment-list {
+    min-height: 0; overflow-y: auto; color: var(--color-text-secondary); font-size: var(--font-size-sm);
+    text-align: center;
+  }
   img { width: var(--size-gap-6); height: var(--size-gap-6); object-fit: cover; }
-  .island-material-row { display: flex; align-items: center; gap: var(--size-gap-1); }
-  .island-material-row span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .island-material-row {
+    display: grid; grid-template-columns: var(--size-gap-8) minmax(0, 1fr) var(--size-gap-8);
+    align-items: center; gap: var(--size-gap-1);
+    > :first-child { justify-self: center; }
+  }
+  .island-material-row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .island-material-capture { display: flex; justify-content: space-around; border-top: var(--style-stroke-width) solid var(--border-medium); padding-top: var(--size-gap-1); }
   button {
     display: grid; place-items: center; padding: var(--size-gap-2); color: inherit; cursor: pointer;

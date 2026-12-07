@@ -722,7 +722,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     try {
       const text = (await navigator.clipboard.readText()).trim()
       if (text) addAttachment({ label: '剪贴板文字', selection: text })
-      else setError('剪贴板里没有文字')
     } catch (e) { setError(String(e)) }
   }
 
