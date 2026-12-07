@@ -336,8 +336,7 @@
   --tab-rail: var(--color-bg-primary);
   --tab-curve: var(--size-gap-2);
   box-sizing: border-box;
-  padding: var(--size-gap-1) var(--size-gap-1) 0;
-  background: var(--tab-rail);
+  padding: var(--size-gap-1) 0 0;
   color: var(--tab-ink);
   border-radius: var(--size-radius-lg) var(--size-radius-lg) 0 0;
   max-width: 100%;
@@ -366,12 +365,11 @@
   display: flex;
   align-items: center;
   box-sizing: border-box;
-  flex: 0 0 2.5em;
-  width: 2.5em;
+  flex: 0 0 var(--size-gap-10);
+  width: var(--size-gap-10);
   font-variant-numeric: tabular-nums;
   min-width: 0;
-  height: var(--size-gap-6);
-  padding-inline: var(--size-gap-1);
+  height: var(--size-gap-8);
   border-radius: var(--tab-curve) var(--tab-curve) 0 0;
   &[data-selected='true'] {
     background: var(--tab-paper);
@@ -398,11 +396,15 @@
     height: 100%;
     padding: 0;
     min-width: 0;
-    gap: var(--size-gap-1);
+    border-radius: inherit;
     span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   }
-  .island-task-tab__close { position: absolute; right: 0; top: 0; padding: 0; opacity: 0; pointer-events: none; }
-  &:hover .island-task-tab__title { padding-right: var(--size-gap-2); }
+  .island-task-tab__close {
+    position: absolute; inset-inline-end: 0; inset-block-start: 0; padding: 0;
+    width: var(--size-gap-4); height: var(--size-gap-4);
+    border-radius: var(--size-radius-full); background: var(--tab-paper);
+    opacity: 0; pointer-events: none;
+  }
   &:hover .island-task-tab__close, .island-task-tab__close:focus-visible {
     opacity: 1;
     pointer-events: auto;
@@ -815,6 +817,12 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
     color: var(--color-text-primary);
     border: var(--style-stroke-width) solid color-mix(in oklab, var(--color-text-primary) 18%, transparent);
     border-radius: var(--size-radius-lg);
+    &:has(> .island-history) {
+      padding: 0;
+      overflow: visible;
+      background: none;
+      border: 0;
+    }
   }
   .island-material-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button { border: 0; background: transparent; color: var(--color-text-secondary); cursor: pointer; }
@@ -829,7 +837,15 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   > div { display: grid; gap: var(--size-gap-1); min-width: 0; }
   p { margin: 0; color: var(--color-text-secondary); }
   button { display: flex; align-items: center; gap: var(--size-gap-2); padding: var(--size-gap-2); }
-  > .island-history { display: flex; height: min(15rem, 22vh); }
+  > .island-history {
+    display: flex; height: min(15rem, 22vh);
+    [role=log] {
+      padding: var(--size-gap-2);
+      background: var(--color-bg-primary);
+      border: var(--style-stroke-width) solid color-mix(in srgb, var(--color-text-primary) 18%, transparent);
+      border-radius: var(--size-radius-lg);
+    }
+  }
   .island-history small { display: block; overflow-wrap: anywhere; }
   > .island-material-row { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; }
   .island-material-capture {

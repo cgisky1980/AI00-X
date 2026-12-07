@@ -117,7 +117,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const selectedPage = Math.floor(tabs.findIndex(item => item.id === activeTab) / pageSize)
   useEffect(() => {
     if (selectedPage >= 0) setTabPage(selectedPage)
-  }, [recipient, selectedPage])
+  }, [activeTab, selectedPage])
   function switchTask(item: Ticket) {
     useIslandAskStore.getState().setOpen(undefined)
     setNewInput(false)
@@ -774,9 +774,21 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     return () => { cancelAnimationFrame(frame); requestAnimationFrame(refreshRegions) }
   }, [region])
   function newConversation() {
+    const topics = useIslandTopicStore.getState()
+    const isBlank = (topic: (typeof topics.topics)[number]) =>
+      topic.tabOpen !== false && !topic.messages.length && !topic.summary && !topic.decisions.length &&
+      !topic.linkedTaskIds.length && !topic.linkedSessionIds.length &&
+      !desk.tickets.some(item => item.goal?.topicId === topic.id)
+    const current = topics.getTopic()
+    if (!recipient && current && isBlank(current)) {
+      input.current?.focus()
+      return
+    }
+    const blank = topics.topics.find(topic => topic.tabOpen && isBlank(topic))
     useIslandAskStore.getState().setOpen(undefined)
     select(undefined)
-    useIslandTopicStore.getState().createTopic(t('islandTasks.new'), { tabOpen: true })
+    if (blank) topics.switchTopic(blank.id)
+    else topics.createTopic(t('islandTasks.new'), { tabOpen: true })
     setNewInput(false)
     setError('')
     setAskNotice('')
@@ -786,7 +798,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   function actOnTask(item: Ticket) {
     if (unfinished(item)) { void stopTask(item); return }
     updateTicket(item.id, value => ({ ...value, dismissed: true }))
-    if (recipient !== item.id) return
+    if (activeTab !== item.id) return
     newConversation()
   }
   const historyTabs = <nav className="island-task-strip" aria-label="对话编号">
@@ -805,7 +817,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             aria-label={t(item.task && unfinished(item.task) ? 'islandTasks.stop' : 'islandTasks.clear')} onClick={() => {
               if (item.task) { actOnTask(item.task); return }
               useIslandTopicStore.setState(s => ({ topics: s.topics.map(topic => topic.id === item.id ? { ...topic, tabOpen: false } : topic) }))
-              if (item.id === activeTab) newConversation()
+              if (item.id === useIslandTopicStore.getState().currentTopicId) newConversation()
             }}>
             <X aria-hidden="true" />
           </button>
