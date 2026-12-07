@@ -542,11 +542,11 @@ Quick wins first; each phase ships behind a flag and is validated with the P1.1 
 | **P1.4** 订阅确认替代固定等待 | ✅ `waitMuxSubscribed()` 由 `session/subscribed` 帧驱动 | ❌ 无数据 | `mux_wait_ms` p50/p95 待测 |
 | **P1.5** 观察窗扩容 | ✅ 最近 8 条；较早的头尾各 6KB；**最后一条不截断**（仅 120KB 硬顶）；每条带调用序号 | ❌ 无数据 | 10 题标注集上的验收成功率待测 |
 | **P1.6** 决策缓存 | ✅ 5 分钟 TTL / 100 条 / key 含话题与材料 / 命中后重校验引用 / 命中标 `(cached)` | ❌ 无数据 | 命中率待测 |
-| **P1.7** 步进回路提速 | ⚠️ ① CUA 专用模型设置已接（`islandModel('computer')` 进了会话创建）；③ 静态规则已移进 `ISLAND_CUA_PERSONA` 预设；**② 未做** | ❌ 无数据 | ② 需引擎侧丢弃同 revision 的旧观察输出 |
+| **P1.7** 步进回路提速 | ⚠️ ① CUA 专用模型设置已接（`islandModel('computer')` 进了会话创建）；③ 静态规则已移进 `ISLAND_CUA_PERSONA` 预设；② **工具面收窄已落地**（见 7.5） | ❌ 无数据 | revision 感知的旧观察丢弃需引擎能力 |
 | **P2.1** 单工具看门狗 | ✅ 观察 15s / 交互 10s / 命令 30s / 导航 20s，占用上限 30s，超时跳过该步而非整轮失败 | ❌ 无数据 | 模拟挂死 `Snapshot` 的恢复行为待测 |
 | **P2.2** 动态工作流超时 | ✅ 抽到 `islandCuaPolicy` 并单测 | ✅ 表格判据已过（18 条单测） | 「过早失败率 −60%」需实测 |
 | **P2.3** 三档审批 | ✅ safe / high-risk / contextual 三档 + 原因文案 | ✅ 夹具判据已过（单测） | 岛上的审批弹窗实机表现待看 |
-| **P2.4** 截图硬失败 | ✅ 类型化 `CaptureError`（ScreenshotUnavailable / WindowUnavailable / Other）+ 3×150ms 重试 + 建会话前中止 | ❌ 无数据 | 最小化窗口**不会自动还原**（`IsIconic` 直接判不可用），与计划里「re-attach if minimized」有出入 |
+| **P2.4** 截图硬失败 | ✅ 类型化 `CaptureError`（ScreenshotUnavailable / WindowUnavailable / Other）+ 3×150ms 重试 + 建会话前中止；**最小化窗口重试前 `SW_RESTORE` 还原一次** | ❌ 无数据 | 实机最小化夹具待验证 |
 | **P2.5** 多显示器 | ✅ `SM_*VIRTUALSCREEN` 归一化 + 退化帧检测 + `PrintWindow` 兜底 | ❌ 无数据 | 副屏负坐标夹具待实机验证 |
 | **P2.6** WS 抖动与看门狗 | ✅ `jittered()` + 30s 看门狗 / 45s `restart()` + `followAllSessions` 重试提到 8 | ❌ 无数据 | 杀引擎后的续跑游标待测 |
 | **P3.1** 直连 CDP | ✅ `crates/browser-cdp`（含 Job Object kill-on-close）+ `dsh-plugins/browser` + 宿主 `/ai00-internal/browser/*` | ❌ 无数据 | `agent-browser` skill **未标弃用**；`browser_navigate` p95 与孤儿进程待测 |
@@ -554,20 +554,10 @@ Quick wins first; each phase ships behind a flag and is validated with the P1.1 
 | **P3.3** 浏览器进度帧 | ✅ 插件发 `tool/progress`，宿主帧类型与岛上渲染已接 | ❌ 无数据 | 每次导航 ≥4 帧、首帧 <300ms 待测 |
 | **P3.4** 会话状态自动恢复 | ✅ `browser_state.rs`：AES-256-GCM（机器 id 派生密钥）、按话题哈希分文件 | ❌ 无数据 | 「第二次运行零登录调用」待测 |
 | **P3.5** ref 缓存 | ✅ ref→selector 缓存 + revision + `since_revision` 增量快照 | ❌ 无数据 | 表单夹具上快照次数下降幅度待测 |
-| **P3.6** 并行观察 | ❌ **未做**（只有 `parallelOverlaps` 计数用于观测） | ❌ | 依赖引擎批量派发能力 |
+| **P3.6** 并行观察 | ❌ **未做，且已用数据确认被引擎阻塞**（见 7.5） | ❌ | 需引擎支持同一步并行派发 |
 | **B1** 跨平台 | ❌ 未开始（计划内明确延后） | — | — |
 
-### 7.3 两个待决策点
-
-1. **P1.7② 的实现路径**。引擎侧已有现成的 `@deepseek-ai/dsh-compaction-tool-result-pruner`
-   （worker 组里已在用：`thresholdChars: 8192 / headChars: 4096 / tailChars: 1024`），挂到
-   `island-cua` 预设上能立刻压掉模型可见上下文。但它是**截断**而不是「丢弃同 revision 的旧观察」，
-   会削弱验收证据；且判据要求「上下文 ≤ 基线 60%」本身要靠 P1.1 数据说话。
-   在拿到 20 轮基线之前不建议直接开。
-2. **P2.4 的最小化窗口行为**。当前是最小化即判 `WindowUnavailable` 并让用户还原，
-   计划原文要的是「重试时重新 attach」。前者更安全（不擅自还原用户窗口），但与判据措辞不完全一致。
-
-### 7.4 本轮修掉的两个真实缺陷
+### 7.3 本轮修掉的两个真实缺陷
 
 单测暴露、不是测试写错：
 
@@ -576,4 +566,65 @@ Quick wins first; each phase ships behind a flag and is validated with the P1.1 
 - **浏览器 + 「打开」违反自己的判据**：浏览器 ×1.3 叠加启动动词 ×1.5 会算出 234s，
   而 P2.2 判据要求「简单浏览器导航 ≤160s」。已改为**浏览器档不再叠加「启动/打开」权重**
   （目标窗口已是浏览器时这是导航而非拉起进程，×1.3 已覆盖导航等待），「安装/下载」照旧加权。
+
+另外修通了两处会直接卡住交付的问题：
+
+- `build:web` 在 `lint:style` 直接挂掉（合并回来的 WIP 带来的）：
+  `ClickEffectRenderer.scss` 的 `text-shadow` 值内部夹了注释，
+  `declaration-strict-value` 按逗号切段时把整段当成一个非法值。注释上移即可，阴影不变。
+- `clippy -D warnings` 在 `island_summon.rs` 报 `type_complexity`，已抽 `HookState` 别名。
+
+### 7.4 两个待决策点
+
+1. **P2.4 最小化窗口行为已按计划实现**（重试前 `SW_RESTORE` 还原一次），不再需要决策。
+2. **P1.7② 的剩余部分**（revision 感知地丢弃被取代的观察输出）**没有宿主侧钩子**：
+   `windows_mcp` / `cua_driver_native` 都是引擎直连的外部 MCP server，宿主不在工具结果路径上，
+   改不了模型可见历史。要做只能改引擎。
+
+### 7.5 用会话日志量出来的结论（2026-12-07）
+
+数据源：本机 `%APPDATA%\Ai00-X\dsh\sessions` 下全部 **18 个 `agentPreset: island-cua` 会话**
+（多帧 zstd，需 `read_across_frames` 才能读全；只解第一帧会只拿到 1 条 `session` 记录）。
+
+**（a）当前预设一次都没跑过 —— 这是最大的缺口。**
+18/18 个会话的 `system/message` 都是**旧 persona**（还在说 "Use Playwright MCP"），
+没有一个出现新的 `ISLAND_CUA_PERSONA`。也就是说合并回来的整套 WIP
+（CDP 浏览器、工具白名单、单工具看门狗、三档审批、信封、遥测）**从未真正执行过**，
+§1 的全部基线数字都来自旧栈。文档里所有「代码已落地」都不等于「跑通过」。
+
+**（b）模型可见上下文的大头是工具目录，不是历史。**
+`request/header.tools` 实测：最坏会话 **152,232 字节 / 106 个工具**，
+其中 `cua_driver_native` 约 50 个、`playwright` 25 个、`windows_mcp` 17 个。
+而同一批会话里 `system/message` 只有 ~5.7 KB、`tool/result` 文本中位仅 **358 字符**
+（且 `content` 里**没有任何 image 块**，截图走 `read_image` 另一条路）。
+所以「每步重发整份 transcript」并不是主要成本，**工具目录才是**。
+
+当前预设已把工具面收窄：Windows-MCP 走 17 工具白名单（`--tools` 参数），
+浏览器默认挂宿主 CDP 插件（`tools.json` 7 个工具）而不是 Playwright MCP（25 个）。
+按 schema 体积估算，现目录约 **30 KB**，约为最坏基线的 **20%** —— 远超 P1.7 判据要求的
+「≤ 基线 60%」。但这是**按 schema 估的，不是实跑量出来的**，仍需一次真实会话确认。
+
+**（c）P3.6 被引擎阻塞，已用数据确认。**
+178 步里模型一步发 ≥2 个 tool-call 的只有 **1 次**；18 个会话里
+「上一个 call 未决时又来一个 call」出现 **0 次**——唯一那次多 call 也是串行派发。
+即使 brief 里已经写了「Batch independent read-only observations in one step」，
+模型几乎不这么做，引擎也不会并行。**P3.6 只能等引擎能力**，客户端改不动。
+
+**（d）当前基线（同一批 18 个会话，按 `callId` 配对）**
+
+| 指标 | 本次实测 | 计划 §1 基线 |
+|---|---|---|
+| model gap 中位 | **11.2 s**（n=163, p95 58.2 s, max 173.9 s） | 9.2 s |
+| 首个回复中位 | 7.5 s（n=16, p95 11.8 s） | 7.7 s |
+| 整轮中位 | 168.4 s（n=13） | 168.4 s |
+| 工具耗时中位 | 2.5 s（n=178, p95 16.9 s, max 74.5 s） | — |
+| 观察类 >30 s | 4/85（max 74.5 s，全是 `Snapshot`） | 10/178（max 127.6 s） |
+
+两点口径差异要记下来：计划 §1.4 的 `Snapshot` max 127.6 s 在同样这 18 个会话上按 `callId`
+配对量出来是 **74.5 s**；计划里「10/178 超过 30 s」本次量到观察类 4/85。
+差异可能来自计划把仍在运行的会话也算了进去（§1.2 那条 38 工具的 running 会话），
+复算时要把「是否只算 `turn/end` 完成的会话」写死，否则两套数字永远对不上。
+
+模型用的是 `ai00s:deepseek-v4.1-flash`（`contextWindow: 128000`，云端），
+不是本地 RWKV——所以 11.2 s 的 gap 是云端往返，P1.7 的「换更快的专用模型」仍然是主要杠杆。
 
