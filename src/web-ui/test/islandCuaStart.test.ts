@@ -19,6 +19,7 @@ vi.mock('@/infrastructure/api/service-api/DshAPI', () => ({
     return { lastActivity: () => Date.now(), restart: vi.fn(), close: vi.fn() }
   },
   broadcastHostFrame: vi.fn(),
+  dshEngine: { onPhase: vi.fn().mockResolvedValue(() => {}) },
   dshSession: { prompt: mocks.prompt, list: mocks.list, cancel: vi.fn().mockResolvedValue(undefined) }, dshApproval: {},
 }))
 vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({ getWorkbenchById: vi.fn() }))
@@ -33,7 +34,7 @@ vi.mock('../src/tools/island/store/conciergeStore', () => ({
   useConcierge: { getState: () => ({ desk: { tickets: [mocks.ticket] } }) },
   updateTicket: (_id: string, change: (ticket: Ticket) => Ticket) => { mocks.ticket = change(mocks.ticket) },
 }))
-import { answerIslandCua, startIslandCua } from '../src/tools/island/store/islandCua'
+import { answerIslandCua, startIslandCua, stopIslandCua } from '../src/tools/island/store/islandCua'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -49,6 +50,19 @@ it('当前窗口已知时直接把原话交给执行器', async () => {
   expect(await startIslandCua('t', text)).toBe('started')
   expect(mocks.prompt).toHaveBeenCalledWith('session', expect.stringContaining(text), { requestId: 't' })
   expect(mocks.ticket.cua?.scope).toBeUndefined()
+})
+it('准备引擎期间停止后不会创建会话', async () => {
+  const invoke = mocks.invoke.getMockImplementation()!
+  let ready!: () => void
+  mocks.invoke.mockImplementation(command => command === 'dsh_ensure_ready'
+    ? new Promise<void>(resolve => { ready = resolve }) : invoke(command))
+  const starting = startIslandCua('t', '打开当前页的第二篇文章')
+  await vi.waitFor(() => expect(ready).toBeDefined())
+  await stopIslandCua('t')
+  ready()
+  await starting
+  expect(mocks.ticket.phase).toBe('stopped')
+  expect(mocks.create).not.toHaveBeenCalled()
 })
 it.each(['点击另一个窗口的按钮', '把这页保存到当前项目'])('具体目标未确定时等待补充：%s', async text => {
   expect(await startIslandCua('t', text)).toBe('confirm')

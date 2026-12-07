@@ -56,6 +56,7 @@ export const DynamicIsland: React.FC = () => {
     setVoiceEmotion(emotion)
   }, [])
   const [statusSlot, setStatusSlot] = React.useState<HTMLDivElement | null>(null)
+  const [taskSlot, setTaskSlot] = React.useState<HTMLDivElement | null>(null)
   const openAskKey = useIslandAskStore(s => s.openKey)
   const eyes = useRef<HTMLButtonElement>(null)
   const pendingRow = useRef<HTMLButtonElement>(null)
@@ -345,6 +346,7 @@ export const DynamicIsland: React.FC = () => {
                 }}>
                 {state === 'voice' ? (
                   <div className="island-l3-head">
+                    <div ref={setTaskSlot} className="island-task-slot" onPointerDown={e => e.stopPropagation()} />
                     <div className="island-l3-eyes">
                       <IslandEyes playing={isPlaying} expression={reaction === 'concerned' ? 'worried' : reaction === 'pleased' ? 'happy' : voiceMode === 'processing' ? 'thinking' : openAskKey ? 'curious' : undefined} />
                     </div>
@@ -406,6 +408,7 @@ export const DynamicIsland: React.FC = () => {
                 onOpenAsk={openAsk}
                 onVoiceMode={updateVoice}
                 statusSlot={statusSlot}
+                taskSlot={taskSlot}
               />
 
               {state !== 'voice' && (overview || panel === 'radio') && <div className="dynamic-island__row dynamic-island__row--music">

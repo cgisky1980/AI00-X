@@ -308,6 +308,37 @@
   display: flex;
   gap: var(--size-gap-1);
 }
+.island-task-slot {
+  grid-area: 2 / 1;
+  min-width: 0;
+  &:empty { display: none; }
+  &:not(:empty) ~ .island-l3-eyes { grid-row: 3; margin-top: 0; }
+}
+.island-task-strip, .island-task-strip__tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--size-gap-1);
+  min-width: 0;
+}
+.island-task-strip {
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  cursor: default;
+  button {
+    flex: none;
+    max-width: calc(var(--size-gap-12) * 2);
+    padding: var(--size-gap-1) var(--size-gap-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--color-text-primary);
+    background: transparent;
+    border: var(--style-stroke-width) solid color-mix(in oklab, var(--island-accent) 35%, transparent);
+    border-radius: var(--size-radius-sm);
+    cursor: pointer;
+    &[aria-pressed=true], &:hover { color: var(--island-accent); border-color: currentColor; }
+  }
+}
+.island-task-strip__tabs { flex: 1; overflow-x: auto; }
 .island-l3-status {
   grid-area: 1 / 1;
   min-width: 0;
@@ -810,20 +841,16 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   }
 }
 .island-chat__cua {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--size-gap-1);
+  max-width: 100%;
+  box-sizing: border-box;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
   padding: var(--size-gap-2);
   border-radius: var(--size-radius-base);
   background: color-mix(in oklab, var(--island-accent) 8%, transparent);
   color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
-  /* 进度最多 8 条：超出时滚动，不把岛撑得过高。 */
-  max-height: calc(var(--font-size-xs) * 1.6 * 4 + var(--size-gap-2) * 2);
-  overflow-y: auto;
-  p { margin: 0; overflow-wrap: anywhere; }
-  button { padding: var(--size-gap-1); }
 }
 .dynamic-island .network-radio { width: 100%; display: flex; flex-direction: column; overflow: auto; min-height: 0; }
 .dynamic-island .network-radio__grid { overflow-y: auto; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--size-gap-2); }

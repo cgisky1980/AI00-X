@@ -5,17 +5,18 @@ import { emotionPrompt, speechLines, type IslandEmotion } from '../store/islandE
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { createPortal } from 'react-dom'
+import { useI18n } from '@/infrastructure/i18n'
 import { refreshRegions } from '../../../infrastructure/overlay'
 import { useIslandMaterials, type IslandMaterial, type IslandScreenRect } from '../store/islandMaterials'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/DshAPI'
 import { addMemory } from '@/infrastructure/api/aiMemoryApi'
 import {
-  active, intentLabels, isAcceptanceRequest, isApprovalRequest,
+  active, intentLabels, isAcceptanceRequest, isApprovalRequest, labels, transition,
   isPageSummary, submit,
-  type DispatchOutcome, type IntentGuess, type Ticket,
+  type Desk, type DispatchOutcome, type IntentGuess, type Ticket,
 } from '../store/concierge'
-import { useConcierge } from '../store/conciergeStore'
+import { updateTicket, useConcierge } from '../store/conciergeStore'
 import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
 import { resolveIslandTopic } from '../store/islandTopicRouting'
 import { buildLongTermMemoryPrompt, buildTopicPrompt, rollTopicSummary } from '../store/islandTopicContext'
@@ -61,7 +62,9 @@ interface CandidateAnswer {
 
 export type IslandVoiceMode = 'idle' | 'listening' | 'processing' | 'speaking'
 
-export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMode, statusSlot }: {
+const unfinished = (item: Ticket) => active(item) && item.phase !== 'failed'
+
+export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMode, statusSlot, taskSlot }: {
   visible: boolean
   target?: string
   select: (id?: string) => void
@@ -69,9 +72,32 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   onOpenAsk: (ask: IslandAsk) => void
   onVoiceMode?: (mode: IslandVoiceMode, emotion: IslandEmotion) => void
   statusSlot: HTMLElement | null
+  taskSlot: HTMLElement | null
 }) {
+  const { t } = useI18n('vrm')
   const { desk, update } = useConcierge()
-  const ticket = desk.tickets.find(t => t.id === target)
+  const tasks = desk.tickets.filter(item => !item.dismissed)
+  const ticket = tasks.find(item => item.id === target) ?? tasks.find(unfinished) ?? tasks.at(-1)
+  const stopPending = useRef(new Set<string>())
+  function switchTask(item: Ticket) {
+    select(item.id)
+    const topics = useIslandTopicStore.getState()
+    const topicId = item.goal?.topicId ?? topics.topics.find(topic =>
+      item.taskId && topic.linkedTaskIds.includes(item.taskId))?.id
+    if (topicId) topics.switchTopic(topicId)
+  }
+  async function stopTask(item: Ticket) {
+    if (stopPending.current.has(item.id)) return
+    stopPending.current.add(item.id)
+    try {
+      if (item.cua) await stopIslandCua(item.id)
+      else {
+        if (item.agentSessionId) await dshSession.cancel(item.agentSessionId)
+        updateTicket(item.id, current => transition({ ...current, waiting: undefined, approvalPending: false }, 'stopped'))
+      }
+    } catch (e) { setError(String(e)) }
+    finally { stopPending.current.delete(item.id) }
+  }
   const currentTopic = useIslandTopicStore(s => s.topics.find(item => item.id === s.currentTopicId))
   const pendingMaterial = useIslandMaterials(s => s.pending)
   const materialEntries = useIslandMaterials(s => s.entries)
@@ -220,13 +246,28 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
 
   async function finish(
+    base: Desk,
     outcome: DispatchOutcome,
     source: '文字' | '语音',
     topicId?: string,
     forceKind?: IslandMessageKind,
     vision = false,
   ) {
-    update(() => outcome.desk)
+    update(current => {
+      if (current === base) return outcome.desk
+      const changes = outcome.desk.tickets.filter(item => !base.tickets.includes(item))
+      const additions = changes.filter(item => !base.tickets.some(old => old.id === item.id))
+      return {
+        ...current,
+        pending: outcome.desk.pending === base.pending ? current.pending : outcome.desk.pending,
+        pendingDesktop: outcome.desk.pendingDesktop === base.pendingDesktop ? current.pendingDesktop : outcome.desk.pendingDesktop,
+        messages: [...current.messages, ...outcome.desk.messages.filter(item => !current.messages.some(old => old.id === item.id))],
+        tickets: [...additions, ...current.tickets.map(item => {
+          if (item.phase === 'stopped' || item.dismissed) return item
+          return changes.find(change => change.id === item.id) ?? item
+        })],
+      }
+    })
     if (outcome.action === 'stop-speech') voiceStop.current()
     const response = outcome.desk.messages.at(-1)
     const replyKind = forceKind ?? (outcome.action === 'stop-speech' ? 'action' : 'chat')
@@ -313,7 +354,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     return { text: answer, speak: true, retry }
   }
 
-  async function send(text: string, source: '文字' | '语音', dest = target, intent?: IntentGuess, localOnly = false, requestId: string = crypto.randomUUID()) {
+  async function send(text: string, source: '文字' | '语音', dest = ticket?.id, intent?: IntentGuess, localOnly = false, requestId: string = crypto.randomUUID()) {
     if (localOnly && !/^(?:停止播报|别念了|别读了|闭嘴|停止朗读)[。！!\s]*$/.test(text.trim())) return { text: '', speak: false, handled: false }
     return runIslandTurn(requestId, () => dispatch(text, source, dest, intent, requestId))
   }
@@ -395,7 +436,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     // 转写先到来时，播报停止与批准/验收指路不必等 JEV；批准与验收仍只在计划卡。
     const liveCua = baseDesk.tickets.filter(t => t.cua && active(t) && t.phase !== 'failed')
-    const conversation = liveCua.find(t => t.id === dest) ?? (liveCua.length === 1 ? liveCua[0] : undefined)
+    const conversation = dest ? liveCua.find(t => t.id === dest) : liveCua.length === 1 ? liveCua[0] : undefined
     if (conversation && !singleControl) {
       const result = await answerIslandCua(conversation, text)
       if (result) return clarify(result, beginTurn().topicId)
@@ -404,7 +445,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const turn = beginTurn()
       if (turn.blocked) return clarify(turn.blocked, turn.topicId)
       const outcome = submit(baseDesk, text, source, { request: requestId, target: dest, intent })
-      const reply = await finish(outcome, source, turn.topicId)
+      const reply = await finish(baseDesk, outcome, source, turn.topicId)
       return { ...reply, handled: true }
     }
     // 本地启动路由先于一切 LLM 判别：启动、否定、问句、引用都不消耗意图调用。
@@ -469,11 +510,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         }
       }
       // 临时桌面命令的回执统一记为 action；普通问句/状态说明仍走 chat。
-      const reply = await finish(outcome, source, turn.topicId, 'action')
+      const reply = await finish(baseDesk, outcome, source, turn.topicId, 'action')
       if (route.kind === 'uiTask') {
         const created = outcome.desk.tickets.find(item => !baseDesk.tickets.some(old => old.id === item.id))
         // 先采集窗口与目录并停在目标门禁；用户确认后才创建界面代理会话。
-        if (created) {
+        if (created && !useConcierge.getState().desk.tickets.some(t => t.id === created.id && t.phase === 'stopped')) {
           select(created.id)
           const windowId = decision?.kind === 'navigate' ? undefined : materials.filter(item => item.window).at(-1)?.window?.windowId
           let status
@@ -493,8 +534,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         }
       }
       if (route.kind === 'uiStop') {
-        const activeCua = baseDesk.tickets.find(item => item.cua && item.agentSessionId && active(item))
-        if (activeCua) void stopIslandCua(activeCua.id)
+        if (conversation) await stopIslandCua(conversation.id)
       }
       return { ...reply, handled: true }
     }
@@ -508,7 +548,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     await materialize(created)
     for (const item of created) if (turn.topicId && item.taskId) useIslandTopicStore.getState().linkTask(turn.topicId, item.taskId)
-    const reply = await finish(outcome, source, turn.topicId, undefined, decision?.kind === 'vision')
+    const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, decision?.kind === 'vision')
+    if (created.length) select(created[0].id)
     return { ...reply, handled: false }
   }
 
@@ -563,22 +604,28 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
 
   const voice = useIslandVoice(visible, async (text, intent, options) =>
-    send(text, '语音', target, intent, options?.localOnly, options?.requestId))
+    send(text, '语音', ticket?.id, intent, options?.localOnly, options?.requestId))
   const speak = useRef(voice.speak)
   speak.current = voice.speak
   const lastCuaNotice = useRef('')
+  const notice = ticket?.cua && (ticket.phase === 'stopped' ? undefined : ticket.cua.approval
+    ? `下一步需要确认：${ticket.cua.approval.reason ?? ticket.cua.approval.toolName}。你可以说允许或拒绝。`
+    : ticket.phase === 'done' ? ticket.result?.split('已核验：').at(-1)?.trim()
+    : ticket.phase === 'failed' ? ticket.notes.at(-1) : undefined)
+  const progress = ticket && (notice || ticket.waiting || (unfinished(ticket) && ticket.cua?.progressSteps?.at(-1)) || labels[ticket.phase])
+  const recordedNotice = useRef('')
   useEffect(() => {
-    if (!visible || !ticket?.cua) return
-    const notice = ticket.cua.approval
-      ? `下一步需要确认：${ticket.cua.approval.reason ?? ticket.cua.approval.toolName}。你可以说允许或拒绝。`
-      : ticket.phase === 'done' ? ticket.result?.split('已核验：').at(-1)?.trim()
-      : ticket.phase === 'failed' ? ticket.notes.at(-1) : undefined
-    if (!notice || lastCuaNotice.current === ticket.id + notice) return
-    lastCuaNotice.current = ticket.id + notice
-    const topic = ticket.goal?.topicId ?? useIslandTopicStore.getState().currentTopicId
-    if (!ticket.goal || ticket.cua.approval) appendTopic(topic, { role: 'assistant', source: '系统', kind: 'action', text: notice })
-    if (getIslandPersona().speak) void speak.current(notice)
-  }, [visible, ticket])
+    if (!visible || !ticket || !notice || recordedNotice.current === ticket.id + notice) return
+    recordedNotice.current = ticket.id + notice
+    if (!ticket.goal || ticket.cua?.approval) appendTopic(ticket.goal?.topicId ?? useIslandTopicStore.getState().currentTopicId,
+      { role: 'assistant', source: '系统', kind: 'action', text: notice })
+  }, [visible, ticket, notice])
+  useEffect(() => {
+    if (!visible || !ticket || !progress || voice.mode !== 'idle' || pendingMaterial) return
+    if (lastCuaNotice.current === ticket.id + progress) return
+    lastCuaNotice.current = ticket.id + progress
+    if (getIslandPersona().speak) void speak.current(progress)
+  }, [visible, ticket, progress, voice.mode, pendingMaterial])
   const greeting = pendingMaterial?.files?.length
     ? `选中了 ${pendingMaterial.files.length} 个文件。你想怎么处理？`
     : pendingMaterial?.selection ? '这段选中的内容，你想让我怎么处理？'
@@ -706,17 +753,28 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       <div className="island-chat__wave" data-active={listening || speaking ? 'true' : 'false'} aria-hidden="true">
         {Array.from({ length: 23 }, (_, index) => <span key={index} />)}
       </div>
-      <IslandCaption className="island-chat__sentence" text={pendingMaterial ? greeting : assistantLine} />
+      <IslandCaption className="island-chat__sentence" text={pendingMaterial ? greeting : assistantLine === progress ? '' : assistantLine} />
       <IslandCaption className="island-chat__caption" text={userLine ? '你 · ' + userLine : ''} />
-      {ticket?.cua?.progressSteps?.length ? (
-        <div className="island-chat__cua" role="status" aria-live="polite" aria-label="界面操作进度">
-          {ticket.cua.progressSteps.map((step, index) => (
-            <p key={`${index}-${step}`}>✓ {step}</p>
-          ))}
-        </div>
-      ) : null}
+      {progress && <div className="island-chat__cua" role="status" title={progress}>{progress}</div>}
     </div>
 
+    {taskSlot && ticket && createPortal(<div className="island-task-strip">
+      <span>{t('islandTasks.active', { count: tasks.filter(unfinished).length })}</span>
+      <div className="island-task-strip__tabs">
+        {tasks.map(item => <button type="button" key={item.id}
+          aria-pressed={item.id === ticket.id} title={[item.request || item.title, labels[item.phase]].join('\n')}
+          onClick={() => switchTask(item)}>{item.title}</button>)}
+      </div>
+      <button type="button" disabled={ticket.phase === 'stopping'} onClick={() => {
+        if (unfinished(ticket)) void stopTask(ticket)
+        else {
+          updateTicket(ticket.id, item => ({ ...item, dismissed: true }))
+          const next = tasks.find(item => item.id !== ticket.id && unfinished(item)) ?? tasks.find(item => item.id !== ticket.id)
+          if (next) switchTask(next)
+          else select(undefined)
+        }
+      }}>{t(unfinished(ticket) ? 'islandTasks.stop' : 'islandTasks.clear')}</button>
+    </div>, taskSlot)}
     {statusSlot && createPortal(<span role="status" title={error || voice.error || askNotice || statusText}>
       {error || voice.error || askNotice || (micUnavailable && !keyboard ? '麦克风不可用' : voice.mode !== 'idle' ? (listening ? '正在听' : statusText) : '')}
     </span>, statusSlot)}

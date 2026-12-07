@@ -1,4 +1,5 @@
 {
+  "islandTasks": { "active": "{{count}} active", "stop": "Stop", "clear": "Clear" },
   "networkRadio": {
     "topPicks": "Top picks",
     "localStations": "Local stations",

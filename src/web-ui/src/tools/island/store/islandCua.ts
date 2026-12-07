@@ -813,7 +813,7 @@ interface PreparedCua {
 const prepared = new Map<string, PreparedCua>()
 
 function abort(ticketId: string, waiting: string | undefined, note: string, phase: 'failed' | 'question') {
-  updateTicket(ticketId, t => transition({
+  updateTicket(ticketId, t => t.phase === 'stopped' ? t : transition({
     ...t,
     waiting,
     notes: [...t.notes, note].slice(-20),
@@ -863,6 +863,10 @@ function captureErrorReason(error: unknown): string {
 }
 
 /** 有目标窗口和工作目录时直接执行。 */
+function stopped(ticketId: string) {
+  return useConcierge.getState().desk.tickets.find(t => t.id === ticketId)?.phase === 'stopped'
+}
+
 export async function startIslandCua(
   ticketId: string,
   text: string,
@@ -870,7 +874,7 @@ export async function startIslandCua(
   windowId?: string,
 ): Promise<'started' | 'confirm' | 'failed'> {
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
-  if (!ticket) return 'failed'
+  if (!ticket || ticket.phase === 'stopped') return 'failed'
   // 换窗口重发：先停掉旧会话，避免两个界面代理同时操作桌面。
   if (ticket.agentSessionId) {
     forgetSession(ticket.agentSessionId, 'replaced')
@@ -881,6 +885,7 @@ export async function startIslandCua(
       // 旧会话已结束时取消是 no-op。
     }
   }
+  if (stopped(ticketId)) return 'failed'
   updateTicket(ticketId, t => transition({ ...t, waiting: '正在分析指令与目标窗口…' }, 'working'))
 
   let context: WindowContext | undefined
@@ -962,6 +967,7 @@ export async function startIslandCua(
     spans: { capture_ms: captureMs, scope_ms: scopeMs },
   }
   const needsTarget = windowPending || projectBlocked
+  if (stopped(ticketId)) return 'failed'
   if (needsTarget) prepared.set(ticketId, entry)
   else prepared.delete(ticketId)
   updateTicket(ticketId, t => transition({
@@ -1267,6 +1273,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     stopPhase?.()
   }
   const engineReadyMs = Math.round(performance.now() - engineStarted)
+  if (stopped(ticketId)) return
   log.info(`cua run ${ticketId} engine ready wait ${engineReadyMs}ms error=${engineError ? String(engineError) : 'none'}`)
   if (engineError instanceof DeadlineError) {
     reportAbortTelemetry(ticketId, 'engine-not-ready', String(engineError), {
@@ -1325,6 +1332,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
   }
   const sessionCreateMs = Math.round(performance.now() - createStarted)
   if (!sessionId) {
+    if (stopped(ticketId)) return
     reportAbortTelemetry(ticketId, 'session-create-failed', String(createError), {
       intent_ms: takeDecisionLatency(), capture_ms: entry.spans?.capture_ms,
       scope_ms: entry.spans?.scope_ms, session_create_ms: sessionCreateMs,

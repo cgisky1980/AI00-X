@@ -1,4 +1,5 @@
 {
+  "islandTasks": { "active": "进行中 {{count}}", "stop": "停止", "clear": "擦除" },
   "networkRadio": {
     "topPicks": "优先推荐",
     "localStations": "本地电台",

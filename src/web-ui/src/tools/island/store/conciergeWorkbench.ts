@@ -104,6 +104,7 @@ export async function openReview(ticket: Ticket) {
  * DSH 的真实提问更具体，出现时优先保留提问文案。
  */
 function markPlanPending(ticket: Ticket, taskId: string) {
+  if (ticket.phase === 'stopped') return
   const task = useTodoStore.getState().data.tasks.find(t => t.id === taskId)
   if (!task || task.origin !== 'workbench') return
   if (task.archivedAt || task.completedAt || task.agentCompletedAt || task.planApprovedAt) return
@@ -142,7 +143,7 @@ function syncRuntime() {
   const { planReviews } = useWorkbenchTaskStore.getState()
   const { agentQuestions, agentQueues } = useTodoStore.getState()
   for (const ticket of useConcierge.getState().desk.tickets) {
-    if (!ticket.agentSessionId) continue
+    if (!ticket.agentSessionId || ticket.phase === 'stopped') continue
     const queueCount = agentQueues[ticket.agentSessionId] ?? 0
     if (ticket.agentQueueCount !== queueCount) {
       updateTicket(ticket.id, t => ({ ...t, agentQueueCount: queueCount }))

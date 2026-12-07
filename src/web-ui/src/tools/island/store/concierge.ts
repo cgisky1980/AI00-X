@@ -66,6 +66,7 @@ export function candidateSummary(t: Ticket): CandidateSummary {
 }
 
 export interface Ticket {
+  dismissed?: boolean
   id: string; title: string; request?: string; owner: Assistant; nextOwner?: Assistant; assignment: string
   phase: Phase; updated: number; due: number; notes: string[]; answered: boolean
   questionId?: string
@@ -353,8 +354,9 @@ export function submit(desk: Desk, input: string, source: Message['source'], opt
     }
     if (local.kind === 'uiStop') {
       // 界面动作的停止/纠正不能落到任务停止逻辑上。
-      const activeCua = desk.tickets.some(t => t.cua && active(t))
-      return reply(activeCua ? '已停止当前界面操作；任务没有停。' : local.message)
+      const candidates = live.filter(t => t.cua && t.phase !== 'failed')
+      const target = options.target ? candidates.find(t => t.id === options.target) : candidates.length === 1 && candidates[0]
+      return reply(target ? '已停止当前界面操作；任务没有停。' : candidates.length ? '请先选择要停止的界面操作。' : local.message)
     }
     if (local.kind === 'launch') {
       const outcome = reply(`正在打开「${local.target.label}」…`)
