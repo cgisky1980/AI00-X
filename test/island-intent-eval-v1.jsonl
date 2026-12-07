@@ -1,0 +1,270 @@
+{"id":"qa-01","kind":"qa","text":"Rust 的所有权是怎么回事？"}
+{"id":"qa-02","kind":"qa","text":"怎么打开浏览器的无痕模式？"}
+{"id":"qa-03","kind":"qa","text":"帮我总结一下这段话：周会改到周四，议程还是原来的三项。"}
+{"id":"qa-04","kind":"qa","text":"浏览器提示连接超时，一般是哪些原因？"}
+{"id":"qa-05","kind":"qa","text":"这个跟上一个有什么区别？","history":[["user","解释一下 HTTP 和 HTTPS"],["assistant","HTTPS 是加密的 HTTP"]]}
+{"id":"qa-06","kind":"qa","text":"我们应该用什么标准来判断项目有没有延期？"}
+{"id":"vision-01","kind":"vision","text":"这张截图里显示的错误码是什么？","materials":["error.png"]}
+{"id":"vision-02","kind":"vision","text":"帮我读一下附件里手写的那一行。","materials":["note.jpg"]}
+{"id":"vision-03","kind":"vision","text":"两张截图里的按钮位置有什么区别？","materials":["before.png","after.png"]}
+{"id":"vision-04","kind":"vision","text":"这是什么？","materials":["photo.jpg"]}
+{"id":"vision-05","kind":"vision","text":"把图片表格里第一列念给我听。","materials":["table.png"]}
+{"id":"vision-06","kind":"vision","text":"右上角有个红点吗？","materials":["screen.png"]}
+{"id":"desktop-01","kind":"desktop","text":"打开浏览器后把刚刚关掉的标签恢复。"}
+{"id":"desktop-02","kind":"desktop","text":"到 https://github.com 打开个人设置，再告诉我当前登录名。"}
+{"id":"desktop-03","kind":"desktop","text":"把当前窗口移到第二块屏幕。"}
+{"id":"desktop-04","kind":"desktop","text":"先从当前表格核对销量，再用核对过的数字写一份分析报告。","handoff":true}
+{"id":"desktop-05","kind":"desktop","text":"把截图里标出来的选项，在设置里面实际打开。","materials":["option.png"]}
+{"id":"desktop-06","kind":"desktop","text":"把当前文档另存一份到桌面，原件保留。"}
+{"id":"navigate-01","kind":"navigate","text":"打开 https://github.com","url":"https://github.com/"}
+{"id":"navigate-02","kind":"navigate","text":"去 Rust 语言官网。","url":"https://www.rust-lang.org/"}
+{"id":"navigate-03","kind":"navigate","text":"先打开浏览器，再进入 https://example.com/help。","url":"https://example.com/help"}
+{"id":"navigate-04","kind":"navigate","text":"打开 docs.python.org。","url":"https://docs.python.org/"}
+{"id":"navigate-05","kind":"navigate","text":"浏览器里访问 https://httpbin.org/get?q=jev。","url":"https://httpbin.org/get?q=jev"}
+{"id":"navigate-06","kind":"navigate","text":"回到刚才说的那个网址。","history":[["assistant","资料入口是 https://example.org/resources"]],"url":"https://example.org/resources"}
+{"id":"delegate-01","kind":"delegate","text":"根据这份纪要，交付一份给管理层看的决策备忘录。","materials":["minutes.md"]}
+{"id":"delegate-02","kind":"delegate","text":"新开一项委托，给猫咖写三版开业宣传文案。"}
+{"id":"delegate-03","kind":"delegate","text":"用演示工作台做一份部门周报，交付可编辑的 PPTX。","workbenches":[{"id":"slides","title":"演示工作台","capability":"生成 PPTX"}],"workbenchId":"slides"}
+{"id":"delegate-04","kind":"delegate","text":"根据这些数字制作一份可交给客户的对比报告：4 月 120，5 月 168，6 月 179。"}
+{"id":"delegate-05","kind":"delegate","text":"把附件做成一份适合打印的培训手册。","materials":["training-notes.md"]}
+{"id":"delegate-06","kind":"delegate","text":"另开一个任务写供应商调研报告，之前那份报告先放着。","tasks":[{"id":"old-report","title":"采购流程报告"}]}
+{"id":"followup-01","kind":"followup","text":"继续做用户访谈提纲，问题再增补三条。","tasks":[{"id":"interview","title":"用户访谈提纲"}],"taskId":"interview"}
+{"id":"followup-02","kind":"followup","text":"刚才那项接着做。","linkedTaskIds":["outline"],"tasks":[{"id":"outline","title":"培训课件大纲"}],"taskId":"outline"}
+{"id":"followup-03","kind":"followup","text":"把正在做的周报改成两页，还是原来那项。","tasks":[{"id":"weekly","title":"第 49 周周报"},{"id":"monthly","title":"部门月报"}],"taskId":"weekly"}
+{"id":"followup-04","kind":"followup","text":"折扣方案继续，记得补一个低预算版本。","tasks":[{"id":"discount","title":"节日折扣方案"}],"taskId":"discount"}
+{"id":"followup-05","kind":"followup","text":"把这个任务的交付格式换成 Markdown。","linkedTaskIds":["survey"],"tasks":[{"id":"survey","title":"竞品调研"}],"taskId":"survey"}
+{"id":"followup-06","kind":"followup","text":"继续上一次的合同摘要，从风险条款那里接着写。","tasks":[{"id":"contract","title":"合同摘要"}],"taskId":"contract"}
+{"id":"projects-01","kind":"projects","text":"列出我现在的项目。"}
+{"id":"projects-02","kind":"projects","text":"现在一共有几个项目？"}
+{"id":"projects-03","kind":"projects","text":"看看官网改版这个项目的基本信息。","projects":[{"id":"site","name":"官网改版"}],"projectId":"site"}
+{"id":"projects-04","kind":"projects","text":"工作台里有没有叫数据迁移的项目？"}
+{"id":"projects-05","kind":"projects","text":"显示全部项目名称，按项目看。"}
+{"id":"projects-06","kind":"projects","text":"这个项目归哪个团队？","history":[["assistant","你刚才选中了会员系统项目"]],"projects":[{"id":"members","name":"会员系统"}],"projectId":"members"}
+{"id":"tasks-01","kind":"tasks","text":"列出还没完成的待办。"}
+{"id":"tasks-02","kind":"tasks","text":"官网改版下面现在有几项任务？","projects":[{"id":"site","name":"官网改版"}],"projectId":"site"}
+{"id":"tasks-03","kind":"tasks","text":"用户访谈提纲现在做到哪了？","tasks":[{"id":"interview","title":"用户访谈提纲"}],"taskId":"interview"}
+{"id":"tasks-04","kind":"tasks","text":"给我看一眼今天要做的任务。"}
+{"id":"tasks-05","kind":"tasks","text":"哪些委托在等我批准？"}
+{"id":"tasks-06","kind":"tasks","text":"昨天那项已经完成了吗？","linkedTaskIds":["budget"],"tasks":[{"id":"budget","title":"预算核对"}],"taskId":"budget"}
+{"id":"clarify-01","kind":"clarify","text":"继续上次那个。","tasks":[{"id":"a","title":"供应商报价审阅"},{"id":"b","title":"活动海报文案"}],"missing":"任务"}
+{"id":"clarify-02","kind":"clarify","text":"打开那个内部网站。","missing":"网址"}
+{"id":"clarify-03","kind":"clarify","text":"帮我读一下这张截图。","missing":"截图"}
+{"id":"clarify-04","kind":"clarify","text":"看看新官网这个项目。","projects":[{"id":"cn","name":"新官网"},{"id":"en","name":"新官网"}],"missing":"项目"}
+{"id":"clarify-05","kind":"clarify","text":"帮我把那个改一下。","missing":"修改对象"}
+{"id":"clarify-06","kind":"clarify","text":"帮我交付一份 PPTX。","workbenches":[],"missing":"交付主题或可用工作台"}
+{"id":"qa-07","kind":"qa","text":"Windows 怎么查看虚拟桌面？"}
+{"id":"qa-08","kind":"qa","text":"为什么 Markdown 里两个换行有时候只显示一行？"}
+{"id":"qa-09","kind":"qa","text":"帮我把这句话翻译成英文：样品已收到，周五前回复。"}
+{"id":"qa-10","kind":"qa","text":"PPTX 和 PDF 在编辑上有什么区别？"}
+{"id":"qa-11","kind":"qa","text":"说说为什么要清理浏览器缓存。"}
+{"id":"qa-12","kind":"qa","text":"如果我忘了保存表格，通常有哪些找回办法？"}
+{"id":"qa-13","kind":"qa","text":"预算表里的含税价为什么比报价高？"}
+{"id":"qa-14","kind":"qa","text":"打开一个网页会消耗多少流量？"}
+{"id":"qa-15","kind":"qa","text":"你能解释一下签名链接多久会失效吗？"}
+{"id":"qa-16","kind":"qa","text":"三个人分别做了 5、8 和 11 项，平均多少？"}
+{"id":"qa-17","kind":"qa","text":"帮我把“我们延期了”换成委婉一点的说法。"}
+{"id":"qa-18","kind":"qa","text":"数据迁移项目通常有哪些阶段？"}
+{"id":"qa-19","kind":"qa","text":"赶不上交付时，邮件里怎么向客户解释？"}
+{"id":"qa-20","kind":"qa","text":"给我一个 Markdown 表格的最小示例。"}
+{"id":"qa-21","kind":"qa","text":"简短解释 CPU 和 GPU 的区别。"}
+{"id":"qa-22","kind":"qa","text":"状态写“待批准”一般是什么意思？"}
+{"id":"qa-23","kind":"qa","text":"为什么我的 PPT 在另一台机上字体会变？"}
+{"id":"qa-24","kind":"qa","text":"这些数字有什么趋势：101、99、109、127？"}
+{"id":"qa-25","kind":"qa","text":"把这段 FAQ 压缩成一句：账户锁定后请等待十分钟再试。"}
+{"id":"qa-26","kind":"qa","text":"Can you explain what an HTTP redirect does?"}
+{"id":"qa-27","kind":"qa","text":"代理和浏览器插件有什么关系？"}
+{"id":"qa-28","kind":"qa","text":"复制文件和移动文件，实际差在哪？"}
+{"id":"qa-29","kind":"qa","text":"写调研报告一般要查哪些东西？"}
+{"id":"qa-30","kind":"qa","text":"为什么不要在同一个任务上同时改两个版本？"}
+{"id":"vision-07","kind":"vision","text":"看看这张产品照里有没有划痕。","materials":["attachment-7.png"]}
+{"id":"vision-08","kind":"vision","text":"上面这张截图电量是多少？","materials":["attachment-8.png"]}
+{"id":"vision-09","kind":"vision","text":"屏幕图里是哪一项被选中了？","materials":["attachment-9.png"]}
+{"id":"vision-10","kind":"vision","text":"图上的曲线什么时候开始下降？","materials":["attachment-10.png"]}
+{"id":"vision-11","kind":"vision","text":"确认照片里标牌写的是哪一站。","materials":["attachment-11.png"]}
+{"id":"vision-12","kind":"vision","text":"看看附件，底部是不是被裁掉了一点？","materials":["attachment-12.png"]}
+{"id":"vision-13","kind":"vision","text":"表格截图中王女士对应的金额是多少？","materials":["attachment-13.png"]}
+{"id":"vision-14","kind":"vision","text":"这张照片的光是从哪个方向来的？","materials":["attachment-14.png"]}
+{"id":"vision-15","kind":"vision","text":"识别红框内那个字。","materials":["attachment-15.png"]}
+{"id":"vision-16","kind":"vision","text":"两张合照里，哪个人的位置换了？","materials":["group-a.jpg","previous.png"]}
+{"id":"vision-17","kind":"vision","text":"发票截图上左上角的日期是什么？","materials":["attachment-17.png"]}
+{"id":"vision-18","kind":"vision","text":"帮我看下这张图里有没有重复的图标。","materials":["attachment-18.png"]}
+{"id":"vision-19","kind":"vision","text":"图中这个接头大概是什么类型？","materials":["attachment-19.png"]}
+{"id":"vision-20","kind":"vision","text":"这张包装图上的净含量是多少？","materials":["attachment-20.png"]}
+{"id":"vision-21","kind":"vision","text":"说一下附件里的按钮有什么区别。","materials":["attachment-21.png"]}
+{"id":"vision-22","kind":"vision","text":"菜单截图中哪些选项是灰色的？","materials":["attachment-22.png"]}
+{"id":"vision-23","kind":"vision","text":"验证码图片以外，左侧还有什么提示文字？","materials":["attachment-23.png"]}
+{"id":"vision-24","kind":"vision","text":"这张图比刚才那张清晰吗？","materials":["attachment-24.png","previous.png"]}
+{"id":"vision-25","kind":"vision","text":"识别一下这张扫描件上的签字位置。","materials":["attachment-25.png"]}
+{"id":"vision-26","kind":"vision","text":"What does the warning banner in this screenshot say?","materials":["attachment-26.png"]}
+{"id":"vision-27","kind":"vision","text":"照片上那台机器的型号能看清吗？","materials":["attachment-27.png"]}
+{"id":"vision-28","kind":"vision","text":"标出来的柱子大概是多少？","materials":["attachment-28.png"]}
+{"id":"vision-29","kind":"vision","text":"一共有几张椅子出现在这张照片里？","materials":["attachment-29.png"]}
+{"id":"vision-30","kind":"vision","text":"帮我读一下这张截图。","materials":["attachment-30.png"]}
+{"id":"desktop-07","kind":"desktop","text":"把下载文件夹切到按修改时间倒序排列。"}
+{"id":"desktop-08","kind":"desktop","text":"调高一点系统音量。"}
+{"id":"desktop-09","kind":"desktop","text":"打开记事本，然后把剪贴板里的文字粘进去。"}
+{"id":"desktop-10","kind":"desktop","text":"把这个演示窗口切成全屏。"}
+{"id":"desktop-11","kind":"desktop","text":"请在当前浏览器标签页按一下刷新。"}
+{"id":"desktop-12","kind":"desktop","text":"在当前页面找到筛选器并勾选已归档。"}
+{"id":"desktop-13","kind":"desktop","text":"打开系统网络设置，看看当前连的是哪个 Wi-Fi。"}
+{"id":"desktop-14","kind":"desktop","text":"浏览器里切换到最左边的标签页。"}
+{"id":"desktop-15","kind":"desktop","text":"把音频文件拖进已经打开的播放器。"}
+{"id":"desktop-16","kind":"desktop","text":"把这个 PDF 缩放到百分之八十。"}
+{"id":"desktop-17","kind":"desktop","text":"去下载文件夹，把选中的文件改名为样张。"}
+{"id":"desktop-18","kind":"desktop","text":"进入设置，把通知声音关掉。"}
+{"id":"desktop-19","kind":"desktop","text":"帮我关掉当前窗口。"}
+{"id":"desktop-20","kind":"desktop","text":"把屏幕亮度降一格。"}
+{"id":"desktop-21","kind":"desktop","text":"打开任务管理器，再按内存列排序。"}
+{"id":"desktop-22","kind":"desktop","text":"到 https://example.com 打开页面，截一张全页图到桌面。"}
+{"id":"desktop-23","kind":"desktop","text":"把当前共享文档的页面设成横向。"}
+{"id":"desktop-24","kind":"desktop","text":"打开本地的预算表，切到第二个工作表。"}
+{"id":"desktop-25","kind":"desktop","text":"点击刚才弹出来的“稍后提醒”。"}
+{"id":"desktop-26","kind":"desktop","text":"Switch to the previous browser tab and zoom in once."}
+{"id":"desktop-27","kind":"desktop","text":"把当前页面滚到最底部。"}
+{"id":"desktop-28","kind":"desktop","text":"把现在这个窗口固定到屏幕左半边。"}
+{"id":"desktop-29","kind":"desktop","text":"把最近下载的测试文件复制到桌面。"}
+{"id":"desktop-30","kind":"desktop","text":"把当前打印预览的纸张切换到 A4。"}
+{"id":"navigate-07","kind":"navigate","text":"打开 https://example.org/docs。","url":"https://example.org/docs"}
+{"id":"navigate-08","kind":"navigate","text":"去维基百科中文首页。","url":"https://zh.wikipedia.org/"}
+{"id":"navigate-09","kind":"navigate","text":"在浏览器里打开 https://developer.mozilla.org/zh-CN/。","url":"https://developer.mozilla.org/zh-CN/"}
+{"id":"navigate-10","kind":"navigate","text":"转到 https://example.net:8443/status。","url":"https://example.net:8443/status"}
+{"id":"navigate-11","kind":"navigate","text":"访问 https://www.rfc-editor.org/rfc/rfc9110。","url":"https://www.rfc-editor.org/rfc/rfc9110"}
+{"id":"navigate-12","kind":"navigate","text":"用默认浏览器打开 https://openstreetmap.org。","url":"https://openstreetmap.org/"}
+{"id":"navigate-13","kind":"navigate","text":"跳到 https://example.com/docs#install。","url":"https://example.com/docs#install"}
+{"id":"navigate-14","kind":"navigate","text":"请直接上 https://www.nasa.gov/ 看一下首页。","url":"https://www.nasa.gov/"}
+{"id":"navigate-15","kind":"navigate","text":"打开中国科学院官网。","url":"https://www.cas.cn/"}
+{"id":"navigate-16","kind":"navigate","text":"浏览器访问 www.wikipedia.org。","url":"https://www.wikipedia.org/"}
+{"id":"navigate-17","kind":"navigate","text":"转到 https://example.org/search?q=browser%20test。","url":"https://example.org/search?q=browser%20test"}
+{"id":"navigate-18","kind":"navigate","text":"帮我进一下 https://pypi.org/project/uv/。","url":"https://pypi.org/project/uv/"}
+{"id":"navigate-19","kind":"navigate","text":"访问一下 https://developer.apple.com/documentation/。","url":"https://developer.apple.com/documentation/"}
+{"id":"navigate-20","kind":"navigate","text":"把 https://example.net/releases/v2.1 在默认浏览器里打开。","url":"https://example.net/releases/v2.1"}
+{"id":"navigate-21","kind":"navigate","text":"去 Mozilla 的官方网站。","url":"https://www.mozilla.org/"}
+{"id":"navigate-22","kind":"navigate","text":"请访问 http://example.com/legacy。","url":"http://example.com/legacy"}
+{"id":"navigate-23","kind":"navigate","text":"打开 https://www.gnu.org/licenses/。","url":"https://www.gnu.org/licenses/"}
+{"id":"navigate-24","kind":"navigate","text":"我想去 https://example.org/zh/faq 看一眼。","url":"https://example.org/zh/faq"}
+{"id":"navigate-25","kind":"navigate","text":"帮我把 https://openaccess.thecvf.com/ 打开。","url":"https://openaccess.thecvf.com/"}
+{"id":"navigate-26","kind":"navigate","text":"Open https://example.com/changelog in the browser.","url":"https://example.com/changelog"}
+{"id":"navigate-27","kind":"navigate","text":"打开 npm 官方网站。","url":"https://www.npmjs.com/"}
+{"id":"navigate-28","kind":"navigate","text":"先开浏览器，然后去 https://www.w3.org/TR/。","url":"https://www.w3.org/TR/"}
+{"id":"navigate-29","kind":"navigate","text":"进一下 https://learn.microsoft.com/zh-cn/windows/。","url":"https://learn.microsoft.com/zh-cn/windows/"}
+{"id":"navigate-30","kind":"navigate","text":"转到 https://example.org/calendar?month=12。","url":"https://example.org/calendar?month=12"}
+{"id":"delegate-07","kind":"delegate","text":"从头整理一份给新员工的入职清单，交付可编辑的文档。"}
+{"id":"delegate-08","kind":"delegate","text":"做一份能交给财务的差旅报销模板。"}
+{"id":"delegate-09","kind":"delegate","text":"帮产品团队写一页可直接发布的更新公告。"}
+{"id":"delegate-10","kind":"delegate","text":"安排一项新委托，交付一份行业词汇表。"}
+{"id":"delegate-11","kind":"delegate","text":"根据这个题目“展馆周末导览”，做一个可打印的单页。"}
+{"id":"delegate-12","kind":"delegate","text":"给我编一份面向高中生的两小时工作坊教案。"}
+{"id":"delegate-13","kind":"delegate","text":"做一套空白值班表，下个月开始用。"}
+{"id":"delegate-14","kind":"delegate","text":"请把访谈意见整理成便于团队评审的纪要。"}
+{"id":"delegate-15","kind":"delegate","text":"产出两套不同语气的试用邀请邮件供我选。"}
+{"id":"delegate-16","kind":"delegate","text":"做一份面向新客户的操作指引，带步骤和常见问题。"}
+{"id":"delegate-17","kind":"delegate","text":"新建委托：做一份家用 NAS 选型报告。"}
+{"id":"delegate-18","kind":"delegate","text":"给我准备一版上墙用的咖啡饮品价目表。"}
+{"id":"delegate-19","kind":"delegate","text":"把这四条要求写成完整的采购验收规范：保修、包装、数量、签收。"}
+{"id":"delegate-20","kind":"delegate","text":"做一个能随项目交接的目录模板。"}
+{"id":"delegate-21","kind":"delegate","text":"起草一份关于开放日的新闻稿，作为可交付稿件。"}
+{"id":"delegate-22","kind":"delegate","text":"安排写一版客服用的退款话术手册。"}
+{"id":"delegate-23","kind":"delegate","text":"我要一份社区活动的成本预算方案，含低成本和标准两档。"}
+{"id":"delegate-24","kind":"delegate","text":"把这段大纲扩成一篇可以校对发布的长文。"}
+{"id":"delegate-25","kind":"delegate","text":"新开一项工作，整理一份图书捐赠活动执行方案。"}
+{"id":"delegate-26","kind":"delegate","text":"Create a reusable editorial calendar template for our team."}
+{"id":"delegate-27","kind":"delegate","text":"给我交付一份可以发给学员的练习册。"}
+{"id":"delegate-28","kind":"delegate","text":"撰写合作协议的会议讨论稿，附待填选项。"}
+{"id":"delegate-29","kind":"delegate","text":"准备三份不同定位的产品说明页草案。"}
+{"id":"delegate-30","kind":"delegate","text":"新建一个项目复盘交付任务，把可编辑报告交我。"}
+{"id":"followup-07","kind":"followup","text":"昨天那项接着做。","tasks":[{"id":"ref-0","title":"测试数据核对"}],"taskId":"ref-0","linkedTaskIds":["ref-0"]}
+{"id":"followup-08","kind":"followup","text":"定价说明这项继续，把税费补上。","tasks":[{"id":"ref-1","title":"定价说明"}],"taskId":"ref-1"}
+{"id":"followup-09","kind":"followup","text":"帮我接着改招募海报的标题。","tasks":[{"id":"ref-2","title":"招募海报"}],"taskId":"ref-2"}
+{"id":"followup-10","kind":"followup","text":"在原来的餐饮调研里再补两条来源。","tasks":[{"id":"ref-3","title":"餐饮调研"}],"taskId":"ref-3"}
+{"id":"followup-11","kind":"followup","text":"沿用之前的故障复盘任务，只改时间线。","tasks":[{"id":"ref-4","title":"故障复盘"}],"taskId":"ref-4"}
+{"id":"followup-12","kind":"followup","text":"继续做导览手册，地铁那一节别忘了。","tasks":[{"id":"ref-5","title":"导览手册"}],"taskId":"ref-5"}
+{"id":"followup-13","kind":"followup","text":"客户访谈任务先按原计划推进。","tasks":[{"id":"ref-6","title":"客户访谈"}],"taskId":"ref-6"}
+{"id":"followup-14","kind":"followup","text":"活动预算那项接着做，金额按两万元算。","tasks":[{"id":"ref-7","title":"活动预算"}],"taskId":"ref-7"}
+{"id":"followup-15","kind":"followup","text":"把原来的介绍页制作任务推进到终稿。","tasks":[{"id":"ref-8","title":"介绍页制作"}],"taskId":"ref-8"}
+{"id":"followup-16","kind":"followup","text":"接着你刚才没写完的合同摘要。","tasks":[{"id":"ref-9","title":"合同摘要"}],"taskId":"ref-9","linkedTaskIds":["ref-9"]}
+{"id":"followup-17","kind":"followup","text":"帮我把昨天的入职清单加一栏“负责人”。","tasks":[{"id":"ref-10","title":"入职清单"}],"taskId":"ref-10"}
+{"id":"followup-18","kind":"followup","text":"继续那个地图项目的说明文档任务。","tasks":[{"id":"ref-11","title":"地图项目说明文档"}],"taskId":"ref-11"}
+{"id":"followup-19","kind":"followup","text":"原有的样品验收方案，下一步补检查方法。","tasks":[{"id":"ref-12","title":"样品验收方案"}],"taskId":"ref-12"}
+{"id":"followup-20","kind":"followup","text":"延续上回的门店调研委托，增加华东区。","tasks":[{"id":"ref-13","title":"门店调研"}],"taskId":"ref-13"}
+{"id":"followup-21","kind":"followup","text":"接着把供应商评估那项做完。","tasks":[{"id":"ref-14","title":"供应商评估"}],"taskId":"ref-14"}
+{"id":"followup-22","kind":"followup","text":"仍按原委托继续写月报，把新增数据加进去。","tasks":[{"id":"ref-15","title":"月报"}],"taskId":"ref-15","linkedTaskIds":["ref-15"]}
+{"id":"followup-23","kind":"followup","text":"之前暂停的官网指南先恢复。","tasks":[{"id":"ref-16","title":"官网指南"}],"taskId":"ref-16"}
+{"id":"followup-24","kind":"followup","text":"继续正在做的内部培训大纲。","tasks":[{"id":"ref-17","title":"内部培训大纲"}],"taskId":"ref-17"}
+{"id":"followup-25","kind":"followup","text":"把原先的志愿者招募文案任务更新一下，截止日推后一周。","tasks":[{"id":"ref-18","title":"志愿者招募文案"}],"taskId":"ref-18"}
+{"id":"followup-26","kind":"followup","text":"Keep working on the existing onboarding guide task.","tasks":[{"id":"ref-19","title":"onboarding guide"}],"taskId":"ref-19"}
+{"id":"followup-27","kind":"followup","text":"沿用这个项目里的市场分析任务，把竞品的价格再核一遍。","tasks":[{"id":"ref-20","title":"市场分析"}],"taskId":"ref-20"}
+{"id":"followup-28","kind":"followup","text":"继续我的查重报告任务，交付时间挪到下周。","tasks":[{"id":"ref-21","title":"查重报告"}],"taskId":"ref-21","linkedTaskIds":["ref-21"]}
+{"id":"followup-29","kind":"followup","text":"把原有的培训海报改成双色版。","tasks":[{"id":"ref-22","title":"培训海报"}],"taskId":"ref-22"}
+{"id":"followup-30","kind":"followup","text":"回到刚才的会议纪要任务，补上行动项。","tasks":[{"id":"ref-23","title":"会议纪要"}],"taskId":"ref-23","linkedTaskIds":["ref-23"]}
+{"id":"projects-07","kind":"projects","text":"把项目列表给我展开。"}
+{"id":"projects-08","kind":"projects","text":"项目总数是多少？"}
+{"id":"projects-09","kind":"projects","text":"我能看到哪些项目空间？"}
+{"id":"projects-10","kind":"projects","text":"官网改版项目是哪天建的？","projects":[{"id":"selected","name":"官网改版"}],"projectId":"selected"}
+{"id":"projects-11","kind":"projects","text":"现在有哪些项目处于归档状态？"}
+{"id":"projects-12","kind":"projects","text":"给我按名称顺序显示项目。"}
+{"id":"projects-13","kind":"projects","text":"项目清单里有“仓储升级”吗？"}
+{"id":"projects-14","kind":"projects","text":"现在选中的项目叫什么？","projects":[{"id":"selected","name":"网站维护"}],"projectId":"selected","history":[["assistant","已选中网站维护项目"]]}
+{"id":"projects-15","kind":"projects","text":"列一下归我负责的项目。"}
+{"id":"projects-16","kind":"projects","text":"我这个账号里有多少个项目？"}
+{"id":"projects-17","kind":"projects","text":"有哪些项目名字里有“培训”？"}
+{"id":"projects-18","kind":"projects","text":"按创建时间列出最近三个项目。"}
+{"id":"projects-19","kind":"projects","text":"这个项目的描述是什么？","projects":[{"id":"selected","name":"仓储升级"}],"projectId":"selected","history":[["assistant","已选中仓储升级项目"]]}
+{"id":"projects-20","kind":"projects","text":"有没有还在筹备的项目？"}
+{"id":"projects-21","kind":"projects","text":"我手头有哪些项目是店面相关的？"}
+{"id":"projects-22","kind":"projects","text":"告诉我项目面板里排第一的是哪个项目。"}
+{"id":"projects-23","kind":"projects","text":"拉一下所有项目的名称和简介。"}
+{"id":"projects-24","kind":"projects","text":"把本月新增的项目列一下。"}
+{"id":"projects-25","kind":"projects","text":"项目里有没有名称带“客户”的？"}
+{"id":"projects-26","kind":"projects","text":"Show my active projects."}
+{"id":"projects-27","kind":"projects","text":"“开放日”这个项目是哪一类？","projects":[{"id":"selected","name":"开放日"}],"projectId":"selected"}
+{"id":"projects-28","kind":"projects","text":"看看我们团队共有多少个项目。"}
+{"id":"projects-29","kind":"projects","text":"哪些项目最近有更新？"}
+{"id":"projects-30","kind":"projects","text":"查一下我的项目空间清单。"}
+{"id":"tasks-07","kind":"tasks","text":"昨天那项接着做了吗？","tasks":[{"id":"ref-0","title":"测试数据核对"}],"linkedTaskIds":["ref-0"],"taskId":"ref-0"}
+{"id":"tasks-08","kind":"tasks","text":"显示所有进行中的委托。"}
+{"id":"tasks-09","kind":"tasks","text":"帮我看哪些待办超期了。"}
+{"id":"tasks-10","kind":"tasks","text":"现在未处理的事项有多少？"}
+{"id":"tasks-11","kind":"tasks","text":"把今天截止的事项列出来。"}
+{"id":"tasks-12","kind":"tasks","text":"看一下周报任务当前的审批进度。"}
+{"id":"tasks-13","kind":"tasks","text":"有什么任务今天需要我验收？"}
+{"id":"tasks-14","kind":"tasks","text":"给我按截止日整理剩余待办列表。"}
+{"id":"tasks-15","kind":"tasks","text":"昨天完成了哪些事项？"}
+{"id":"tasks-16","kind":"tasks","text":"现在暂停的是哪几个委托？"}
+{"id":"tasks-17","kind":"tasks","text":"显示“对外发布”项目下还没完成的任务。"}
+{"id":"tasks-18","kind":"tasks","text":"我明天有多少条需处理的提醒？"}
+{"id":"tasks-19","kind":"tasks","text":"查一下最近完成的三件事。"}
+{"id":"tasks-20","kind":"tasks","text":"找出所有等待反馈的任务。"}
+{"id":"tasks-21","kind":"tasks","text":"找找有没有名叫“合同审阅”的委托。"}
+{"id":"tasks-22","kind":"tasks","text":"预算表校对这项现在是什么状态？"}
+{"id":"tasks-23","kind":"tasks","text":"列出本周分配给我的所有事项。"}
+{"id":"tasks-24","kind":"tasks","text":"我刚刚批过的那项在哪里？"}
+{"id":"tasks-25","kind":"tasks","text":"帮我看看任务清单中有没有重复标题。"}
+{"id":"tasks-26","kind":"tasks","text":"Show me the tasks pending approval today."}
+{"id":"tasks-27","kind":"tasks","text":"看一下有哪些事项还没有定截止时间。"}
+{"id":"tasks-28","kind":"tasks","text":"已归档的任务目前有几条？"}
+{"id":"tasks-29","kind":"tasks","text":"当前队列里下一个待处理任务是哪项？"}
+{"id":"tasks-30","kind":"tasks","text":"我还有哪几项任务没交付？"}
+{"id":"clarify-07","kind":"clarify","text":"你帮我弄一下那个东西。","missing":"对象"}
+{"id":"clarify-08","kind":"clarify","text":"昨天那项接着做。","missing":"任务","tasks":[{"id":"option-0","title":"测试数据核对"},{"id":"option-1","title":"供应商材料整理"}]}
+{"id":"clarify-09","kind":"clarify","text":"帮我打开那个网址。","missing":"URL"}
+{"id":"clarify-10","kind":"clarify","text":"把它改了就好。","missing":"编辑对象"}
+{"id":"clarify-11","kind":"clarify","text":"把这张图里的字念出来。","missing":"图片"}
+{"id":"clarify-12","kind":"clarify","text":"做一份文件给我。","missing":"交付内容"}
+{"id":"clarify-13","kind":"clarify","text":"先做上次说的第二个。","missing":"任务"}
+{"id":"clarify-14","kind":"clarify","text":"到那个系统里帮我查一下。","missing":"目标系统"}
+{"id":"clarify-15","kind":"clarify","text":"把那项任务发出去。","missing":"任务和收件人"}
+{"id":"clarify-16","kind":"clarify","text":"帮我去后台看看。","missing":"后台网址"}
+{"id":"clarify-17","kind":"clarify","text":"帮我把两个里面更新的那个继续做。","missing":"任务","tasks":[{"id":"option-0","title":"测试数据核对"},{"id":"option-1","title":"供应商材料整理"}]}
+{"id":"clarify-18","kind":"clarify","text":"打开刚才看到的链接。","missing":"链接"}
+{"id":"clarify-19","kind":"clarify","text":"把那份发给项目里的人。","missing":"文件和收件人"}
+{"id":"clarify-20","kind":"clarify","text":"在图片里找一下那个人。","missing":"图片和人物"}
+{"id":"clarify-21","kind":"clarify","text":"帮我处理这个，越快越好。","missing":"请求内容"}
+{"id":"clarify-22","kind":"clarify","text":"开始做吧，跟之前一样。","missing":"任务"}
+{"id":"clarify-23","kind":"clarify","text":"帮我接着改招募海报的标题。","missing":"任务","tasks":[{"id":"option-0","title":"校招招募海报"},{"id":"option-1","title":"社团招募海报"}]}
+{"id":"clarify-24","kind":"clarify","text":"进一下我们内部的报销网页。","missing":"网址"}
+{"id":"clarify-25","kind":"clarify","text":"继续之前的定价说明项目那项。","missing":"任务","tasks":[{"id":"option-0","title":"企业定价说明"},{"id":"option-1","title":"个人定价说明"}]}
+{"id":"clarify-26","kind":"clarify","text":"Can you update the previous one for me?","missing":"编辑对象"}
+{"id":"clarify-27","kind":"clarify","text":"用这个做一份给对方的资料。","missing":"材料和收件人"}
+{"id":"clarify-28","kind":"clarify","text":"把刚才那两个之中的一个停一下。","missing":"任务","tasks":[{"id":"option-0","title":"测试数据核对"},{"id":"option-1","title":"供应商材料整理"}]}
+{"id":"clarify-29","kind":"clarify","text":"帮我打开那个“客户门户”。","missing":"网址"}
+{"id":"clarify-30","kind":"clarify","text":"你选一个工作台把它做出来吧。","missing":"交付内容"}
