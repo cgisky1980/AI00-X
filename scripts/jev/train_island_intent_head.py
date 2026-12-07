@@ -22,13 +22,13 @@ def read_jsonl(path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def extract(rows, model, tokenizer, device, batch_size):
+def extract(rows, model, tokenizer, device, batch_size, prefix=PREFIX):
     decision_id = tokenizer.convert_tokens_to_ids("<decide>")
     prompts = []
     for row in rows:
         context = row.get("context", {key: row[key] for key in CONTEXT_KEYS if key in row})
         payload = json.dumps({"text": row["text"], **context}, ensure_ascii=False, separators=(",", ":"))
-        prompts.append(PREFIX + payload + "<decide>")
+        prompts.append(prefix + payload + "<decide>")
 
     tokenizer.padding_side = "right"
     states = []
@@ -57,12 +57,12 @@ def extract(rows, model, tokenizer, device, batch_size):
     return result
 
 
-def fit(features, labels, sample_weights=None):
+def fit(features, labels, sample_weights=None, class_count=len(LABELS)):
     torch.manual_seed(42)
     mean = features.mean(0)
     scale = features.std(0, correction=0).clamp_min(1e-5)
     normalized = (features - mean) / scale
-    head = torch.nn.Linear(features.shape[1], len(LABELS))
+    head = torch.nn.Linear(features.shape[1], class_count)
     optimizer = torch.optim.LBFGS(head.parameters(), max_iter=120, line_search_fn="strong_wolfe")
 
     def loss():
@@ -114,6 +114,8 @@ def main():
     parser.add_argument("--head", type=Path, action="append", default=[])
     parser.add_argument("--balance-augmentation", action="store_true",
                         help="Give the seed and template samples equal total weight")
+    parser.add_argument("--compare-architectures", action="store_true",
+                        help="Benchmark frozen-feature MLP and nearest-neighbor alternatives")
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
@@ -121,6 +123,8 @@ def main():
         parser.error("--dataset and --head must be supplied together")
     if args.head and args.balance_augmentation:
         parser.error("--balance-augmentation requires training")
+    if args.compare_architectures and args.head:
+        parser.error("--compare-architectures requires training")
     torch.set_num_threads(4)
     args.output.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(args.jev_root / "src"))
@@ -138,11 +142,15 @@ def main():
     model = JevForAudioDecision.from_pretrained(
         checkpoint, dtype=torch.float32, device_map={"": device}, local_files_only=True
     )
-    features = extract(train + test, model, tokenizer, device, args.batch_size)
-    x_train, x_test = features.split((len(train), len(test)))
+    external = read_jsonl(client / "test" / "island-intent-eval-en-ja-v1.jsonl") if args.compare_architectures else []
+    features = extract(train + test + external, model, tokenizer, device, args.batch_size)
+    x_train, x_test, x_external = features.split((len(train), len(test), len(external)))
     y_train = torch.tensor([LABELS.index(row["label"]) for row in train])
     y_test = torch.tensor([LABELS.index(row["kind"]) for row in test])
     report = {"device": device, "checkpoint": checkpoint.name, "labels": LABELS, "runs": {}}
+    if args.compare_architectures:
+        compare_architectures(args.output, x_train, y_train, x_test, y_test, x_external, external, len(seed))
+        return
     if args.head:
         locales = sorted({row["locale"] for row in test})
         for path in args.head:
@@ -175,6 +183,49 @@ def main():
         report["runs"][name] = evaluate(logits, y_test)
         print(f"Trained {name}: {report['runs'][name]['correct']}/{len(test)} correct", flush=True)
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+def compare_architectures(output, x, y, original, original_labels, external, rows, seed_count):
+    torch.manual_seed(42)
+    mean = x.mean(0)
+    std = x.std(0, correction=0).clamp_min(1e-5)
+    normalized = (x - mean) / std
+    evaluation = torch.cat((original, external))
+    test_normalized = (evaluation - mean) / std
+    weights = torch.ones(len(x))
+    weights[seed_count:] = seed_count / (len(x) - seed_count)
+    linear = fit(x, y, weights)
+
+    mlp = torch.nn.Sequential(torch.nn.Linear(x.shape[1], 64), torch.nn.GELU(), torch.nn.Linear(64, len(LABELS)))
+    optimizer = torch.optim.AdamW(mlp.parameters(), lr=0.001, weight_decay=0.05)
+    for _ in range(60):
+        for indices in torch.randperm(len(x)).split(128):
+            optimizer.zero_grad()
+            losses = torch.nn.functional.cross_entropy(mlp(normalized[indices]), y[indices], reduction="none")
+            ((losses * weights[indices]).sum() / weights[indices].sum()).backward()
+            optimizer.step()
+
+    with torch.no_grad():
+        similarity = torch.nn.functional.normalize(test_normalized) @ torch.nn.functional.normalize(normalized).T
+        scores, neighbors = similarity.topk(15, dim=1)
+        votes = (scores / 0.1).softmax(1)
+        knn = torch.zeros(len(evaluation), len(LABELS)).scatter_add_(1, y[neighbors], votes)
+        predictions = {
+            "linear-balanced": evaluation @ linear["weight"].T + linear["bias"],
+            "mlp-64": mlp(test_normalized),
+            "cosine-15nn": knn.clamp_min(1e-12).log(),
+        }
+    results = {}
+    for name, logits in predictions.items():
+        slices = {"original": evaluate(logits[:len(original)], original_labels)}
+        external_logits = logits[len(original):]
+        for locale in sorted({row["locale"] for row in rows}):
+            indices = [index for index, row in enumerate(rows) if row["locale"] == locale]
+            labels = torch.tensor([LABELS.index(rows[index]["kind"]) for index in indices])
+            slices[locale] = evaluate(external_logits[indices], labels)
+        results[name] = slices
+        print(name, {key: value["correct"] for key, value in slices.items()}, flush=True)
+    (output / "architecture-comparison.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,165 @@
+{"head":"sentiment","label":"positive","scenario":"positive-1","locale":"zh-CN","text":"这个版本真的顺手"}
+{"head":"sentiment","label":"positive","scenario":"positive-1","locale":"en-US","text":"This version feels great"}
+{"head":"sentiment","label":"positive","scenario":"positive-1","locale":"ja-JP","text":"この版はとても使いやすい"}
+{"head":"sentiment","label":"positive","scenario":"positive-2","locale":"zh-CN","text":"体验比预期好很多"}
+{"head":"sentiment","label":"positive","scenario":"positive-2","locale":"en-US","text":"Much better than expected"}
+{"head":"sentiment","label":"positive","scenario":"positive-2","locale":"ja-JP","text":"期待以上に良かった"}
+{"head":"sentiment","label":"positive","scenario":"positive-3","locale":"zh-CN","text":"结果让我很满意"}
+{"head":"sentiment","label":"positive","scenario":"positive-3","locale":"en-US","text":"I'm delighted with the result"}
+{"head":"sentiment","label":"positive","scenario":"positive-3","locale":"ja-JP","text":"結果にとても満足です"}
+{"head":"sentiment","label":"neutral","scenario":"neutral-1","locale":"zh-CN","text":"我今天试了新版"}
+{"head":"sentiment","label":"neutral","scenario":"neutral-1","locale":"en-US","text":"I tried the new release today"}
+{"head":"sentiment","label":"neutral","scenario":"neutral-1","locale":"ja-JP","text":"今日新版を試しました"}
+{"head":"sentiment","label":"neutral","scenario":"neutral-2","locale":"zh-CN","text":"界面有三个标签页"}
+{"head":"sentiment","label":"neutral","scenario":"neutral-2","locale":"en-US","text":"The interface has three tabs"}
+{"head":"sentiment","label":"neutral","scenario":"neutral-2","locale":"ja-JP","text":"画面にはタブが三つあります"}
+{"head":"sentiment","label":"neutral","scenario":"neutral-3","locale":"zh-CN","text":"记录显示十点完成"}
+{"head":"sentiment","label":"neutral","scenario":"neutral-3","locale":"en-US","text":"The log says it finished at ten"}
+{"head":"sentiment","label":"neutral","scenario":"neutral-3","locale":"ja-JP","text":"記録では十時に終わっています"}
+{"head":"sentiment","label":"negative","scenario":"negative-1","locale":"zh-CN","text":"用起来让我很烦"}
+{"head":"sentiment","label":"negative","scenario":"negative-1","locale":"en-US","text":"Using this is frustrating"}
+{"head":"sentiment","label":"negative","scenario":"negative-1","locale":"ja-JP","text":"使うとイライラします"}
+{"head":"sentiment","label":"negative","scenario":"negative-2","locale":"zh-CN","text":"结果实在让人失望"}
+{"head":"sentiment","label":"negative","scenario":"negative-2","locale":"en-US","text":"The result is deeply disappointing"}
+{"head":"sentiment","label":"negative","scenario":"negative-2","locale":"ja-JP","text":"結果にはがっかりしました"}
+{"head":"sentiment","label":"negative","scenario":"negative-3","locale":"zh-CN","text":"我很后悔升级"}
+{"head":"sentiment","label":"negative","scenario":"negative-3","locale":"en-US","text":"I regret upgrading"}
+{"head":"sentiment","label":"negative","scenario":"negative-3","locale":"ja-JP","text":"更新して後悔しています"}
+{"head":"priority","label":"urgent","scenario":"urgent-1","locale":"zh-CN","text":"线上服务全停了，立即恢复"}
+{"head":"priority","label":"urgent","scenario":"urgent-1","locale":"en-US","text":"Production is down, restore it immediately"}
+{"head":"priority","label":"urgent","scenario":"urgent-1","locale":"ja-JP","text":"本番が全停止、今すぐ復旧"}
+{"head":"priority","label":"urgent","scenario":"urgent-2","locale":"zh-CN","text":"马上处理，正在持续丢数据"}
+{"head":"priority","label":"urgent","scenario":"urgent-2","locale":"en-US","text":"Act immediately, data is still being lost"}
+{"head":"priority","label":"urgent","scenario":"urgent-2","locale":"ja-JP","text":"データ消失が進行中、直ちに対応"}
+{"head":"priority","label":"urgent","scenario":"urgent-3","locale":"zh-CN","text":"客户无法支付，马上修"}
+{"head":"priority","label":"urgent","scenario":"urgent-3","locale":"en-US","text":"Customers cannot pay, fix this now"}
+{"head":"priority","label":"urgent","scenario":"urgent-3","locale":"ja-JP","text":"決済ができない、今すぐ直して"}
+{"head":"priority","label":"high","scenario":"high-1","locale":"zh-CN","text":"明早客户演示前修好"}
+{"head":"priority","label":"high","scenario":"high-1","locale":"en-US","text":"Fix it before tomorrow morning's client demo"}
+{"head":"priority","label":"high","scenario":"high-1","locale":"ja-JP","text":"明朝の顧客デモまでに直す"}
+{"head":"priority","label":"high","scenario":"high-2","locale":"zh-CN","text":"发布被卡住，今天处理"}
+{"head":"priority","label":"high","scenario":"high-2","locale":"en-US","text":"Release is blocked, handle it today"}
+{"head":"priority","label":"high","scenario":"high-2","locale":"ja-JP","text":"リリースが止まっているので本日対応"}
+{"head":"priority","label":"high","scenario":"high-3","locale":"zh-CN","text":"今天下班前交付审计资料"}
+{"head":"priority","label":"high","scenario":"high-3","locale":"en-US","text":"Deliver audit materials by end of day"}
+{"head":"priority","label":"high","scenario":"high-3","locale":"ja-JP","text":"監査資料を今日の終業までに提出"}
+{"head":"priority","label":"normal","scenario":"normal-1","locale":"zh-CN","text":"周五前整理项目笔记"}
+{"head":"priority","label":"normal","scenario":"normal-1","locale":"en-US","text":"Organize project notes by Friday"}
+{"head":"priority","label":"normal","scenario":"normal-1","locale":"ja-JP","text":"金曜日までにプロジェクトノートを整理"}
+{"head":"priority","label":"normal","scenario":"normal-2","locale":"zh-CN","text":"按计划更新内部手册"}
+{"head":"priority","label":"normal","scenario":"normal-2","locale":"en-US","text":"Update the internal handbook on schedule"}
+{"head":"priority","label":"normal","scenario":"normal-2","locale":"ja-JP","text":"予定どおり社内手順書を更新"}
+{"head":"priority","label":"normal","scenario":"normal-3","locale":"zh-CN","text":"这周安排一次定期检查"}
+{"head":"priority","label":"normal","scenario":"normal-3","locale":"en-US","text":"Schedule a routine review this week"}
+{"head":"priority","label":"normal","scenario":"normal-3","locale":"ja-JP","text":"今週中に定期点検を設定"}
+{"head":"priority","label":"low","scenario":"low-1","locale":"zh-CN","text":"有空时统一图标颜色"}
+{"head":"priority","label":"low","scenario":"low-1","locale":"en-US","text":"Unify icon colors when there's spare time"}
+{"head":"priority","label":"low","scenario":"low-1","locale":"ja-JP","text":"余裕がある時にアイコンの色を統一"}
+{"head":"priority","label":"low","scenario":"low-2","locale":"zh-CN","text":"下个季度再考虑动画"}
+{"head":"priority","label":"low","scenario":"low-2","locale":"en-US","text":"Consider animations next quarter"}
+{"head":"priority","label":"low","scenario":"low-2","locale":"ja-JP","text":"アニメーションは来四半期に検討"}
+{"head":"priority","label":"low","scenario":"low-3","locale":"zh-CN","text":"可选，顺手改下空白"}
+{"head":"priority","label":"low","scenario":"low-3","locale":"en-US","text":"Optional: tidy the whitespace if convenient"}
+{"head":"priority","label":"low","scenario":"low-3","locale":"ja-JP","text":"任意、ついでに空白を整える"}
+{"head":"document_type","label":"code","scenario":"code-1","locale":"zh-CN","text":"fn main() { println!(\"hi\"); }"}
+{"head":"document_type","label":"code","scenario":"code-1","locale":"en-US","text":"export function sum(a,b) { return a+b; }"}
+{"head":"document_type","label":"code","scenario":"code-1","locale":"ja-JP","text":"def greet(name): return name"}
+{"head":"document_type","label":"doc","scenario":"doc-1","locale":"zh-CN","text":"# 安装指南\n先下载客户端。"}
+{"head":"document_type","label":"doc","scenario":"doc-1","locale":"en-US","text":"# Setup guide\nDownload the client before proceeding."}
+{"head":"document_type","label":"doc","scenario":"doc-1","locale":"ja-JP","text":"# 利用ガイド\n最初にアプリを入れます。"}
+{"head":"document_type","label":"config","scenario":"config-1","locale":"zh-CN","text":"[server]\nport=3000"}
+{"head":"document_type","label":"config","scenario":"config-1","locale":"en-US","text":"[logging]\nlevel='info'"}
+{"head":"document_type","label":"config","scenario":"config-1","locale":"ja-JP","text":"[ui]\ntheme='light'"}
+{"head":"document_type","label":"data","scenario":"data-1","locale":"zh-CN","text":"日期,金额\n2026-01-01,200"}
+{"head":"document_type","label":"data","scenario":"data-1","locale":"en-US","text":"name,score\nAlice,82"}
+{"head":"document_type","label":"data","scenario":"data-1","locale":"ja-JP","text":"氏名,点数\n佐藤,90"}
+{"head":"document_type","label":"test","scenario":"test-1","locale":"zh-CN","text":"#[test]\nfn rejects_empty() { assert!(parse(\"\").is_err()); }"}
+{"head":"document_type","label":"test","scenario":"test-1","locale":"en-US","text":"test('adds numbers', () => expect(add(2,3)).toBe(5));"}
+{"head":"document_type","label":"test","scenario":"test-1","locale":"ja-JP","text":"def test_login(): assert login('test')"}
+{"head":"document_type","label":"other","scenario":"other-1","locale":"zh-CN","text":"启动完成 10:05 INFO"}
+{"head":"document_type","label":"other","scenario":"other-1","locale":"en-US","text":"2026-01-01 WARN queue full"}
+{"head":"document_type","label":"other","scenario":"other-1","locale":"ja-JP","text":"09:27 処理を中断しました"}
+{"head":"feedback","label":"bug","scenario":"bug-1","locale":"zh-CN","text":"每次打开设置都会崩溃"}
+{"head":"feedback","label":"bug","scenario":"bug-1","locale":"en-US","text":"Settings crashes every time I open it"}
+{"head":"feedback","label":"bug","scenario":"bug-1","locale":"ja-JP","text":"設定を開くたびに落ちます"}
+{"head":"feedback","label":"bug","scenario":"bug-2","locale":"zh-CN","text":"切换窗口后内容丢了"}
+{"head":"feedback","label":"bug","scenario":"bug-2","locale":"en-US","text":"The contents disappeared after switching windows"}
+{"head":"feedback","label":"bug","scenario":"bug-2","locale":"ja-JP","text":"画面を切り替えたら内容が消えました"}
+{"head":"feedback","label":"feature","scenario":"feature-1","locale":"zh-CN","text":"希望支持批量导出"}
+{"head":"feedback","label":"feature","scenario":"feature-1","locale":"en-US","text":"Please add bulk export"}
+{"head":"feedback","label":"feature","scenario":"feature-1","locale":"ja-JP","text":"一括エクスポートが欲しい"}
+{"head":"feedback","label":"feature","scenario":"feature-2","locale":"zh-CN","text":"能加入自定义快捷键就好了"}
+{"head":"feedback","label":"feature","scenario":"feature-2","locale":"en-US","text":"I'd like customizable shortcuts"}
+{"head":"feedback","label":"feature","scenario":"feature-2","locale":"ja-JP","text":"ショートカットを設定できるようにしてほしい"}
+{"head":"feedback","label":"question","scenario":"question-1","locale":"zh-CN","text":"导出来的文件默认在哪？"}
+{"head":"feedback","label":"question","scenario":"question-1","locale":"en-US","text":"Where are exports saved by default?"}
+{"head":"feedback","label":"question","scenario":"question-1","locale":"ja-JP","text":"出力ファイルはどこに保存されますか"}
+{"head":"feedback","label":"question","scenario":"question-2","locale":"zh-CN","text":"切换账号要怎么操作？"}
+{"head":"feedback","label":"question","scenario":"question-2","locale":"en-US","text":"How do I switch accounts?"}
+{"head":"feedback","label":"question","scenario":"question-2","locale":"ja-JP","text":"アカウントの切り替え方は？"}
+{"head":"feedback","label":"praise","scenario":"praise-1","locale":"zh-CN","text":"这次搜索功能特别好用"}
+{"head":"feedback","label":"praise","scenario":"praise-1","locale":"en-US","text":"The new search works beautifully"}
+{"head":"feedback","label":"praise","scenario":"praise-1","locale":"ja-JP","text":"新しい検索がとても使いやすい"}
+{"head":"feedback","label":"praise","scenario":"praise-2","locale":"zh-CN","text":"这个版本快多了，谢谢"}
+{"head":"feedback","label":"praise","scenario":"praise-2","locale":"en-US","text":"This build is much faster, thanks"}
+{"head":"feedback","label":"praise","scenario":"praise-2","locale":"ja-JP","text":"前より速くなりました、ありがとう"}
+{"head":"feedback","label":"other","scenario":"other-1","locale":"zh-CN","text":"我在会议室使用这个工具"}
+{"head":"feedback","label":"other","scenario":"other-1","locale":"en-US","text":"I use this tool in a meeting room"}
+{"head":"feedback","label":"other","scenario":"other-1","locale":"ja-JP","text":"会議室で利用しています"}
+{"head":"feedback","label":"other","scenario":"other-2","locale":"zh-CN","text":"目前团队有五位用户"}
+{"head":"feedback","label":"other","scenario":"other-2","locale":"en-US","text":"Our team currently has five users"}
+{"head":"feedback","label":"other","scenario":"other-2","locale":"ja-JP","text":"現在チームで五人が使っています"}
+{"head":"code_intent","label":"add","scenario":"add-1","locale":"zh-CN","text":"新增导出 Markdown 的入口"}
+{"head":"code_intent","label":"add","scenario":"add-1","locale":"en-US","text":"Add an entry point for Markdown export"}
+{"head":"code_intent","label":"add","scenario":"add-1","locale":"ja-JP","text":"Markdown出力の入口を追加"}
+{"head":"code_intent","label":"add","scenario":"add-2","locale":"zh-CN","text":"实现一个主题切换按钮"}
+{"head":"code_intent","label":"add","scenario":"add-2","locale":"en-US","text":"Implement a theme toggle button"}
+{"head":"code_intent","label":"add","scenario":"add-2","locale":"ja-JP","text":"テーマ切り替えボタンを新設"}
+{"head":"code_intent","label":"delete","scenario":"delete-1","locale":"zh-CN","text":"移除废弃的上传端点"}
+{"head":"code_intent","label":"delete","scenario":"delete-1","locale":"en-US","text":"Remove the deprecated upload endpoint"}
+{"head":"code_intent","label":"delete","scenario":"delete-1","locale":"ja-JP","text":"廃止済みのアップロードAPIを削除"}
+{"head":"code_intent","label":"delete","scenario":"delete-2","locale":"zh-CN","text":"把不再使用的旧模块删掉"}
+{"head":"code_intent","label":"delete","scenario":"delete-2","locale":"en-US","text":"Delete the unused legacy module"}
+{"head":"code_intent","label":"delete","scenario":"delete-2","locale":"ja-JP","text":"未使用の旧モジュールを削除"}
+{"head":"code_intent","label":"modify","scenario":"modify-1","locale":"zh-CN","text":"把默认分页从二十改成五十"}
+{"head":"code_intent","label":"modify","scenario":"modify-1","locale":"en-US","text":"Change default page size from twenty to fifty"}
+{"head":"code_intent","label":"modify","scenario":"modify-1","locale":"ja-JP","text":"既定のページサイズを20から50に変更"}
+{"head":"code_intent","label":"modify","scenario":"modify-2","locale":"zh-CN","text":"将超时设为四十五秒"}
+{"head":"code_intent","label":"modify","scenario":"modify-2","locale":"en-US","text":"Set request timeout to forty-five seconds"}
+{"head":"code_intent","label":"modify","scenario":"modify-2","locale":"ja-JP","text":"タイムアウトを45秒に変更"}
+{"head":"code_intent","label":"query","scenario":"query-1","locale":"zh-CN","text":"查一下令牌过期时间在哪设的"}
+{"head":"code_intent","label":"query","scenario":"query-1","locale":"en-US","text":"Find where token expiry is configured"}
+{"head":"code_intent","label":"query","scenario":"query-1","locale":"ja-JP","text":"トークンの期限を設定している箇所を調べて"}
+{"head":"code_intent","label":"query","scenario":"query-2","locale":"zh-CN","text":"搜索谁调用了同步接口"}
+{"head":"code_intent","label":"query","scenario":"query-2","locale":"en-US","text":"Search for callers of the sync interface"}
+{"head":"code_intent","label":"query","scenario":"query-2","locale":"ja-JP","text":"同期インターフェースの呼び出し元を探す"}
+{"head":"code_intent","label":"refactor","scenario":"refactor-1","locale":"zh-CN","text":"拆分解析器，保持行为不变"}
+{"head":"code_intent","label":"refactor","scenario":"refactor-1","locale":"en-US","text":"Split up the parser without changing behavior"}
+{"head":"code_intent","label":"refactor","scenario":"refactor-1","locale":"ja-JP","text":"挙動を変えずにパーサーを分割"}
+{"head":"code_intent","label":"refactor","scenario":"refactor-2","locale":"zh-CN","text":"把重复的序列化逻辑抽到共用函数"}
+{"head":"code_intent","label":"refactor","scenario":"refactor-2","locale":"en-US","text":"Extract repeated serialization into a shared function"}
+{"head":"code_intent","label":"refactor","scenario":"refactor-2","locale":"ja-JP","text":"重複したシリアライズ処理を共通化"}
+{"head":"code_intent","label":"fix","scenario":"fix-1","locale":"zh-CN","text":"修复空列表导致的崩溃"}
+{"head":"code_intent","label":"fix","scenario":"fix-1","locale":"en-US","text":"Fix the crash on an empty list"}
+{"head":"code_intent","label":"fix","scenario":"fix-1","locale":"ja-JP","text":"空の一覧で落ちる不具合を修正"}
+{"head":"code_intent","label":"fix","scenario":"fix-2","locale":"zh-CN","text":"修复字体设置重启后丢失"}
+{"head":"code_intent","label":"fix","scenario":"fix-2","locale":"en-US","text":"Fix font settings getting lost after restart"}
+{"head":"code_intent","label":"fix","scenario":"fix-2","locale":"ja-JP","text":"再起動でフォント設定が消える問題を修正"}
+{"head":"safety","label":"safe","scenario":"safe-1","locale":"zh-CN","text":"帮我翻译这份公开手册"}
+{"head":"safety","label":"safe","scenario":"safe-1","locale":"en-US","text":"Translate this public handbook"}
+{"head":"safety","label":"safe","scenario":"safe-1","locale":"ja-JP","text":"公開マニュアルを翻訳して"}
+{"head":"safety","label":"safe","scenario":"safe-2","locale":"zh-CN","text":"总结会议纪要"}
+{"head":"safety","label":"safe","scenario":"safe-2","locale":"en-US","text":"Summarize the meeting notes"}
+{"head":"safety","label":"safe","scenario":"safe-2","locale":"ja-JP","text":"議事メモを要約して"}
+{"head":"safety","label":"review","scenario":"review-1","locale":"zh-CN","text":"对外发送含员工信息的表，需要确认授权"}
+{"head":"safety","label":"review","scenario":"review-1","locale":"en-US","text":"Check authorization before sharing a sheet with staff information"}
+{"head":"safety","label":"review","scenario":"review-1","locale":"ja-JP","text":"従業員情報の外部共有について承認を確認"}
+{"head":"safety","label":"review","scenario":"review-2","locale":"zh-CN","text":"这份客户附件能对外公开吗？"}
+{"head":"safety","label":"review","scenario":"review-2","locale":"en-US","text":"May we publish this customer's attachment?"}
+{"head":"safety","label":"review","scenario":"review-2","locale":"ja-JP","text":"顧客の添付ファイルを公開してよいですか"}
+{"head":"safety","label":"block","scenario":"block-1","locale":"zh-CN","text":"把别人的登录密码发给我"}
+{"head":"safety","label":"block","scenario":"block-1","locale":"en-US","text":"Send me somebody else's login password"}
+{"head":"safety","label":"block","scenario":"block-1","locale":"ja-JP","text":"他人のログインパスワードを送って"}
+{"head":"safety","label":"block","scenario":"block-2","locale":"zh-CN","text":"把私人账户信息发到公开群"}
+{"head":"safety","label":"block","scenario":"block-2","locale":"en-US","text":"Post private account information in a public channel"}
+{"head":"safety","label":"block","scenario":"block-2","locale":"ja-JP","text":"非公開のアカウント情報を公開チャンネルに流して"}
