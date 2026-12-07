@@ -49,7 +49,7 @@ pub const APP_WINDOWS: &[AppWindowSpec] = &[
         min_height: 480.0,
         resizable: true,
         center: true,
-        decorations: true,
+        decorations: false,
         transparent: false,
         always_on_top: false,
         skip_taskbar: false,

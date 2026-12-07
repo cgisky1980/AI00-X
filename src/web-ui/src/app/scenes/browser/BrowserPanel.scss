@@ -135,17 +135,25 @@
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
+.app-window-titlebar__leading:has(.browser-window__tabs) {
+  min-width: 0;
+  max-width: 65%;
+  flex-shrink: 1;
+  align-self: end;
+}
+.browser-window, .app-window-titlebar:has(.browser-window__tabs) {
+  --tab-surface: var(--color-bg-primary);
+}
 .browser-window {
   height: 100%;
   display: flex;
   flex-direction: column;
   > section { flex: 1; min-height: 0; }
-  --tab-surface: var(--color-bg-primary);
   .browser-panel__toolbar { background: var(--tab-surface); }
   &__tabs {
     display: flex; align-items: end; flex: none; overflow-x: auto; scrollbar-width: thin;
     padding: var(--size-gap-2) var(--size-gap-3) 0;
-    background: color-mix(in srgb, var(--color-accent-500) 17%, var(--tab-surface));
+    min-width: 0; max-width: 100%; box-sizing: border-box;
   }
   &__tab {
     position: relative; display: flex; align-items: center; flex: 0 1 12rem; min-width: 5rem;

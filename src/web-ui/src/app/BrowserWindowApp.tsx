@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Globe, X } from 'lucide-react'
 import BrowserPanel from './scenes/browser/BrowserPanel'
+import { WindowTitleBar } from '@/infrastructure/windows/WindowTitleBar'
 import { subscribeWindowMessage, takePendingWindowGroup } from '@/infrastructure/windows/windowBus'
 
 interface Page { id: string; url: string }
@@ -21,8 +22,7 @@ export default function BrowserWindowApp() {
     receive()
     return () => { off(); window.clearInterval(checkPending) }
   }, [])
-  return <main className="browser-window">
-    {pages.length > 0 && <nav className="browser-window__tabs" aria-label="网页标签">{pages.map((page, index) => {
+  const tabs = pages.length > 0 && <nav className="browser-window__tabs" aria-label="网页标签">{pages.map((page, index) => {
       const host = new URL(page.url).hostname.replace(/^www\./, '')
       return <div key={page.id} className="browser-window__tab" data-active={active === page.id}>
         <button type="button" className="browser-window__select" title={page.url} aria-pressed={active === page.id}
@@ -33,9 +33,12 @@ export default function BrowserWindowApp() {
             setPages(current => current.filter(item => item.id !== page.id))
           }}><X aria-hidden="true" /></button>}
       </div>
-    })}</nav>}
+    })}</nav>
+  return <WindowTitleBar title="浏览器" leading={tabs}>
+    <main className="browser-window">
     {pages.map(page => <section hidden={page.id !== active} key={page.id}>
       <BrowserPanel isActive={page.id === active} initialUrl={page.url} taskId={page.id} />
     </section>)}
-  </main>
+    </main>
+  </WindowTitleBar>
 }
