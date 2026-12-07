@@ -485,7 +485,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         decision = await decideIslandRequest(text, topic, [intent?.label, turn.blocked].filter(Boolean).join('；'), materials.map(m => m.label), islandModel())
       } catch (error) {
         setDraft(text)
-        return { ...clarify('调度失败，原话已保留。切换模型后可重试。' + String(error), turn.topicId), retry: true }
+        return { ...clarify('这次请求没有完成，原话已保留。' + String(error), turn.topicId), retry: true }
       }
       route = decision.kind === 'desktop' ? {
         kind: 'uiTask', text, requestId,
