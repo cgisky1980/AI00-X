@@ -165,6 +165,7 @@ impl AudioRingBuffer {
 // Reads from channels, mixes, and writes to the ring buffer.
 // The audio callback only reads from the ring buffer.
 
+#[allow(clippy::too_many_arguments)]
 fn feeder_thread(
     channels: Arc<ArcSwap<Vec<Arc<MixerChannel>>>>,
     ring_buffer: Arc<AudioRingBuffer>,

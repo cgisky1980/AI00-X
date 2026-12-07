@@ -9,5 +9,5 @@ import { bootstrapWindowPage } from './infrastructure/windows/bootstrapWindowPag
 void bootstrapWindowPage({
   name: 'WorkbenchWindow',
   load: () => import('./app/WorkbenchWindowApp'),
-  titleBar: { title: '工作台' },
+  titleBar: { titleKey: 'window.titles.workbench' },
 });

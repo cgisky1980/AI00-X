@@ -1,12 +1,12 @@
 /**
- * InviteApi — 邀请有礼 API。
+ * InviteApi — 邀请好友 API。
  *
- * 契约：《参考/邀请码机制-实施方案设计.md》v2.11 第 1.6/1.9 节。
+ * 契约：《参考/邀请码机制-实施方案设计.md》v3.0（统一邀请码 + 持续积分奖励）。
  * 服务端（Salvo）未上线前调用会失败，上层 UI 需优雅降级（空态 + 错误提示）。
  *
- * 口径纪律：积分只以积分数字展示，严禁出现任何"积分↔人民币换算率"
- * （与 RechargeView/MembershipView 同一纪律）。券面额为会员抵扣金额，
- * 兑换所需分红由服务端按真实充值档位派生，客户端不做任何折算。
+ * 口径纪律：
+ * - 用户可见概念统一为「邀请奖励 / 奖励积分」，不使用「分红/分成/佣金」。
+ * - 积分只以积分数字展示，严禁出现任何"积分↔人民币换算率"。
  */
 
 import { fetchWithAuth } from '@/infrastructure/auth/fetchWithAuth';
@@ -33,18 +33,16 @@ function assertInviteResp<T>(resp: ApiResp<T>, fallback: string): T {
   return resp.data;
 }
 
-/** 邀请名额（基础 + 消费解锁 + 有效激活回补） */
+/** 邀请名额（基础 + 消费解锁 + 激活回补 − 已占用） */
 export interface InviteQuota {
   base: number;
   unlocked: number;
   refunded: number;
   total: number;
+  /** 已邀请人数 + 未使用且未过期的邀请码数 */
   used: number;
   left: number;
 }
-
-/** 领码状态 */
-export type InviteCodeStatus = 'unclaimed' | 'claimed';
 
 /** 邀请总览（GET /me/invites/summary） */
 export interface InviteSummary {
@@ -53,15 +51,44 @@ export interface InviteSummary {
   invited_count: number;
   /** 有效邀请数（被邀请人已首充） */
   activated_count: number;
-  /** 本月待结算分红（实时累计，月底结算，当前不可用） */
-  month_accrued: number;
-  /** 累计已入账分红 */
+  /** 本月已入账奖励积分（实时入账） */
+  month_paid: number;
+  /** 累计已入账奖励积分 */
   rewards_total: number;
-  code_status: InviteCodeStatus;
-  invite_code: string | null;
-  share_url: string | null;
-  /** 已解锁的券档 key（累计付费邀请数达标） */
-  coupon_unlocked: string[];
+  /** 当前可用邀请奖励积分余额 */
+  reward_available: number;
+  /** 邀请奖励到期时间（最后一次获得 + 7 天，签到可续期） */
+  reward_expires_at: string | null;
+  /** 邀请码有效期天数（0 = 永不过期） */
+  code_ttl_days: number;
+  /** 生成一个邀请码所需积分（0 = 免费） */
+  code_cost_credits: number;
+}
+
+/** 邀请码展示状态 */
+export type InviteCodeStatus = 'available' | 'using' | 'used' | 'expired' | 'revoked';
+
+/** 我生成的邀请码条目 */
+export interface InviteCodeEntry {
+  id: number;
+  code: string;
+  status: InviteCodeStatus;
+  created_at: string;
+  expires_at: string | null;
+  used_at: string | null;
+  /** 使用者的打码昵称（仅已使用时） */
+  used_by_nickname_masked: string | null;
+  share_url: string;
+}
+
+/** GET /me/invites/codes 响应 */
+export interface InviteCodesPayload {
+  items: InviteCodeEntry[];
+  total: number;
+  quota: InviteQuota;
+  code_ttl_days: number;
+  /** 生成一个邀请码所需积分（0 = 免费） */
+  code_cost_credits: number;
 }
 
 /** 邀请记录条目（GET /me/invites/list） */
@@ -70,49 +97,15 @@ export interface InviteeEntry {
   /** 昵称打码（好友***n） */
   nickname_masked: string;
   registered_at: string;
-  /** pending 未充值 / activated 已首充 / retained 留存达标 */
-  status: 'pending' | 'activated' | 'retained';
-  /** 待结算分红（accrued） */
+  /** pending 未充值 / activated 已首充 */
+  status: 'pending' | 'activated';
+  /** 历史待结算奖励积分（旧数据；新奖励实时入账） */
   reward_accrued: number;
-  /** 已入账分红 */
+  /** 已入账奖励积分 */
   reward_paid: number;
 }
 
-/** 券档定义（GET /me/invites/coupons 返回，服务端派生兑换价） */
-export interface InviteCouponTier {
-  key: string;
-  /** 目标会员档位（basic/pro/flagship） */
-  plan_tier: string;
-  /** 折扣率（0.9 = 9 折） */
-  discount: number;
-  /** 兑换所需分红（服务端按月费积分价×折扣率派生） */
-  cost: number;
-  /** 每月限兑张数 */
-  monthly_limit: number;
-  /** 本月已兑张数 */
-  exchanged_this_month: number;
-  /** 是否已解锁（累计付费邀请数达标） */
-  unlocked: boolean;
-  /** 未解锁时的进度提示（服务端文案，如"还差 2 位付费好友"） */
-  lock_hint: string | null;
-}
-
-/** 我的会员券（GET /me/invites/coupons 返回） */
-export interface InviteCoupon {
-  id: number;
-  plan_tier: string;
-  /** 折扣率（0.9 = 9 折） */
-  discount: number;
-  status: 'active' | 'used' | 'expired';
-  expires_at: string;
-}
-
-export interface InviteCouponsPayload {
-  tiers: InviteCouponTier[];
-  coupons: InviteCoupon[];
-}
-
-/** 券包响应（契约中与兑换所需分红一并返回） */
+/** 邀请总览 */
 export async function getInviteSummary(): Promise<InviteSummary> {
   const resp = await fetchWithAuth<ApiResp<InviteSummary>>('/api/v1/me/invites/summary');
   return assertInviteResp(resp, 'Failed to fetch invite summary');
@@ -126,28 +119,28 @@ export async function listInvitees(limit = 50, offset = 0): Promise<ListResponse
   return assertInviteResp(resp, 'Failed to fetch invite list');
 }
 
-/** 领取邀请码：无码且名额 > 0 时发放终身唯一码，并预扣 1 个名额。
- * 注意：服务端只返回 { code_status, invite_code, share_url }，不是完整
- * InviteSummary，调用方需自行合并/重拉总览。 */
-export async function claimInviteCode(): Promise<Partial<InviteSummary>> {
-  const resp = await fetchWithAuth<ApiResp<Partial<InviteSummary>>>(
-    '/api/v1/me/invites/claims',
+/** 我生成的邀请码列表 */
+export async function listInviteCodes(limit = 50, offset = 0): Promise<InviteCodesPayload> {
+  const resp = await fetchWithAuth<ApiResp<InviteCodesPayload>>(
+    `/api/v1/me/invites/codes?limit=${limit}&offset=${offset}`
+  );
+  return assertInviteResp(resp, 'Failed to fetch invite codes');
+}
+
+/** 按名额生成一个一次性邀请码 */
+export async function createInviteCode(): Promise<{ code: InviteCodeEntry; quota: InviteQuota }> {
+  const resp = await fetchWithAuth<ApiResp<{ code: InviteCodeEntry; quota: InviteQuota }>>(
+    '/api/v1/me/invites/codes',
     { method: 'POST' }
   );
-  return assertInviteResp(resp, '领取邀请码失败');
+  return assertInviteResp(resp, '生成邀请码失败');
 }
 
-/** 券包：我的券 + 各档兑换所需分红/解锁状态 */
-export async function getInviteCoupons(): Promise<InviteCouponsPayload> {
-  const resp = await fetchWithAuth<ApiResp<InviteCouponsPayload>>('/api/v1/me/invites/coupons');
-  return assertInviteResp(resp, 'Failed to fetch coupons');
-}
-
-/** 用分红兑换一张会员打折券 */
-export async function exchangeCoupon(tierKey: string): Promise<InviteCouponsPayload> {
-  const resp = await fetchWithAuth<ApiResp<InviteCouponsPayload>>(
-    '/api/v1/me/invites/coupons/exchange',
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tier: tierKey }) }
+/** 撤销本人未使用的邀请码（名额返还） */
+export async function revokeInviteCode(id: number): Promise<{ quota: InviteQuota }> {
+  const resp = await fetchWithAuth<ApiResp<{ quota: InviteQuota }>>(
+    `/api/v1/me/invites/codes/${id}/revoke`,
+    { method: 'POST' }
   );
-  return assertInviteResp(resp, '兑换失败');
+  return assertInviteResp(resp, '撤销邀请码失败');
 }

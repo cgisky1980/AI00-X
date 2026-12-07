@@ -1,5 +1,5 @@
 /**
- * CreditsScene 样式 — 积分中心（消耗首页 + 充值九宫格 + 会员套餐 + 邀请有礼）。
+ * CreditsScene 样式 — 积分中心（消耗首页 + 充值九宫格 + 会员套餐 + 邀请好友）。
  *
  * 新东方极简纪律：
  * - 颜色/间距/字号/z-index 全走 design-system token，零硬编码
@@ -136,6 +136,18 @@
   flex-direction: column;
   gap: var(--size-gap-6);
 
+  &__lead {
+    margin: 0;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.7;
+
+    strong {
+      color: var(--color-text-primary);
+      font-weight: var(--font-weight-medium);
+    }
+  }
+
   &__grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -148,6 +160,12 @@
     @media (max-width: 440px) {
       grid-template-columns: minmax(0, 1fr);
     }
+  }
+
+  &__instant {
+    font-size: var(--font-size-xxs);
+    color: var(--color-text-muted);
+    letter-spacing: 0.04em;
   }
 
   &__card {
@@ -225,15 +243,51 @@
   display: flex;
   flex-direction: column;
   gap: var(--size-gap-6);
+
+  &__lead {
+    margin: 0;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+    line-height: 1.7;
+
+    strong {
+      color: var(--color-text-primary);
+      font-weight: var(--font-weight-medium);
+    }
+  }
+
+  &__access {
+    margin: 0;
+    font-size: var(--font-size-sm);
+    color: var(--color-text-secondary);
+    line-height: 1.7;
+
+    strong {
+      color: var(--color-text-primary);
+      font-weight: var(--font-weight-medium);
+    }
+  }
+
+  &__footnote {
+    margin: 0;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+    line-height: 1.7;
+  }
 }
 
-// 五档套餐：大卡片、内容居中、当前档位黛青描边高亮
+// 四档套餐：2×2 大卡片、内容居中、当前档位黛青描边高亮
+// 单卡宽度不足以并排展示「31 天可再领 / 账期合计」的长数字，因此固定两列。
 
 .ai00-x-credits-plans {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--size-gap-5);
   align-items: stretch;
+
+  @media (max-width: 720px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .ai00-x-credits-plan-card {
@@ -243,7 +297,7 @@
   align-items: center;
   text-align: center;
   gap: var(--size-gap-3);
-  padding: var(--size-gap-7) var(--size-gap-5) var(--size-gap-6);
+  padding: var(--size-gap-7) var(--size-gap-6) var(--size-gap-6);
   border: var(--style-stroke-width, 1px) solid var(--border-subtle);
   border-radius: var(--size-radius-xl);
   background-color: var(--color-bg-card);
@@ -268,17 +322,20 @@
     }
   }
 
-  // 当前套餐缎带：右上角斜带（墨色底纸色字，零朱砂零渐变）
+  // 当前套餐角标：右上角圆角胶囊（用 accent，暗色跟随皮肤，不反转文字色）
   &__ribbon {
     position: absolute;
     top: var(--size-gap-3);
-    right: calc(var(--size-gap-3) * -1);
-    transform: rotate(45deg);
-    padding: var(--size-gap-0-5) var(--size-gap-4);
-    background-color: var(--color-text-primary);
-    color: var(--color-bg-primary);
+    right: var(--size-gap-3);
+    padding: var(--size-gap-0-5) var(--size-gap-2);
+    border-radius: var(--size-radius-full);
+    background-color: var(--color-accent-500);
+    color: var(--color-accent-foreground);
     font-size: var(--font-size-xxs);
-    letter-spacing: 0.05em;
+    font-weight: var(--font-weight-medium);
+    letter-spacing: 0.02em;
+    line-height: 1.6;
+    white-space: nowrap;
   }
 
   &__name {
@@ -286,6 +343,21 @@
     font-size: var(--font-size-xl);
     font-weight: 600;
     color: var(--color-text-primary);
+  }
+
+  &__audience {
+    display: flex;
+    flex-direction: column;
+    gap: var(--size-gap-0-5);
+    margin: 0;
+    font-size: var(--font-size-xs);
+    line-height: 1.5;
+    color: var(--color-text-muted);
+  }
+
+  &__audience-level {
+    color: var(--color-text-secondary);
+    font-weight: var(--font-weight-medium);
   }
 
   &__price {
@@ -301,33 +373,56 @@
     }
   }
 
-  &__credits {
+  &__instant {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: var(--size-gap-0-5);
-    padding: var(--size-gap-2) var(--size-gap-4);
-    border-radius: var(--size-radius-base);
-    background-color: var(--element-bg-subtle);
   }
 
-  &__credits-value {
+  &__instant-value {
     font-size: var(--font-size-2xl);
     line-height: 1.2;
     color: var(--color-text-primary);
   }
 
-  &__credits-unit {
+  &__instant-note {
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+  }
+
+  &__free-notes {
+    width: 100%;
+    padding-top: var(--size-gap-3);
+    border-top: var(--style-stroke-width, 1px) solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: var(--size-gap-1);
+  }
+
+  &__free-note {
+    margin: 0;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-muted);
+  }
+
+  &__free-hint {
+    margin: 0;
     font-size: var(--font-size-xxs);
     color: var(--color-text-muted);
   }
 
-  &__perk {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--size-gap-1);
+  &__perks {
+    display: flex;
+    flex-direction: column;
+    gap: var(--size-gap-0-5);
+    width: 100%;
+    margin: 0;
+    padding-top: var(--size-gap-3);
+    border-top: var(--style-stroke-width, 1px) solid var(--border-subtle);
     font-size: var(--font-size-xs);
-    color: var(--color-accent-600);
+    line-height: 1.5;
+    color: var(--color-text-secondary);
   }
 
   &__action {

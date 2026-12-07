@@ -99,7 +99,11 @@ export interface Ticket {
     /** 目录是用户手选的，不是项目绑定或岛内工作区。 */
     dirPicked?: boolean
     liveText?: string
-    approval?: { rpcId: string; approvalId: string; toolName: string }
+    /** 已完成步骤的一句话回显（最多保留最近 8 条），供岛上实时展示进度。 */
+    progressSteps?: string[]
+    /** 本轮工作流总超时（按窗口进程与指令复杂度估算），用于界面提示预计时长。 */
+    timeoutMs?: number
+    approval?: { rpcId: string; approvalId: string; toolName: string; reason?: string }
     /**
      * 目标门禁：存在时表示会话尚未创建，目标窗口/目录还没得到用户确认。
      * 只有 `confirmIslandCuaScope` 才会清掉它并启动 `island-cua` 会话。

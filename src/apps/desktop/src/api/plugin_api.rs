@@ -146,6 +146,9 @@ pub struct WorkbenchDecl {
     pub id: String,
     /// Display title in the left nav.
     pub title: String,
+    /// 本地化工作台名称：locale → title（缺省回退 `title`）。
+    #[serde(default)]
+    pub title_i18n: std::collections::HashMap<String, String>,
     /// Reserved data dir name under `{data_dir}/Ai00-X/workbenches/`.
     /// Defaults to `id` when absent.
     #[serde(default)]
@@ -157,6 +160,10 @@ pub struct WorkbenchDecl {
     /// Whether opening the workbench binds a session to it.
     #[serde(default)]
     pub binds_session: bool,
+    /// 会话规约模式：`creative` = 创作工作台（作品文件即计划）。
+    /// 缺省为通用交付 loop；仅透传给前端与 `workbench_prepare_project`。
+    #[serde(default)]
+    pub execution_mode: Option<String>,
     /// 这一类工作台自己的 agent.md（markdown）。宿主首次运行时写入工作台
     /// 总目录的 `AGENTS.md`；已存在则不覆盖。缺省时宿主写入通用骨架。
     #[serde(default)]
@@ -646,6 +653,36 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
             "ui/index.js",
             include_str!("../../../../../../plugins/wallpaper-workbench/ui/index.js"),
         )],
+    },
+    BundledPlugin {
+        manifest: include_str!("../../../../../../plugins/office-workbench/manifest.json"),
+        files: &[
+            ("ui/document.js", include_str!("../../../../../../plugins/office-workbench/ui/document.js")),
+            ("ui/editor.js", include_str!("../../../../../../plugins/office-workbench/ui/editor.js")),
+            ("ui/store.js", include_str!("../../../../../../plugins/office-workbench/ui/store.js")),
+            ("ui/deck.mjs", include_str!("../../../../../../plugins/office-workbench/ui/deck.mjs")),
+            ("ui/sheet.mjs", include_str!("../../../../../../plugins/office-workbench/ui/sheet.mjs")),
+            ("ui/word.mjs", include_str!("../../../../../../plugins/office-workbench/ui/word.mjs")),
+            ("ui/deck-LICENSE.txt", include_str!("../../../../../../plugins/office-workbench/ui/deck-LICENSE.txt")),
+            ("ui/sheet-LICENSE.txt", include_str!("../../../../../../plugins/office-workbench/ui/sheet-LICENSE.txt")),
+            ("ui/word-LICENSE.txt", include_str!("../../../../../../plugins/office-workbench/ui/word-LICENSE.txt")),
+            (
+                "ui/index.js",
+                include_str!("../../../../../../plugins/office-workbench/ui/index.js"),
+            ),
+            (
+                "ui/styles.js",
+                include_str!("../../../../../../plugins/office-workbench/ui/styles.js"),
+            ),
+            (
+                "skills/ai00-office-authoring/SKILL.md",
+                include_str!("../../../../../../plugins/office-workbench/skills/ai00-office-authoring/SKILL.md"),
+            ),
+            (
+                "skills/ai00-office-authoring/render.py",
+                include_str!("../../../../../../plugins/office-workbench/skills/ai00-office-authoring/render.py"),
+            ),
+        ],
     },
 ];
 

@@ -1,0 +1,14 @@
+{
+  "name": "@ai00-x/dsh-browser",
+  "version": "0.1.0",
+  "description": "Ai00-X controlled browser tools: direct CDP driver bridged through the Ai00-X host internal API (no CLI hops)",
+  "type": "module",
+  "main": "src/index.js",
+  "keywords": ["dsh-plugin", "cordis-plugin"],
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

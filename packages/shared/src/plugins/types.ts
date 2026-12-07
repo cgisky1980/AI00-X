@@ -73,12 +73,20 @@ export interface WorkbenchDeclaration {
   id: string
   /** Display title in the left nav. */
   title: string
+  /** 本地化名称：locale（zh / en / zh-CN …）→ 标题；缺省回退 `title`。 */
+  titleI18n?: Record<string, string>
   /** Reserved data dir name; defaults to `id` when absent. */
   dataDir?: string
   /** Agent tool names this workbench references (declaration only). */
   agentTools?: string[]
   /** Whether opening the workbench binds a session to it. */
   bindsSession?: boolean
+  /**
+   * 会话规约模式：
+   * - `delivery`（默认）通用交付 loop（计划卡 → 批准 → 派工）；
+   * - `creative` 创作工作台：作品文件（立项/卷纲/细纲）即计划，不写计划卡、不走交付 loop。
+   */
+  executionMode?: 'delivery' | 'creative'
   /**
    * 这一类工作台自己的 agent.md 内容（markdown）。
    *

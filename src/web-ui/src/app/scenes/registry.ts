@@ -32,7 +32,7 @@ import {
   Coins,
 } from 'lucide-react';
 import type { SceneTabDef, SceneTabId } from '../components/SceneBar/types';
-import { getWorkbenchById } from '../../infrastructure/plugins/workbenchRegistry';
+import { getWorkbenchById, localizedWorkbenchTitle } from '../../infrastructure/plugins/workbenchRegistry';
 
 /** Upper bound for concurrent open scene tabs (top bar); oldest closable tab is evicted when exceeded. */
 export const MAX_OPEN_SCENES = 3;
@@ -284,9 +284,12 @@ export function getMiniAppSceneDef(appId: string, appName?: string): SceneTabDef
  */
 export function getWorkbenchSceneDef(workbenchId: string): SceneTabDef {
   const id = `workbench:${workbenchId}` as SceneTabId;
+  const entry = getWorkbenchById(workbenchId);
   return {
     id,
-    label: getWorkbenchById(workbenchId)?.title ?? workbenchId,
+    label: entry
+      ? localizedWorkbenchTitle(entry, document.documentElement.lang)
+      : workbenchId,
     Icon: LayoutGrid,
     pinned: false,
     fixed: false,

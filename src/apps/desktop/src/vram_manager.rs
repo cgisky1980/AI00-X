@@ -146,7 +146,7 @@ fn default_policy(engine_id: &str) -> (i32, i64) {
         "rwkv-llm" => (0, -1),
         "llama-gguf" => (0, 300),
         "tts" => (1, 180),
-        "asr" => (1, 180),
+        "asr" => (1, 600),
         "acestep" => (2, 600),
         "audio-gen" => (2, 180),
         _ => (5, 180),

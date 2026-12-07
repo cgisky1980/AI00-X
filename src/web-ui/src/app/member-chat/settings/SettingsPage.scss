@@ -1,0 +1,296 @@
+/* 设备管理/聊天记录/用量等从「设置·账户」搬来的区块样式 */
+@use '../../../infrastructure/config/components/AccountConfig.scss';
+
+/* ===== 个人设置页（工作台「我的账号」场景）===== */
+.member-chat__settings {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* 左分类导航 */
+.member-chat__settings-nav {
+  width: 180px;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-0-5);
+  padding: var(--size-gap-4) var(--size-gap-2);
+  background-color: var(--color-bg-secondary);
+  border-right: var(--style-stroke-width, 1px) solid var(--border-base);
+  overflow-y: auto;
+}
+
+.member-chat__settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--size-gap-2);
+  padding: var(--size-gap-1-5) var(--size-gap-2-5);
+  border: none;
+  border-radius: var(--size-radius-base);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--motion-fast) var(--easing-standard),
+    color var(--motion-fast) var(--easing-standard);
+
+  &:hover {
+    background-color: var(--element-bg-subtle);
+    color: var(--color-text-primary);
+  }
+
+  &.is-active {
+    background-color: var(--color-accent-200);
+    color: var(--color-text-primary);
+    font-weight: var(--font-weight-medium);
+  }
+}
+
+/* 右内容区：页面级留白 ≥32px，内容列限宽 */
+.member-chat__settings-main {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  background-color: var(--color-bg-primary);
+}
+
+/* 内容列：所有分区统一宽度并居中；页面不再自带标题（左导航已表明当前位置） */
+.member-chat__settings-content {
+  width: 100%;
+  max-width: 860px;
+  margin-inline: auto;
+  padding: var(--size-gap-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-5);
+}
+
+.member-chat__settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-2);
+}
+
+.member-chat__settings-label {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
+}
+
+.member-chat__settings-hint {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  line-height: 1.6;
+}
+
+.member-chat__settings-error {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-error);
+}
+
+.member-chat__settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-2);
+}
+
+/* 分组头（标签 + 右侧刷新等操作） */
+.member-chat__settings-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-gap-2);
+}
+
+/* 用量行：左标签 + 右进度条（条样式复用 account-config） */
+.member-chat__usage-row {
+  display: flex;
+  align-items: center;
+  gap: var(--size-gap-3);
+
+  > span {
+    flex: 0 0 64px;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+  }
+
+  > .ai00-x-account-config__usage {
+    flex: 1;
+  }
+}
+
+.member-chat__settings-actions {
+  display: flex;
+  gap: var(--size-gap-2);
+}
+
+/* 签名 textarea（与 Input 同族观感） */
+.member-chat__settings-textarea {
+  resize: vertical;
+  min-height: 88px;
+  padding: var(--size-gap-2) var(--size-gap-2-5);
+  border-radius: var(--size-radius-base);
+  border: var(--style-stroke-width, 1px) solid var(--input-border);
+  background-color: var(--input-bg);
+  color: var(--input-text);
+  font-family: inherit;
+  font-size: var(--font-size-base);
+  line-height: 1.6;
+  outline: none;
+  transition: border-color var(--motion-fast) var(--easing-standard);
+
+  &:focus {
+    border-color: var(--input-border-focus);
+  }
+}
+
+/* 头像行 */
+.member-chat__avatar-row {
+  display: flex;
+  align-items: center;
+  gap: var(--size-gap-4);
+}
+
+.member-chat__avatar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--size-gap-2);
+}
+
+/* 账号信息：紧凑两列键值对（不再一项一行） */
+.member-chat__kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--size-gap-3) var(--size-gap-6);
+  margin: 0;
+
+  .member-chat__kv-item {
+    display: flex;
+    flex-direction: column;
+    gap: var(--size-gap-0-5);
+    min-width: 0;
+
+    dt {
+      color: var(--color-text-muted);
+      font-size: var(--font-size-xs);
+    }
+
+    dd {
+      margin: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--color-text-primary);
+      font-size: var(--font-size-sm);
+    }
+  }
+}
+
+/* 只读键值对（关于页） */
+.member-chat__kv-list {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  border: var(--style-stroke-width, 1px) solid var(--border-subtle);
+  border-radius: var(--size-radius-base);
+  overflow: hidden;
+}
+
+.member-chat__kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-gap-3);
+  padding: var(--size-gap-2) var(--size-gap-3);
+  background-color: var(--color-bg-secondary);
+
+  & + & {
+    border-top: var(--style-stroke-width, 1px) solid var(--border-subtle);
+  }
+
+  dt {
+    flex-shrink: 0;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+  }
+
+  dd {
+    margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--color-text-primary);
+    font-size: var(--font-size-sm);
+  }
+}
+
+/* ===== 窄窗口响应式：设置页导航收窄、留白收紧 ===== */
+@media (max-width: 860px) {
+  .member-chat__settings-nav {
+    width: 148px;
+    min-width: 148px;
+    padding: var(--size-gap-3) var(--size-gap-1-5);
+  }
+
+  .member-chat__settings-content {
+    padding: var(--size-gap-5);
+  }
+}
+
+@media (max-width: 640px) {
+  .member-chat__settings-nav {
+    width: 120px;
+    min-width: 120px;
+  }
+
+  .member-chat__settings-content {
+    padding: var(--size-gap-4);
+  }
+
+  .member-chat__avatar-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .member-chat__kv-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* MemberAvatar 实时 Spine 动画容器（快照态直接复用 ds-avatar，无需样式）。
+   尺寸对齐 design-system ds-avatar 四档。 */
+.member-avatar-live {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: var(--radius-full, 9999px);
+  background-color: var(--element-bg-base);
+
+  &--sm { width: 24px; height: 24px; }
+  &--base { width: 32px; height: 32px; }
+  &--lg { width: 40px; height: 40px; }
+  &--xl { width: 56px; height: 56px; }
+}
+
+/* 设置页 · 动画形象编辑弹层 */
+.member-chat__spine-editor {
+  max-height: 60vh;
+  overflow: auto;
+  padding: var(--size-gap-2) 0;
+}
+
+.member-chat__spine-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--size-gap-2);
+  padding-top: var(--size-gap-3);
+}

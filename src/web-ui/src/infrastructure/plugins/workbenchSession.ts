@@ -2,9 +2,10 @@
  * Workbench session binding (host side).
  *
  * Implements 《工作台插件规范》§6.2 precondition ①②:
- * - The host owns the `projectId → sessionId` mapping (plugins never store
- *   session ids). Persisted in localStorage, validated against
- *   `dshSession.list()` on use (stale entries are dropped).
+ * - The host owns the `projectId → sessions` mapping (plugins never store
+ *   session ids). 一个工程可以有多条对话，`activeSessionId` 记录当前活跃项。
+ *   Persisted in localStorage, validated against `dshSession.list()` on use
+ *   (stale entries are dropped).
  * - 目录约定：每类工作台有一个**固定总工作目录**（承载工作台自己的
  *   `AGENTS.md`），每个项目是其中的一个子目录，也就是会话的工作目录。
  *   建会话前宿主写入项目级 `AGENTS.local.md`（内联工作台约定），dsh
@@ -62,22 +63,21 @@ export const WORKBENCH_OPEN_SCENE = 'workbench:open-scene';
 
 export interface WorkbenchOpenSceneIntent {
   sceneId: string;
-}
   /** 设置场景的目标 tab（如 `models`）；其它场景忽略。 */
   tab?: string;
+}
 
-/** 打开工作台并切到指定内置场景（开窗与发意图由调用方分别做）。 */
 /**
  * 同窗口导航事件：`BroadcastChannel` 会丢弃本窗口自己发出的消息（回声抑制），
  * 工作台内部的调用（如模型选择器的「管理自定义 API」）只走总线会看起来「没反应」。
  */
 const WORKBENCH_SCENE_LOCAL_EVENT = 'ai00-x:workbench-open-scene';
 
+/** 打开工作台并切到指定内置场景（开窗与发意图由调用方分别做）。 */
 export function requestWorkbenchScene(sceneId: string, tab?: string): void {
   const payload: WorkbenchOpenSceneIntent = { sceneId, ...(tab ? { tab } : {}) };
   queueWindowIntent<WorkbenchOpenSceneIntent>(WORKBENCH_OPEN_SCENE, payload, 120_000);
   publishWindowMessage<WorkbenchOpenSceneIntent>(WORKBENCH_OPEN_SCENE, payload);
-}
   try {
     window.dispatchEvent(
       new CustomEvent<WorkbenchOpenSceneIntent>(WORKBENCH_SCENE_LOCAL_EVENT, { detail: payload }),
@@ -97,6 +97,7 @@ export function subscribeWorkbenchSceneRequest(
   };
   window.addEventListener(WORKBENCH_SCENE_LOCAL_EVENT, handler);
   return () => window.removeEventListener(WORKBENCH_SCENE_LOCAL_EVENT, handler);
+}
 
 /** 通知里的「去批准 / 去验收」：开窗（或聚焦）+ 定位到该任务。 */
 export function requestWorkbenchTaskFocus(taskId: string): void {
@@ -144,19 +145,67 @@ async function migrateLegacyModel(sessionId: string): Promise<void> {
   }
 }
 
-interface BoundSession {
+export interface BoundSession {
   sessionId: string;
   cwd: string;
+  /** 建会话时的规约模式；老绑定没有该字段时按 delivery 处理。 */
+  mode?: 'delivery' | 'creative';
+  /** 宿主侧建会话时刻（毫秒）：列表排序与空标题兜底。 */
+  createdAt?: number;
 }
 
-type BindingTable = Record<string, Record<string, BoundSession>>;
+/** 一个工程下的全部对话（每条 = 一个 dsh 会话）与当前活跃项。 */
+export interface ProjectSessionBinding {
+  activeSessionId: string;
+  sessions: BoundSession[];
+}
+
+/** 旧版单会话绑定：读取时自动迁移成 `ProjectSessionBinding`。 */
+type StoredProjectBinding = ProjectSessionBinding | BoundSession;
+type BindingTable = Record<string, Record<string, StoredProjectBinding>>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object';
+}
+
+function normalizeSession(value: unknown): BoundSession | null {
+  if (!isRecord(value)) return null;
+  const sessionId = typeof value.sessionId === 'string' ? value.sessionId : '';
+  const cwd = typeof value.cwd === 'string' ? value.cwd : '';
+  if (!sessionId || !cwd) return null;
+  const mode =
+    value.mode === 'creative' || value.mode === 'delivery' ? value.mode : undefined;
+  const createdAt = typeof value.createdAt === 'number' ? value.createdAt : undefined;
+  return {
+    sessionId,
+    cwd,
+    ...(mode ? { mode } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+  };
+}
+
+function normalizeProjectBinding(value: unknown): ProjectSessionBinding | null {
+  if (!isRecord(value)) return null;
+  if (Array.isArray(value.sessions) && typeof value.activeSessionId === 'string') {
+    const sessions = value.sessions
+      .map(normalizeSession)
+      .filter((item): item is BoundSession => Boolean(item));
+    if (sessions.length === 0) return null;
+    const activeSessionId = sessions.some((item) => item.sessionId === value.activeSessionId)
+      ? value.activeSessionId
+      : sessions[sessions.length - 1].sessionId;
+    return { activeSessionId, sessions };
+  }
+  const legacy = normalizeSession(value);
+  return legacy ? { activeSessionId: legacy.sessionId, sessions: [legacy] } : null;
+}
 
 function readTable(): BindingTable {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as BindingTable;
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    const parsed = JSON.parse(raw) as unknown;
+    return isRecord(parsed) ? (parsed as BindingTable) : {};
   } catch {
     return {};
   }
@@ -170,15 +219,53 @@ function writeTable(table: BindingTable): void {
   }
 }
 
-/** Look up the persisted binding (no liveness check). */
-export function getBoundSession(workbenchId: string, projectId: string): BoundSession | null {
-  return readTable()[workbenchId]?.[projectId] ?? null;
+/** 读取一个工程下的全部会话（自动兼容旧版单会话绑定）。 */
+export function getProjectSessions(
+  workbenchId: string,
+  projectId: string,
+): ProjectSessionBinding | null {
+  return normalizeProjectBinding(readTable()[workbenchId]?.[projectId]);
 }
 
-function noteBoundSession(workbenchId: string, projectId: string, binding: BoundSession): void {
+function writeProjectBinding(
+  workbenchId: string,
+  projectId: string,
+  binding: ProjectSessionBinding,
+): void {
   const table = readTable();
   table[workbenchId] = { ...table[workbenchId], [projectId]: binding };
   writeTable(table);
+}
+
+/** 追加一条会话并设为活跃（同一 sessionId 去重）。 */
+function noteBoundSession(
+  workbenchId: string,
+  projectId: string,
+  binding: BoundSession,
+): void {
+  const current = getProjectSessions(workbenchId, projectId);
+  const sessions = [
+    ...(current?.sessions ?? []).filter((item) => item.sessionId !== binding.sessionId),
+    binding,
+  ];
+  writeProjectBinding(workbenchId, projectId, {
+    activeSessionId: binding.sessionId,
+    sessions,
+  });
+}
+
+/** 把已有会话设为当前活跃；会话不在绑定表里时返回 false。 */
+export function setActiveBoundSession(
+  workbenchId: string,
+  projectId: string,
+  sessionId: string,
+): boolean {
+  const binding = getProjectSessions(workbenchId, projectId);
+  if (!binding || !binding.sessions.some((item) => item.sessionId === sessionId)) return false;
+  if (binding.activeSessionId !== sessionId) {
+    writeProjectBinding(workbenchId, projectId, { ...binding, activeSessionId: sessionId });
+  }
+  return true;
 }
 
 /** Drop a binding (stale session or explicit reset). */
@@ -226,23 +313,14 @@ export async function createWorkbenchPresetSession(
   return sessionId;
 }
 
-/**
- * Ensure a live dsh session is bound to (workbench, project):
- * prepare workbench root + project subdir + agent files → reuse or create the
- * session with `cwd = project root`.
- */
-async function doEnsureWorkbenchSession(
+/** 宿主侧准备工程目录与 agent 文件（幂等）；taskId 非空时把任务卡写进 loop 规约。 */
+function makeProjectPreparer(
   entry: WorkbenchEntry,
   projectId: string,
-  projectTitle?: string,
-): Promise<EnsuredWorkbenchSession> {
-  // 引擎必须先就绪（session/create 依赖 sidecar 在线）
-  await dshEngine.ensureReady();
-
-  // 宿主侧准备目录与 agent 文件：工作台总目录 / 工作台 AGENTS.md /
-  // 项目子目录 / 项目 AGENTS.local.md（全部幂等）。
-  // 此时还不知道要复用还是新建会话，不传 taskId（新建分支会再写一次）。
-  const prepare = async (taskId: string | null): Promise<string> => {
+  projectTitle: string | undefined,
+  externalRoot: string | null,
+): (taskId: string | null) => Promise<string> {
+  return async (taskId) => {
     const ctx = await invoke<{ workbenchRoot: string; projectRoot: string }>(
       'workbench_prepare_project',
       {
@@ -253,19 +331,134 @@ async function doEnsureWorkbenchSession(
         projectId,
         projectTitle: projectTitle ?? null,
         taskId,
+        executionMode: entry.executionMode ?? null,
+        projectRoot: externalRoot,
       },
     );
     return ctx.projectRoot;
   };
+}
+
+/**
+ * 在已准备好的工程目录里新建一条会话并登记为当前活跃对话。
+ *
+ * 内部工程 = 工作台新任务：先补登任务卡（origin='workbench'），把 taskId 写进
+ * AGENTS.local.md 的 loop 规约，再建会话并回填 agentSessionId。外部工程（策移交
+ * 或导入目录）不走任务卡，工作台约定内联进首条简报。
+ */
+async function createSessionForProject(
+  entry: WorkbenchEntry,
+  projectId: string,
+  projectTitle: string | undefined,
+  externalRoot: string | null,
+  prepare: (taskId: string | null) => Promise<string>,
+  root: string,
+): Promise<EnsuredWorkbenchSession> {
+  const mode = entry.executionMode ?? 'delivery';
+  let taskId = '';
+  if (!externalRoot) {
+    // ⚠️ 必须先 load：todoStore.save() 是「整份内存数据落盘」，没读过盘就建卡会
+    // 把文件里的旧任务全部覆盖掉（工作台窗口不一定会先访问任务场景）。
+    if (!useTodoStore.getState().loaded) await useTodoStore.getState().load();
+    const task = useTodoStore.getState().createWorkbenchTask({
+      title: projectTitle?.trim() || entry.title,
+      workbenchId: entry.id,
+    });
+    taskId = task.id;
+    await prepare(task.id);
+  }
+
+  const sessionId = await createWorkbenchPresetSession(root);
+  noteBoundSession(entry.id, projectId, {
+    sessionId,
+    cwd: root,
+    mode,
+    createdAt: Date.now(),
+  });
+  if (taskId) useTodoStore.getState().updateTask(taskId, { agentSessionId: sessionId });
+
+  // 首条任务简报：把任务卡交到 agent 手里；用户还没提需求时只要求它待命，
+  // 不许自行开工（避免空需求就改文件）。外部工程目录不写 `AGENTS.local.md`，
+  // 因此把工作台约定内联进首条简报（一次性注入，后续靠会话历史延续）。
+  // 创作工作台不走计划卡、也不消费 taskId，简报只会在聊天里留下内部噪声，直接跳过。
+  const skipBrief = entry.executionMode === 'creative' && !externalRoot;
+  const brief = externalRoot
+    ? [
+        `本会话已被 Ai00-X 工作台「${entry.title}」绑定到用户已有工程：${projectTitle ?? projectId}（${root}）。`,
+        '这是用户已有目录：只在工程根内读写，不要创建、覆盖或整理无关文件。',
+        entry.agentInstructions?.trim()
+          ? `工作台约定：\n${entry.agentInstructions.trim()}`
+          : '',
+        '用户还没有提出具体需求时，只回复一句「已就绪，请描述要做什么」，不要创建或修改任何文件。',
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+    : [
+        `本会话已被 Ai00-X 工作台「${entry.title}」登记为任务卡 ${taskId}（工程：${projectTitle ?? projectId}）。`,
+        entry.executionMode === 'creative'
+          ? 'Creative contract: see ./AGENTS.local.md (story artifacts are the plan; no plan card / approval gate).'
+          : 'Loop contract: see ./AGENTS.local.md (delivery workflow, approval gate, evidence gate).',
+        '用户还没有提出具体需求时，只回复一句「已就绪，请描述要做什么」，不要创建或修改任何文件。',
+      ].join('\n\n');
+  if (!skipBrief) {
+    await dshSession.prompt(sessionId, brief).catch(() => undefined);
+  }
+
+  return { sessionId, cwd: root, created: true };
+}
+
+/**
+ * Ensure a live dsh session is bound to (workbench, project):
+ * prepare workbench root + project subdir + agent files → reuse or create the
+ * session with `cwd = project root`.
+ */
+async function doEnsureWorkbenchSession(
+  entry: WorkbenchEntry,
+  projectId: string,
+  projectTitle?: string,
+  externalProjectRoot?: string,
+): Promise<EnsuredWorkbenchSession> {
+  // 引擎必须先就绪（session/create 依赖 sidecar 在线）
+  await dshEngine.ensureReady();
+
+  /** 外部工程目录：跳过宿主目录生成与 AGENTS.local.md 写入（不污染用户已有工程）。 */
+  const externalRoot = externalProjectRoot?.trim() || null;
+
+  // 宿主侧准备目录与 agent 文件：工作台总目录 / 工作台 AGENTS.md /
+  // 项目子目录 / 项目 AGENTS.local.md（全部幂等）。
+  // 此时还不知道要复用还是新建会话，不传 taskId（新建分支会再写一次）。
+  const prepare = makeProjectPreparer(entry, projectId, projectTitle, externalRoot);
   const root = await prepare(null);
 
-  const bound = getBoundSession(entry.id, projectId);
-  if (bound && bound.cwd === root) {
+  const mode = entry.executionMode ?? 'delivery';
+  const binding = getProjectSessions(entry.id, projectId);
+  if (binding) {
     try {
       const { items } = await dshSession.list();
-      if (items.some((s) => s.sessionId === bound.sessionId)) {
-        await migrateLegacyModel(bound.sessionId);
-        return { sessionId: bound.sessionId, cwd: bound.cwd, created: false };
+      const alive = new Set(items.map((s) => s.sessionId));
+      // 外部目录不写 AGENTS.local.md，模式只影响首条简报，无需因模式变化重建会话。
+      const usable = binding.sessions.filter(
+        (s) =>
+          alive.has(s.sessionId) &&
+          s.cwd === root &&
+          (externalRoot !== null || (s.mode ?? 'delivery') === mode),
+      );
+      if (usable.length > 0) {
+        const preferred =
+          usable.find((s) => s.sessionId === binding.activeSessionId) ??
+          usable[usable.length - 1];
+        // 顺手清掉失效会话（引擎里已删除 / cwd 或模式不再匹配），列表不误导人。
+        if (
+          usable.length !== binding.sessions.length ||
+          preferred.sessionId !== binding.activeSessionId
+        ) {
+          writeProjectBinding(entry.id, projectId, {
+            activeSessionId: preferred.sessionId,
+            sessions: usable,
+          });
+        }
+        await migrateLegacyModel(preferred.sessionId);
+        return { sessionId: preferred.sessionId, cwd: preferred.cwd, created: false };
       }
     } catch {
       // 引擎暂不可达 → 按失效处理，重建会话
@@ -273,33 +466,14 @@ async function doEnsureWorkbenchSession(
     forgetBoundSession(entry.id, projectId);
   }
 
-  // 新建会话 = 工作台新任务：先补登任务卡（origin='workbench'），把 taskId
-  // 写进 AGENTS.local.md 的 loop 规约，再建会话并回填 agentSessionId。
-  // 外部会话（策移交）不走这里，它本就有 origin='todo' 的卡。
-  // ⚠️ 必须先 load：todoStore.save() 是「整份内存数据落盘」，没读过盘就建卡会
-  // 把文件里的旧任务全部覆盖掉（工作台窗口不一定会先访问任务场景）。
-  if (!useTodoStore.getState().loaded) await useTodoStore.getState().load();
-  const task = useTodoStore.getState().createWorkbenchTask({
-    title: projectTitle?.trim() || entry.title,
-    workbenchId: entry.id,
-  });
-  await prepare(task.id);
-
-  const sessionId = await createWorkbenchPresetSession(root);
-  noteBoundSession(entry.id, projectId, { sessionId, cwd: root });
-  useTodoStore.getState().updateTask(task.id, { agentSessionId: sessionId });
-
-  // 首条任务简报：把任务卡交到 agent 手里；用户还没提需求时只要求它待命，
-  // 不许自行开工（避免空需求就改文件）。loop 规约由宿主写进同目录的
-  // `AGENTS.local.md`（每轮注入），这里只指路，不再重复一份。
-  const brief = [
-    `本会话已被 Ai00-X 工作台「${entry.title}」登记为任务卡 ${task.id}（工程：${projectTitle ?? projectId}）。`,
-    'Loop contract: see ./AGENTS.local.md (delivery workflow, approval gate, evidence gate).',
-    '用户还没有提出具体需求时，只回复一句「已就绪，请描述要做什么」，不要创建或修改任何文件。',
-  ].join('\n\n');
-  await dshSession.prompt(sessionId, brief).catch(() => undefined);
-
-  return { sessionId, cwd: root, created: true };
+  return createSessionForProject(
+    entry,
+    projectId,
+    projectTitle,
+    externalRoot,
+    prepare,
+    root,
+  );
 }
 
 /** 同一 (workbench, project) 的并发 ensure 共享一个 promise（快速连点/重复上报时防重复建会话）。 */
@@ -313,11 +487,53 @@ export async function ensureWorkbenchSession(
   entry: WorkbenchEntry,
   projectId: string,
   projectTitle?: string,
+  externalProjectRoot?: string,
 ): Promise<EnsuredWorkbenchSession> {
   const key = `${entry.id}/${projectId}`;
   const existing = inflight.get(key);
   if (existing) return existing;
-  const promise = doEnsureWorkbenchSession(entry, projectId, projectTitle).finally(() => {
+  const promise = doEnsureWorkbenchSession(
+    entry,
+    projectId,
+    projectTitle,
+    externalProjectRoot,
+  ).finally(() => {
+    inflight.delete(key);
+  });
+  inflight.set(key, promise);
+  return promise;
+}
+
+/**
+ * 同一工程下新开一条对话（不替换已有会话，历史保留在绑定表里可切换）。
+ *
+ * 与 `ensureWorkbenchSession` 共用准备与创建链路；并发连点共享同一个 promise，
+ * 落定后再次调用才会真的再建一条。
+ */
+export async function createWorkbenchConversation(
+  entry: WorkbenchEntry,
+  projectId: string,
+  projectTitle?: string,
+  externalProjectRoot?: string,
+): Promise<EnsuredWorkbenchSession> {
+  const key = `new:${entry.id}/${projectId}`;
+  const existing = inflight.get(key);
+  if (existing) return existing;
+  const promise = (async () => {
+    // 引擎必须先就绪（session/create 依赖 sidecar 在线）
+    await dshEngine.ensureReady();
+    const externalRoot = externalProjectRoot?.trim() || null;
+    const prepare = makeProjectPreparer(entry, projectId, projectTitle, externalRoot);
+    const root = await prepare(null);
+    return createSessionForProject(
+      entry,
+      projectId,
+      projectTitle,
+      externalRoot,
+      prepare,
+      root,
+    );
+  })().finally(() => {
     inflight.delete(key);
   });
   inflight.set(key, promise);

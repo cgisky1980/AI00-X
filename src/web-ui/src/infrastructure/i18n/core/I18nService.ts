@@ -38,6 +38,7 @@ import zhCNScenesPlugins from '../../../locales/zh-CN/scenes/plugins.json';
 import zhCNScenesMiniapp from '../../../locales/zh-CN/scenes/miniapp.json';
 import zhCNScenesWallpaper from '../../../locales/zh-CN/scenes/wallpaper.json';
 import zhCNScenesDsh from '../../../locales/zh-CN/scenes/dsh.json';
+import zhCNScenesCredits from '../../../locales/zh-CN/scenes/credits.json';
 import zhCNAgentTheater from '../../../locales/zh-CN/agentTheater.json';
 import zhCNCommunity from '../../../locales/zh-CN/community.json';
 import zhCNPanelsFiles from '../../../locales/zh-CN/panels/files.json';
@@ -87,6 +88,7 @@ import enUSScenesPlugins from '../../../locales/en-US/scenes/plugins.json';
 import enUSScenesMiniapp from '../../../locales/en-US/scenes/miniapp.json';
 import enUSScenesWallpaper from '../../../locales/en-US/scenes/wallpaper.json';
 import enUSScenesDsh from '../../../locales/en-US/scenes/dsh.json';
+import enUSScenesCredits from '../../../locales/en-US/scenes/credits.json';
 import enUSAgentTheater from '../../../locales/en-US/agentTheater.json';
 import enUSCommunity from '../../../locales/en-US/community.json';
 import enUSPanelsFiles from '../../../locales/en-US/panels/files.json';
@@ -141,6 +143,7 @@ const resources = {
     'scenes/skills': zhCNScenesSkills,
     'scenes/plugins': zhCNScenesPlugins,
     'scenes/dsh': zhCNScenesDsh,
+    'scenes/credits': zhCNScenesCredits,
     'agentTheater': zhCNAgentTheater,
     community: zhCNCommunity,
     'scenes/miniapp': zhCNScenesMiniapp,
@@ -191,6 +194,7 @@ const resources = {
     'scenes/skills': enUSScenesSkills,
     'scenes/plugins': enUSScenesPlugins,
     'scenes/dsh': enUSScenesDsh,
+    'scenes/credits': enUSScenesCredits,
     'agentTheater': enUSAgentTheater,
     community: enUSCommunity,
     'scenes/miniapp': enUSScenesMiniapp,

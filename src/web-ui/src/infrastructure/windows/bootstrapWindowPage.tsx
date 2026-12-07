@@ -45,7 +45,15 @@ export interface WindowPageOptions {
    * 自绘标题栏（WindowTitleBar）。仅适用于注册表里 `decorations:false`
    * 的无边框窗口；传入后 Root 渲染在标题栏下方的内容区，不再占满整窗。
    */
-  titleBar?: { title: string; /** 标题后跟随的左侧元信息（如 Lv/积分） */ leading?: ReactNode; actions?: ReactNode };
+  titleBar?: {
+    /** 静态标题（无 i18n 时使用） */
+    title?: string;
+    /** i18n key（common 命名空间），优先于 title */
+    titleKey?: string;
+    /** 标题后跟随的左侧元信息（如 Lv/积分） */
+    leading?: ReactNode;
+    actions?: ReactNode;
+  };
 }
 
 export async function bootstrapWindowPage(options: WindowPageOptions): Promise<void> {
@@ -73,7 +81,7 @@ export async function bootstrapWindowPage(options: WindowPageOptions): Promise<v
   const { useThemeStore } = await import('../theme/store/themeStore');
   await useThemeStore.getState().initialize();
 
-  const { I18nProvider } = await import('../i18n');
+  const { I18nProvider, useI18n } = await import('../i18n');
   const { ToastProvider, ConfirmDialogRenderer } = await import('@/component-library');
   const AppErrorBoundary = (await import('../../app/components/AppErrorBoundary')).default;
   const Root = (await load()).default;
@@ -82,11 +90,21 @@ export async function bootstrapWindowPage(options: WindowPageOptions): Promise<v
   let content: ReactNode = <Root {...(props ?? {})} />;
   if (titleBar) {
     const { WindowTitleBar } = await import('./WindowTitleBar');
-    content = (
-      <WindowTitleBar title={titleBar.title} leading={titleBar.leading} actions={titleBar.actions}>
-        {content}
-      </WindowTitleBar>
-    );
+    // 标题栏在 I18nProvider 内渲染，切语言时随之更新。
+    const TitleBarShell = ({ children }: { children: ReactNode }) => {
+      const { t } = useI18n('common');
+      const title = titleBar.titleKey ? t(titleBar.titleKey) : titleBar.title ?? '';
+      return (
+        <WindowTitleBar
+          title={title}
+          leading={titleBar.leading}
+          actions={titleBar.actions}
+        >
+          {children}
+        </WindowTitleBar>
+      );
+    };
+    content = <TitleBarShell>{content}</TitleBarShell>;
   }
 
   const container = document.getElementById('root');

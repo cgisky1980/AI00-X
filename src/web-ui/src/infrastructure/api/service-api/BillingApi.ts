@@ -54,6 +54,12 @@ export interface BillingEntry {
   cost_credits: number;
   deducted_from_subscription: number;
   deducted_from_recharge: number;
+  /** 按积分类型拆分的扣减（奖励积分；服务端按 credit_ledger 聚合） */
+  deducted_reward?: number;
+  /** 按积分类型拆分的扣减（会员积分） */
+  deducted_plan?: number;
+  /** 按积分类型拆分的扣减（永久积分） */
+  deducted_recharge?: number;
   is_free_model: boolean;
   /** charged / pending / refunded / released */
   status: string;
@@ -121,8 +127,13 @@ export interface PlanDefinition {
   display_name: string;
   price_cents: number;
   monthly_credits: number;
+  /** 账期天数（会员按 31 天发一次） */
+  period_days?: number;
   /** 模型计费折扣（1 = 原价；<1 时展示"热门模型 X 折"） */
   model_discount?: number;
+  /** 会员每日签到奖励区间（0 = 该档不提供） */
+  signin_daily_min?: number;
+  signin_daily_max?: number;
   is_active: boolean;
   features_json: string | null;
   sort_order: number;
@@ -290,6 +301,10 @@ export interface CreditsSummary {
   plan_remaining: number;
   recharge_remaining: number;
   reward_remaining: number;
+  /** 会员积分最早到期时间（RFC3339） */
+  plan_expires_at?: string | null;
+  /** 奖励积分统一到期时间（最后一次获得 + 7 天） */
+  reward_expires_at?: string | null;
   expiring: CreditExpiringEntry[];
   plan_tier: string;
   plan_display_name: string;
@@ -303,6 +318,8 @@ export type CreditLedgerSourceType =
   | 'plan'
   | 'recharge'
   | 'reward'
+  | 'dividend'
+  | 'invite_code_fee'
   | 'gift'
   | 'gift_out'
   | 'admin_grant'
@@ -333,6 +350,9 @@ export interface RechargeSpec {
   sort_order: number;
 }
 
+/** 签到轨道：plan_return = 会员每日签到；free_reward = 免费签到 */
+export type SigninSource = 'plan_return' | 'free_reward';
+
 /** 签到结果（POST /me/signin 返回） */
 export interface SigninResult {
   /** 本次签到获得的积分（already_signed 时为 0） */
@@ -342,6 +362,13 @@ export interface SigninResult {
   streak?: number;
   /** 连签梯度基准（site_settings.signin_reward_credits） */
   base_reward?: number;
+  /** 奖励轨道 */
+  source?: SigninSource;
+  /** 会员签到奖励区间（source=plan_return 时返回） */
+  daily_min?: number;
+  daily_max?: number;
+  /** 会员账期结束日（YYYY-MM-DD） */
+  period_end?: string;
 }
 
 /** 签到状态（GET /me/signin 返回） */
@@ -349,6 +376,11 @@ export interface SigninStatus {
   /** 已签到日期，格式由服务端定（YYYY-MM-DD） */
   signed_dates: string[];
   today_signed: boolean;
+  /** 奖励轨道：会员为 plan_return（每日签到有奖），免费为 free_reward */
+  source?: SigninSource;
+  /** 今日可领区间 */
+  today_min_credits?: number;
+  today_max_credits?: number;
 }
 
 /**

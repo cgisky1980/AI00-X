@@ -176,7 +176,10 @@ impl MixerChannel {
     /// Since samples are pre-converted to the output format at creation time,
     /// this is a simple sequential copy - no per-sample branching needed.
     /// The CPU can auto-vectorize this and the hardware prefetcher works perfectly.
-    pub(super) fn with_live_buffer(mut self, buffer: std::sync::Arc<super::radio::LiveBuffer>) -> Self {
+    pub(super) fn with_live_buffer(
+        mut self,
+        buffer: std::sync::Arc<super::radio::LiveBuffer>,
+    ) -> Self {
         self.live = Some(buffer);
         self
     }

@@ -10,5 +10,5 @@ void bootstrapWindowPage({
   name: 'SettingsWindow',
   load: () => import('./app/SettingsWindowApp'),
   toast: false,
-  titleBar: { title: '设置' },
+  titleBar: { titleKey: 'window.titles.settings' },
 });

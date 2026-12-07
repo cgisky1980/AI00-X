@@ -6,9 +6,17 @@
   min-height: 0;
   overflow: hidden;
 
+  // 不要覆盖自定义元素的 display：:host 是 flex column，改成 block 会让
+  // 内部 .preview-content 失去高度约束，代码被裁掉且不出滚动条。
   > * {
-    display: block;
     width: 100%;
     height: 100%;
+  }
+
+  // 组件在 :host 里自带一档很淡的滚动条（白 10%）；这里在外层直接覆盖宿主
+  // 元素的两个变量，让工作台里的滚动条看得见。
+  > agent-file-preview {
+    --trees-scrollbar-gutter: 8px;
+    --trees-scrollbar-thumb: var(--color-text-muted);
   }
 }

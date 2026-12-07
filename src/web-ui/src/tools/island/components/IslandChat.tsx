@@ -569,7 +569,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const lastCuaNotice = useRef('')
   useEffect(() => {
     if (!visible || !ticket?.cua) return
-    const notice = ticket.cua.approval ? '下一步需要运行 PowerShell。你可以说允许或拒绝。'
+    const notice = ticket.cua.approval
+      ? `下一步需要确认：${ticket.cua.approval.reason ?? ticket.cua.approval.toolName}。你可以说允许或拒绝。`
       : ticket.phase === 'done' ? ticket.result?.split('已核验：').at(-1)?.trim()
       : ticket.phase === 'failed' ? ticket.notes.at(-1) : undefined
     if (!notice || lastCuaNotice.current === ticket.id + notice) return
@@ -707,6 +708,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       </div>
       <IslandCaption className="island-chat__sentence" text={pendingMaterial ? greeting : assistantLine} />
       <IslandCaption className="island-chat__caption" text={userLine ? '你 · ' + userLine : ''} />
+      {ticket?.cua?.progressSteps?.length ? (
+        <div className="island-chat__cua" role="status" aria-live="polite" aria-label="界面操作进度">
+          {ticket.cua.progressSteps.map((step, index) => (
+            <p key={`${index}-${step}`}>✓ {step}</p>
+          ))}
+        </div>
+      ) : null}
     </div>
 
     {statusSlot && createPortal(<span role="status" title={error || voice.error || askNotice || statusText}>

@@ -71,7 +71,6 @@ export class AvatarBehaviorController {
       fillColor: 0x333333,
       strokeColor: 0xffd700,
       fontSize: 14,
-      showFlag: false,
     })
     this.nameTag.view.zIndex = 99
     parent.addChild(this.nameTag.view)

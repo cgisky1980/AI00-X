@@ -358,26 +358,40 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
                 if island_request != 0 {
                     let result = samples.and_then(|samples| {
                         let shadow_app = app.clone();
-                        recognize_island_speech(samples, move |samples, label| {
-                            std::thread::spawn(move || {
-                                let choices: &[&str] = match label.as_str() {
-                                    "桌面操作" => &["打开应用", "访问网页", "读取画面", "操作界面", "其他"],
-                                    "新建委托" => &["小说", "演示文稿", "通用交付", "其他"],
-                                    _ => return,
-                                };
-                                if let Ok(guess) = crate::jev::classify_with("整句话最接近哪一种需求？", choices, &samples) {
-                                    let _ = shadow_app.emit("island_jev_shadow", guess);
-                                }
-                            });
-                        }, |text| {
-                            let _ = app.emit(
-                                "island_voice_transcript",
-                                IslandVoiceTranscriptEvent {
-                                    request: island_request,
-                                    text: text.to_string(),
-                                },
-                            );
-                        })
+                        recognize_island_speech(
+                            samples,
+                            move |samples, label| {
+                                std::thread::spawn(move || {
+                                    let choices: &[&str] = match label.as_str() {
+                                        "桌面操作" => &[
+                                            "打开应用",
+                                            "访问网页",
+                                            "读取画面",
+                                            "操作界面",
+                                            "其他",
+                                        ],
+                                        "新建委托" => &["小说", "演示文稿", "通用交付", "其他"],
+                                        _ => return,
+                                    };
+                                    if let Ok(guess) = crate::jev::classify_with(
+                                        "整句话最接近哪一种需求？",
+                                        choices,
+                                        &samples,
+                                    ) {
+                                        let _ = shadow_app.emit("island_jev_shadow", guess);
+                                    }
+                                });
+                            },
+                            |text| {
+                                let _ = app.emit(
+                                    "island_voice_transcript",
+                                    IslandVoiceTranscriptEvent {
+                                        request: island_request,
+                                        text: text.to_string(),
+                                    },
+                                );
+                            },
+                        )
                     });
                     finish_island_voice(&app, island_request, result);
                 } else {

@@ -15,6 +15,15 @@
  */
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { Check, History, Plus } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+  IconButton,
+} from '@/component-library';
 import type { WorkbenchOpenSessionIntent } from '@/infrastructure/plugins/workbenchSession';
 import type { WorkbenchEntry } from '@/infrastructure/plugins/workbenchRegistry';
 import { useWorkbenchSession } from './useWorkbenchSession';
@@ -23,6 +32,21 @@ import { WorkbenchComposerDock } from './WorkbenchComposerDock';
 // 消息/输入区样式类复用策场景（__msg* / __composer 等 BEM 平级类）
 import '../dsh/DshScene.scss';
 import './WorkbenchDelegating.scss';
+
+/** 历史对话的时间戳（本地化；异常值不显示）。 */
+function formatConversationTime(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '';
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(value);
+  } catch {
+    return '';
+  }
+}
 
 interface WorkbenchChatPanelProps {
   /** 当前插件工作台；纯外部会话宿主时为空（此时不建立任何工程绑定）。 */
@@ -98,6 +122,7 @@ export const WorkbenchChatPanel: React.FC<WorkbenchChatPanelProps> = ({
     onUserMessage,
   });
   const { project, bound, binding, bindError, bindProject, taskRunning } = session;
+  const { conversations, conversationCreating, conversationError } = session;
 
   // 插件页不可用：AI 区给出明确的不可用状态，不建立会话、不显示输入框
   // （外部会话不依赖插件页：仍可对话与应答审批）
@@ -147,12 +172,84 @@ export const WorkbenchChatPanel: React.FC<WorkbenchChatPanelProps> = ({
           </>
         ) : (
           project && (
-            <span className="ai00-x-workbench-chat__project" title={bound?.cwd}>
-              {project.title || project.projectId}
-            </span>
+            <>
+              <span className="ai00-x-workbench-chat__project" title={bound?.cwd}>
+                {project.title || project.projectId}
+              </span>
+              {bound && (
+                <div className="ai00-x-workbench-chat__session-actions">
+                  <DropdownMenu
+                    onOpenChange={(open) => {
+                      if (open) void session.refreshConversations();
+                    }}
+                  >
+                    <DropdownMenuTrigger asChild>
+                      <IconButton
+                        size="xs"
+                        variant="ghost"
+                        tooltip={t('nav.workbenchScene.chat.history')}
+                        aria-label={t('nav.workbenchScene.chat.history')}
+                        disabled={conversationCreating}
+                      >
+                        <History size={14} />
+                      </IconButton>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" sideOffset={4}>
+                      <DropdownMenuLabel>{t('nav.workbenchScene.chat.history')}</DropdownMenuLabel>
+                      {conversations.map((conversation, index) => {
+                        const active = conversation.sessionId === bound.sessionId;
+                        const label =
+                          conversation.title ||
+                          t('nav.workbenchScene.chat.untitled', {
+                            n: conversations.length - index,
+                          });
+                        const time = formatConversationTime(
+                          conversation.updatedAt ?? conversation.createdAt ?? 0,
+                        );
+                        return (
+                          <DropdownMenuItem
+                            key={conversation.sessionId}
+                            className={active ? 'is-active' : undefined}
+                            onClick={() => session.switchConversation(conversation.sessionId)}
+                          >
+                            <span
+                              className="ai00-x-workbench-chat__session-check"
+                              aria-hidden="true"
+                            >
+                              {active ? <Check size={12} /> : null}
+                            </span>
+                            <span className="ai00-x-workbench-chat__session-title">{label}</span>
+                            {time && (
+                              <span className="ai00-x-workbench-chat__session-time">{time}</span>
+                            )}
+                          </DropdownMenuItem>
+                        );
+                      })}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <IconButton
+                    size="xs"
+                    variant="ghost"
+                    tooltip={t('nav.workbenchScene.chat.newChat')}
+                    aria-label={t('nav.workbenchScene.chat.newChat')}
+                    isLoading={conversationCreating}
+                    disabled={binding}
+                    onClick={session.newConversation}
+                  >
+                    <Plus size={14} />
+                  </IconButton>
+                </div>
+              )}
+            </>
           )
         )}
       </div>
+      )}
+
+      {!externalSession && conversationError && (
+        <p className="ai00-x-workbench-chat__conversation-error" role="alert">
+          {t('nav.workbenchScene.chat.conversationFailed', { message: conversationError })}
+        </p>
       )}
 
       {!externalSession && !project && (

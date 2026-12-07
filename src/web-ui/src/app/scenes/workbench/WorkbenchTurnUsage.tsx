@@ -45,9 +45,6 @@ export const WorkbenchTurnUsage: React.FC<WorkbenchTurnUsageProps> = ({
   return (
     <div className={`ai00-x-turn-usage${className ? ` ${className}` : ''}`}>
       <span className="ai00-x-turn-usage__meta">
-        <span className="ai00-x-turn-usage__label">
-          {t('nav.workbenchWindow.usage.round')}
-        </span>
         {!isEmpty(local) && (
           <span className="ai00-x-turn-usage__item is-muted">
             <span className="ai00-x-turn-usage__tag">{t('nav.workbenchWindow.usage.local')}</span>

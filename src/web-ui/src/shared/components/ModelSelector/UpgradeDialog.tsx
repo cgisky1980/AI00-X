@@ -133,7 +133,7 @@ export const UpgradeDialog: React.FC<UpgradeDialogProps> = ({
           }}
         >
           {t('modelSelector.upgrade.inviteHint', {
-            defaultValue: '或邀请好友得分红，兑换会员打折券',
+            defaultValue: '或邀请好友得奖励积分',
           })}
         </button>
       </div>

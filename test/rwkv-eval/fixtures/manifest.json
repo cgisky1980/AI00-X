@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "generated": "2026-12-01",
+  "note": "Real documents snapshotted as frozen eval fixtures. Do not edit; replace by a new file + manifest entry.",
+  "fixtures": [
+    {
+      "file": "zh-decision-3k.md",
+      "chars": 3169,
+      "sha256": "8ab9c0c9c747eb99472ea4eff8f27681a5a60e9ca200caebdac283ecf9e5a58a",
+      "source": "参考/决策档案/2026-10-06-设计系统风格包机制.md",
+      "kind": "zh-short-decision"
+    },
+    {
+      "file": "zh-eval-31k.md",
+      "chars": 31554,
+      "sha256": "3b4a6d1b4b54bb061c709900395861a6f84454401699607a09805f583f4bee76",
+      "source": "参考/2026-11-25-本地推理特殊标记治理与多场景评测-实施记录.md",
+      "kind": "zh-medium-impl-record"
+    },
+    {
+      "file": "zh-spec-34k.md",
+      "chars": 34346,
+      "sha256": "c3dd7b1da38b7c982fd576795543ed0a5e426e22687b3a3b1b5cfad16f840f6a",
+      "source": "参考/前端视觉设计规范.md",
+      "kind": "zh-long-spec"
+    },
+    {
+      "file": "en-rwkv-rsv-45k.md",
+      "chars": 43947,
+      "sha256": "98a184a47407c39860ffcb742fd57d962580193591cdd37e6f81d4e894b3c864",
+      "source": "rwkv-rsv/README.md",
+      "kind": "en-long-readme"
+    }
+  ]
+}

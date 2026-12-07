@@ -57,15 +57,47 @@ impl WindowRect {
     }
 }
 
+/// 上下文采集失败的结构化错误；前端按 `kind` 分支处理。
+///
+/// `screenshotUnavailable` = 窗口在但截不到图（会话不该盲跑）；
+/// `windowUnavailable` = 目标窗口本身不可用（已关闭 / 最小化 / 不可作为目标）；
+/// `other` = 其余失败（参数、平台不支持等）。
+#[derive(Debug, Clone, Serialize, thiserror::Error)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CaptureError {
+    #[error("screenshot unavailable: {reason}")]
+    ScreenshotUnavailable { reason: String },
+    #[error("window unavailable: {reason}")]
+    WindowUnavailable { reason: String },
+    #[error("capture failed: {reason}")]
+    Other { reason: String },
+}
+
+impl From<String> for CaptureError {
+    fn from(reason: String) -> Self {
+        CaptureError::Other { reason }
+    }
+}
+
+impl From<&str> for CaptureError {
+    fn from(reason: &str) -> Self {
+        CaptureError::Other {
+            reason: reason.to_string(),
+        }
+    }
+}
+
 /// 采集当前前台窗口；窗口属于本应用时优先用「最后一次非本应用前台窗口」。
-pub fn capture_foreground() -> Result<WindowContext, String> {
+pub fn capture_foreground() -> Result<WindowContext, CaptureError> {
     #[cfg(windows)]
     {
         windows_impl::capture()
     }
     #[cfg(not(windows))]
     {
-        Err("Computer Use 上下文采集仅支持 Windows。".to_string())
+        Err(CaptureError::Other {
+            reason: "Computer Use 上下文采集仅支持 Windows。".to_string(),
+        })
     }
 }
 
@@ -91,7 +123,7 @@ pub fn list_windows() -> Vec<WindowBrief> {
 }
 
 /// 按十六进制窗口 ID 重新采集上下文（用户在岛上明确指定窗口时）。
-pub fn capture_window(window_id: &str) -> Result<WindowContext, String> {
+pub fn capture_window(window_id: &str) -> Result<WindowContext, CaptureError> {
     #[cfg(windows)]
     {
         windows_impl::capture_window(window_id)
@@ -99,19 +131,23 @@ pub fn capture_window(window_id: &str) -> Result<WindowContext, String> {
     #[cfg(not(windows))]
     {
         let _ = window_id;
-        Err("Computer Use 上下文采集仅支持 Windows。".to_string())
+        Err(CaptureError::Other {
+            reason: "Computer Use 上下文采集仅支持 Windows。".to_string(),
+        })
     }
 }
 
 /// 采集鼠标指针下的窗口（岛上「瞄准模式」：用户把鼠标移到目标窗口后确认）。
-pub fn capture_at_cursor() -> Result<WindowContext, String> {
+pub fn capture_at_cursor() -> Result<WindowContext, CaptureError> {
     #[cfg(windows)]
     {
         windows_impl::capture_at_cursor()
     }
     #[cfg(not(windows))]
     {
-        Err("Computer Use 上下文采集仅支持 Windows。".to_string())
+        Err(CaptureError::Other {
+            reason: "Computer Use 上下文采集仅支持 Windows。".to_string(),
+        })
     }
 }
 
@@ -149,17 +185,24 @@ mod windows_impl {
         GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
         HDC, SRCCOPY,
     };
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetTopWindow, GetWindow,
-        GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindow, IsWindowVisible, WindowFromPoint, GA_ROOT, GW_HWNDNEXT,
+        GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+        GetTopWindow, GetWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WindowFromPoint, GA_ROOT,
+        GW_HWNDNEXT, PW_RENDERFULLCONTENT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     };
 
-    use super::{screenshot_dir, WindowBrief, WindowContext, WindowRect};
+    use super::{screenshot_dir, CaptureError, WindowBrief, WindowContext, WindowRect};
+
+    /// 截图重试次数与间隔：窗口可能正在移动/重绘，单次失败不代表不可采集。
+    const SCREENSHOT_ATTEMPTS: u32 = 3;
+    const SCREENSHOT_RETRY_DELAY: Duration = Duration::from_millis(150);
 
     static LAST_ACTIVE: OnceLock<Mutex<Option<isize>>> = OnceLock::new();
     static TRACKER_STARTED: AtomicBool = AtomicBool::new(false);
@@ -186,12 +229,14 @@ mod windows_impl {
         });
     }
 
-    pub(super) fn capture() -> Result<WindowContext, String> {
+    pub(super) fn capture() -> Result<WindowContext, CaptureError> {
         start_tracker();
         let hwnd = foreground_candidate()
             .or_else(last_active_candidate)
             .or_else(z_order_candidate)
-            .ok_or_else(|| "没有找到可操作的前台窗口。".to_string())?;
+            .ok_or_else(|| CaptureError::WindowUnavailable {
+                reason: "没有找到可操作的前台窗口。".to_string(),
+            })?;
         capture_hwnd(hwnd)
     }
 
@@ -225,41 +270,51 @@ mod windows_impl {
         windows
     }
 
-    pub(super) fn capture_window(window_id: &str) -> Result<WindowContext, String> {
+    pub(super) fn capture_window(window_id: &str) -> Result<WindowContext, CaptureError> {
         let trimmed = window_id
             .trim()
             .trim_start_matches("0x")
             .trim_start_matches("0X");
-        let value =
-            usize::from_str_radix(trimmed, 16).map_err(|_| "窗口 ID 格式不正确。".to_string())?;
+        let value = usize::from_str_radix(trimmed, 16).map_err(|_| CaptureError::Other {
+            reason: "窗口 ID 格式不正确。".to_string(),
+        })?;
         if value == 0 {
-            return Err("窗口 ID 为空。".to_string());
+            return Err(CaptureError::Other {
+                reason: "窗口 ID 为空。".to_string(),
+            });
         }
         let hwnd = HWND(value as *mut std::ffi::c_void);
         // SAFETY: 只校验句柄是否仍是窗口，再走与前台窗口相同的只读采集。
         unsafe {
             if !IsWindow(Some(hwnd)).as_bool() {
-                return Err("指定的窗口已关闭。".to_string());
+                return Err(CaptureError::WindowUnavailable {
+                    reason: "指定的窗口已关闭。".to_string(),
+                });
             }
         }
         capture_hwnd(hwnd)
     }
 
-    pub(super) fn capture_at_cursor() -> Result<WindowContext, String> {
+    pub(super) fn capture_at_cursor() -> Result<WindowContext, CaptureError> {
         // SAFETY: 只读取鼠标位置与指针下的窗口句柄，不改动目标窗口状态。
         unsafe {
             let mut point = POINT::default();
-            GetCursorPos(&mut point).map_err(|error| format!("读取鼠标位置失败：{error}"))?;
+            GetCursorPos(&mut point).map_err(|error| CaptureError::Other {
+                reason: format!("读取鼠标位置失败：{error}"),
+            })?;
             let under = WindowFromPoint(point);
             if under.is_invalid() {
-                return Err("鼠标下没有可操作的窗口。".to_string());
+                return Err(CaptureError::WindowUnavailable {
+                    reason: "鼠标下没有可操作的窗口。".to_string(),
+                });
             }
             let root = GetAncestor(under, GA_ROOT);
             let target = if root.is_invalid() { under } else { root };
             if !is_candidate(target) {
-                return Err(
-                    "鼠标下的窗口不可作为操作目标；请移到目标应用窗口上再确认。".to_string()
-                );
+                return Err(CaptureError::WindowUnavailable {
+                    reason: "鼠标下的窗口不可作为操作目标；请移到目标应用窗口上再确认。"
+                        .to_string(),
+                });
             }
             capture_hwnd(target)
         }
@@ -268,24 +323,85 @@ mod windows_impl {
     pub(super) fn reference_at(x: i32, y: i32) -> Option<WindowContext> {
         unsafe {
             let child = WindowFromPoint(POINT { x, y });
-            if child.is_invalid() { return None; }
+            if child.is_invalid() {
+                return None;
+            }
             let root = GetAncestor(child, GA_ROOT);
             let hwnd = if root.is_invalid() { child } else { root };
-            if !is_candidate(hwnd) { return None; }
+            if !is_candidate(hwnd) {
+                return None;
+            }
             describe_hwnd(hwnd).ok()
         }
     }
 
-    fn capture_hwnd(hwnd: HWND) -> Result<WindowContext, String> {
+    fn capture_hwnd(hwnd: HWND) -> Result<WindowContext, CaptureError> {
         let mut context = describe_hwnd(hwnd)?;
-        context.screenshot_path = screenshot(context.rect).ok().map(|path| path.to_string_lossy().to_string());
-        Ok(context)
+        let mut last_error = CaptureError::ScreenshotUnavailable {
+            reason: "截图未执行。".to_string(),
+        };
+        for attempt in 1..=SCREENSHOT_ATTEMPTS {
+            match attempt_screenshot(hwnd) {
+                Ok((rect, path)) => {
+                    context.rect = rect;
+                    context.screenshot_path = Some(path.to_string_lossy().to_string());
+                    return Ok(context);
+                }
+                Err(error) => {
+                    last_error = error;
+                    if attempt < SCREENSHOT_ATTEMPTS {
+                        std::thread::sleep(SCREENSHOT_RETRY_DELAY);
+                    }
+                }
+            }
+        }
+        log::warn!(
+            "island_cua: screenshot capture failed after {} attempts for hwnd=0x{:X}: {}",
+            SCREENSHOT_ATTEMPTS,
+            hwnd.0 as usize,
+            last_error
+        );
+        Err(last_error)
     }
 
-    fn describe_hwnd(hwnd: HWND) -> Result<WindowContext, String> {
+    /// 单次截图尝试：重新只读探测窗口状态与矩形（窗口可能已移动/缩放），再截图。
+    ///
+    /// 只做只读探测，不恢复/最小化/还原用户窗口；窗口仍最小化即判失败。
+    fn attempt_screenshot(hwnd: HWND) -> Result<(WindowRect, PathBuf), CaptureError> {
+        // SAFETY: IsWindow/IsIconic/GetWindowRect 均为只读探测，不改动目标窗口状态。
+        let rect = unsafe {
+            if !IsWindow(Some(hwnd)).as_bool() {
+                return Err(CaptureError::WindowUnavailable {
+                    reason: "窗口已关闭。".to_string(),
+                });
+            }
+            if IsIconic(hwnd).as_bool() {
+                return Err(CaptureError::WindowUnavailable {
+                    reason: "窗口处于最小化状态，无法截图。".to_string(),
+                });
+            }
+            let mut raw = RECT::default();
+            GetWindowRect(hwnd, &mut raw).map_err(|error| CaptureError::WindowUnavailable {
+                reason: format!("读取窗口矩形失败：{error}"),
+            })?;
+            WindowRect::from_raw(raw.left, raw.top, raw.right, raw.bottom)
+        };
+        if rect.width <= 0 || rect.height <= 0 {
+            return Err(CaptureError::ScreenshotUnavailable {
+                reason: "窗口矩形为空（宽高为 0）。".to_string(),
+            });
+        }
+        let path = screenshot(hwnd, rect)
+            .map_err(|reason| CaptureError::ScreenshotUnavailable { reason })?;
+        Ok((rect, path))
+    }
+
+    fn describe_hwnd(hwnd: HWND) -> Result<WindowContext, CaptureError> {
         let title = window_text(hwnd);
         if title.trim().is_empty() {
-            return Err("前台窗口没有标题，无法确认操作对象。".to_string());
+            return Err(CaptureError::WindowUnavailable {
+                reason: "前台窗口没有标题，无法确认操作对象。".to_string(),
+            });
         }
         let class_name = window_class(hwnd);
         // 提权窗口可能拒绝 OpenProcess；进程名缺失不影响截图与 UIA 操作。
@@ -297,7 +413,9 @@ mod windows_impl {
         }
         let rect = WindowRect::from_raw(raw.left, raw.top, raw.right, raw.bottom);
         if rect.width == 0 || rect.height == 0 {
-            return Err("前台窗口尺寸为 0，可能已最小化。".to_string());
+            return Err(CaptureError::WindowUnavailable {
+                reason: "前台窗口尺寸为 0，可能已最小化。".to_string(),
+            });
         }
         Ok(WindowContext {
             window_id: format!("0x{:X}", hwnd.0 as usize),
@@ -469,47 +587,89 @@ mod windows_impl {
         }
     }
 
-    fn capture_pixels(rect: WindowRect) -> Result<image::RgbaImage, String> {
-        if rect.width <= 0 || rect.height <= 0 || i64::from(rect.width) * i64::from(rect.height) > 40_000_000 {
+    /// 虚拟屏幕范围（物理像素）。副屏在主屏左侧/上方时原点为负。
+    struct VirtualScreen {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    fn virtual_screen() -> Result<VirtualScreen, String> {
+        // SAFETY: GetSystemMetrics 只读取系统指标，无指针参数、不改动任何状态。
+        unsafe {
+            let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if width <= 0 || height <= 0 {
+                return Err("读取虚拟屏幕尺寸失败。".to_string());
+            }
+            Ok(VirtualScreen {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            })
+        }
+    }
+
+    /// 裁剪到虚拟屏幕内的截图区域，以及换算到屏幕 DC 的源坐标。
+    struct CaptureRegion {
+        rect: WindowRect,
+        dc_x: i32,
+        dc_y: i32,
+    }
+
+    /// 把虚拟屏幕坐标的请求矩形裁剪到虚拟屏幕内，并换算成屏幕 DC 的源坐标。
+    ///
+    /// 单屏/主屏时虚拟屏幕原点为 (0, 0)，换算与旧行为一致；矩形完全落在屏幕外时
+    /// 返回错误而不是一张空白图。
+    fn resolve_region(rect: WindowRect) -> Result<CaptureRegion, String> {
+        let screen = virtual_screen()?;
+        let left = rect.left.max(screen.left);
+        let top = rect.top.max(screen.top);
+        let right = rect.left.saturating_add(rect.width).min(screen.right);
+        let bottom = rect.top.saturating_add(rect.height).min(screen.bottom);
+        if right <= left || bottom <= top {
+            return Err("窗口矩形与虚拟屏幕没有交集，无法截图。".to_string());
+        }
+        Ok(CaptureRegion {
+            rect: WindowRect {
+                left,
+                top,
+                width: right - left,
+                height: bottom - top,
+            },
+            dc_x: left - screen.left,
+            dc_y: top - screen.top,
+        })
+    }
+
+    fn validate_size(rect: WindowRect) -> Result<(), String> {
+        if rect.width <= 0
+            || rect.height <= 0
+            || i64::from(rect.width) * i64::from(rect.height) > 40_000_000
+        {
             return Err("窗口尺寸无效。".to_string());
         }
-        let width = rect.width as u32;
-        let height = rect.height as u32;
-        // SAFETY: 以下 GDI 调用均使用本函数持有的 DC/位图句柄；失败路径由 RAII 释放。
-        let pixels = unsafe {
-            let screen = ScreenDc(GetDC(None));
-            if screen.0.is_invalid() {
-                return Err("获取屏幕 DC 失败。".to_string());
-            }
-            let memory = MemoryDc(CreateCompatibleDC(Some(screen.0)));
-            if memory.0.is_invalid() {
-                return Err("创建内存 DC 失败。".to_string());
-            }
-            let bitmap = Bitmap(CreateCompatibleBitmap(screen.0, rect.width, rect.height));
-            if bitmap.0.is_invalid() {
-                return Err("创建兼容位图失败。".to_string());
-            }
-            let previous = SelectObject(memory.0, bitmap.0.into());
-            let copied = BitBlt(
-                memory.0,
-                0,
-                0,
-                rect.width,
-                rect.height,
-                Some(screen.0),
-                rect.left,
-                rect.top,
-                SRCCOPY,
-            );
-            if let Err(error) = copied {
-                let _ = SelectObject(memory.0, previous);
-                return Err(format!("截图 BitBlt 失败：{error}"));
-            }
+        Ok(())
+    }
+
+    /// 从内存 DC 的位图读回像素；保持原有的 BGR→RGB 交换与 alpha=255 处理。
+    fn read_bitmap_pixels(
+        memory: &MemoryDc,
+        bitmap: &Bitmap,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, String> {
+        // SAFETY: memory/bitmap 句柄由调用方持有且在本次调用期间有效；缓冲区按 width*height*4 分配。
+        unsafe {
             let mut info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: rect.width,
-                    biHeight: -rect.height,
+                    biWidth: width as i32,
+                    biHeight: -(height as i32),
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -527,7 +687,6 @@ mod windows_impl {
                 &mut info,
                 DIB_RGB_COLORS,
             );
-            let _ = SelectObject(memory.0, previous);
             if lines == 0 {
                 return Err("读取截图像素失败。".to_string());
             }
@@ -535,26 +694,150 @@ mod windows_impl {
                 chunk.swap(0, 2);
                 chunk[3] = 255;
             }
+            Ok(pixels)
+        }
+    }
+
+    fn blit_screen(region: &CaptureRegion) -> Result<Vec<u8>, String> {
+        let width = region.rect.width;
+        let height = region.rect.height;
+        // SAFETY: 以下 GDI 调用均使用本函数持有的 DC/位图句柄；失败路径由 RAII 释放。
+        unsafe {
+            let screen = ScreenDc(GetDC(None));
+            if screen.0.is_invalid() {
+                return Err("获取屏幕 DC 失败。".to_string());
+            }
+            let memory = MemoryDc(CreateCompatibleDC(Some(screen.0)));
+            if memory.0.is_invalid() {
+                return Err("创建内存 DC 失败。".to_string());
+            }
+            let bitmap = Bitmap(CreateCompatibleBitmap(screen.0, width, height));
+            if bitmap.0.is_invalid() {
+                return Err("创建兼容位图失败。".to_string());
+            }
+            let previous = SelectObject(memory.0, bitmap.0.into());
+            let copied = BitBlt(
+                memory.0,
+                0,
+                0,
+                width,
+                height,
+                Some(screen.0),
+                region.dc_x,
+                region.dc_y,
+                SRCCOPY,
+            );
+            if let Err(error) = copied {
+                let _ = SelectObject(memory.0, previous);
+                return Err(format!("截图 BitBlt 失败：{error}"));
+            }
+            let pixels = read_bitmap_pixels(&memory, &bitmap, width as u32, height as u32);
+            let _ = SelectObject(memory.0, previous);
             pixels
-        };
+        }
+    }
+
+    /// BitBlt 取不到内容时改用 PrintWindow（分层/DWM 窗口用 `PW_RENDERFULLCONTENT`）。
+    fn print_window_pixels(hwnd: HWND, rect: WindowRect) -> Result<image::RgbaImage, String> {
+        let width = rect.width;
+        let height = rect.height;
+        // SAFETY: 以下 GDI 调用均使用本函数持有的 DC/位图句柄；PrintWindow 只把窗口渲染进内存 DC。
+        let pixels = unsafe {
+            let screen = ScreenDc(GetDC(None));
+            if screen.0.is_invalid() {
+                return Err("获取屏幕 DC 失败。".to_string());
+            }
+            let memory = MemoryDc(CreateCompatibleDC(Some(screen.0)));
+            if memory.0.is_invalid() {
+                return Err("创建内存 DC 失败。".to_string());
+            }
+            let bitmap = Bitmap(CreateCompatibleBitmap(screen.0, width, height));
+            if bitmap.0.is_invalid() {
+                return Err("创建兼容位图失败。".to_string());
+            }
+            let previous = SelectObject(memory.0, bitmap.0.into());
+            let rendered =
+                PrintWindow(hwnd, memory.0, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
+            if !rendered {
+                let _ = SelectObject(memory.0, previous);
+                return Err("PrintWindow 渲染失败。".to_string());
+            }
+            let pixels = read_bitmap_pixels(&memory, &bitmap, width as u32, height as u32);
+            let _ = SelectObject(memory.0, previous);
+            pixels
+        }?;
+        image::RgbaImage::from_raw(width as u32, height as u32, pixels)
+            .ok_or_else(|| "截图缓冲区尺寸不匹配。".to_string())
+    }
+
+    /// 抽样判断图像是否退化（全同色，典型为源坐标落在 DC 外得到的全黑图）。
+    fn is_degenerate(frame: &image::RgbaImage) -> bool {
+        let pixels = frame.as_raw();
+        if pixels.len() < 4 {
+            return true;
+        }
+        let total = pixels.len() / 4;
+        let stride = (total / 4096).max(1);
+        let mut first: Option<[u8; 3]> = None;
+        for chunk in pixels.chunks_exact(4).step_by(stride) {
+            let rgb = [chunk[0], chunk[1], chunk[2]];
+            match first {
+                None => first = Some(rgb),
+                Some(seen) if seen != rgb => return false,
+                Some(_) => {}
+            }
+        }
+        true
+    }
+
+    fn capture_pixels(rect: WindowRect) -> Result<image::RgbaImage, String> {
+        validate_size(rect)?;
+        let region = resolve_region(rect)?;
+        let width = region.rect.width as u32;
+        let height = region.rect.height as u32;
+        let pixels = blit_screen(&region)?;
         image::RgbaImage::from_raw(width, height, pixels)
             .ok_or_else(|| "截图缓冲区尺寸不匹配。".to_string())
+    }
+
+    /// 窗口截图：BitBlt 优先，空白或失败时退回 PrintWindow，仍空白则报错。
+    fn capture_window_pixels(hwnd: HWND, rect: WindowRect) -> Result<image::RgbaImage, String> {
+        validate_size(rect)?;
+        let blit_error = match capture_pixels(rect) {
+            Ok(frame) if !is_degenerate(&frame) => return Ok(frame),
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        log::debug!(
+            "island_cua: screen blit unusable ({}), retrying with PrintWindow",
+            blit_error.as_deref().unwrap_or("blank frame")
+        );
+        let printed = print_window_pixels(hwnd, rect)?;
+        if is_degenerate(&printed) {
+            return Err(match blit_error {
+                Some(error) => format!("截图失败（BitBlt：{error}；PrintWindow 结果仍为空白）。"),
+                None => "截图失败（BitBlt 与 PrintWindow 结果均为空白）。".to_string(),
+            });
+        }
+        Ok(printed)
     }
 
     pub(super) fn region_image(rect: WindowRect) -> Result<String, String> {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let image = image::DynamicImage::ImageRgba8(capture_pixels(rect)?).thumbnail(1440, 1440);
         let mut buffer = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut buffer, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        image
+            .write_to(&mut buffer, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
         Ok(STANDARD.encode(buffer.into_inner()))
     }
 
-    fn screenshot(rect: WindowRect) -> Result<PathBuf, String> {
-        let image = capture_pixels(rect)?;
+    fn screenshot(hwnd: HWND, rect: WindowRect) -> Result<PathBuf, String> {
+        let frame = capture_window_pixels(hwnd, rect)?;
         let dir = screenshot_dir();
         std::fs::create_dir_all(&dir).map_err(|error| format!("创建截图目录失败：{error}"))?;
         let path = dir.join(format!("foreground-{}.png", uuid::Uuid::new_v4()));
-        image
+        frame
             .save_with_format(&path, image::ImageFormat::Png)
             .map_err(|error| format!("保存截图失败：{error}"))?;
         Ok(path)

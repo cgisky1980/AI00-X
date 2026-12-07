@@ -817,6 +817,11 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   padding: var(--size-gap-2);
   border-radius: var(--size-radius-base);
   background: color-mix(in oklab, var(--island-accent) 8%, transparent);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  /* 进度最多 8 条：超出时滚动，不把岛撑得过高。 */
+  max-height: calc(var(--font-size-xs) * 1.6 * 4 + var(--size-gap-2) * 2);
+  overflow-y: auto;
   p { margin: 0; overflow-wrap: anywhere; }
   button { padding: var(--size-gap-1); }
 }

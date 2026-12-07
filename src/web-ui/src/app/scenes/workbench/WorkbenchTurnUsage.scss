@@ -1,9 +1,47 @@
-// 消耗辅行在输入框纸卡中独占一行时，允许长 token 串换行而不撑破卡片。
+// 工程目录 + 单轮消耗合并成一行：左侧目录链接，右侧云端积分。
 .ai00-x-turn-usage-dock {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
   min-width: 0;
+
+  > .ai00-x-turn-usage {
+    flex: 1;
+    min-width: 0;
+  }
 }
 
-// 本轮消耗：辅行两端对齐——左侧弱化指标（可换行），右侧云端积分为唯一强调读数。
+.ai00-x-turn-usage__workspace {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  flex-shrink: 0;
+  max-width: 46%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-text-muted);
+  font-family: inherit;
+  font-size: var(--font-size-2xs);
+  cursor: pointer;
+
+  > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &:hover {
+    color: var(--color-accent);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--style-focus-ring, var(--color-accent));
+    outline-offset: 1px;
+  }
+}
+
+// 单轮消耗：辅行两端对齐——左侧弱化指标（可换行），右侧云端积分为唯一强调读数。
 .ai00-x-turn-usage {
   display: flex;
   flex-wrap: wrap;
@@ -21,10 +59,6 @@
   align-items: center;
   gap: var(--spacing-1) var(--spacing-2);
   min-width: 0;
-}
-
-.ai00-x-turn-usage__label {
-  color: var(--color-text-muted);
 }
 
 .ai00-x-turn-usage__item {

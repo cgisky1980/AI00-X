@@ -12,10 +12,13 @@
  * See `client/参考/2026-11-06-工作台体系计划.md`.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LayoutGrid } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LayoutGrid, X } from 'lucide-react';
 import { mountScenePage } from '@/infrastructure/plugins/runtime';
-import { useWorkbench } from '@/infrastructure/plugins/workbenchRegistry';
+import {
+  localizedWorkbenchTitle,
+  useWorkbench,
+} from '@/infrastructure/plugins/workbenchRegistry';
 import type { WorkbenchOpenSessionIntent } from '@/infrastructure/plugins/workbenchSession';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import { useResizablePane } from '@/hooks/useResizablePane';
@@ -25,6 +28,12 @@ import { WorkbenchTabs, type WorkbenchTabItem } from './WorkbenchTabs';
 import { WorkbenchFilePreview } from './WorkbenchFilePreview';
 import { activeFilePath, useWorkbenchTabs } from './useWorkbenchTabs';
 import './WorkbenchScene.scss';
+import { createPortal } from 'react-dom';
+import type { OfficeSurface } from './BetterOfficeSurface';
+
+const OfficeEditor = lazy(() => import('./BetterOfficeSurface'));
+
+const OfficePreview = lazy(() => import('@/tools/todo/components/OfficeViewer').then(m => ({ default: m.OfficeViewer })));
 
 interface WorkbenchSceneProps {
   /** 插件工作台 id；为空时只承载外部会话（策看板移交的会话）。 */
@@ -44,9 +53,33 @@ export function WorkbenchScene({
   externalSession = null,
   onExitExternalSession,
 }: WorkbenchSceneProps) {
-  const { t } = useI18n('common');
+  const { t, currentLanguage } = useI18n('common');
   const entry = useWorkbench(workbenchId);
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const [surface, setSurface] = useState<OfficeSurface | null>(null);
+  useEffect(() => {
+    const host = hostRef.current;
+    setSurface(null);
+    if (!host || entry?.id !== 'office') return;
+    const open = (event: Event) => {
+      const value = (event as CustomEvent<OfficeSurface | null>).detail;
+      if (!value || host.contains(value.container)) setSurface(value);
+    };
+    host.addEventListener('office-document-edit', open);
+    return () => host.removeEventListener('office-document-edit', open);
+  }, [entry?.id]);
+  const [officePreview, setOfficePreview] = useState<{ bytes: Uint8Array; name: string } | null>(null);
+  useEffect(() => {
+    setOfficePreview(null);
+    const host = hostRef.current;
+    if (entry?.id !== 'office' || !host) return;
+    const preview = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail?.bytes instanceof Uint8Array && typeof detail.name === 'string') setOfficePreview(detail);
+    };
+    host.addEventListener('office-document-preview', preview);
+    return () => host.removeEventListener('office-document-preview', preview);
+  }, [entry?.id]);
   const [status, setStatus] = useState<MountStatus>('loading');
   const [attempt, setAttempt] = useState(0);
   /** AI 对话栏宽度：可拖拽（300–640，默认 360），记忆到 localStorage。 */
@@ -107,7 +140,7 @@ export function WorkbenchScene({
   /** AI 区承载条件：外部会话，或插件声明了会话绑定。 */
   const showChat = Boolean(externalSession) || Boolean(entry?.bindsSession);
 
-  // ---- 中间标签区：首页=插件页（不可关闭），其余=文件预览 ----
+  // ---- 外部会话仍用宿主文件标签；插件工作台自己拥有内容区与文件标签 ----
   const tabs = useWorkbenchTabs(entry?.id ?? 'external-session');
   const currentPath = activeFilePath(tabs.activeKey);
   const tabItems = useMemo<WorkbenchTabItem[]>(
@@ -115,7 +148,9 @@ export function WorkbenchScene({
       {
         key: 'home',
         kind: 'home',
-        title: entry?.title ?? t('nav.workbenchScene.externalTitle'),
+        title: entry
+          ? localizedWorkbenchTitle(entry, currentLanguage)
+          : t('nav.workbenchScene.externalTitle'),
         icon: <LayoutGrid size={13} />,
       },
       ...tabs.fileTabs.map((tab) => ({
@@ -126,7 +161,7 @@ export function WorkbenchScene({
         icon: <LayoutGrid size={13} />,
       })),
     ],
-    [entry?.title, tabs.fileTabs, t],
+    [entry, currentLanguage, tabs.fileTabs, t],
   );
 
   const pickFile = useCallback((): void => {
@@ -158,43 +193,73 @@ export function WorkbenchScene({
         style={{ '--workbench-chat-width': `${chat.width}px` } as React.CSSProperties}
       >
         <div className="ai00-x-workbench-scene__main">
-          <WorkbenchTabs
-            tabs={tabItems}
-            activeKey={tabs.activeKey}
-            onChange={tabs.setActiveKey}
-            onClose={tabs.closeTab}
-            onPickFile={pickFile}
-          >
-            {/* 插件宿主保持挂载：切到文件标签只是隐藏，不卸载插件实例 */}
-            <div
-              className={`ai00-x-workbench-scene__home${currentPath ? ' is-hidden' : ''}`}
+          {entry ? (
+            // 插件工作台：内容区由插件自己拥有（书名目录 + 文件标签 + 编辑/预览），
+            // 宿主不再在顶部压一条「工作台标题 + 文件标签」栏。
+            <div className="ai00-x-workbench-scene__home ai00-x-workbench-scene__home--solo">
+              <div className="ai00-x-workbench-scene__host" ref={hostRef} />
+              {surface && entry?.id === 'office' && createPortal(
+                <Suspense fallback={
+                  <div className="office-editor-loading" role="status">
+                    <span className="office-editor-loading__bar" aria-hidden="true" />
+                    <span className="office-editor-loading__name">{surface.name}</span>
+                  </div>
+                }>
+                  <OfficeEditor surface={surface} />
+                </Suspense>,
+                surface.container,
+              )}
+              {officePreview && (
+                <dialog open className="office-host-preview" aria-label={officePreview.name}>
+                  <header className="office-host-preview__head">
+                    <span className="office-host-preview__title">{officePreview.name}</span>
+                    <button
+                      type="button"
+                      className="office-host-preview__close"
+                      aria-label={t('window.close')}
+                      onClick={() => setOfficePreview(null)}
+                    >
+                      <X size={16} />
+                    </button>
+                  </header>
+                  <div className="office-host-preview__body">
+                    <Suspense fallback={<p className="office-host-preview__loading">{officePreview.name}</p>}>
+                      <OfficePreview data={officePreview.bytes} filename={officePreview.name} />
+                    </Suspense>
+                  </div>
+                </dialog>
+              )}
+              {status === 'loading' && (
+                <div className="ai00-x-workbench-scene__loading" role="status" aria-live="polite">
+                  <span className="ai00-x-workbench-scene__loading-bar" aria-hidden="true" />
+                  <span className="ai00-x-workbench-scene__loading-bar" aria-hidden="true" />
+                  <span className="ai00-x-workbench-scene__loading-bar" aria-hidden="true" />
+                  <p>{t('nav.workbenchScene.loading', { title: entry.title })}</p>
+                </div>
+              )}
+              {status === 'failed' && (
+                <div className="ai00-x-workbench-scene__error" role="alert">
+                  <p className="ai00-x-workbench-scene__error-title">
+                    {t('nav.workbenchScene.loadFailed', { title: entry.title })}
+                  </p>
+                  <p className="ai00-x-workbench-scene__error-hint">
+                    {t('nav.workbenchScene.loadFailedHint')}
+                  </p>
+                  <button type="button" className="ai00-x-workbench-scene__error-retry" onClick={retry}>
+                    {t('nav.workbenchScene.retry')}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <WorkbenchTabs
+              tabs={tabItems}
+              activeKey={tabs.activeKey}
+              onChange={tabs.setActiveKey}
+              onClose={tabs.closeTab}
+              onPickFile={pickFile}
             >
-              {entry ? (
-                <>
-                  <div className="ai00-x-workbench-scene__host" ref={hostRef} />
-                  {status === 'loading' && (
-                    <div className="ai00-x-workbench-scene__loading" role="status" aria-live="polite">
-                      <span className="ai00-x-workbench-scene__loading-bar" aria-hidden="true" />
-                      <span className="ai00-x-workbench-scene__loading-bar" aria-hidden="true" />
-                      <span className="ai00-x-workbench-scene__loading-bar" aria-hidden="true" />
-                      <p>{t('nav.workbenchScene.loading', { title: entry.title })}</p>
-                    </div>
-                  )}
-                  {status === 'failed' && (
-                    <div className="ai00-x-workbench-scene__error" role="alert">
-                      <p className="ai00-x-workbench-scene__error-title">
-                        {t('nav.workbenchScene.loadFailed', { title: entry.title })}
-                      </p>
-                      <p className="ai00-x-workbench-scene__error-hint">
-                        {t('nav.workbenchScene.loadFailedHint')}
-                      </p>
-                      <button type="button" className="ai00-x-workbench-scene__error-retry" onClick={retry}>
-                        {t('nav.workbenchScene.retry')}
-                      </button>
-                    </div>
-                  )}
-                </>
-              ) : (
+              <div className="ai00-x-workbench-scene__home">
                 <div className="ai00-x-workbench-scene__external">
                   <p className="ai00-x-workbench-scene__external-title">
                     {t('nav.workbenchScene.externalTitle')}
@@ -209,10 +274,10 @@ export function WorkbenchScene({
                     </p>
                   )}
                 </div>
-              )}
-            </div>
-            {currentPath && <WorkbenchFilePreview path={currentPath} />}
-          </WorkbenchTabs>
+              </div>
+              {currentPath && <WorkbenchFilePreview path={currentPath} />}
+            </WorkbenchTabs>
+          )}
         </div>
         {showChat && chatVisible && (
           <>
@@ -221,6 +286,7 @@ export function WorkbenchScene({
               {...chat.handleProps}
             />
             <WorkbenchChatPanel
+              key={entry?.id ?? 'external-session'}
               entry={entry}
               pluginUnavailable={Boolean(entry) && status === 'failed'}
               externalSession={externalSession}

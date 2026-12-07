@@ -72,7 +72,8 @@ fn router() -> Router {
             Router::with_path("ai00-internal")
                 .hoop(SecureMaxSize::new(50 * 1024 * 1024))
                 .push(crate::ai_gateway::router())
-                .push(crate::internal_api::router()),
+                .push(crate::internal_api::router())
+                .push(crate::browser_api::router()),
         )
         .push(crate::dsh_proxy::router())
         // Verified content-addressed avatar blobs only. The handler re-hashes
@@ -130,6 +131,13 @@ fn router() -> Router {
             Router::with_path("wallpaper/projects/{*path}")
                 .hoop(no_cache)
                 .get(StaticDir::new([workspace_wallpaper_projects_dir()]).auto_list(false)),
+        )
+        // Workbench game preview: restricted static files under build/app.
+        // URL: http://localhost:2100/workbench-preview/game/<projectId>/build/app/index.html
+        .push(
+            Router::with_path("workbench-preview/{data_dir}/{project_id}/{*path}")
+                .hoop(no_cache)
+                .get(crate::workbench_preview::serve_workbench_preview),
         )
         .push(
             Router::with_path("{*path}")

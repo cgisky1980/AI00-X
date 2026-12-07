@@ -7,14 +7,26 @@ const mocks = vi.hoisted(() => ({
   frame: undefined as unknown as (frame: DshMuxFrame, rpc: string) => Promise<void>,
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() => {}) }))
+vi.mock('@/shared/utils/logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+}))
+vi.mock('@/shared/types/tool-result', () => ({ parseToolResult: () => undefined }))
 vi.mock('@/infrastructure/api/service-api/AIApi', () => ({ aiApi: { completeOnce: mocks.verify } }))
 vi.mock('@/infrastructure/api/service-api/DshAPI', () => ({
-  connectMux: (handler: typeof mocks.frame) => { mocks.frame = handler; return {} },
+  connectMux: (handler: typeof mocks.frame) => {
+    mocks.frame = handler
+    return { lastActivity: () => Date.now(), restart: vi.fn(), close: vi.fn() }
+  },
+  broadcastHostFrame: vi.fn(),
   dshSession: { prompt: mocks.prompt, list: mocks.list, cancel: vi.fn().mockResolvedValue(undefined) }, dshApproval: {},
 }))
 vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({ getWorkbenchById: vi.fn() }))
 vi.mock('@/infrastructure/plugins/workbenchSession', () => ({ createWorkbenchPresetSession: mocks.create }))
-vi.mock('../src/tools/island/store/islandDispatch', () => ({ islandModel: () => 'primary' }))
+vi.mock('../src/tools/island/store/islandDispatch', () => ({
+  islandModel: () => 'primary',
+  takeDecisionLatency: () => undefined,
+}))
 vi.mock('../src/tools/island/store/islandTopicStore', () => ({ useIslandTopicStore: {} }))
 vi.mock('../src/tools/todo/store/todoStore', () => ({ useTodoStore: { getState: () => ({ loaded: true, data: { projects: [] } }) } }))
 vi.mock('../src/tools/island/store/conciergeStore', () => ({

@@ -230,7 +230,7 @@
 .garden-widget-hours {
   display: grid;
   grid-template-columns: repeat(24, minmax(0, 1fr));
-  gap: 2px;
+  gap: calc(var(--spacing-1) / 2);
   height: var(--spacing-6);
   flex: none;
 }

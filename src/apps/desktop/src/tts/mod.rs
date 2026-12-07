@@ -1,9 +1,7 @@
 pub mod assets;
 pub mod audio_buffer;
 pub mod audio_player;
-pub mod cache;
 pub mod engine;
-pub mod onnx;
 pub mod prompt;
 pub mod tokenizer;
 pub mod tts_queue;

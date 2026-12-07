@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { invoke } from '@tauri-apps/api/core'
 
 /** 话题消息角色：用户 / 助手 / 系统。 */
 export type IslandMessageRole = 'user' | 'assistant' | 'system'
@@ -144,6 +145,8 @@ export const useIslandTopicStore = create<IslandTopicState>()(persist((set, get)
   }),
   deleteTopic: (topicId) => set((state) => {
     if (!state.topics.some(t => t.id === topicId)) return {}
+    // 话题删除连带清掉按话题加密保存的受控浏览器状态（P3.4）。
+    void invoke('island_browser_state_delete', { topicId }).catch(() => {})
     const topics = state.topics.filter(t => t.id !== topicId)
     const fallback = state.previousTopicId && state.previousTopicId !== topicId
       ? state.previousTopicId

@@ -1,14 +1,16 @@
 /**
- * SettingsPage — 个人设置页（rail settings 态整页替换聊天区）
+ * SettingsPage — 个人设置页（工作台侧栏头像 →「我的账号」场景整页）
  *
- * 左分类导航（账号资料/安全/外观/通知与隐私/关于）+ 右内容区。
- * - 资料 aa-avatar 头像（共用编辑器与快照事务）/昵称/签名，只读账号信息
- * - 安全 修改密码（成功后吊销 token 强制重登）/退出登录
- * - 外观 皮肤选择（每套皮肤自带暗/亮档）
- * - 通知与隐私 桌面通知开关（非当前会话新消息触发）+ 隐私说明
- * - 关于 版本与服务器地址（只读）
+ * 2026-12-03 从社区窗口 rail 搬入工作台，并合并原「设置 · 账户/关于」两页签：
+ * - 账号资料：资料编辑（昵称/签名/联系方式）+ 账号信息/积分入口 + Ai00-S 用量
+ * - 个人形象：形象编辑器从账号资料拆出，单独一页
+ * - 安全：修改密码 / 退出登录
+ * - 数据与设备：设备绑定、聊天记录备份
+ * - 通知与隐私 / 关于（含检查更新与许可证）；外观只在「设置」里维护
+ *
+ * 工作台用 memberChatStore.initAccount() 轻量装数据（不建 WS）。
  */
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useI18n } from '@/infrastructure/i18n';
 import {
   Button,
@@ -21,64 +23,234 @@ import {
 } from '@/component-library';
 import {
   Bell,
+  Coins,
+  Crown,
+  Database,
+  Gift,
   Info,
   LogOut,
-  Palette,
+  RefreshCw,
   ShieldCheck,
+  Smile,
   User,
 } from 'lucide-react';
-import { useTheme } from '@/infrastructure/theme';
+import { invoke } from '@tauri-apps/api/core';
 import { formatVersion, getVersionInfo } from '@/shared/utils/version';
 import { tokenManager } from '@/infrastructure/auth/TokenManager';
 import { AvatarProfileEditor } from '@/infrastructure/config/components/AvatarProfileEditor';
+import { ProfileEditSection } from '@/infrastructure/config/components/ProfileEditSection';
+import DeviceBindingSection from '@/infrastructure/config/components/DeviceBindingSection';
+import ChatHistoryBackupSection from '@/infrastructure/config/components/ChatHistoryBackupSection';
+import { getMemberProfile } from '@/infrastructure/account/api';
+import { requestCreditsTab } from '@/app/scenes/credits/creditsSceneEvents';
 import { changeMemberPassword, memberLogout } from '../chatApi';
 import { MemberAvatar } from '../components/MemberAvatar';
 import { NOTIFY_DESKTOP_KEY, useMemberChatStore } from '../store/memberChatStore';
+import './SettingsPage.scss';
 
-type SettingsSection = 'profile' | 'security' | 'appearance' | 'notifications' | 'about';
+type SettingsSection =
+  | 'profile'
+  | 'avatar'
+  | 'security'
+  | 'data'
+  | 'notifications'
+  | 'about';
+
+interface UsageWindow {
+  used: number;
+  limit: number;
+}
+
+interface AccountRateLimits {
+  window_5h: UsageWindow;
+  weekly: UsageWindow;
+  monthly: UsageWindow;
+}
+
+/** /ai00-s/api/ai/me 的扩展资料字段（旧版接口，仅本页展示/编辑用）。 */
+interface AccountDetails {
+  phone?: string | null;
+  location?: string | null;
+  website?: string | null;
+  birthdate?: string | null;
+  gender?: string | null;
+  preferred_language?: string | null;
+}
+
+interface AccountMe {
+  email?: string | null;
+  rateLimits?: AccountRateLimits | null;
+  details?: AccountDetails;
+}
+
+interface AppUpdateInfo {
+  version: string;
+  current_version: string;
+  notes: string | null;
+}
+
+interface AppUpdateStatus {
+  update_available: boolean;
+  info: AppUpdateInfo | null;
+}
+
+const renderUsageBar = (used: number, limit: number, unlimitedText: string): React.ReactNode => {
+  if (limit <= 0) return <span className="ai00-x-account-config__unlimited">{unlimitedText}</span>;
+  const pct = Math.min((used / limit) * 100, 100);
+  return (
+    <div className="ai00-x-account-config__usage">
+      <div className="ai00-x-account-config__usage-bar">
+        <div
+          className={`ai00-x-account-config__usage-fill${pct > 80 ? ' ai00-x-account-config__usage-fill--high' : ''}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <span className="ai00-x-account-config__usage-text">
+        {used} / {limit}
+      </span>
+    </div>
+  );
+};
 
 /* ===== 账号资料 ===== */
-const ProfileSection: React.FC = () => {
+const ProfileSection: React.FC<{
+  me: AccountMe | null;
+  refreshing: boolean;
+  onRefresh: () => void;
+}> = ({ me, refreshing, onRefresh }) => {
   const { t } = useI18n();
   const myProfile = useMemberChatStore((s) => s.myProfile);
   const loadMyProfile = useMemberChatStore((s) => s.loadMyProfile);
-  const saveMyProfile = useMemberChatStore((s) => s.saveMyProfile);
 
-  const [nickname, setNickname] = useState('');
-  const [bio, setBio] = useState('');
-  const [hydrated, setHydrated] = useState(false);
-  const [saving, setSaving] = useState(false);
-
-  // 服务端资料到达后水合一次；头像由共用编辑器独立提交并刷新 revision。
-  useEffect(() => {
-    if (!hydrated && myProfile) {
-      setNickname(myProfile.nickname ?? '');
-      setBio(myProfile.bio ?? '');
-      setHydrated(true);
-    }
-  }, [myProfile, hydrated]);
-
-  const dirty = !!myProfile && (
-    nickname !== (myProfile.nickname ?? '') ||
-    bio !== (myProfile.bio ?? '')
-  );
-
-  const save = async () => {
-    setSaving(true);
-    const ok = await saveMyProfile({
-      nickname: nickname.trim() || null,
-      bio: bio.trim() || null,
-    });
-    setSaving(false);
-    if (ok) toastSuccess(t('memberChat.profileSaved', { defaultValue: '资料已保存' }));
+  const refreshAll = async (): Promise<void> => {
+    await loadMyProfile();
+    onRefresh();
   };
 
   return (
-    <div className="member-chat__settings-content member-chat__settings-content--profile">
-      <h2 className="member-chat__settings-title">
-        {t('memberChat.settingsProfile', { defaultValue: '账号资料' })}
-      </h2>
+    <div className="member-chat__settings-content">
+      {myProfile ? (
+        <ProfileEditSection
+          key={myProfile.avatarRevision}
+          profile={myProfile}
+          details={me?.details}
+          onUpdated={refreshAll}
+        />
+      ) : (
+        <p className="member-chat__settings-hint">
+          {t('memberChat.profileLoading', { defaultValue: '资料加载中…' })}
+        </p>
+      )}
 
+      <div className="member-chat__settings-group">
+        <span className="member-chat__settings-label">
+          {t('memberChat.accountInfo', { defaultValue: '账号信息' })}
+        </span>
+        <dl className="member-chat__kv-grid">
+          <div className="member-chat__kv-item">
+            <dt>{t('memberChat.username', { defaultValue: '用户名' })}</dt>
+            <dd>{myProfile?.username || '—'}</dd>
+          </div>
+          <div className="member-chat__kv-item">
+            <dt>{t('memberChat.memberId', { defaultValue: '会员 ID' })}</dt>
+            <dd className="ds-data">{myProfile?.memberId ?? '—'}</dd>
+          </div>
+          <div className="member-chat__kv-item">
+            <dt>{t('memberChat.planTier', { defaultValue: '套餐' })}</dt>
+            <dd>
+              <Tag color="blue">{myProfile?.planTier || 'free'}</Tag>
+            </dd>
+          </div>
+          <div className="member-chat__kv-item">
+            <dt>{t('memberChat.email', { defaultValue: '邮箱' })}</dt>
+            <dd>{myProfile?.email || me?.email || '—'}</dd>
+          </div>
+        </dl>
+      </div>
+
+      <div className="member-chat__settings-group">
+        <span className="member-chat__settings-label">
+          {t('memberChat.creditsGroup', { defaultValue: '积分与会员' })}
+        </span>
+        <div className="member-chat__settings-actions">
+          <Button variant="secondary" size="small" onClick={() => requestCreditsTab('recharge')}>
+            <Coins size={14} aria-hidden />
+            {t('memberChat.creditsRecharge', { defaultValue: '积分包' })}
+          </Button>
+          <Button variant="secondary" size="small" onClick={() => requestCreditsTab('membership')}>
+            <Crown size={14} aria-hidden />
+            {t('memberChat.creditsMembership', { defaultValue: '会员' })}
+          </Button>
+          <Button variant="secondary" size="small" onClick={() => requestCreditsTab('invite')}>
+            <Gift size={14} aria-hidden />
+            {t('memberChat.creditsInvite', { defaultValue: '邀请好友' })}
+          </Button>
+        </div>
+      </div>
+
+      <div className="member-chat__settings-group">
+        <div className="member-chat__settings-group-head">
+          <span className="member-chat__settings-label">
+            {t('memberChat.usageTitle', { defaultValue: 'Ai00-S 用量' })}
+          </span>
+          <button
+            type="button"
+            className="ai00-x-account-config__refresh-btn"
+            onClick={onRefresh}
+            disabled={refreshing}
+            aria-label={t('memberChat.usageRefresh', { defaultValue: '刷新用量' })}
+          >
+            <RefreshCw
+              size={14}
+              className={refreshing ? 'ai00-x-account-config__spin' : undefined}
+            />
+          </button>
+        </div>
+        {me?.rateLimits ? (
+          <div className="member-chat__settings-stack">
+            <div className="member-chat__usage-row">
+              <span>{t('memberChat.usage5h', { defaultValue: '5 小时' })}</span>
+              {renderUsageBar(
+                me.rateLimits.window_5h.used,
+                me.rateLimits.window_5h.limit,
+                t('memberChat.usageUnlimited', { defaultValue: '不限额' }),
+              )}
+            </div>
+            <div className="member-chat__usage-row">
+              <span>{t('memberChat.usageWeekly', { defaultValue: '本周' })}</span>
+              {renderUsageBar(
+                me.rateLimits.weekly.used,
+                me.rateLimits.weekly.limit,
+                t('memberChat.usageUnlimited', { defaultValue: '不限额' }),
+              )}
+            </div>
+            <div className="member-chat__usage-row">
+              <span>{t('memberChat.usageMonthly', { defaultValue: '本月' })}</span>
+              {renderUsageBar(
+                me.rateLimits.monthly.used,
+                me.rateLimits.monthly.limit,
+                t('memberChat.usageUnlimited', { defaultValue: '不限额' }),
+              )}
+            </div>
+          </div>
+        ) : (
+          <p className="member-chat__settings-hint">
+            {t('memberChat.usageEmpty', { defaultValue: '暂无用量数据（未登录或接口不可用）。' })}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ===== 个人形象（从账号资料拆出，单独一页） ===== */
+const AvatarSection: React.FC = () => {
+  const { t } = useI18n();
+  const myProfile = useMemberChatStore((s) => s.myProfile);
+  const loadMyProfile = useMemberChatStore((s) => s.loadMyProfile);
+
+  return (
+    <div className="member-chat__settings-content">
       <div className="member-chat__settings-group member-chat__settings-group--avatar">
         <span className="member-chat__settings-label">
           {t('memberChat.avatar', { defaultValue: '头像' })}
@@ -90,75 +262,17 @@ const ProfileSection: React.FC = () => {
             snapshot={myProfile?.avatarSnapshot}
           />
         </div>
-        {myProfile && (
+        {myProfile ? (
           <AvatarProfileEditor
             key={myProfile.avatarRevision}
             profile={myProfile}
             onUpdated={loadMyProfile}
           />
+        ) : (
+          <p className="member-chat__settings-hint">
+            {t('memberChat.avatarLoading', { defaultValue: '形象资料加载中…' })}
+          </p>
         )}
-      </div>
-
-      <div className="member-chat__settings-group">
-        <label className="member-chat__settings-label" htmlFor="settings-nickname">
-          {t('memberChat.nickname', { defaultValue: '昵称' })}
-        </label>
-        <Input
-          id="settings-nickname"
-          value={nickname}
-          onChange={(e) => setNickname(e.target.value)}
-          maxLength={32}
-          placeholder={myProfile?.username || ''}
-        />
-      </div>
-
-      <div className="member-chat__settings-group">
-        <label className="member-chat__settings-label" htmlFor="settings-bio">
-          {t('memberChat.bio', { defaultValue: '个性签名' })}
-        </label>
-        <textarea
-          id="settings-bio"
-          className="member-chat__settings-textarea"
-          value={bio}
-          onChange={(e) => setBio(e.target.value)}
-          maxLength={200}
-          rows={3}
-          placeholder={t('memberChat.bioPlaceholder', { defaultValue: '介绍一下自己…' })}
-        />
-      </div>
-
-      <div className="member-chat__settings-group">
-        <span className="member-chat__settings-label">
-          {t('memberChat.accountInfo', { defaultValue: '账号信息' })}
-        </span>
-        <dl className="member-chat__kv-list">
-          <div className="member-chat__kv-row">
-            <dt>{t('memberChat.username', { defaultValue: '用户名' })}</dt>
-            <dd>{myProfile?.username || '—'}</dd>
-          </div>
-          <div className="member-chat__kv-row">
-            <dt>{t('memberChat.memberId', { defaultValue: '会员 ID' })}</dt>
-            <dd className="ds-data">{myProfile?.memberId ?? '—'}</dd>
-          </div>
-          <div className="member-chat__kv-row">
-            <dt>{t('memberChat.planTier', { defaultValue: '套餐' })}</dt>
-            <dd>
-              <Tag color="blue">{myProfile?.planTier || 'free'}</Tag>
-            </dd>
-          </div>
-          <div className="member-chat__kv-row">
-            <dt>{t('memberChat.email', { defaultValue: '邮箱' })}</dt>
-            <dd>{myProfile?.email || '—'}</dd>
-          </div>
-        </dl>
-      </div>
-
-      <div className="member-chat__settings-actions">
-        <Button variant="primary" size="small" disabled={!dirty || saving} onClick={() => void save()}>
-          {saving
-            ? t('memberChat.saving', { defaultValue: '保存中…' })
-            : t('memberChat.save', { defaultValue: '保存' })}
-        </Button>
       </div>
     </div>
   );
@@ -210,10 +324,6 @@ const SecuritySection: React.FC = () => {
 
   return (
     <div className="member-chat__settings-content">
-      <h2 className="member-chat__settings-title">
-        {t('memberChat.settingsSecurity', { defaultValue: '安全' })}
-      </h2>
-
       <div className="member-chat__settings-group">
         <span className="member-chat__settings-label">
           {t('memberChat.changePassword', { defaultValue: '修改密码' })}
@@ -280,46 +390,22 @@ const SecuritySection: React.FC = () => {
   );
 };
 
-/* ===== 外观 ===== */
-const AppearanceSection: React.FC = () => {
+/* ===== 数据与设备（原设置·账户：设备绑定 + 聊天记录备份） ===== */
+const DataSection: React.FC = () => {
   const { t } = useI18n();
-  const { skinId, skins, setSkin } = useTheme();
-
   return (
     <div className="member-chat__settings-content">
-      <h2 className="member-chat__settings-title">
-        {t('memberChat.settingsAppearance', { defaultValue: '外观' })}
-      </h2>
       <div className="member-chat__settings-group">
         <span className="member-chat__settings-label">
-          {t('memberChat.skin', { defaultValue: '界面皮肤' })}
+          {t('memberChat.deviceGroup', { defaultValue: '设备管理' })}
         </span>
-        <div
-          className="member-chat__theme-options"
-          role="radiogroup"
-          aria-label={t('memberChat.skin', { defaultValue: '界面皮肤' })}
-        >
-          {skins.map((skin) => {
-            const selected = skinId === skin.id;
-            return (
-              <button
-                key={skin.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                className={`member-chat__theme-option ${selected ? 'is-active' : ''}`}
-                onClick={() => void setSkin(skin.id)}
-              >
-                <span className="member-chat__theme-name">{skin.name}</span>
-                <span className="member-chat__theme-desc">
-                  {skin.mode === 'dark'
-                    ? t('memberChat.skinDark', { defaultValue: '暗色皮肤' })
-                    : t('memberChat.skinLight', { defaultValue: '亮色皮肤' })}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <DeviceBindingSection />
+      </div>
+      <div className="member-chat__settings-group">
+        <span className="member-chat__settings-label">
+          {t('memberChat.chatHistoryGroup', { defaultValue: '聊天记录' })}
+        </span>
+        <ChatHistoryBackupSection />
       </div>
     </div>
   );
@@ -339,10 +425,6 @@ const NotificationsSection: React.FC = () => {
 
   return (
     <div className="member-chat__settings-content">
-      <h2 className="member-chat__settings-title">
-        {t('memberChat.settingsNotifications', { defaultValue: '通知与隐私' })}
-      </h2>
-
       <div className="member-chat__settings-group">
         <span className="member-chat__settings-label">
           {t('memberChat.notifyGroup', { defaultValue: '通知' })}
@@ -372,16 +454,46 @@ const NotificationsSection: React.FC = () => {
   );
 };
 
-/* ===== 关于 ===== */
+/* ===== 关于（原设置·关于：应用信息 + 检查更新 + 许可证） ===== */
 const AboutSection: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
   const { t } = useI18n();
   const version = getVersionInfo();
+  const [checking, setChecking] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [newVersion, setNewVersion] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const check = async (): Promise<void> => {
+    setChecking(true);
+    setMessage(null);
+    setNewVersion(null);
+    try {
+      const status = await invoke<AppUpdateStatus>('check_app_update');
+      if (status.update_available && status.info) {
+        setNewVersion(status.info.version);
+      } else {
+        setMessage(t('memberChat.updateUpToDate', { defaultValue: '已是最新版本' }));
+      }
+    } catch (e) {
+      setMessage(`${t('memberChat.updateFailed', { defaultValue: '检查更新失败' })}: ${e}`);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const install = async (): Promise<void> => {
+    setInstalling(true);
+    setMessage(null);
+    try {
+      await invoke('install_app_update');
+    } catch (e) {
+      setMessage(`${t('memberChat.updateFailed', { defaultValue: '检查更新失败' })}: ${e}`);
+      setInstalling(false);
+    }
+  };
 
   return (
     <div className="member-chat__settings-content">
-      <h2 className="member-chat__settings-title">
-        {t('memberChat.settingsAbout', { defaultValue: '关于' })}
-      </h2>
       <div className="member-chat__settings-group">
         <dl className="member-chat__kv-list">
           <div className="member-chat__kv-row">
@@ -396,12 +508,46 @@ const AboutSection: React.FC<{ serverUrl: string }> = ({ serverUrl }) => {
             <dt>{t('memberChat.server', { defaultValue: '服务器' })}</dt>
             <dd className="ds-data">{serverUrl}</dd>
           </div>
+          <div className="member-chat__kv-row">
+            <dt>{t('memberChat.license', { defaultValue: '许可证' })}</dt>
+            <dd>MIT License</dd>
+          </div>
         </dl>
         <p className="member-chat__settings-hint">
           {t('memberChat.serverHint', {
             defaultValue: '服务器地址在主窗口「设置 → 服务器」中切换。',
           })}
         </p>
+      </div>
+
+      <div className="member-chat__settings-group">
+        <span className="member-chat__settings-label">
+          {t('memberChat.updateGroup', { defaultValue: '更新' })}
+        </span>
+        <div className="member-chat__settings-actions">
+          {newVersion ? (
+            <Button variant="primary" size="small" disabled={installing} onClick={() => void install()}>
+              {installing
+                ? t('memberChat.updateInstalling', { defaultValue: '下载安装中…' })
+                : t('memberChat.updateInstall', {
+                    defaultValue: `下载并安装 v${newVersion}`,
+                    version: newVersion,
+                  })}
+            </Button>
+          ) : (
+            <Button
+              variant="secondary"
+              size="small"
+              disabled={checking || installing}
+              onClick={() => void check()}
+            >
+              {checking
+                ? t('memberChat.updateChecking', { defaultValue: '检查中…' })
+                : t('memberChat.updateCheck', { defaultValue: '检查更新' })}
+            </Button>
+          )}
+        </div>
+        {message && <p className="member-chat__settings-hint">{message}</p>}
       </div>
     </div>
   );
@@ -413,6 +559,43 @@ export const SettingsPage: React.FC = () => {
   const myProfile = useMemberChatStore((s) => s.myProfile);
   const [section, setSection] = useState<SettingsSection>('profile');
   const [serverUrl, setServerUrl] = useState('');
+  const [me, setMe] = useState<AccountMe | null>(null);
+  const [meRefreshing, setMeRefreshing] = useState(false);
+
+  const refreshMe = useCallback(async (): Promise<void> => {
+    setMeRefreshing(true);
+    try {
+      const profile = await getMemberProfile();
+      const m = profile.member;
+      // 与旧「设置·账户」一致：接口未给 rate_limits 时按不限额度显示
+      const rateLimits =
+        ((m as Record<string, unknown>).rate_limits as AccountRateLimits | undefined) ?? {
+          window_5h: { used: 0, limit: 0 },
+          weekly: { used: 0, limit: 0 },
+          monthly: { used: 0, limit: 0 },
+        };
+      setMe({
+        email: m.email,
+        rateLimits,
+        details: {
+          phone: m.phone,
+          location: m.location,
+          website: m.website,
+          birthdate: m.birthdate,
+          gender: m.gender,
+          preferred_language: m.preferred_language,
+        },
+      });
+    } catch {
+      // 未登录/接口失败：保留空数据，页面其余部分照常
+    } finally {
+      setMeRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshMe();
+  }, [refreshMe]);
 
   useEffect(() => {
     let alive = true;
@@ -434,14 +617,19 @@ export const SettingsPage: React.FC = () => {
       icon: <User size={16} strokeWidth={1.8} aria-hidden />,
     },
     {
+      key: 'avatar',
+      label: t('memberChat.settingsAvatar', { defaultValue: '个人形象' }),
+      icon: <Smile size={16} strokeWidth={1.8} aria-hidden />,
+    },
+    {
       key: 'security',
       label: t('memberChat.settingsSecurity', { defaultValue: '安全' }),
       icon: <ShieldCheck size={16} strokeWidth={1.8} aria-hidden />,
     },
     {
-      key: 'appearance',
-      label: t('memberChat.settingsAppearance', { defaultValue: '外观' }),
-      icon: <Palette size={16} strokeWidth={1.8} aria-hidden />,
+      key: 'data',
+      label: t('memberChat.settingsData', { defaultValue: '数据与设备' }),
+      icon: <Database size={16} strokeWidth={1.8} aria-hidden />,
     },
     {
       key: 'notifications',
@@ -472,9 +660,12 @@ export const SettingsPage: React.FC = () => {
         ))}
       </nav>
       <div className="member-chat__settings-main">
-        {section === 'profile' && <ProfileSection />}
+        {section === 'profile' && (
+          <ProfileSection me={me} refreshing={meRefreshing} onRefresh={() => void refreshMe()} />
+        )}
+        {section === 'avatar' && <AvatarSection />}
         {section === 'security' && <SecuritySection />}
-        {section === 'appearance' && <AppearanceSection />}
+        {section === 'data' && <DataSection />}
         {section === 'notifications' && <NotificationsSection />}
         {section === 'about' && <AboutSection serverUrl={serverUrl} />}
       </div>

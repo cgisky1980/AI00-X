@@ -434,6 +434,286 @@ async fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// 插件随包技能同步（<plugins>/<id>/skills → <DSH_HOME>/skills）
+// ---------------------------------------------------------------------------
+
+/// 插件随包技能同步结果（前端只做提示，不需要逐项处理）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSkillSync {
+    /// `up-to-date`（版本标记一致/无技能）或 `synced`。
+    pub status: String,
+    /// 本次新增的技能数。
+    pub installed: u32,
+    /// 本插件旧版本技能被刷新的数量。
+    pub updated: u32,
+    /// 同名但非本插件安装、已保留用户版本的数量。
+    pub skipped: u32,
+    /// 同步后归属本插件的技能目录名。
+    pub skills: Vec<String>,
+}
+
+/// 每插件一份 `.plugin-skills/<plugin_id>.json`，记录版本与归属技能名。
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginSkillsMarker {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    skills: Vec<String>,
+}
+
+fn is_safe_plugin_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('.')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+async fn dir_contains_skill(dir: &Path) -> bool {
+    tokio::fs::metadata(dir.join("SKILL.md")).await.is_ok()
+}
+
+/// 复制技能目录并对 `.md` 做 `{skill 根}` 路径替换（上游技能用该占位符定位脚本）。
+async fn copy_skill_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let root_display = dst.to_string_lossy().replace('\\', "/");
+    let mut stack = vec![(src.to_path_buf(), dst.to_path_buf())];
+    while let Some((src_dir, dst_dir)) = stack.pop() {
+        tokio::fs::create_dir_all(&dst_dir).await?;
+        let mut entries = tokio::fs::read_dir(&src_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let ty = entry.file_type().await?;
+            let to = dst_dir.join(entry.file_name());
+            if ty.is_dir() {
+                stack.push((entry.path(), to));
+                continue;
+            }
+            if !ty.is_file() {
+                continue; // 忽略符号链接等特殊项
+            }
+            if entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("md"))
+            {
+                let text = tokio::fs::read_to_string(entry.path()).await?;
+                tokio::fs::write(&to, text.replace("{skill 根}", &root_display)).await?;
+            } else {
+                tokio::fs::copy(entry.path(), &to).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 把一个技能目录装入用户技能根；返回 `true` 表示本次写入（新增或刷新）。
+async fn install_plugin_skill(
+    src: &Path,
+    name: &str,
+    target_root: &Path,
+    owned: &[String],
+    installed: &mut u32,
+    updated: &mut u32,
+    skipped: &mut u32,
+) -> std::io::Result<bool> {
+    let dst = target_root.join(name);
+    if tokio::fs::metadata(&dst).await.is_ok() {
+        if !owned.iter().any(|n| n == name) {
+            // 用户自己装过同名技能：保留用户版本，绝不覆盖。
+            *skipped += 1;
+            return Ok(false);
+        }
+        tokio::fs::remove_dir_all(&dst).await?;
+        copy_skill_dir(src, &dst).await?;
+        *updated += 1;
+        return Ok(true);
+    }
+    copy_skill_dir(src, &dst).await?;
+    *installed += 1;
+    Ok(true)
+}
+
+/// 同步插件包内 `skills/` 到用户技能根（幂等，按 manifest 版本短路）。
+///
+/// 支持两种包内布局：
+/// - `<plugin>/skills/<skill>/SKILL.md`（平铺）；
+/// - `<plugin>/skills/<pack>/skills/<skill>/SKILL.md` + `<pack>/roles/*.md`（技能包）。
+///
+/// 归属保护：只刷新本插件上次安装过的同名技能；用户自己装的同名技能跳过。
+#[tauri::command]
+pub async fn plugin_sync_skills(plugin_id: String) -> Result<PluginSkillSync, String> {
+    if !is_safe_plugin_id(&plugin_id) {
+        return Err(format!("Invalid plugin id '{plugin_id}'"));
+    }
+    let install_dir = crate::api::plugin_api::plugins_dir().join(&plugin_id);
+    let manifest_raw = tokio::fs::read_to_string(install_dir.join("manifest.json"))
+        .await
+        .map_err(|e| format!("Plugin '{plugin_id}' is not installed: {e}"))?;
+    let manifest: crate::api::plugin_api::PluginManifest = serde_json::from_str(&manifest_raw)
+        .map_err(|e| format!("Invalid plugin manifest for '{plugin_id}': {e}"))?;
+
+    let source_root = install_dir.join("skills");
+    if tokio::fs::metadata(&source_root).await.is_err() {
+        return Ok(PluginSkillSync {
+            status: "up-to-date".to_string(),
+            installed: 0,
+            updated: 0,
+            skipped: 0,
+            skills: Vec::new(),
+        });
+    }
+
+    let target_root = dsh_home().join("skills");
+    tokio::fs::create_dir_all(&target_root)
+        .await
+        .map_err(|e| format!("create user skills root: {e}"))?;
+    let marker_dir = target_root.join(".plugin-skills");
+    tokio::fs::create_dir_all(&marker_dir)
+        .await
+        .map_err(|e| format!("create plugin skills marker dir: {e}"))?;
+    let marker_path = marker_dir.join(format!("{plugin_id}.json"));
+    let marker: PluginSkillsMarker = match tokio::fs::read_to_string(&marker_path).await {
+        Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+        Err(_) => PluginSkillsMarker::default(),
+    };
+
+    if marker.version == manifest.version {
+        return Ok(PluginSkillSync {
+            status: "up-to-date".to_string(),
+            installed: 0,
+            updated: 0,
+            skipped: 0,
+            skills: marker.skills,
+        });
+    }
+
+    let mut installed = 0u32;
+    let mut updated = 0u32;
+    let mut skipped = 0u32;
+    let mut names: Vec<String> = Vec::new();
+
+    let mut top_entries = tokio::fs::read_dir(&source_root)
+        .await
+        .map_err(|e| format!("read plugin skills dir: {e}"))?;
+    while let Some(entry) = top_entries
+        .next_entry()
+        .await
+        .map_err(|e| format!("read plugin skills entry: {e}"))?
+    {
+        if !entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        let entry_path = entry.path();
+
+        // 布局一：direct skill dir
+        if dir_contains_skill(&entry_path).await {
+            let written = install_plugin_skill(
+                &entry_path,
+                &name,
+                &target_root,
+                &marker.skills,
+                &mut installed,
+                &mut updated,
+                &mut skipped,
+            )
+            .await
+            .map_err(|e| format!("install skill '{name}': {e}"))?;
+            if written {
+                names.push(name);
+            }
+            continue;
+        }
+
+        // 布局二：技能包 → <pack>/skills/* + <pack>/roles/*
+        let inner_root = entry_path.join("skills");
+        if tokio::fs::metadata(&inner_root).await.is_ok() {
+            let mut inner_entries = tokio::fs::read_dir(&inner_root)
+                .await
+                .map_err(|e| format!("read skill pack '{name}': {e}"))?;
+            while let Some(inner) = inner_entries
+                .next_entry()
+                .await
+                .map_err(|e| format!("read skill pack entry '{name}': {e}"))?
+            {
+                if !inner.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                let skill_name = inner.file_name().to_string_lossy().to_string();
+                if skill_name.starts_with('.') || !dir_contains_skill(&inner.path()).await {
+                    continue;
+                }
+                let written = install_plugin_skill(
+                    &inner.path(),
+                    &skill_name,
+                    &target_root,
+                    &marker.skills,
+                    &mut installed,
+                    &mut updated,
+                    &mut skipped,
+                )
+                .await
+                .map_err(|e| format!("install skill '{skill_name}': {e}"))?;
+                if written {
+                    names.push(skill_name);
+                }
+            }
+
+            // 角色参考：<pack>/roles/*.md → <DSH_HOME>/skills/_oh_story_roles/
+            let roles_src = entry_path.join("roles");
+            if tokio::fs::metadata(&roles_src).await.is_ok() {
+                let roles_dst = target_root.join("_oh_story_roles");
+                tokio::fs::create_dir_all(&roles_dst)
+                    .await
+                    .map_err(|e| format!("create roles reference dir: {e}"))?;
+                let mut roles = tokio::fs::read_dir(&roles_src)
+                    .await
+                    .map_err(|e| format!("read roles dir: {e}"))?;
+                while let Some(role) = roles
+                    .next_entry()
+                    .await
+                    .map_err(|e| format!("read role entry: {e}"))?
+                {
+                    let to = roles_dst.join(role.file_name());
+                    if role.file_type().await.map(|t| t.is_file()).unwrap_or(false) {
+                        tokio::fs::copy(role.path(), &to)
+                            .await
+                            .map_err(|e| format!("copy role '{}': {e}", role.path().display()))?;
+                    }
+                }
+            }
+        }
+    }
+
+    let next_marker = PluginSkillsMarker {
+        version: manifest.version.clone(),
+        skills: names.clone(),
+    };
+    let marker_json = serde_json::to_string_pretty(&next_marker)
+        .map_err(|e| format!("serialize plugin skills marker: {e}"))?;
+    tokio::fs::write(&marker_path, marker_json)
+        .await
+        .map_err(|e| format!("write plugin skills marker: {e}"))?;
+
+    info!(
+        "[SkillApi] plugin skills synced: plugin={}, version={}, installed={}, updated={}, skipped={}",
+        plugin_id, manifest.version, installed, updated, skipped
+    );
+    Ok(PluginSkillSync {
+        status: "synced".to_string(),
+        installed,
+        updated,
+        skipped,
+        skills: names,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // 内置技能同步（内嵌资源 → <DSH_HOME>/bundled-skills，编排补丁 bundledSkillDir 指向）
 // ---------------------------------------------------------------------------
 

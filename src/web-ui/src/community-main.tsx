@@ -6,5 +6,5 @@ import { bootstrapWindowPage } from './infrastructure/windows/bootstrapWindowPag
 void bootstrapWindowPage({
   name: 'CommunityWindow',
   load: () => import('./app/MemberChatApp'),
-  titleBar: { title: '社区' },
+  titleBar: { titleKey: 'window.titles.community' },
 });

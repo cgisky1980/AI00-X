@@ -28,11 +28,11 @@
       "clickEffect": "Customize mouse click effects and blessing words.",
       "smartDesktop": "Desktop replacement mode, grid layout, and smart desktop features.",
       "plugins": "Install, enable and uninstall desktop plugins.",
+      "islandAssistant": "Dynamic island assistant persona, speech preferences, and long-term preferences.",
+      "islandDiagnostics": "Read-only view of voice intent, TTS, and microphone status.",
       "memory": "Knowledge graph, search, and maintenance.",
       "account": "User account and sign out.",
-      "about": "Version, updates, and license.",
-      "islandAssistant": "Dynamic island assistant persona, speech preferences, and long-term preferences.",
-      "islandDiagnostics": "Read-only view of voice intent, TTS, and microphone status."
+      "about": "Version, updates, and license."
     },
     "categories": {
       "basic": "Basic",
@@ -62,11 +62,11 @@
       "clickEffect": "Click Effects",
       "smartDesktop": "Smart Desktop",
       "plugins": "Plugins",
+      "islandAssistant": "Assistant",
+      "islandDiagnostics": "Diagnostics",
       "memory": "Memory",
       "account": "Account",
-      "about": "About",
-      "islandAssistant": "Assistant",
-      "islandDiagnostics": "Diagnostics"
+      "about": "About"
     },
     "gesture": {
       "enabled": "Enable Spell",
@@ -114,6 +114,136 @@
         "browseFile": "Browse...",
         "browseDir": "Browse Directory..."
       }
+    }
+  },
+  "islandAssistant": {
+    "title": "Dynamic Island Assistant",
+    "subtitle": "Configure the island assistant's name, tone, speech, and long-term preference boundaries.",
+    "enable": {
+      "title": "Dynamic Island",
+      "description": "When off, the island is not rendered and question reminders return to the bottom-left notifications.",
+      "label": "Enable dynamic island"
+    },
+    "persona": {
+      "title": "Persona",
+      "description": "Normal replies use this persona; question narration stays faithful to the original wording.",
+      "name": "Assistant name",
+      "namePlaceholder": "Ling",
+      "address": "Address user as",
+      "addressPlaceholder": "you",
+      "tone": "Tone",
+      "detail": "Answer detail",
+      "custom": "Custom persona",
+      "customPlaceholder": "e.g. Be direct and lead with the conclusion.",
+      "tones": {
+        "concise": "Concise",
+        "gentle": "Gentle",
+        "crisp": "Crisp"
+      },
+      "details": {
+        "short": "Short",
+        "medium": "Medium",
+        "long": "Detailed"
+      }
+    },
+    "speech": {
+      "title": "Speech",
+      "description": "Text is still shown when speech is off or TTS fails.",
+      "speak": "Speak replies",
+      "speaker": "Voice",
+      "preview": "Preview",
+      "stop": "Stop",
+      "previewText": "Hi, I'm {{name}}. How can I help?",
+      "desktopOnly": "Preview requires the desktop app."
+    },
+    "templates": {
+      "title": "Templates",
+      "description": "Short instructions appended to the system prompt for each scenario.",
+      "chat": "Normal reply",
+      "question": "Question narration",
+      "progress": "Progress",
+      "action": "Action receipt"
+    },
+    "actions": {
+      "reset": "Reset to defaults",
+      "resetConfirm": "Confirm reset",
+      "resetDone": "Default persona restored",
+      "saveFailed": "Save failed: {{error}}"
+    },
+    "aliases": {
+      "title": "Personal aliases",
+      "description": "Local app names you taught the island. You can revoke them at any time.",
+      "empty": "No personal aliases yet",
+      "forget": "Revoke",
+      "forgot": "Revoked \"{{phrase}}\""
+    },
+    "learning": {
+      "title": "Learning records",
+      "description": "Local routing learning events from the island. You can clear them.",
+      "empty": "No learning records yet",
+      "clear": "Clear records",
+      "clearConfirm": "Confirm clear",
+      "cancel": "Cancel",
+      "cleared": "Learning records cleared",
+      "target": "Target: {{target}}",
+      "count": "Seen {{count}} times"
+    },
+    "memory": {
+      "title": "Long-term preferences",
+      "description": "Only AI memories sourced from the dynamic island. Deleting a topic does not delete these preferences.",
+      "empty": "No island long-term preferences yet. Say \"remember, from now on…\" to add one.",
+      "loading": "Loading…",
+      "loadFailed": "Failed to load memories: {{error}}",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "source": "Source: {{source}}",
+      "enable": "Enable",
+      "disable": "Disable",
+      "edit": "Edit",
+      "delete": "Delete",
+      "save": "Save",
+      "cancel": "Cancel",
+      "saved": "Saved",
+      "confirmDelete": "Delete this long-term preference? You can undo once after deleting.",
+      "deleted": "Long-term preference deleted",
+      "undo": "Undo delete",
+      "undone": "Delete undone",
+      "saveFailed": "Operation failed: {{error}}"
+    }
+  },
+  "islandDiagnostics": {
+    "title": "Dynamic Island Diagnostics",
+    "subtitle": "Read-only checks for voice intent, TTS, and microphone readiness.",
+    "refresh": "Refresh",
+    "checking": "Checking…",
+    "yes": "Yes",
+    "no": "No",
+    "jev": {
+      "title": "Voice intent (JEV)",
+      "description": "Source, confidence, and latency are recorded during voice dispatch.",
+      "configured": "Configured",
+      "loaded": "Loaded",
+      "textModel": "Text model",
+      "audioModel": "Audio model"
+    },
+    "tts": {
+      "title": "Speech synthesis (TTS)",
+      "description": "Available when a speaker list can be read.",
+      "label": "TTS",
+      "available": "Available",
+      "unavailable": "Unavailable"
+    },
+    "mic": {
+      "title": "Microphone",
+      "description": "Available when an audio input device is detected.",
+      "label": "Microphone",
+      "available": "Available",
+      "unavailable": "Unavailable"
+    },
+    "intents": {
+      "title": "Recent intents",
+      "description": "Up to 20 entries. Only source/label/confidence/latency are stored, never the transcript.",
+      "empty": "No records yet. Say something and refresh."
     }
   },
   "clickEffect": {
@@ -536,136 +666,6 @@
       "subtitle": "Customize the app appearance and theme colors",
       "import": "Import Theme",
       "export": "Export Current Theme"
-    }
-  },
-  "islandAssistant": {
-    "title": "Dynamic Island Assistant",
-    "subtitle": "Configure the island assistant's name, tone, speech, and long-term preference boundaries.",
-    "enable": {
-      "title": "Dynamic Island",
-      "description": "When off, the island is not rendered and question reminders return to the bottom-left notifications.",
-      "label": "Enable dynamic island"
-    },
-    "persona": {
-      "title": "Persona",
-      "description": "Normal replies use this persona; question narration stays faithful to the original wording.",
-      "name": "Assistant name",
-      "namePlaceholder": "Ling",
-      "address": "Address user as",
-      "addressPlaceholder": "you",
-      "tone": "Tone",
-      "detail": "Answer detail",
-      "custom": "Custom persona",
-      "customPlaceholder": "e.g. Be direct and lead with the conclusion.",
-      "tones": {
-        "concise": "Concise",
-        "gentle": "Gentle",
-        "crisp": "Crisp"
-      },
-      "details": {
-        "short": "Short",
-        "medium": "Medium",
-        "long": "Detailed"
-      }
-    },
-    "speech": {
-      "title": "Speech",
-      "description": "Text is still shown when speech is off or TTS fails.",
-      "speak": "Speak replies",
-      "speaker": "Voice",
-      "preview": "Preview",
-      "stop": "Stop",
-      "previewText": "Hi, I'm {{name}}. How can I help?",
-      "desktopOnly": "Preview requires the desktop app."
-    },
-    "templates": {
-      "title": "Templates",
-      "description": "Short instructions appended to the system prompt for each scenario.",
-      "chat": "Normal reply",
-      "question": "Question narration",
-      "progress": "Progress",
-      "action": "Action receipt"
-    },
-    "actions": {
-      "reset": "Reset to defaults",
-      "resetConfirm": "Confirm reset",
-      "resetDone": "Default persona restored",
-      "saveFailed": "Save failed: {{error}}"
-    },
-    "aliases": {
-      "title": "Personal aliases",
-      "description": "Local app names you taught the island. You can revoke them at any time.",
-      "empty": "No personal aliases yet",
-      "forget": "Revoke",
-      "forgot": "Revoked \"{{phrase}}\""
-    },
-    "learning": {
-      "title": "Learning records",
-      "description": "Local routing learning events from the island. You can clear them.",
-      "empty": "No learning records yet",
-      "clear": "Clear records",
-      "clearConfirm": "Confirm clear",
-      "cancel": "Cancel",
-      "cleared": "Learning records cleared",
-      "target": "Target: {{target}}",
-      "count": "Seen {{count}} times"
-    },
-    "memory": {
-      "title": "Long-term preferences",
-      "description": "Only AI memories sourced from the dynamic island. Deleting a topic does not delete these preferences.",
-      "empty": "No island long-term preferences yet. Say \"remember, from now on…\" to add one.",
-      "loading": "Loading…",
-      "loadFailed": "Failed to load memories: {{error}}",
-      "enabled": "Enabled",
-      "disabled": "Disabled",
-      "source": "Source: {{source}}",
-      "enable": "Enable",
-      "disable": "Disable",
-      "edit": "Edit",
-      "delete": "Delete",
-      "save": "Save",
-      "cancel": "Cancel",
-      "saved": "Saved",
-      "confirmDelete": "Delete this long-term preference? You can undo once after deleting.",
-      "deleted": "Long-term preference deleted",
-      "undo": "Undo delete",
-      "undone": "Delete undone",
-      "saveFailed": "Operation failed: {{error}}"
-    }
-  },
-  "islandDiagnostics": {
-    "title": "Dynamic Island Diagnostics",
-    "subtitle": "Read-only checks for voice intent, TTS, and microphone readiness.",
-    "refresh": "Refresh",
-    "checking": "Checking…",
-    "yes": "Yes",
-    "no": "No",
-    "jev": {
-      "title": "Voice intent (JEV)",
-      "description": "Source, confidence, and latency are recorded during voice dispatch.",
-      "configured": "Configured",
-      "loaded": "Loaded",
-      "textModel": "Text model",
-      "audioModel": "Audio model"
-    },
-    "tts": {
-      "title": "Speech synthesis (TTS)",
-      "description": "Available when a speaker list can be read.",
-      "label": "TTS",
-      "available": "Available",
-      "unavailable": "Unavailable"
-    },
-    "mic": {
-      "title": "Microphone",
-      "description": "Available when an audio input device is detected.",
-      "label": "Microphone",
-      "available": "Available",
-      "unavailable": "Unavailable"
-    },
-    "intents": {
-      "title": "Recent intents",
-      "description": "Up to 20 entries. Only source/label/confidence/latency are stored, never the transcript.",
-      "empty": "No records yet. Say something and refresh."
     }
   }
 }

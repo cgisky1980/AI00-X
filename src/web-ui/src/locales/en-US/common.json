@@ -89,6 +89,10 @@
         "bindFailed": "Failed to prepare the session: {{message}}",
         "dismiss": "Dismiss",
         "exitExternal": "Back to workbench",
+        "history": "Chat history",
+        "newChat": "New chat",
+        "untitled": "Chat {{n}}",
+        "conversationFailed": "Failed to start a new chat: {{message}}",
         "reconnecting": "Connection to the engine was lost. Reconnecting…",
         "turnInterrupted": "The engine connection was lost, so this turn did not finish (the engine may have restarted). You can retry the same message.",
         "pluginUnavailable": "This workbench page failed to load, so the AI chat is paused. Retry from the error panel above, or check whether the plugin is enabled."
@@ -453,7 +457,6 @@
         "executingNow": "Running: "
       },
       "usage": {
-        "round": "This turn",
         "local": "Local",
         "cloud": "Cloud",
         "cached": "Cached",
@@ -498,7 +501,9 @@
         "loadingKernel": "Loading preview engine…",
         "truncated": "Large file — showing the first 256KB",
         "unsupported": "This file type has no built-in preview",
-        "fileTooLarge": "File exceeds {{size}}MB; built-in preview unavailable"
+        "fileTooLarge": "File exceeds {{size}}MB; built-in preview unavailable",
+        "preview": "Preview",
+        "source": "Source"
       },
       "planCard": {
         "generating": "Ai00-X is breaking down the goal…",
@@ -693,7 +698,13 @@
     "minimize": "Minimize",
     "maximize": "Maximize",
     "restore": "Restore",
-    "close": "Close"
+    "close": "Close",
+    "titles": {
+      "workbench": "Workbench",
+      "community": "Community",
+      "music": "Music",
+      "settings": "Settings"
+    }
   },
   "newProject": {
     "title": "New Project",
@@ -1292,6 +1303,47 @@
     "later": "Later",
     "installing": "Downloading & installing…",
     "autoRestart": "App restarts automatically when done"
+  },
+  "memberChat": {
+    "railMyAccount": "My account & settings",
+    "notLoggedInShort": "Not signed in",
+    "creditsRemaining": "Remaining credits",
+    "upgradeBenefits": "Upgrade benefits",
+    "dailyDraw": "Daily check-in rewards",
+    "dailySignin": "Daily check-in",
+    "dailyDrawHint": "Today's reward: {{range}} credits",
+    "dailyDrawHintNoRange": "Daily check-in rewards",
+    "dailySigninHint": "Today: {{range}} credits · designated model only",
+    "dailySigninHintNoRange": "Designated model only",
+    "drawDone": "Checked in",
+    "signedIn": "Checked in",
+    "drawOnce": "Check in",
+    "signin": "Check in",
+    "inviteFriends": "Invite friends",
+    "menuAccount": "My account",
+    "menuMessages": "Messages",
+    "menuLanguage": "Language",
+    "menuTheme": "Theme",
+    "menuPet": "Show desktop pet",
+    "menuSettings": "Settings",
+    "menuReport": "Report an issue",
+    "logout": "Sign out",
+    "logoutTitle": "Sign out",
+    "logoutConfirm": "Sign out of your account? Local chat history will be kept.",
+    "loggedOut": "Signed out",
+    "petShown": "Desktop pet shown",
+    "petHidden": "Desktop pet hidden",
+    "petToggleFailed": "Failed to toggle desktop pet",
+    "reportFailed": "Unable to open the feedback page",
+    "planFree": "Free",
+    "planBasic": "Standard",
+    "planPro": "Pro",
+    "planFlagship": "Flagship",
+    "skins": {
+      "soot-lime": "Soot & Lime · Dark",
+      "graphite-orange": "Graphite Signal Orange · Dark",
+      "teal-paper": "Teal on Paper · Light"
+    }
   },
   "engine": {
     "envInstallFailed": "Engine environment install failed — try restoring a snapshot in Settings → dsh Plugins → Engine health"

@@ -405,11 +405,22 @@
 
   &__msg-origin-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: var(--spacing-2);
     margin-bottom: var(--spacing-1);
     font-size: var(--font-size-xs);
     color: var(--color-text-muted);
+  }
+
+  &__msg-origin-icon {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    color: var(--color-text-muted);
+
+    &.is-settled {
+      color: var(--color-success);
+    }
   }
 
   &__msg-origin-kind {
@@ -433,6 +444,29 @@
 
   &__msg-origin-summary {
     flex: 1;
+  }
+
+  /** 子代理收尾：默认折叠，展开后限高滚动（避免引擎原始收尾撑爆对话） */
+  &__msg-origin-body {
+    margin-top: var(--spacing-1);
+
+    > summary {
+      width: fit-content;
+      cursor: pointer;
+      font-size: var(--font-size-xs);
+      color: var(--color-text-muted);
+
+      &:hover {
+        color: var(--color-accent);
+      }
+    }
+
+    .ai00-x-dsh-scene__msg-text {
+      max-height: 220px;
+      margin-top: var(--spacing-2);
+      padding-right: var(--spacing-2);
+      overflow: auto;
+    }
   }
 
   // 助手正文限行长（工具/子代理折叠块不限，允许用满内容列）
@@ -1035,6 +1069,14 @@
     color: var(--color-text-muted);
   }
 
+  // 逐题进度的「第 n / N 题」计数
+  &__q-step {
+    font-family: var(--font-family-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: var(--font-size-xs);
+    color: var(--color-text-secondary);
+  }
+
   &__q-keyhint {
     font-size: var(--font-size-xs);
     font-weight: 400;
@@ -1160,7 +1202,12 @@
 
   &__q-actions {
     display: flex;
-    justify-content: flex-end;
+    align-items: center;
+    gap: var(--spacing-2);
+  }
+
+  &__q-actions-spacer {
+    flex: 1;
   }
 
   // ---- 输入区（标准件：design-system PromptInput + ModelSelector）----

@@ -56,9 +56,6 @@ export class VisitorAvatar {
             fillColor: 0x333333,
             strokeColor: 0xffffff,
             fontSize: 13,
-            showFlag: true,
-            country: visitor.country,
-            gender: visitor.gender,
         });
         this.nameTag.setAnchor(0, -(target.height + AVATAR_HEAD_ROOM));
         this.container.addChild(this.nameTag.view);

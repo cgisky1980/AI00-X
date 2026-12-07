@@ -555,15 +555,15 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   }, [availableModels]);
 
   /// 用户自定义远程 API 模型（排除本地模型）；ai00s 作为 Ai00-API 入口，不在此列表。
-  /// 受控模式 = 写入 dsh 会话模型：引擎只认识网关通告的 `ai00-api` / `rwkv-local` /
-  /// `ai00s:<子模型>`，选自定义 API 模型必然被 `session/model-unavailable` 拒绝，
-  /// 因此在这种场景不展示（避免「点了没反应 / 报错」的假选项）。
+  /// 受控模式（工作台/策的会话输入区）同样展示：网关 `/ai00-internal/llm/v1/models`
+  /// 会把 `ai.models` 里的自定义模型一并通告，ai-bridge 对未知 id 原样透传给网关，
+  /// 引擎目录里可路由（此前「受控模式一律不展示」的依据已不成立，工作台因此看不到
+  /// 自定义模型）。
   const customApiModels = useMemo((): ModelInfo[] => {
-    if (isControlled) return [];
     return customModels.filter(m =>
       !((m.provider || '').trim().toLowerCase() === 'rwkv' || m.id.startsWith('gguf-local:'))
     );
-  }, [customModels, isControlled]);
+  }, [customModels]);
 
   /// 内置组合的动态占位引用（最低/最高倍率）按当前目录解析后再展示与应用
   const resolvedProfiles = useMemo(
@@ -818,23 +818,37 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   }, []);
 
   /**
-   * 打开「自定义 API」管理页。
+   * 打开「自定义 API」管理页（设置 · AI 模型）。
    *
-   * 设置页只存在于主窗口：工作台/策等独立窗口里 `openScene('settings')` 没有
-   * 对应路由（会落回本窗口的场景列表，看起来像「页面不对」）。因此这里先唤起
-   * 主窗口，再广播 `open-settings-scene`（主窗口监听后切到「AI 模型」页）。
+   * 设置页在这套客户端里是工作台窗口的内置场景（`@settings`）：
+   * - 同窗口（模型选择器就在工作台里）：先切 settingsStore 的 tab，再由
+   *   `requestWorkbenchScene` 派发同窗口事件，WorkbenchWindowApp 直接导航；
+   * - 其它窗口（乐等）：走总线广播 + 冷启动 pending 意图，再 `WindowAPI.open`
+   *   确保工作台窗口可见。
+   *
+   * 旧实现 `show_main_window` 只弹 overlay 宠物层并隐藏主窗口，而
+   * `open-settings-scene` 的监听方（ChatWindowApp）已退役——点了完全没反应。
    */
   const openCustomApiManagement = useCallback(async () => {
     setDropdownOpen(false);
     try {
-      const [{ invoke }, { emit }] = await Promise.all([
-        import('@tauri-apps/api/core'),
-        import('@tauri-apps/api/event'),
+      const [
+        { normalizeSettingsTab },
+        { useSettingsStore },
+        { requestWorkbenchScene, WORKBENCH_SETTINGS_SCENE_ID },
+        { WindowAPI },
+      ] = await Promise.all([
+        import('@/app/scenes/settings/settingsConfig'),
+        import('@/app/scenes/settings/settingsStore'),
+        import('@/infrastructure/plugins/workbenchSession'),
+        import('@/infrastructure/windows/WindowAPI'),
       ]);
-      await invoke('show_main_window');
-      await emit('open-settings-scene', { tab: 'models' });
+      // 本窗口的设置场景读同一个 store：先落到「AI 模型」页再导航
+      useSettingsStore.getState().setActiveTab(normalizeSettingsTab('models'));
+      requestWorkbenchScene(WORKBENCH_SETTINGS_SCENE_ID, 'models');
+      await WindowAPI.open('workbench');
     } catch (error) {
-      log.warn('Failed to open settings in main window, falling back to local scene', error);
+      log.warn('Failed to open custom API settings, falling back to local scene', error);
       quickActions.openSettings('models');
     }
   }, []);

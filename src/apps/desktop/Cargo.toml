@@ -28,6 +28,7 @@ ai00-x-inference = { path = "../../crates/inference" }
 ai00-x-events = { path = "../../crates/events" }
 ai00-x-acestep = { path = "../../crates/acestep" }
 ai00-x-agent-host = { path = "../../crates/agent-host" }
+ai00-x-browser-cdp = { path = "../../crates/browser-cdp" }
 
 # 划词翻译：源语言检测（纯 Rust，离线）
 whatlang = "0.16"
@@ -148,7 +149,6 @@ objc2-core-foundation = "0.3"
 objc2-vision = { version = "0.3.2", features = ["VNRecognizeTextRequest", "VNRequest", "VNObservation", "VNRequestHandler", "VNUtils", "VNTypes", "objc2-core-foundation"] }
 # VRAM monitor: Metal device memory (UMA best-effort)
 objc2-metal = { version = "0.3", features = ["MTLDevice", "std"] }
-ort = { version = "=2.0.0-rc.11", features = ["ndarray", "coreml", "load-dynamic"] }
 
 [target.'cfg(windows)'.dependencies]
 win32job = { workspace = true }
@@ -162,30 +162,29 @@ windows = { version = "0.62.2", features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",
+  "Win32_Storage_Xps",
+  "Win32_System_Com",
   "Win32_System_Ole",
   "Win32_System_Variant",
-  "Win32_System_Com",
-  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_LibraryLoader",
-  "Win32_System_Registry",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Performance",
+  "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_JobObjects",
     "Win32_System_Threading",
-  "Win32_UI_Accessibility",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Accessibility",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
 windows-future = "0.3.2"
 windows-collections = "0.3.2"
-ort = { version = "=2.0.0-rc.11", features = ["ndarray", "directml", "load-dynamic"] }
 wasapi = "0.23"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 atspi = "0.29"
 leptess = "0.14.0"
-ort = { version = "=2.0.0-rc.11", features = ["ndarray", "cuda", "load-dynamic"] }
 # VRAM monitor: NVIDIA NVML dynamic loading (graceful fallback when absent)
 nvml-wrapper = "0.12"
 # Usage statistics: X11 active window query (Phase 2, Wayland degrades to AFK-only)

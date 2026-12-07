@@ -3,6 +3,9 @@ import { createLogger } from '@/shared/utils/logger';
 import path from 'path-browserify';
 import { fileTabManager } from '@/shared/services/FileTabManager';
 import { notificationService } from '@/shared/notification-system';
+import { i18nService } from '@/infrastructure/i18n';
+import { moderateUserPrompt } from '@/infrastructure/account/promptModeration';
+import { showPromptModerationDialog } from '@/app/components/ai/promptModerationDialog';
 
 /** 活跃会话快照（由交互触发时刷新，异步拉最近 dsh 会话） */
 const widgetState: { activeSessionId: string | null; activeWorkspacePath?: string } = {
@@ -110,6 +113,13 @@ export function handleWidgetBridgeEvent(
     void (async () => {
       try {
         if (!sessionId) return;
+        const action = await moderateUserPrompt(text);
+        if (action !== 'allow') {
+          await showPromptModerationDialog(action, key =>
+            String(i18nService.getI18nInstance().t(`scenes/dsh:${key}`)),
+          );
+          return;
+        }
         const { dshSession } = await import('@/infrastructure/api/service-api/DshAPI');
         await dshSession.prompt(sessionId, text);
       } catch (error) {

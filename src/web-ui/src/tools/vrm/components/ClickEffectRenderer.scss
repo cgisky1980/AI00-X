@@ -44,6 +44,23 @@
   }
 }
 
+// 减动效兜底：
+// - 应用内显式选择「减少动效」→ 不做上浮动画，直接以可见态停留到 store 移除；
+// - 系统 prefers-reduced-motion 时全局样式会把时长压成 0.01ms，但本特效是
+//   一次性瞬时反馈，应用自身动效档为 full 时仍保留完整上浮 + 淡出。
+html[data-motion='reduced'] .click-effect {
+  animation: none !important;
+  opacity: 1;
+  translate: 0 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion='reduced']) .click-effect {
+    // 只恢复时长；animation-name / easing / forwards 仍走上面的主规则
+    animation-duration: calc(var(--motion-slow, 0.6s) * 2) !important;
+  }
+}
+
 @keyframes click-effect-rise {
   0% {
     opacity: 0;

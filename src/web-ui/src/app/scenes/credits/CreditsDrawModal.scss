@@ -1,0 +1,117 @@
+/* 每日签到有奖 / 每日签到弹层 */
+.ai00-x-draw {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing-5);
+  min-height: 300px;
+  padding: var(--spacing-6) var(--spacing-6) var(--spacing-5);
+
+  &__range {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spacing-1);
+    padding: var(--spacing-1) var(--spacing-3);
+    border-radius: var(--radius-full);
+    background-color: var(--element-bg-subtle);
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+  }
+
+  &__reel {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-1);
+    font-family: var(--font-family-mono);
+    font-size: var(--font-size-4xl);
+    font-weight: 600;
+    line-height: 1;
+    color: var(--color-text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__digit {
+    display: inline-block;
+    height: 1em;
+    overflow: hidden;
+
+    &.is-zero {
+      color: var(--color-text-muted);
+    }
+  }
+
+  &__strip {
+    display: flex;
+    flex-direction: column;
+    transition: transform 90ms linear;
+    will-change: transform;
+
+    .is-spinning & {
+      transition-duration: 60ms;
+    }
+  }
+
+  &__cell {
+    height: 1em;
+    line-height: 1;
+    text-align: center;
+  }
+
+  &__unit {
+    margin-left: var(--spacing-1);
+    font-size: var(--font-size-base);
+    font-weight: 400;
+    color: var(--color-text-muted);
+  }
+
+  &__hint {
+    margin: 0;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+  }
+
+  &__result {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--spacing-3);
+  }
+
+  &__result-text {
+    display: flex;
+    align-items: baseline;
+    gap: var(--spacing-1);
+    margin: 0;
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-base);
+  }
+
+  &__result-value {
+    margin: 0 var(--spacing-1);
+    color: var(--color-text-primary);
+    font-size: var(--font-size-2xl);
+    font-weight: 600;
+  }
+
+  &__error {
+    margin: 0;
+    color: var(--color-error);
+    font-size: var(--font-size-sm);
+  }
+
+  &__note {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+    line-height: 1.6;
+    text-align: center;
+  }
+}
+
+/* 减弱动效：不滚动 */
+[data-motion='reduced'] {
+  .ai00-x-draw__strip {
+    transition: none;
+  }
+}

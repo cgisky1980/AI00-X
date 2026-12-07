@@ -34,7 +34,7 @@ const AUDIO_EXTS = new Set(['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'opus']);
 const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v']);
 const OFFICE_EXTS = new Set(['doc', 'docx', 'odt', 'xls', 'xlsx', 'xlsm', 'ods', 'csv', 'pptx']);
 
-type Kind = 'markdown' | 'text' | 'image' | 'audio' | 'video' | 'pdf' | 'office' | 'binary';
+type Kind = 'markdown' | 'html' | 'text' | 'image' | 'audio' | 'video' | 'pdf' | 'office' | 'binary';
 
 /** 1MB 以上文本只读前 256KB（防大文件撑爆内存） */
 const SIZE_LIMIT = 1024 * 1024;
@@ -46,6 +46,7 @@ function kindOf(path: string): Kind {
   const match = /\.([a-z0-9]+)$/i.exec(path.trim());
   const ext = match ? match[1].toLowerCase() : '';
   if (ext === 'md' || ext === 'markdown') return 'markdown';
+  if (ext === 'html' || ext === 'htm' || ext === 'xhtml') return 'html';
   if (ext === 'pdf') return 'pdf';
   if (IMG_EXTS.has(ext)) return 'image';
   if (AUDIO_EXTS.has(ext)) return 'audio';
@@ -53,6 +54,35 @@ function kindOf(path: string): Kind {
   if (OFFICE_EXTS.has(ext)) return 'office';
   if (TEXT_EXTS.has(ext)) return 'text';
   return 'binary';
+}
+
+/**
+ * HTML 预览注入 `<base>`：srcdoc 的默认基址是 about:srcdoc，相对图片/样式会 404。
+ * 文件自带 `<base>` 时尊重作者设置。
+ */
+function withHtmlBase(source: string, path: string): string {
+  if (/<base[\s>]/i.test(source)) return source;
+  let baseHref = '';
+  try {
+    const url = convertFileSrc(path);
+    const slash = url.lastIndexOf('/');
+    if (slash >= 0) baseHref = url.slice(0, slash + 1);
+  } catch {
+    return source;
+  }
+  if (!baseHref) return source;
+  const base = `<base href="${baseHref.replace(/"/g, '&quot;')}">`;
+  const head = /<head[^>]*>/i.exec(source);
+  if (head) {
+    const at = head.index + head[0].length;
+    return `${source.slice(0, at)}${base}${source.slice(at)}`;
+  }
+  const html = /<html[^>]*>/i.exec(source);
+  if (html) {
+    const at = html.index + html[0].length;
+    return `${source.slice(0, at)}<head>${base}</head>${source.slice(at)}`;
+  }
+  return `${base}${source}`;
 }
 
 /** 无法预览时的兜底面板（图标 + 说明 + 定位到文件夹）。 */
@@ -89,13 +119,19 @@ export const WorkbenchFilePreview: React.FC<WorkbenchFilePreviewProps> = ({
   const [bytes, setBytes] = useState<ArrayBuffer | Uint8Array | null>(null);
   const [truncated, setTruncated] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** HTML 文件：默认看渲染结果，可切回源码。 */
+  const [htmlView, setHtmlView] = useState<'preview' | 'source'>('preview');
 
   const kind = useMemo(() => kindOf(path), [path]);
   const fileName = useMemo(() => baseName(path), [path]);
 
   useEffect(() => {
+    setHtmlView('preview');
+  }, [path]);
+
+  useEffect(() => {
     // 媒体/PDF 走资产协议 URL，Office 走独立字节流，二者不进文本装载逻辑
-    if (kind !== 'markdown' && kind !== 'text' && kind !== 'office') {
+    if (kind !== 'markdown' && kind !== 'text' && kind !== 'html' && kind !== 'office') {
       setContent(null);
       setBytes(null);
       setTruncated(false);
@@ -139,9 +175,11 @@ export const WorkbenchFilePreview: React.FC<WorkbenchFilePreviewProps> = ({
   };
 
   const assetUrl = useMemo(
-    () => (kind !== 'markdown' && kind !== 'text' ? convertFileSrc(path) : null),
+    () => (kind !== 'markdown' && kind !== 'text' && kind !== 'html' ? convertFileSrc(path) : null),
     [path, kind],
   );
+
+  const htmlPreview = kind === 'html' && htmlView === 'preview' && content !== null && !error;
 
   return (
     <div className="ai00-x-wb-file-preview">
@@ -153,6 +191,18 @@ export const WorkbenchFilePreview: React.FC<WorkbenchFilePreviewProps> = ({
           <span className="ai00-x-wb-file-preview__path" title={path}>
             {path}
           </span>
+          {kind === 'html' && content !== null && !error && (
+            <button
+              type="button"
+              className="ai00-x-wb-file-preview__action"
+              onClick={() => setHtmlView((view) => (view === 'preview' ? 'source' : 'preview'))}
+              title={htmlView === 'preview' ? t('nav.workbenchWindow.tabs.source') : t('nav.workbenchWindow.tabs.preview')}
+            >
+              {htmlView === 'preview'
+                ? t('nav.workbenchWindow.tabs.source')
+                : t('nav.workbenchWindow.tabs.preview')}
+            </button>
+          )}
           <button
             type="button"
             className="ai00-x-wb-file-preview__action"
@@ -165,8 +215,10 @@ export const WorkbenchFilePreview: React.FC<WorkbenchFilePreviewProps> = ({
         </div>
       )}
 
-      <div className="ai00-x-wb-file-preview__body">
-        {(kind === 'markdown' || kind === 'text') &&
+      <div
+        className={`ai00-x-wb-file-preview__body${htmlPreview ? ' is-html' : ''}`}
+      >
+        {(kind === 'markdown' || kind === 'text' || kind === 'html') &&
           (error ? (
             <PreviewFallback message={error} onReveal={reveal} />
           ) : content === null ? (
@@ -179,6 +231,20 @@ export const WorkbenchFilePreview: React.FC<WorkbenchFilePreviewProps> = ({
                 </p>
               )}
               <Markdown content={content} />
+            </div>
+          ) : htmlPreview ? (
+            <div className="ai00-x-wb-file-preview__html-wrap">
+              {truncated && (
+                <p className="ai00-x-wb-file-preview__notice">
+                  {t('nav.workbenchWindow.tabs.truncated')}
+                </p>
+              )}
+              <iframe
+                className="ai00-x-wb-file-preview__html"
+                title={fileName}
+                sandbox="allow-scripts"
+                srcDoc={withHtmlBase(content, path)}
+              />
             </div>
           ) : (
             <>

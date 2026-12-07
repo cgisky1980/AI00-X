@@ -81,6 +81,7 @@
   "avatarProfile.saved": "Avatar saved.",
   "avatarProfile.conflict": "The profile changed in another window. Please retry.",
   "profileLoadFailed": "Unable to load your member profile. Please retry.",
+  "profileRateLimited": "Too many requests. Retrying automatically; this usually clears in about a minute.",
   "retry": "Retry",
   "nickname": "Nickname",
   "nicknamePlaceholder": "Enter nickname",

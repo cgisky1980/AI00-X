@@ -312,14 +312,6 @@ pub async fn init_all_runtimes_cmd() -> Result<(), String> {
     log::info!("[model_init] Detected llama backend: {}", backend);
     runtime::set_active_backend(&backend);
 
-    let downloader = runtime::RuntimeDownloader::new().await;
-    if let Err(e) = downloader.download_all(&runtime_dir, &backend).await {
-        log::warn!(
-            "[model_init] Runtime download failed (DLLs may already exist locally): {}",
-            e
-        );
-    }
-
     tokio::task::spawn_blocking(runtime::init_all_runtimes)
         .await
         .map_err(|e| format!("Runtime init task failed: {}", e))?
@@ -359,6 +351,9 @@ fn start_asr_worker(model_path: std::path::PathBuf) -> Result<(), String> {
                 ASR_ENGINE_INITIALIZED.store(true, Ordering::SeqCst);
                 let _ = ready_tx.send(Ok(()));
                 log::info!("[ASR Worker] Engine ready");
+                // Start the idle clock at load time; last_used == 0 would make
+                // idle_expired() true immediately and unload the fresh engine.
+                crate::vram_engines::asr_control().touch();
 
                 let mut engine_opt = Some(engine);
 
@@ -502,6 +497,8 @@ fn start_tts_worker(
                     };
                     TTS_ENGINE_INITIALIZED.store(true, Ordering::SeqCst);
                     log::info!("[TTS Worker] Engine ready, speakers: {}", speakers_count);
+                    // Same as ASR: start the idle clock at load time.
+                    crate::vram_engines::tts_control().touch();
 
                     {
                         let state = app.state::<crate::api::app_state::AppState>();

@@ -11,12 +11,7 @@
  *   .llama-build/bin/Release/ggml-*.dll           → runtime/gguf/ggml-*.dll        (shared)
  *   .llama-build/bin/Release/qwen3_fa.dll         → runtime/gguf/qwen3_fa.dll
  *
- * onnxruntime is NOT compiled from source (compiling ONNX Runtime takes 1-2h
- * and is impractical). It is pre-downloaded from the official GitHub release
- * and bundled with the app. llama + ggml + qwen3_fa are compiled
- * from source and collected below.
- *
- * onnxruntime-<os>-<arch>-<ver>.zip/tgz (downloaded)     → runtime/onnx/<ver>/onnxruntime.*
+ * llama + ggml + qwen3_fa are compiled from source and collected below.
  *
  * CUDA runtime (cudart/cublas/cublasLt) is a CUDA Toolkit dependency that is
  * NOT part of the local llama build output. It is downloaded from the official
@@ -37,7 +32,6 @@ const RUNTIME = join(RELEASE, 'runtime');
 
 const VERSIONS = {
   llama: readFileSync(join(ROOT, 'llama-version.txt'), 'utf8').trim(),
-  onnx: '1.23.2',
 };
 
 const DLL_EXTS = ['.dll', '.so', '.dylib'];
@@ -94,7 +88,7 @@ function pruneNonLibs(dir) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       pruneNonLibs(full);
-      // Remove emptied subdirectories (e.g. onnx's `lib/` after .lib pruned).
+      // Remove emptied subdirectories (e.g. a `lib/` after .lib pruned).
       if (existsSync(full) && readdirSync(full).length === 0) {
         rmSync(full, { recursive: true, force: true });
         log(`pruned empty dir ${full.replace(ROOT + '\\', '')}`);
@@ -168,16 +162,9 @@ async function main() {
     : process.platform === 'darwin' ? ['metal']
     : process.platform === 'win32' && process.arch === 'x64' ? ['cuda-12.4', 'vulkan', 'cpu']
     : process.platform === 'linux' ? ['vulkan', 'cpu'] : ['cpu'];
-  // ── 3. onnxruntime: pre-download official release (not compiled) ──
-  // ONNX Runtime is too large / slow to compile from source; download the
-  // official prebuilt release and extract only the shared library into
-  // runtime/onnx/<ver>/. Skip if already present.
-  await downloadOnnxRuntime();
 
-
-  // ── 4. onnxruntime / llama / gguf: prune non-libs ───────────
+  // ── prune non-libs (llama / gguf) ───────────────────────────
   // Keep any existing .active_backend marker file (runtime writes it).
-  pruneNonLibs(join(RUNTIME, 'onnx'));
   pruneNonLibs(join(RUNTIME, 'llama'));
   pruneNonLibs(join(RUNTIME, 'gguf'));
 
@@ -214,8 +201,6 @@ function packRuntimeZip(segment, target) {
   const staging = join(dist, '.runtime-package');
   rmSync(staging, { recursive: true, force: true });
   cpSync(target, join(staging, 'llama', segment), { recursive: true, dereference: true });
-  const onnx = join(RUNTIME, 'onnx', VERSIONS.onnx);
-  if (existsSync(onnx)) cpSync(onnx, join(staging, 'onnx', VERSIONS.onnx), { recursive: true, dereference: true });
   const realRuntime = staging;
   const r = spawnSync(
     process.execPath,
@@ -229,24 +214,7 @@ function packRuntimeZip(segment, target) {
   }
 }
 
-// ── onnxruntime predownload ─────────────────────────────────────────
-// Official naming: onnxruntime-<os>-<arch>-<ver>.zip (win) / .tgz (linux/osx).
-// Download from the official GitHub release, extract the shared lib into
-// runtime/onnx/<ver>/. Uses system `tar` (bsdtar) which handles zip/tgz.
-// Mirrors the lookup in inference::runtime::downloader::download_onnx_runtime.
-function onnxPlatform() {
-  const os =
-    process.platform === 'win32' ? 'win'
-    : process.platform === 'darwin' ? 'osx'
-    : process.platform === 'linux' ? 'linux'
-    : null;
-  const arch =
-    process.arch === 'x64' ? 'x64'
-    : process.arch === 'arm64' ? 'arm64'
-    : null;
-  return os && arch ? { os, arch, ext: os === 'win' ? 'zip' : 'tgz' } : null;
-}
-
+// ── tar helper (system bsdtar) ─────────────────────────────────────
 function runTar(args, cwd) {
   // Prefer the Windows built-in bsdtar (handles zip+tgz). A MSYS/Git-Bash
   // GNU tar on PATH cannot read zip and misparses "C:\..." as host:path.
@@ -259,75 +227,6 @@ function runTar(args, cwd) {
   if (r.status !== 0) throw new Error(`tar exited ${r.status}`);
 }
 
-async function downloadOnnxRuntime() {
-  const url = 'https://github.com/microsoft/onnxruntime/releases/download';
-  const ver = VERSIONS.onnx;
-  const ortDir = join(RUNTIME, 'onnx', ver);
-  const libName =
-    process.platform === 'win32' ? 'onnxruntime.dll'
-    : process.platform === 'darwin' ? 'libonnxruntime.dylib'
-    : 'libonnxruntime.so';
-
-  if (existsSync(join(ortDir, libName))) {
-    log(`onnxruntime ${ver} already present, skipping download`);
-    return;
-  }
-
-  const plat = onnxPlatform();
-  if (!plat) {
-    log(`WARN: unsupported platform ${process.platform}/${process.arch}, onnxruntime not downloaded`);
-    return;
-  }
-
-  const filename = `onnxruntime-${plat.os}-${plat.arch}-${ver}.${plat.ext}`;
-  const targetUrl = `${url}/v${ver}/${filename}`;
-  const tmpDir = join(RUNTIME, 'onnx', '.onnx-download');
-  rmSync(tmpDir, { recursive: true, force: true });
-  mkdirSync(tmpDir, { recursive: true });
-  const archive = join(tmpDir, filename);
-
-  log(`Downloading onnxruntime ${ver} (${plat.os}-${plat.arch})...`);
-  try {
-    const res = await fetch(targetUrl, { redirect: 'follow' });
-    if (!res.ok || !res.body) {
-      throw new Error(`HTTP ${res.status} for ${targetUrl}`);
-    }
-    await pipeline(res.body, createWriteStream(archive));
-  } catch (e) {
-    log(`WARN: onnxruntime download failed (${e.message}). TTS will require a manual runtime.`);
-    rmSync(tmpDir, { recursive: true, force: true });
-    return;
-  }
-
-  // Extract the shared lib into runtime/onnx/<ver>/. The archive has a
-  // top-level dir `onnxruntime-<os>-<arch>-<ver>/lib/<libName>`; strip it.
-  const extractDir = join(tmpDir, 'extract');
-  mkdirSync(extractDir, { recursive: true });
-  try {
-    runTar(plat.ext === 'zip' ? ['-xf', archive, '-C', extractDir] : ['-xzf', archive, '-C', extractDir]);
-  } catch (e) {
-    log(`WARN: onnxruntime extract failed (${e.message}); TTS will require a manual runtime.`);
-    rmSync(tmpDir, { recursive: true, force: true });
-    return;
-  }
-
-  // Copy all shared libs (onnxruntime.dll + providers_shared.dll, etc.) into
-  // runtime/onnx/<ver>/, mirroring the runtime downloader's full `lib/`
-  // extraction. `onnxruntime_providers_shared.dll` is required for the CUDA
-  // execution provider used by TTS.
-  const found = collectLibFiles(extractDir);
-  if (found.length === 0) {
-    log(`WARN: no shared libs found in onnxruntime archive; TTS will require a manual runtime.`);
-    rmSync(tmpDir, { recursive: true, force: true });
-    return;
-  }
-  mkdirSync(ortDir, { recursive: true });
-  for (const src of found) {
-    copyFileSync(src, join(ortDir, basename(src)));
-    log(`  onnx lib ${basename(src)} (${Math.round(statSync(src).size / 1024 / 1024 * 10) / 10} MB)`);
-  }
-  rmSync(tmpDir, { recursive: true, force: true });
-}
 
 // ── CUDA runtime predownload ───────────────────────────────────────
 // Windows CUDA backends need cudart64_*.dll + cublas64_*.dll (+cublasLt)

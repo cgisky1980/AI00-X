@@ -5,7 +5,7 @@ use std::time::Instant;
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
-use crate::island_cua::{self, WindowBrief, WindowContext};
+use crate::island_cua::{self, CaptureError, WindowBrief, WindowContext};
 use crate::island_launch::aliases::{self, AliasEntry};
 use crate::island_launch::catalog::{self, Resolution};
 use crate::island_launch::launch;
@@ -232,10 +232,12 @@ pub async fn island_launch_target(request: LaunchRequest) -> Result<LaunchReceip
 }
 
 #[tauri::command]
-pub async fn island_capture_context() -> Result<WindowContext, String> {
+pub async fn island_capture_context() -> Result<WindowContext, CaptureError> {
     tokio::task::spawn_blocking(island_cua::capture_foreground)
         .await
-        .map_err(|error| format!("island capture task failed: {error}"))?
+        .map_err(|error| CaptureError::Other {
+            reason: format!("island capture task failed: {error}"),
+        })?
 }
 
 #[tauri::command]
@@ -246,18 +248,22 @@ pub async fn island_list_windows() -> Result<Vec<WindowBrief>, String> {
 }
 
 #[tauri::command]
-pub async fn island_capture_window(window_id: String) -> Result<WindowContext, String> {
+pub async fn island_capture_window(window_id: String) -> Result<WindowContext, CaptureError> {
     tokio::task::spawn_blocking(move || island_cua::capture_window(&window_id))
         .await
-        .map_err(|error| format!("island capture task failed: {error}"))?
+        .map_err(|error| CaptureError::Other {
+            reason: format!("island capture task failed: {error}"),
+        })?
 }
 
 /// 瞄准模式：采集鼠标指针下（根窗口）的上下文。
 #[tauri::command]
-pub async fn island_capture_window_at_cursor() -> Result<WindowContext, String> {
+pub async fn island_capture_window_at_cursor() -> Result<WindowContext, CaptureError> {
     tokio::task::spawn_blocking(island_cua::capture_at_cursor)
         .await
-        .map_err(|error| format!("island cursor capture task failed: {error}"))?
+        .map_err(|error| CaptureError::Other {
+            reason: format!("island cursor capture task failed: {error}"),
+        })?
 }
 
 /// 给没有绑定项目的岛内 CUA 会话准备一个独立工作目录。

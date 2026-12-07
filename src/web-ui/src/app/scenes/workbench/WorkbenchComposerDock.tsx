@@ -6,12 +6,15 @@
  */
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import { FolderOpen } from 'lucide-react';
 import { AgentComposer } from '@/app/components/ai/AgentComposer';
+import { workspaceAPI } from '@/infrastructure/api/service-api/WorkspaceAPI';
 import type { WorkbenchOpenSessionIntent } from '@/infrastructure/plugins/workbenchSession';
 import { ApprovalCard, QuestionCard } from '../dsh/DshChatPieces';
 import { WorkbenchQueueDock } from './WorkbenchQueueDock';
 import { ComposerInteraction } from './ComposerInteraction';
 import { WorkbenchTurnUsage } from './WorkbenchTurnUsage';
+import { baseName } from './useWorkbenchTabs';
 import type { WorkbenchSession } from './useWorkbenchSession';
 
 export interface WorkbenchComposerDockProps {
@@ -26,6 +29,7 @@ export const WorkbenchComposerDock: React.FC<WorkbenchComposerDockProps> = ({
   showWorkspace,
 }) => {
   const tDsh = useTranslation('scenes/dsh').t;
+  const t = useTranslation('common').t;
   const {
     questions,
     approvals,
@@ -86,21 +90,40 @@ export const WorkbenchComposerDock: React.FC<WorkbenchComposerDockProps> = ({
     </ComposerInteraction>
   ) : undefined;
 
-  /** 本轮消耗辅行：只显示用量，不放进度/批准/验收（都在中央计划卡）。 */
-  const usageDock = turnUsage ? (
-    <div className="ai00-x-turn-usage-dock">
-      <WorkbenchTurnUsage
-        local={turnUsage.local}
-        remote={turnUsage.remote}
-        remoteCredits={turnUsage.remoteCredits}
-      />
-    </div>
-  ) : null;
+  /** 工程目录 + 本轮用量合并成一行：目录可点，直接在文件管理器打开。 */
+  const workspaceDir = bound?.cwd || externalSession?.cwd || '';
+  const showWorkspaceRow = showWorkspace && Boolean(workspaceDir);
+  const metaDock =
+    showWorkspaceRow || turnUsage ? (
+      <div className="ai00-x-turn-usage-dock">
+        {showWorkspaceRow && (
+          <button
+            type="button"
+            className="ai00-x-turn-usage__workspace"
+            title={workspaceDir}
+            aria-label={`${t('nav.workbenchWindow.tabs.openInFolder')}: ${workspaceDir}`}
+            onClick={() => {
+              void workspaceAPI.revealInExplorer(workspaceDir).catch(() => undefined);
+            }}
+          >
+            <FolderOpen size={12} aria-hidden="true" />
+            <span>{baseName(workspaceDir)}</span>
+          </button>
+        )}
+        {turnUsage && (
+          <WorkbenchTurnUsage
+            local={turnUsage.local}
+            remote={turnUsage.remote}
+            remoteCredits={turnUsage.remoteCredits}
+          />
+        )}
+      </div>
+    ) : null;
 
   const composerDock =
-    usageDock || interactionDock ? (
+    metaDock || interactionDock ? (
       <>
-        {usageDock}
+        {metaDock}
         {interactionDock}
       </>
     ) : null;
@@ -139,11 +162,6 @@ export const WorkbenchComposerDock: React.FC<WorkbenchComposerDockProps> = ({
         sessionId={sessionId}
         mentionRoot={bound?.cwd || externalSession?.cwd || undefined}
         onError={setError}
-        workspace={
-          showWorkspace && (bound?.cwd || externalSession?.cwd)
-            ? { dir: (bound?.cwd || externalSession?.cwd) as string }
-            : undefined
-        }
       />
     </div>
   );

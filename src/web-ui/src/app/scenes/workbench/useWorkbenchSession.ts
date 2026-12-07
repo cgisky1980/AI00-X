@@ -8,6 +8,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { moderateUserPrompt } from '@/infrastructure/account/promptModeration';
+import { showPromptModerationDialog } from '@/app/components/ai/promptModerationDialog';
 import type { PromptSubmitIntent } from '@/component-library';
 import {
   aggregateSessionStats,
@@ -34,8 +36,11 @@ import { isApprovalAllowed } from '@/shared/agent-approval-rules';
 import { vramAPI } from '@/infrastructure/api/service-api/VramAPI';
 import { emitBusEvent, onBusEvent } from '@/infrastructure/plugins/runtime';
 import {
+  createWorkbenchConversation,
   ensureWorkbenchSession,
   forgetBoundSession,
+  getProjectSessions,
+  setActiveBoundSession,
   type WorkbenchOpenSessionIntent,
 } from '@/infrastructure/plugins/workbenchSession';
 import { ToolCallTracker, type ScopeViolation } from '@/infrastructure/plugins/workbenchScope';
@@ -65,6 +70,12 @@ const STALL_NOTICE_MS = 120_000;
  */
 const TASK_BRIEF_MARKERS = [DELEGATE_BOOK_TITLE, '════ 任务书 ════'];
 
+/**
+ * 宿主建会话时注入的首条简报前缀：dsh 会把首条消息投影成会话标题，
+ * 直接展示会变成「本会话已被 Ai00-X 工作台…」这种内部噪声，列表里一律回退序号标题。
+ */
+const INTERNAL_BRIEF_PREFIX = '本会话已被 Ai00-X 工作台';
+
 function isTaskBrief(text: string): boolean {
   return TASK_BRIEF_MARKERS.some((marker) => text.includes(marker));
 }
@@ -91,11 +102,21 @@ export interface WorkbenchSessionOptions {
 interface ActiveProject {
   projectId: string;
   title?: string;
+  /** 外部工程目录（导入已有作品）：给定时会话 cwd 直接用它，宿主不建目录、不写 AGENTS.local.md。 */
+  projectRoot?: string;
 }
 
 interface BoundState {
   sessionId: string;
   cwd: string;
+}
+
+/** 对话区「历史对话」列表项（同一工程下的多条会话）。 */
+export interface WorkbenchConversation {
+  sessionId: string;
+  title?: string;
+  createdAt?: number;
+  updatedAt?: number;
 }
 
 /** 本地提交的落位：transcript=当前对话，queued/steering=待处理队列。 */
@@ -133,6 +154,12 @@ export function useWorkbenchSession({
   const [bound, setBound] = useState<BoundState | null>(null);
   const [binding, setBinding] = useState(false);
   const [bindError, setBindError] = useState<string | null>(null);
+  /** 当前工程的历史对话（同一本书可开多条）。 */
+  const [conversations, setConversations] = useState<WorkbenchConversation[]>([]);
+  /** 正在新建对话（按钮转菊花，防连点重复建会话）。 */
+  const [conversationCreating, setConversationCreating] = useState(false);
+  /** 新建对话失败（不打断已有对话）。 */
+  const [conversationError, setConversationError] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<DshMessage[]>([]);
   /** 进程内实时流（逐字刷新）；落盘消息到达后清空，避免与历史重复。 */
@@ -168,6 +195,8 @@ export function useWorkbenchSession({
   const [retryableText, setRetryableText] = useState<string | null>(null);
   /** 队列操作（编辑/删除/插话/清空）的可见错误。 */
   const [dockError, setDockError] = useState<string | null>(null);
+  const [checkingPrompt, setCheckingPrompt] = useState(false);
+  const checkingPromptRef = useRef(false);
   /** 用户向上阅读时出现「有新内容」提示。 */
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const [approvals, setApprovals] = useState<DshApproval[]>([]);
@@ -231,6 +260,11 @@ export function useWorkbenchSession({
   const pendingProjectRef = useRef<ActiveProject | null>(null);
   /** 绑定序号：快速切换工程时，只有最后一次 active-project 的异步结果允许落地。 */
   const bindTokenRef = useRef(0);
+  /** 绑定态快照（总线回调闭包读最新值）。 */
+  const bindingRef = useRef(false);
+  bindingRef.current = binding;
+  /** 工程尚在准备时点了「新建对话」：绑定落地后补建（值为 projectId）。 */
+  const pendingNewConversationRef = useRef<string | null>(null);
   /** 同一会话的 prompt 按提交顺序串行发出（保证成功提交的 FIFO）。 */
   const sendChainRef = useRef<Promise<void>>(Promise.resolve());
   /** 滚动跟随：用户向上阅读时不再强制拉到底。 */
@@ -378,7 +412,7 @@ export function useWorkbenchSession({
     return [...hostRows, ...localRows];
   }, [hostInbox, sessionSubs]);
 
-  const hasPendingSubmission = sessionSubs.some(s => s.status === 'sending');
+  const hasPendingSubmission = checkingPrompt || sessionSubs.some(s => s.status === 'sending');
 
   /** 退休与 Host 已对齐的本地回显（同一 rpcId 不重复显示）。 */
   const retireSubmissions = useCallback((predicate: (s: LocalSubmission) => boolean): void => {
@@ -430,19 +464,23 @@ export function useWorkbenchSession({
 
   /** 绑定（或重试绑定）指定工程：准备目录/会话/模型；失败保留可重试状态。 */
   const bindProject = useCallback(
-    (projectId: string, title?: string): void => {
+    (projectId: string, title?: string, projectRoot?: string): void => {
       if (!entry) return; // 纯外部会话宿主：不建立工程绑定
       const token = ++bindTokenRef.current;
-      setProject({ projectId, title });
+      pendingNewConversationRef.current = null;
+      setProject({ projectId, title, projectRoot });
       setBinding(true);
       setBindError(null);
-      void ensureWorkbenchSession(entry, projectId, title)
+      setConversationCreating(false);
+      setConversationError(null);
+      void ensureWorkbenchSession(entry, projectId, title, projectRoot)
         .then((ensured) => {
           if (token !== bindTokenRef.current) return; // 已被更新的选择取代
           setBound({ sessionId: ensured.sessionId, cwd: ensured.cwd });
         })
         .catch((err) => {
           if (token !== bindTokenRef.current) return;
+          pendingNewConversationRef.current = null;
           setBound(null);
           setBindError(err instanceof Error ? err.message : String(err));
         })
@@ -453,21 +491,210 @@ export function useWorkbenchSession({
     [entry],
   );
 
+  /** 刷新当前工程的历史对话列表（标题/更新时间取引擎投影，取不到就回退宿主记录）。 */
+  const refreshConversations = useCallback(
+    async (projectId?: string): Promise<void> => {
+      const target = projectId ?? projectRef.current?.projectId;
+      if (!entry || !target) {
+        setConversations([]);
+        return;
+      }
+      const binding = getProjectSessions(entry.id, target);
+      if (!binding) {
+        setConversations([]);
+        return;
+      }
+      const meta = new Map<string, { title?: string; updatedAt?: number }>();
+      try {
+        const { items } = await dshSession.list();
+        for (const item of items) {
+          const rawTitle = item.projections?.values?.title;
+          const title =
+            typeof rawTitle === 'string' &&
+            rawTitle.trim() &&
+            !rawTitle.trim().startsWith(INTERNAL_BRIEF_PREFIX)
+              ? rawTitle.trim()
+              : '';
+          meta.set(item.sessionId, {
+            ...(title ? { title } : {}),
+            ...(typeof item.updatedAt === 'number' ? { updatedAt: item.updatedAt } : {}),
+          });
+        }
+      } catch {
+        // 引擎不可达：只展示宿主绑定（标题回退为序号）
+      }
+      const rows = binding.sessions.map((conversation) => {
+        const extra = meta.get(conversation.sessionId);
+        return {
+          sessionId: conversation.sessionId,
+          ...(extra?.title ? { title: extra.title } : {}),
+          ...(conversation.createdAt !== undefined
+            ? { createdAt: conversation.createdAt }
+            : {}),
+          ...(extra?.updatedAt !== undefined ? { updatedAt: extra.updatedAt } : {}),
+        };
+      });
+      rows.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+      setConversations(rows);
+    },
+    [entry],
+  );
+
+  // 工程/会话切换后刷新历史对话（新对话建好后由 bound.sessionId 触发）。
+  useEffect(() => {
+    if (!entry || !project) {
+      setConversations([]);
+      return;
+    }
+    void refreshConversations(project.projectId);
+  }, [entry, project, bound?.sessionId, refreshConversations]);
+
+  /** 在当前工程新开一条对话；旧对话保留在历史列表里。 */
+  const newConversation = useCallback((): void => {
+    const active = projectRef.current;
+    if (!entry || !active || conversationCreating) return;
+    const token = ++bindTokenRef.current;
+    setConversationCreating(true);
+    setConversationError(null);
+    void createWorkbenchConversation(entry, active.projectId, active.title, active.projectRoot)
+      .then((ensured) => {
+        if (token !== bindTokenRef.current) return;
+        setBound({ sessionId: ensured.sessionId, cwd: ensured.cwd });
+        void refreshConversations(active.projectId);
+      })
+      .catch((err) => {
+        if (token !== bindTokenRef.current) return;
+        setConversationError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (token === bindTokenRef.current) setConversationCreating(false);
+      });
+  }, [entry, conversationCreating, refreshConversations]);
+
+  /** 切换到当前工程的另一条对话（不重建、不改 cwd）。 */
+  const switchConversation = useCallback(
+    (sessionId: string): void => {
+      const active = projectRef.current;
+      if (!entry || !active || conversationCreating) return;
+      if (sessionId === boundRef.current?.sessionId) return;
+      const binding = getProjectSessions(entry.id, active.projectId);
+      const target = binding?.sessions.find((item) => item.sessionId === sessionId);
+      if (!target) return;
+      if (!setActiveBoundSession(entry.id, active.projectId, sessionId)) return;
+      bindTokenRef.current += 1; // 作废进行中的工程绑定
+      setConversationError(null);
+      setBound({ sessionId: target.sessionId, cwd: target.cwd });
+    },
+    [entry, conversationCreating],
+  );
+
+  /** 把当前工程的对话快照广播给插件（重挂载/握手时也要能补发）。 */
+  const emitConversationsSnapshot = useCallback((): void => {
+    if (!entry) return;
+    const active = projectRef.current;
+    if (!active) {
+      emitBusEvent('workbench:conversations', {
+        projectId: null,
+        activeSessionId: null,
+        creating: false,
+        items: [],
+      });
+      return;
+    }
+    emitBusEvent('workbench:conversations', {
+      projectId: active.projectId,
+      activeSessionId: boundRef.current?.sessionId ?? null,
+      creating: conversationCreating,
+      items: conversations.map((conversation, index) => ({
+        sessionId: conversation.sessionId,
+        label:
+          conversation.title ||
+          t('nav.workbenchScene.chat.untitled', { n: conversations.length - index }),
+        updatedAt: conversation.updatedAt ?? conversation.createdAt ?? null,
+      })),
+    });
+  }, [entry, conversations, conversationCreating, t]);
+  /** 总线回调闭包读最新快照函数，避免 conversations 变化导致订阅频繁重建。 */
+  const emitConversationsSnapshotRef = useRef<() => void>(() => {});
+  emitConversationsSnapshotRef.current = emitConversationsSnapshot;
+
+  // 插件左栏的对话操作（宿主拥有会话，插件只发意图）：新建 / 切换。
+  useEffect(() => {
+    const offCreate = onBusEvent('workbench:conversation-create', (data) => {
+      const payload = data as { projectId?: string } | undefined;
+      if (!entry || !payload?.projectId || externalRef.current) return;
+      if (projectRef.current?.projectId !== payload.projectId) return;
+      // 工程还在准备：绑定落地后补建（见下一个 effect），避免和 ensure 并发建两条。
+      if (bindingRef.current || !boundRef.current) {
+        pendingNewConversationRef.current = payload.projectId;
+        return;
+      }
+      newConversation();
+    });
+    const offSwitch = onBusEvent('workbench:conversation-switch', (data) => {
+      const payload = data as { projectId?: string; sessionId?: string } | undefined;
+      if (!entry || !payload?.projectId || !payload.sessionId || externalRef.current) return;
+      if (projectRef.current?.projectId !== payload.projectId) return;
+      switchConversation(payload.sessionId);
+    });
+    return () => {
+      offCreate();
+      offSwitch();
+    };
+  }, [entry, newConversation, switchConversation]);
+
+  // 绑定完成后再补建对话（点「+」时工程还在准备中）。
+  useEffect(() => {
+    if (binding || !bound) return;
+    const pending = pendingNewConversationRef.current;
+    if (!pending || pending !== project?.projectId) return;
+    pendingNewConversationRef.current = null;
+    newConversation();
+  }, [binding, bound, project, newConversation]);
+
+  // 左栏对话列表：状态变化即广播给插件。
+  useEffect(() => {
+    if (!entry) return;
+    emitConversationsSnapshot();
+  }, [entry, project, bound?.sessionId, conversations, conversationCreating, emitConversationsSnapshot]);
+
+  // 回合结束后刷新会话标题（dsh 的 title 投影通常在首轮结束后才生成）。
+  useEffect(() => {
+    if (turnRunning || !bound) return;
+    void refreshConversations();
+  }, [turnRunning, bound, refreshConversations]);
+
   // 插件上报当前工程 → 解析工程根 + 写 AGENTS.local.md + 建/复用会话
   useEffect(() => {
     const off = onBusEvent('workbench:active-project', (data) => {
-      const payload = data as { projectId?: string; title?: string } | undefined;
+      const payload = data as
+        | { projectId?: string; title?: string; projectRoot?: string }
+        | undefined;
       if (!payload?.projectId) return;
       // 外部会话占用 AI 区：先记账不抢绑定（退出外部会话时再恢复）
       if (externalRef.current) {
-        pendingProjectRef.current = { projectId: payload.projectId, title: payload.title };
+        pendingProjectRef.current = {
+          projectId: payload.projectId,
+          title: payload.title,
+          projectRoot: payload.projectRoot,
+        };
         return;
       }
-      if (projectRef.current?.projectId === payload.projectId && boundRef.current) return;
-      bindProject(payload.projectId, payload.title);
+      if (projectRef.current?.projectId === payload.projectId && boundRef.current) {
+        // 插件重挂载/握手：补发一次对话列表（上一次广播它可能还没订阅）。
+        emitConversationsSnapshotRef.current();
+        return;
+      }
+      bindProject(payload.projectId, payload.title, payload.projectRoot);
     });
     return off;
   }, [bindProject]);
+
+  // 挂载握手：让已初始化的插件重播当前工程（等订阅建立后只发一次）。
+  useEffect(() => {
+    if (!entry) return;
+    emitBusEvent('workbench:host-ready');
+  }, [entry]);
 
   /** 外部会话绑定：直接用给定会话 id，不建会话、不改 cwd（P1 边界）。
    * 优先于工程绑定；cwd 缺失时用 session/list 只读反查（仍未拿到就置空，
@@ -513,7 +740,7 @@ export function useWorkbenchSession({
     setBound(null);
     const pending = pendingProjectRef.current;
     pendingProjectRef.current = null;
-    if (pending) bindProject(pending.projectId, pending.title);
+    if (pending) bindProject(pending.projectId, pending.title, pending.projectRoot);
   }, [externalSessionId, bindProject]);
 
   // 插件删除工程 → 只移除绑定并清空面板（不删引擎历史，会话可另行在会话列表查看）
@@ -530,6 +757,9 @@ export function useWorkbenchSession({
       setBound(null);
       setBinding(false);
       setBindError(null);
+      setConversations([]);
+      setConversationCreating(false);
+      setConversationError(null);
       setMessages([]);
       setLive(null);
       setAwaitingAgent(false);
@@ -1060,16 +1290,67 @@ export function useWorkbenchSession({
     [sessionId, binding, turnRunning, taskRunning, scrollToBottom, refreshQueueSnapshot],
   );
 
-  const handleSend = (intent?: PromptSubmitIntent): void => {
+  const handleSend = async (intent?: PromptSubmitIntent): Promise<void> => {
     const text = draft.trim();
-    if (!text || !sessionId || binding) return;
-    // 先按提交的值清空草稿，避免异步期间覆盖用户后续输入
-    setDraft(prev => (prev.trim() === text ? '' : prev));
-    submitText(text, intent ?? 'queue');
+    if (!text || !sessionId || binding || checkingPromptRef.current) return;
+    checkingPromptRef.current = true;
+    setCheckingPrompt(true);
+    setDockError(null);
+    try {
+      const action = await moderateUserPrompt(text);
+      if (action !== 'allow') {
+        await showPromptModerationDialog(action, tDsh);
+        return;
+      }
+      setDraft(prev => (prev.trim() === text ? '' : prev));
+      submitText(text, intent ?? 'queue');
+    } finally {
+      checkingPromptRef.current = false;
+      setCheckingPrompt(false);
+    }
   };
 
+  /** 插件请求预填/发送的文本；会话尚未绑定时先记下，绑定完成后再落地。 */
+  const pendingChatDraftRef = useRef<{ text: string; send: boolean } | null>(null);
+  const applyChatDraft = useCallback(
+    (text: string, send: boolean): void => {
+      if (send) submitText(text, 'queue');
+      else setDraft(text);
+    },
+    [submitText],
+  );
+
+  // 工作台插件开局/生产按钮 → `workbench:chat-draft { text, send? }`
+  useEffect(() => {
+    return onBusEvent('workbench:chat-draft', (data) => {
+      const payload = data as { text?: unknown; send?: unknown } | undefined;
+      const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+      if (!text) return;
+      const send = payload?.send === true;
+      if (!sessionId || binding) {
+        pendingChatDraftRef.current = { text, send };
+        return;
+      }
+      applyChatDraft(text, send);
+    });
+  }, [sessionId, binding, applyChatDraft]);
+
+  // 绑定完成后补发/补填未落地的请求（插件开局通常紧跟在 active-project 之后）。
+  useEffect(() => {
+    if (!sessionId || binding) return;
+    const pending = pendingChatDraftRef.current;
+    if (!pending) return;
+    pendingChatDraftRef.current = null;
+    applyChatDraft(pending.text, pending.send);
+  }, [sessionId, binding, applyChatDraft]);
+
   /** 重试一条失败提交（同一会话、同一文本，不伪造历史）。 */
-  const handleRetrySubmission = (row: QueueDockRow): void => {
+  const handleRetrySubmission = async (row: QueueDockRow): Promise<void> => {
+    const action = await moderateUserPrompt(row.text);
+    if (action !== 'allow') {
+      await showPromptModerationDialog(action, tDsh);
+      return;
+    }
     retireSubmissions(s => s.requestId === row.key);
     submitText(row.text, row.placement === 'steering' ? 'steer' : 'queue');
   };
@@ -1120,6 +1401,11 @@ export function useWorkbenchSession({
 
   const handleQueueEdit = async (row: QueueDockRow, text: string): Promise<void> => {
     if (!sessionId || !row.itemId) return;
+    const action = await moderateUserPrompt(text);
+    if (action !== 'allow') {
+      await showPromptModerationDialog(action, tDsh);
+      return;
+    }
     await runQueueAction(async () => {
       await dshSession.updateQueue(sessionId, row.itemId as string, { kind: 'edit', text });
     });
@@ -1224,6 +1510,12 @@ export function useWorkbenchSession({
     binding,
     bindError,
     bindProject,
+    conversations,
+    conversationCreating,
+    conversationError,
+    refreshConversations,
+    newConversation,
+    switchConversation,
     messages,
     displayMessages,
     live,

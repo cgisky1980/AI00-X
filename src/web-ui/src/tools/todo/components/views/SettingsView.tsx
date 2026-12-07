@@ -13,13 +13,11 @@ import {
   Bot,
   Cpu,
   Hand,
-  Info,
   Layers,
   Mic,
-  Sparkles,
   Settings2,
+  Sparkles,
   Terminal,
-  User,
   Volume2,
 } from 'lucide-react';
 import { useI18n } from '@/infrastructure/i18n';
@@ -84,14 +82,14 @@ const SETTINGS_GROUPS: SecondaryNavGroup[] = [
       { tab: 'models', labelKey: 'configCenter.tabs.taskModels', Icon: Cpu },
       { tab: 'voice', labelKey: 'configCenter.tabs.voiceModels', Icon: Mic },
       { tab: 'dsh-plugins', labelKey: 'configCenter.tabs.dshPlugins', Icon: Bot },
+    ],
+  },
   {
     id: 'island',
     nameKey: 'configCenter.categories.island',
     items: [
       { tab: 'island-assistant', labelKey: 'configCenter.tabs.islandAssistant', Icon: Sparkles },
       { tab: 'island-diagnostics', labelKey: 'configCenter.tabs.islandDiagnostics', Icon: Activity },
-    ],
-  },
     ],
   },
   {
@@ -109,8 +107,6 @@ const SETTINGS_GROUPS: SecondaryNavGroup[] = [
     items: [
       { tab: 'system', labelKey: 'configCenter.tabs.system', Icon: Terminal },
       { tab: 'voice-settings', labelKey: 'configCenter.tabs.voiceSettings', Icon: Volume2 },
-      { tab: 'account', labelKey: 'configCenter.tabs.account', Icon: User },
-      { tab: 'about', labelKey: 'configCenter.tabs.about', Icon: Info },
     ],
   },
 ];

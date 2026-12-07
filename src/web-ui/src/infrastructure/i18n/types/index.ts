@@ -47,6 +47,7 @@ export type I18nNamespace =
   | 'vrm'
   | 'acestep'
   | 'scenes/dsh'
+  | 'scenes/credits'
   | 'community'
   | 'translate';
 

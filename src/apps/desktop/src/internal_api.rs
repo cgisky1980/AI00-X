@@ -55,6 +55,8 @@ pub const SCOPE_GIT: &str = "git";
 pub const SCOPE_XP: &str = "xp";
 pub const SCOPE_WEB_EXTRACT: &str = "web:extract";
 pub const SCOPE_TEXT_SUMMARIZE: &str = "text:summarize";
+/// 受控浏览器（直接 CDP：navigate / snapshot / click / fill / screenshot）。
+pub const SCOPE_BROWSER: &str = "browser:cdp";
 /// 子代理控制（编排者 stop/list；只对 bundled 插件放行，不进 BASIC）。
 pub const SCOPE_SUBAGENT_CONTROL: &str = "subagent:control";
 /// R2-10：外部触发——脚本 / CI / 定时器拉起某张卡的 agent 执行。
@@ -72,6 +74,7 @@ pub const ALL_SCOPES: &[&str] = &[
     SCOPE_XP,
     SCOPE_WEB_EXTRACT,
     SCOPE_TEXT_SUMMARIZE,
+    SCOPE_BROWSER,
     SCOPE_SUBAGENT_CONTROL,
     SCOPE_TASK_TRIGGER,
 ];
@@ -145,7 +148,7 @@ fn is_bundled_plugin(plugin_id: &str) -> bool {
 }
 
 /// 内部 token 鉴权 + 插件 scope 授权；失败时写好错误响应并返回 false。
-fn authorize(req: &Request, res: &mut Response, scope: &str) -> bool {
+pub(crate) fn authorize(req: &Request, res: &mut Response, scope: &str) -> bool {
     // 第 1 层：共享 token
     let expected = ai00_s_internal_token();
     let provided = req
@@ -213,7 +216,7 @@ fn authorize(req: &Request, res: &mut Response, scope: &str) -> bool {
 
 /// 网关响应禁止缓存。
 #[handler]
-async fn no_cache(res: &mut Response) {
+pub(crate) async fn no_cache(res: &mut Response) {
     res.headers_mut().insert(
         salvo::http::header::CACHE_CONTROL,
         salvo::http::HeaderValue::from_static("no-cache, no-store, must-revalidate"),
@@ -302,7 +305,7 @@ pub fn router() -> Router {
 }
 
 /// 解析 JSON body；失败时写好 400 响应并返回 None。
-async fn parse_body(req: &mut Request, res: &mut Response) -> Option<Value> {
+pub(crate) async fn parse_body(req: &mut Request, res: &mut Response) -> Option<Value> {
     match req.parse_json().await {
         Ok(v) => Some(v),
         Err(e) => {
@@ -314,7 +317,7 @@ async fn parse_body(req: &mut Request, res: &mut Response) -> Option<Value> {
 }
 
 /// 统一错误响应。
-fn err(res: &mut Response, status: StatusCode, message: String) {
+pub(crate) fn err(res: &mut Response, status: StatusCode, message: String) {
     res.status_code(status);
     res.body(json!({"error": {"message": message}}).to_string());
 }

@@ -333,7 +333,7 @@ export const IslandAssistantPage: React.FC = () => {
           </ConfigPageRow>
         </ConfigPageSection>
 
-        <ConfigPageSection title="模型">
+        <ConfigPageSection title="模型" description="Computer Use 每一步都要一次模型往返（实测占整轮约 58%），建议给「Computer Use 模型」选低推理/快速档；留空则跟随主模型。">
           {(['assistant', 'vision', 'computer'] as const).map(role => (
             <ConfigPageRow key={role} label={{ assistant: '助手模型', vision: '图像理解模型', computer: 'Computer Use 模型' }[role]}>
               {role === 'computer' ? <Select options={[{ value: 'primary', label: '跟随主模型' }, ...computerModels]}

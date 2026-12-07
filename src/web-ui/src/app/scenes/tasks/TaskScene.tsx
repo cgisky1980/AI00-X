@@ -35,6 +35,8 @@ import { useTaskPlans } from './useTaskPlans';
 import { useSessionRunningSync } from './useSessionRunningSync';
 import { useWorkbenchTaskStore } from './workbenchTaskStore';
 import { TrunkBranchError, WorktreeUnavailableError, createTaskBranch, type TrunkDecision } from '../projects/projectGit';
+import { moderateUserPrompt } from '@/infrastructure/account/promptModeration';
+import { showPromptModerationDialog } from '@/app/components/ai/promptModerationDialog';
 import '../workbench/WorkbenchPlanCard.scss';
 import './TaskScene.scss';
 
@@ -308,6 +310,13 @@ export const TaskScene: React.FC<TaskSceneProps> = ({ focusTaskId = null, onFocu
     setBusy('create');
     let task: TodoTask;
     try {
+      const action = await moderateUserPrompt(request);
+      if (token !== openTokenRef.current) return;
+      if (action !== 'allow') {
+        setBusy(null);
+        await showPromptModerationDialog(action, key => t(`scenes/dsh:${key}`));
+        return;
+      }
       task = await createTask(taskTitleFromRequest(request), request, undefined, executionMode);
     } catch (e) {
       if (token === openTokenRef.current) {
@@ -317,7 +326,7 @@ export const TaskScene: React.FC<TaskSceneProps> = ({ focusTaskId = null, onFocu
       return;
     }
     if (token !== openTokenRef.current) return;
-    setDraft('');
+    setDraft(current => current.trim() === request ? '' : current);
     setPendingModel(null);
     await openTask(task, pendingModel);
   }, [busy, draft, executionMode, openTask, pendingModel, t]);

@@ -17,6 +17,7 @@ import { aiApi, systemAPI } from '@/infrastructure/api';
 import { useNotification } from '@/shared/notification-system';
 import { ConfigPageHeader, ConfigPageLayout, ConfigPageContent, ConfigPageSection, ConfigPageRow, ConfigCollectionItem } from './common';
 import SmartRouterConfig from './SmartRouterConfig';
+import LocalModelVramConfig from './LocalModelVramConfig';
 import { createLogger } from '@/shared/utils/logger';
 import { translateConnectionTestMessage } from '@/shared/utils/aiConnectionTestMessages';
 import './AIModelConfig.scss';
@@ -2173,6 +2174,13 @@ const AIModelConfig: React.FC = () => {
           description={tDefault('smartRouter.sectionDescription')}
         >
           <SmartRouterConfig />
+        </ConfigPageSection>
+
+        <ConfigPageSection
+          title={t('localModelVram.title')}
+          description={t('localModelVram.description')}
+        >
+          <LocalModelVramConfig />
         </ConfigPageSection>
 
         <ConfigPageSection

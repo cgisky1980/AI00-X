@@ -2,9 +2,9 @@
 
 <div align="center">
 
-[![GitHub release](https://img.shields.io/github/v/release/cgisky1980/ai00-x-client?style=flat-square&color=blue)](https://github.com/cgisky1980/ai00-x-client/releases)
+[![GitHub release](https://img.shields.io/github/v/release/cgisky1980/AI00-X?style=flat-square&color=blue)](https://github.com/cgisky1980/AI00-X/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)](https://github.com/cgisky1980/ai00-x-client)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)](https://github.com/cgisky1980/AI00-X)
 
 </div>
 
@@ -93,7 +93,7 @@ src/
 
 ### 直接下载使用
 
-在 [Releases](https://github.com/cgisky1980/ai00-x-client/releases) 页面下载对应平台的安装包，安装后配置模型即可开始使用。
+在 [Releases](https://github.com/cgisky1980/AI00-X/releases) 页面下载对应平台的安装包，安装后配置模型即可开始使用。
 
 ### 从源码构建
 

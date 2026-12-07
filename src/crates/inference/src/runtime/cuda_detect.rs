@@ -152,4 +152,4 @@ pub fn load_active_backend() -> Option<String> {
     None
 }
 
-use super::downloader::LLAMA_CPP_VERSION;
+use super::LLAMA_CPP_VERSION;

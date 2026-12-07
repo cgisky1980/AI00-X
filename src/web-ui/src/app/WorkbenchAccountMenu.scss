@@ -1,0 +1,165 @@
+/* 工作台账号面板（参照 Trae）：头像向上弹出的浮层 */
+.ai00-x-account-menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  width: 320px;
+  min-width: 0;
+  padding: var(--spacing-2);
+
+  // 分隔线贴住面板内边距，不额外撑高
+  .ds-menu__sep {
+    margin: var(--spacing-1) 0;
+  }
+
+  &__header {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-2);
+    padding: var(--spacing-1) var(--spacing-2) var(--spacing-2);
+  }
+
+  &__identity {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--spacing-1);
+    min-width: 0;
+  }
+
+  &__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--color-text-primary);
+    font-size: var(--font-size-base);
+    font-weight: var(--font-weight-medium);
+  }
+
+  &__plan {
+    align-self: flex-start;
+    padding: 0 var(--spacing-2);
+    border-radius: var(--radius-full);
+    background-color: var(--element-bg-medium);
+    color: var(--color-accent);
+    font-size: var(--font-size-xxs);
+    line-height: 1.7;
+  }
+
+  &__credits {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spacing-1);
+    flex-shrink: 0;
+    padding: var(--spacing-1) var(--spacing-2);
+    border-radius: var(--radius-full);
+    background-color: var(--element-bg-base);
+    color: var(--color-text-secondary);
+    font-size: var(--font-size-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__upgrade {
+    width: 100%;
+    padding: var(--spacing-2) var(--spacing-3);
+    border: none;
+    border-radius: var(--radius-base);
+    background-color: var(--color-accent);
+    color: var(--color-text-on-accent, var(--color-bg-base));
+    font-family: var(--font-family-sans);
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    transition: opacity var(--motion-fast) var(--easing-standard);
+
+    &:hover {
+      opacity: 0.88;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--style-focus-ring, var(--color-accent));
+      outline-offset: 1px;
+    }
+  }
+
+  &__checkin {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-2);
+    padding: var(--spacing-2) var(--spacing-3);
+    border-radius: var(--radius-base);
+    background-color: var(--element-bg-subtle);
+  }
+
+  &__checkin-info {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--spacing-1);
+    min-width: 0;
+
+    strong {
+      color: var(--color-text-primary);
+      font-size: var(--font-size-sm);
+      font-weight: var(--font-weight-medium);
+    }
+
+    span {
+      color: var(--color-text-muted);
+      font-size: var(--font-size-xs);
+    }
+  }
+
+  &__checkin-btn {
+    flex-shrink: 0;
+    padding: var(--spacing-1) var(--spacing-3);
+    border: none;
+    border-radius: var(--radius-full);
+    background-color: var(--element-bg-base);
+    color: var(--color-text-primary);
+    font-family: var(--font-family-sans);
+    font-size: var(--font-size-xs);
+    cursor: pointer;
+    transition: background-color var(--motion-fast) var(--easing-standard);
+
+    &:hover:not(:disabled) {
+      background-color: var(--element-bg-medium);
+    }
+
+    &:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+  }
+
+  &__item {
+    color: var(--color-text-secondary);
+  }
+
+  &__value {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spacing-1);
+    margin-left: auto;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs);
+  }
+
+  &__check {
+    margin-left: auto;
+    color: var(--color-accent);
+  }
+
+  &__sub {
+    min-width: 148px;
+
+    // ds-menu 的 radio 圆点默认常显：只让选中项显示
+    [role='menuitemradio'] .ds-menu__check {
+      visibility: hidden;
+    }
+
+    [role='menuitemradio'][data-state='checked'] .ds-menu__check {
+      visibility: visible;
+    }
+  }
+}

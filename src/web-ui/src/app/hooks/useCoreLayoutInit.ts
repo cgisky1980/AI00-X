@@ -4,6 +4,8 @@ import { useWorkspaceContext } from '../../infrastructure/contexts/WorkspaceCont
 import { workspaceAPI } from '@/infrastructure/api';
 import { createLogger } from '@/shared/utils/logger';
 import { useI18n } from '@/infrastructure/i18n';
+import { moderateUserPrompt } from '@/infrastructure/account/promptModeration';
+import { showPromptModerationDialog } from '@/app/components/ai/promptModerationDialog';
 import { useApp } from './useApp';
 
 const log = createLogger('CoreLayoutInit');
@@ -166,6 +168,11 @@ export function useCoreLayoutInit(): CoreLayoutInitResult {
       const { message, sessionId } = customEvent.detail;
       if (message && sessionId) {
         try {
+          const action = await moderateUserPrompt(message);
+          if (action !== 'allow') {
+            await showPromptModerationDialog(action, key => t(`scenes/dsh:${key}`));
+            return;
+          }
           const { dshSession } = await import('@/infrastructure/api/service-api/DshAPI');
           await dshSession.prompt(sessionId, message);
         } catch (error) {
@@ -175,7 +182,7 @@ export function useCoreLayoutInit(): CoreLayoutInitResult {
     };
     window.addEventListener('toolbar-send-message', handleToolbarSendMessage);
     return () => window.removeEventListener('toolbar-send-message', handleToolbarSendMessage);
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     const handleToolbarCancelTask = async () => {
