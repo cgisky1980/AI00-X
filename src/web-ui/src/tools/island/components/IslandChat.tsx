@@ -31,6 +31,7 @@ import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
 import { launchLocalTarget, localIntent, routeIslandInput, type LaunchTarget } from '../store/desktop'
 import { useIslandVoice } from '../hooks/useIslandVoice'
+import { islandGestureRequest, requestedGesture } from '../store/islandGestures'
 import { askKeyOf, useIslandAskStore } from '../store/islandAskStore'
 import { readIslandDraft, submitIslandAnswer } from '../store/islandAskApi'
 import { matchIslandAsk } from '../store/islandAskMatcher'
@@ -450,6 +451,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       appendTopic(topicId, { role: 'assistant', source, text: blocked, kind: 'chat' })
       queueSummary(topicId)
       return { text: blocked, speak: true, handled: true }
+    }
+    const gesture = !askDest && requestedGesture(text)
+    if (gesture) {
+      const topics = useIslandTopicStore.getState()
+      const topicId = topicDest ?? selected?.goal?.topicId ?? topics.currentTopicId ?? topics.createTopic(text)
+      appendTopic(topicId, { role: 'user', source, text, kind: 'chat' })
+      window.dispatchEvent(new CustomEvent(islandGestureRequest, { detail: gesture.id }))
+      appendTopic(topicId, { role: 'assistant', source: '系统', text: gesture.name, kind: 'action' })
+      return { text: '', speak: false, handled: true }
     }
 
     if (preference !== 'none') {

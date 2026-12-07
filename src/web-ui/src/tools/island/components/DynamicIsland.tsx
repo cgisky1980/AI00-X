@@ -20,6 +20,8 @@ import { IslandChat, type IslandVoiceMode } from './IslandChat'
 import type { IslandEmotion } from '../store/islandEmotion'
 import { IslandAskBubble } from './IslandAskBubble'
 import { IslandLimbs } from './IslandLimbs'
+import { IslandGestureLayer } from './IslandGestureLayer'
+import { useIslandGesture } from '../hooks/useIslandGesture'
 import { useIslandQuestions, type IslandAsk } from './IslandQuestion'
 import { askKeyOf, useIslandAskStore } from '../store/islandAskStore'
 import { useIslandEnabled } from '../store/islandSettings'
@@ -151,6 +153,7 @@ export const DynamicIsland: React.FC = () => {
 
   function startDrag(event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || !event.isPrimary || !islandRef.current) return
+    gestures.setDragging(true)
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
     if (expansionTimerRef.current) clearTimeout(expansionTimerRef.current)
     suppressClick.current = false
@@ -183,7 +186,10 @@ export const DynamicIsland: React.FC = () => {
   }
 
   function endDrag(event: React.PointerEvent<HTMLDivElement>) {
-    if (dragRef.current?.id === event.pointerId) dragRef.current = null
+    if (dragRef.current?.id === event.pointerId) {
+      dragRef.current = null
+      gestures.setDragging(false)
+    }
   }
 
   // Sync island expanded state with audioPlaybackStore for polling
@@ -212,12 +218,14 @@ export const DynamicIsland: React.FC = () => {
   }, [state])
 
   const onMouseEnter = () => {
+    gestures.setHovered(true)
     if (dragRef.current) return
     if (expansionTimerRef.current) clearTimeout(expansionTimerRef.current)
     if (state === 'compact') hoverTimerRef.current = setTimeout(() => setState('expanded'), 300)
   }
 
   const onMouseLeave = (event: React.MouseEvent<HTMLDivElement>) => {
+    gestures.setHovered(false)
     if (dragRef.current) return
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
     if (state !== 'expanded') return
@@ -304,6 +312,9 @@ export const DynamicIsland: React.FC = () => {
   }
 
   const level: 1 | 2 | 3 = state === 'compact' ? 1 : state === 'voice' || panel ? 3 : 2
+  const gestures = useIslandGesture(level, enabled, asks.length > 0, state === 'voice' ? voiceMode : 'idle',
+    voiceEmotion === 'happy' ? '033' : voiceEmotion === 'concerned' ? '036' : voiceEmotion === 'curious' ? '027' : '013')
+  const animation = gestures.active
   const stateClass = `dynamic-island--${state}`
   const playingClass = isPlaying ? ' dynamic-island--playing' : ''
   const attentionClass = asks.length > 0 ? ' dynamic-island--attention' : ''
@@ -347,7 +358,7 @@ export const DynamicIsland: React.FC = () => {
                 {state === 'voice' ? (
                   <div className="island-l3-head">
                     <div className="island-l3-eyes">
-                      <IslandEyes playing={isPlaying} expression={reaction === 'concerned' ? 'worried' : reaction === 'pleased' ? 'happy' : voiceMode === 'processing' ? 'thinking' : openAskKey ? 'curious' : undefined} />
+                      <IslandEyes playing={isPlaying} expression={animation?.action.eyes ?? (reaction === 'concerned' ? 'worried' : reaction === 'pleased' ? 'happy' : voiceMode === 'processing' ? 'thinking' : openAskKey ? 'curious' : undefined)} />
                     </div>
                     <div ref={setStatusSlot} className="island-l3-status" />
                     <div className="island-l3-controls" onPointerDown={e => e.stopPropagation()}>
@@ -364,7 +375,7 @@ export const DynamicIsland: React.FC = () => {
                       aria-label={panel ? '返回功能组' : state === 'compact' ? '展开灵动岛' : '开启语音对话'}
                       aria-expanded={state !== 'compact'}
                       onPointerDown={e => e.stopPropagation()}
-                      onClick={() => panel ? setPanel(null) : setState('voice')}><IslandEyes playing={isPlaying} /></button>
+                      onClick={() => panel ? setPanel(null) : setState('voice')}><IslandEyes playing={isPlaying} expression={animation?.action.eyes} /></button>
                     {panel && <strong>{{ radio: '音乐电台', sounds: '环境音效', tools: '工具' }[panel]}</strong>}
                   </>
                 )}
@@ -447,7 +458,7 @@ export const DynamicIsland: React.FC = () => {
             </div>
           </div>
         </div>
-        <IslandLimbs
+        {animation ? <IslandGestureLayer key={animation.sequence} action={animation.action} level={level} reduced={gestures.reduced} /> : <IslandLimbs
           key={currentAsk ? askKeyOf(currentAsk.sessionId, currentAsk.rpcId) : 'idle'}
           level={level}
           attention={asks.length > 0}
@@ -455,7 +466,7 @@ export const DynamicIsland: React.FC = () => {
             : voiceMode === 'speaking' && voiceEmotion === 'happy' ? 'pleased'
             : voiceMode === 'speaking' && (voiceEmotion === 'concerned' || voiceEmotion === 'curious' || voiceEmotion === 'calm') ? voiceEmotion
             : voiceMode}
-        />
+        />}
       </div>
       {openAskKey && (
         <IslandAskBubble

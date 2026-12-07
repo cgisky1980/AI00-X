@@ -53,6 +53,7 @@ import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import type { SpeakerInfo } from '../../../tools/vrm/types';
 import './IslandAssistantConfig.scss';
+import { IslandGesturePreview } from '@/tools/island/components/IslandGesturePreview';
 
 const FALLBACK_SPEAKERS: SpeakerInfo[] = [{ id: 'Serena', name: 'Serena', gender: null, age: null }];
 
@@ -331,6 +332,10 @@ export const IslandAssistantPage: React.FC = () => {
               aria-label={t('islandAssistant.enable.label')}
             />
           </ConfigPageRow>
+        </ConfigPageSection>
+
+        <ConfigPageSection title="动作预览">
+          <ConfigPageRow label="灵动岛动作" multiline><IslandGesturePreview /></ConfigPageRow>
         </ConfigPageSection>
 
         <ConfigPageSection title="模型" description="Computer Use 每一步都要一次模型往返（实测占整轮约 58%），建议给「Computer Use 模型」选低推理/快速档；留空则跟随主模型。">

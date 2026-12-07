@@ -49,10 +49,6 @@
   0%, 66%, 74%, 82%, 100% { transform: translateY(0); }
   70%, 78% { transform: translateY(-25%); }
 }
-@keyframes islandStretch {
-  0%, 35%, 54%, 100% { transform: scale(1); }
-  44% { transform: scale(1.22); }
-}
 @keyframes islandBeckon {
   0%, 100% { transform: rotate(0); }
   25%, 65% { transform: rotate(-28deg) scale(1.15); }
@@ -67,10 +63,59 @@ html[data-motion='full'] .island-shell {
   &:has(.island-limbs[data-mood='speaking']) { animation: islandExplain 0.8s ease-in-out infinite alternate; }
 }
 html[data-motion='full'] .island-limbs {
-  &[data-mood='idle'] > svg:nth-child(3) path { transform-box: fill-box; animation: islandToeTap 11s infinite; }
-  &[data-mood='idle'] > svg:nth-child(2) path { animation: islandStretch 15s infinite; }
   &[data-attention] > svg:nth-child(2) path { animation: islandBeckon 0.95s 2; }
   &[data-mood='processing'] > svg:last-child path { transform-box: fill-box; animation: islandToeTap 2s infinite; }
+}
+
+.island-gesture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: var(--z-content);
+  --gesture-ink: var(--color-bg-primary);
+  --gesture-rim: var(--color-text-secondary);
+  --gesture-outline: calc(var(--style-stroke-width) * 0);
+
+  &__arm {
+    fill: none;
+    stroke: var(--gesture-ink);
+    stroke-width: calc(var(--size-gap-2) + var(--gesture-outline));
+    stroke-linecap: round;
+  }
+  &__hand { fill: var(--gesture-ink); stroke: var(--gesture-ink); stroke-width: calc(var(--style-stroke-width) + var(--gesture-outline)); }
+  &__outline {
+    --gesture-ink: var(--gesture-rim);
+
+    --gesture-outline: var(--size-gap-1);
+  }
+  &__prop {
+    color: var(--color-accent);
+    fill: var(--color-bg-primary);
+    stroke: var(--color-accent);
+    paint-order: stroke;
+  }
+}
+
+.island-gesture-preview {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: var(--size-gap-12);
+  box-sizing: border-box;
+
+  &__stage { position: relative; width: min(100%, 20rem); height: calc(var(--size-gap-16) + var(--size-gap-8)); }
+  &__stage[data-compact='true'] { width: min(100%, 10rem); height: var(--size-gap-10); }
+  &__body {
+    height: 100%;
+    display: grid;
+    place-items: center;
+    border-radius: var(--size-radius-full);
+    background: var(--color-bg-primary);
+    color: var(--color-text-primary);
+  }
 }
 
 html[data-motion='reduced'] .island-limbs path {
