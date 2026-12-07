@@ -118,13 +118,16 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   useEffect(() => {
     if (selectedPage >= 0) setTabPage(selectedPage)
   }, [activeTab, selectedPage])
+  function topicIdForTask(item: Ticket) {
+    return item.goal?.topicId ?? useIslandTopicStore.getState().topics.find(topic =>
+      item.taskId && topic.linkedTaskIds.includes(item.taskId))?.id
+  }
   function switchTask(item: Ticket) {
     useIslandAskStore.getState().setOpen(undefined)
     setNewInput(false)
     select(item.id)
     const topics = useIslandTopicStore.getState()
-    const topicId = item.goal?.topicId ?? topics.topics.find(topic =>
-      item.taskId && topic.linkedTaskIds.includes(item.taskId))?.id
+    const topicId = topicIdForTask(item)
     if (topicId) topics.switchTopic(topicId)
   }
   async function stopTask(item: Ticket) {
@@ -795,11 +798,33 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     setDraft('')
     input.current?.focus()
   }
-  function actOnTask(item: Ticket) {
-    if (unfinished(item)) { void stopTask(item); return }
-    updateTicket(item.id, value => ({ ...value, dismissed: true }))
-    if (activeTab !== item.id) return
-    newConversation()
+  function closeConversation(item: (typeof tabs)[number]) {
+    if (item.task && unfinished(item.task)) { void stopTask(item.task); return }
+    const topicId = item.task ? topicIdForTask(item.task) : item.id
+    const remaining = tabs.filter(tab => tab.id !== item.id)
+    const sharedTopic = topicId && remaining.some(tab => tab.task && topicIdForTask(tab.task) === topicId)
+    if (item.task) updateTicket(item.id, value => ({ ...value, dismissed: true }))
+    if (topicId && !sharedTopic) {
+      useIslandMaterials.setState(({ entries }) => {
+        const { [topicId]: removed, ...rest } = entries
+        return removed ? { entries: rest } : {}
+      })
+      useIslandTopicStore.getState().deleteTopic(topicId)
+    }
+    if (item.id !== activeTab) return
+    const next = remaining[Math.min(tabs.indexOf(item), remaining.length - 1)]
+    const topics = useIslandTopicStore.getState()
+    if (next?.task) switchTask(next.task)
+    else {
+      select(undefined)
+      setNewInput(false)
+      useIslandAskStore.getState().setOpen(undefined)
+      if (next) topics.switchTopic(next.id)
+      else topics.createTopic(t('islandTasks.new'), { tabOpen: true })
+    }
+    setDraft('')
+    setError('')
+    setAskNotice('')
   }
   const historyTabs = <nav className="island-task-strip" aria-label="对话编号">
       <div className="island-task-strip__tabs">
@@ -814,11 +839,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           </button>
           <button type="button" className="island-task-tab__close" disabled={item.task?.phase === 'stopping'}
             title={t(item.task && unfinished(item.task) ? 'islandTasks.stop' : 'islandTasks.clear')}
-            aria-label={t(item.task && unfinished(item.task) ? 'islandTasks.stop' : 'islandTasks.clear')} onClick={() => {
-              if (item.task) { actOnTask(item.task); return }
-              useIslandTopicStore.setState(s => ({ topics: s.topics.map(topic => topic.id === item.id ? { ...topic, tabOpen: false } : topic) }))
-              if (item.id === useIslandTopicStore.getState().currentTopicId) newConversation()
-            }}>
+            aria-label={t(item.task && unfinished(item.task) ? 'islandTasks.stop' : 'islandTasks.clear')}
+            onClick={() => closeConversation(item)}>
             <X aria-hidden="true" />
           </button>
         </div>)}
