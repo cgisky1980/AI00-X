@@ -22,7 +22,7 @@
     transform 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.dynamic-island, .island-sidecar, .island-basket, .island-task-slot {
+.dynamic-island, .island-sidecar, .island-basket, .island-task-slot, .island-chat__attachments {
   // 灵动岛使用固定黑底与配套前景，覆盖其子组件读取的主题颜色。
   --color-bg-primary: black;
   --color-text-primary: #f4f7fa;
@@ -843,6 +843,9 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   > .island-material-capture:only-child { border-top: 0; padding-top: 0; }
 }
 .ds-popover.island-chat__attachments {
+  background: color-mix(in srgb, var(--color-bg-primary) 89%, var(--color-text-secondary));
+  color: var(--color-text-secondary);
+  --border-medium: color-mix(in srgb, var(--color-text-secondary) 18%, transparent);
   width: min(15rem, var(--radix-popover-content-available-width));
   max-height: var(--radix-popover-content-available-height);
   display: flex; flex-direction: column; gap: var(--size-gap-2);
@@ -852,14 +855,21 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   .island-material-row { display: flex; align-items: center; gap: var(--size-gap-1); }
   .island-material-row span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .island-material-capture { display: flex; justify-content: space-around; border-top: var(--style-stroke-width) solid var(--border-medium); padding-top: var(--size-gap-1); }
-  button { display: grid; place-items: center; padding: var(--size-gap-2); color: inherit; cursor: pointer; }
-  button:hover { color: var(--color-accent); }
+  button {
+    display: grid; place-items: center; padding: var(--size-gap-2); color: inherit; cursor: pointer;
+    background: transparent; border: 0; border-radius: var(--size-radius-base);
+  }
+  button:hover, button:focus-visible {
+    color: var(--island-accent); background: color-mix(in srgb, currentColor 12%, transparent);
+  }
 }
 .island-chat__attach { position: relative; }
 .island-attachment-count {
   position: absolute; inset-block-start: 0; inset-inline-end: 0;
   min-width: var(--size-gap-4); padding-inline: var(--size-gap-1); box-sizing: border-box;
-  background: var(--color-accent); color: var(--color-accent-foreground); border-radius: var(--size-radius-full);
+  background: color-mix(in srgb, var(--color-text-muted) 36%, var(--color-bg-primary));
+  color: var(--color-text-primary); border-radius: var(--size-radius-full);
+  box-shadow: 0 0 0 var(--style-stroke-width) var(--color-bg-primary);
   font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; text-align: center;
 }
 .island-region-picker {
