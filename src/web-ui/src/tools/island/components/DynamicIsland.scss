@@ -339,6 +339,13 @@
   }
 }
 .island-task-strip__tabs { flex: 1; overflow-x: auto; }
+.island-feedback {
+  display: grid;
+  gap: var(--size-gap-2);
+  textarea { width: 100%; box-sizing: border-box; color: inherit; background: var(--color-bg-primary); }
+  button[aria-pressed=true] { color: var(--island-accent); outline: var(--style-stroke-width) solid currentColor; }
+  p { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
 .island-l3-status {
   grid-area: 1 / 1;
   min-width: 0;

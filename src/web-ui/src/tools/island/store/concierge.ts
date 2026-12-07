@@ -66,6 +66,20 @@ export function candidateSummary(t: Ticket): CandidateSummary {
 }
 
 export interface Ticket {
+  feedback?: {
+    id: string
+    at: number
+    score: number | null
+    reason: string
+    request: string
+    criteria: string[]
+    phase: Phase
+    result: string
+    steps: string[]
+    analysis?: string
+    model?: string
+    analysisFailed?: boolean
+  }
   dismissed?: boolean
   id: string; title: string; request?: string; owner: Assistant; nextOwner?: Assistant; assignment: string
   phase: Phase; updated: number; due: number; notes: string[]; answered: boolean
