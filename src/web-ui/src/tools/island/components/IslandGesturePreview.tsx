@@ -6,7 +6,7 @@ import { compactGestures, gestureById, islandGestures } from '../store/islandGes
 import { useReducedGestureMotion } from '../hooks/useIslandGesture'
 import './IslandLimbs.scss'
 
-const options = [...compactGestures, ...islandGestures].map(({ id, name }) => ({ value: id, label: id + ' · ' + name }))
+
 
 export function IslandGesturePreview() {
   const [selected, select] = useState('L1-01')
@@ -16,10 +16,12 @@ export function IslandGesturePreview() {
   const reduced = useReducedGestureMotion() || staticPreview
   const action = gestureById.get(selected)
   const compact = selected.startsWith('L1-')
+  const options = (compact ? compactGestures : islandGestures).map(({ id, name }) => ({ value: id, label: id + ' · ' + name }))
   return <>
+    <Button onClick={() => { select(compact ? '001' : 'L1-01'); setPaused(false) }}>{compact ? 'L1 待机 · 切换到 L3' : 'L3 对话 · 切换到 L1'}</Button>
     <div className="island-gesture-preview">
       <div className="island-gesture-preview__stage" data-compact={compact}>
-        <div className="island-gesture-preview__body"><IslandEyes playing={false} expression={action?.eyes} /></div>
+        <div className={'island-gesture-preview__body dynamic-island dynamic-island--' + (compact ? 'compact' : 'voice')}><IslandEyes playing={false} expression={action?.eyes} /></div>
         {action && <IslandGestureLayer key={selected + ':' + playCount} action={action} level={compact ? 1 : 3} reduced={reduced} paused={paused} />}
       </div>
     </div>

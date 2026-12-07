@@ -323,7 +323,7 @@ export const DynamicIsland: React.FC = () => {
 
   return createPortal(
     <>
-      <div ref={shellRef} className="island-shell" data-level={level} data-carrying-briefcase={state === 'voice' || undefined}>
+      <div ref={shellRef} className="island-shell" data-level={level}>
         <div className="island-character">
         <div
           ref={islandRef}
@@ -459,10 +459,10 @@ export const DynamicIsland: React.FC = () => {
             </div>
           </div>
         </div>
-        {animation ? <IslandGestureLayer key={animation.sequence} action={animation.action} level={level} reduced={gestures.reduced} carryingBriefcase={state === 'voice'} /> : <IslandLimbs
+        {animation ? <IslandGestureLayer key={animation.sequence} action={animation.action} level={level} reduced={gestures.reduced} /> : <IslandLimbs
           key={currentAsk ? askKeyOf(currentAsk.sessionId, currentAsk.rpcId) : 'idle'}
           level={level}
-          attention={asks.length > 0}
+          attention={level !== 2 && asks.length > 0}
           mood={level !== 3 ? 'idle' : voiceMode === 'idle' ? reaction ?? (openAskKey ? 'curious' : 'idle')
             : voiceMode === 'speaking' && voiceEmotion === 'happy' ? 'pleased'
             : voiceMode === 'speaking' && (voiceEmotion === 'concerned' || voiceEmotion === 'curious' || voiceEmotion === 'calm') ? voiceEmotion

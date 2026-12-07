@@ -57,29 +57,17 @@ export function IslandCaption({ text, className }: { text: string; className: st
   </p>
 }
 
-export function IslandBasket({ anchor, children, onToggle }: { anchor: HTMLElement; children: ReactNode; onToggle: (open: boolean) => void }) {
-  const ref = useRef<HTMLDetailsElement>(null)
+export function IslandBasket({ anchor, children, open }: { anchor: HTMLElement; children: ReactNode; open: boolean }) {
+  const ref = useRef<HTMLDivElement>(null)
   const shell = anchor.closest('.island-shell')
   useEffect(() => {
-    const basket = ref.current
-    const panel = basket?.querySelector<HTMLElement>('.island-materials-panel')
-    if (!basket || !panel) return
+    if (!open || !ref.current) return
     const observer = new ResizeObserver(refreshRegions)
-    observer.observe(panel)
-    basket.addEventListener('toggle', refreshRegions)
+    observer.observe(ref.current)
     refreshRegions()
-    return () => { basket.removeEventListener('toggle', refreshRegions); observer.disconnect(); requestAnimationFrame(refreshRegions) }
-  }, [shell])
-
-  return shell && createPortal(<details ref={ref} className="island-basket island-chat__materials" onToggle={e => onToggle(e.currentTarget.open)}>
-    <summary className="no-penetrate" aria-label="对话与附件" title="对话与附件">
-      <svg viewBox="0 0 48 46" aria-hidden="true">
-        <path className="island-basket__handle" d="M15 16V10Q15 5 20 5H28Q33 5 33 10V16H27V11H21V16Z"/>
-        <rect className="island-basket__body" x="4" y="15" width="40" height="27" rx="5"/>
-        <path className="island-basket__seam" d="M5 24Q24 34 43 24"/>
-        <rect className="island-basket__body" x="21" y="26" width="6" height="6" rx="1"/>
-      </svg>
-    </summary>
-    <div className="island-materials-panel no-penetrate" aria-label="对话与附件">{children}</div>
-  </details>, shell)
+    return () => { observer.disconnect(); requestAnimationFrame(refreshRegions) }
+  }, [open, shell])
+  return open && shell && createPortal(<div className="island-basket">
+    <div ref={ref} className="island-materials-panel no-penetrate" aria-label="对话记录">{children}</div>
+  </div>, shell)
 }

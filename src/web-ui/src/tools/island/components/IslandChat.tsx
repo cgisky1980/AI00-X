@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Clipboard, Crop, FilePlus, FileText, Keyboard, Mic, Monitor, Paperclip, X } from 'lucide-react'
+import { Lightbulb, LightbulbOff, Clipboard, Crop, FilePlus, FileText, Keyboard, Mic, Monitor, Paperclip, X } from 'lucide-react'
 import { IslandBasket, IslandCaption, IslandSidecar } from './IslandSidecar'
 import { emotionPrompt, speechLines, type IslandEmotion } from '../store/islandEmotion'
 import { invoke, isTauri } from '@tauri-apps/api/core'
@@ -949,7 +949,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>}
 
     </IslandSidecar>}
-    {anchor && !region && !capturing && <IslandBasket anchor={anchor} onToggle={setHistoryOpen}>
+    {anchor && !region && !capturing && <IslandBasket anchor={anchor} open={historyOpen}>
       {history}
     </IslandBasket>}
     <PopoverContent className="island-chat__attachments no-penetrate" aria-label="本次对话附件"
@@ -1021,8 +1021,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         <Paperclip size={18} aria-hidden="true" />
         {attachments.length > 0 && <span className="island-attachment-count" aria-hidden="true">{attachments.length}</span>}
       </button></PopoverTrigger>
-      {statusSlot && createPortal(<button type="button" className="island-chat__new"
-        onPointerDown={e => e.stopPropagation()} title={t('islandTasks.new')} aria-label={t('islandTasks.new')} onClick={newConversation}>＋</button>, statusSlot)}
+      {statusSlot && createPortal(<>
+        <button type="button" className="island-chat__new" aria-expanded={historyOpen} aria-label={historyOpen ? '收起对话记录' : '展开对话记录'} title={historyOpen ? '收起对话记录' : '展开对话记录'}
+          onPointerDown={e => e.stopPropagation()} onClick={() => setHistoryOpen(open => !open)}>
+          {historyOpen ? <Lightbulb size={16} /> : <LightbulbOff size={16} />}
+        </button>
+        <button type="button" className="island-chat__new"
+        onPointerDown={e => e.stopPropagation()} title={t('islandTasks.new')} aria-label={t('islandTasks.new')} onClick={newConversation}>＋</button></>, statusSlot)}
       {keyboard ? <form className="island-chat__form" onSubmit={e => {
         e.preventDefault()
         if (draft.trim()) void sendTyped(draft)

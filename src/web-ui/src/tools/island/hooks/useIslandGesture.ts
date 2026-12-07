@@ -26,7 +26,7 @@ export function useIslandGesture(level: number, enabled: boolean, attention: boo
   const [hovered, setHovered] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [hidden, setHidden] = useState(document.hidden)
-  const blocked = !enabled || hidden || dragging
+  const blocked = !enabled || level === 2 || hidden || dragging
   const listening = voice === 'listening' || voice === 'processing'
   const idleEligible = !blocked && (level !== 1 || !hovered) && !attention && voice === 'idle' && !reduced
   const active = blocked || (playback?.source === 'idle' && !idleEligible) ? undefined : playback
@@ -37,13 +37,13 @@ export function useIslandGesture(level: number, enabled: boolean, attention: boo
 
   const play = useCallback((id: string, source: GesturePlayback['source']) => {
     const action = gestureById.get(id)
-    if (!action) return
+    if (!action || level === 2 || (level === 1) !== id.startsWith('L1-')) return
     const next = { action, source, sequence: ++sequence.current }
     setPlayback(current => {
       const priority = { idle: 0, voice: 1, event: 2, manual: 3 }
       return current && priority[current.source] > priority[source] ? current : next
     })
-  }, [])
+  }, [level])
 
   useEffect(() => {
     const sync = () => { setHidden(document.hidden); if (document.hidden) stop() }

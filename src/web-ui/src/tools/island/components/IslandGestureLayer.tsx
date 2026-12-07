@@ -23,8 +23,8 @@ const rest: Pose = { limbs: [] }
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n))
 const mix = (a: number, b: number, t: number) => a + (b - a) * t
 
-export function IslandGestureLayer({ action, level, reduced, paused = false, carryingBriefcase = false, time }: {
-  action: IslandGesture; level: number; reduced: boolean; paused?: boolean; carryingBriefcase?: boolean; time?: number
+export function IslandGestureLayer({ action, level, reduced, paused = false, time }: {
+  action: IslandGesture; level: number; reduced: boolean; paused?: boolean; time?: number
 }) {
   const id = useId()
   const svg = useRef<SVGSVGElement>(null)
@@ -83,7 +83,6 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, car
   const staticPose = action.frames[peak]
   const before = reduced ? staticPose : storyboard[index]
   const after = reduced ? staticPose : storyboard[index + 1]
-  const mirrorToLeft = carryingBriefcase && !action.frames.some(frame => frame.limbs.some(reach => reach[0] === 'left'))
 
   function layout(limb: Limb) {
     const left = limb === 'left' || limb === 'leftFoot'
@@ -93,15 +92,14 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, car
     const rootX = foot && level !== 1 ? width * (left ? .32 : .68) : left ? inset : width - inset
     const rootY = foot ? height - (level === 1 ? 16 : 4) : level === 1 ? 16 : height * .48 - 2
     function resolve(pose: Pose) {
-      const mirrored = mirrorToLeft && limb === 'left'
-      const reach = pose.limbs.find(item => item[0] === (mirrored ? 'right' : limb))
+      const reach = pose.limbs.find(item => item[0] === limb)
       const restX = level === 1 ? 14 : foot ? 4 : 16
       const restY = level === 1 ? (foot ? 14 : -14) : foot ? 18 : 15
-      const dx = reach ? reach[1] * (mirrored ? -1 : 1) : -direction * restX
+      const dx = reach ? reach[1] : -direction * restX
       const dy = reach?.[2] ?? restY
       const inward = dx * direction
       const extended = !foot && inward > 24 ? mix(inward, width / 2 - 6, clamp((inward - 24) / 21, 0, 1)) * direction : dx
-      return { x: rootX + extended, y: rootY + dy, bend: (reach?.[4] ?? 0) * (mirrored ? -1 : 1), hand: reach?.[3] }
+      return { x: rootX + extended, y: rootY + dy, bend: reach?.[4] ?? 0, hand: reach?.[3] }
     }
     const a = resolve(before)
     const b = resolve(after)
@@ -116,7 +114,7 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, car
   }
   const segments = Object.fromEntries(limbs.map(limb => [limb, layout(limb)])) as Record<Limb, ReturnType<typeof layout>>
   function propAnchor(pose: Pose) {
-    const hand = segments[carryingBriefcase ? 'left' : pose.hand ?? 'left']
+    const hand = segments[pose.hand ?? 'left']
     return { x: hand.x, y: hand.y - (pose.lift ?? 0) }
   }
   const from = propAnchor(before.prop ? before : after)
@@ -125,13 +123,11 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, car
   const Icon = prop && props[prop]
   const propOpacity = before.prop && after.prop ? 1 : before.prop ? 1 - ease : after.prop ? ease : 0
   return (
-    <svg ref={svg} className="island-gesture" data-gesture={action.id}
-      data-briefcase-motion={carryingBriefcase && !reduced || undefined} aria-hidden="true">
+    <svg ref={svg} className="island-gesture" data-gesture={action.id} aria-hidden="true">
       <defs>
-        <clipPath id={id}><rect width={width} height={height} rx={Math.min(radius, height / 2)} /></clipPath>
+        <clipPath id={id}><rect x={8} y={8} width={Math.max(0, width - 16)} height={Math.max(0, height - 16)} rx={Math.max(0, Math.min(radius, height / 2) - 8)} /></clipPath>
         <g id={id + '-limbs'}>
           {limbs.map(limb => {
-            if (limb === 'right' && carryingBriefcase) return null
             const part = segments[limb]
             return <g key={limb}>
               <path className="island-gesture__arm" d={part.path} />
@@ -141,11 +137,13 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, car
           })}
         </g>
       </defs>
-      <use href={'#' + id + '-limbs'} className="island-gesture__outline" clipPath={`url(#${id})`} />
+      <g clipPath={`url(#${id})`}>
+        {limbs.map(limb => {
+          const part = segments[limb]
+          return part.hand && <path key={limb} className="island-gesture__hand-rim" d={hands[part.hand]} transform={`translate(${part.x} ${part.y}) rotate(${part.angle})`} />
+        })}
+      </g>
       <use href={'#' + id + '-limbs'} />
-      {carryingBriefcase && <svg x="100%" y="48%" width="1" height="1" overflow="visible">
-        <path className="island-gesture__arm island-gesture__briefcase-arm" d="M-4 -2Q4 0 12 13" />
-      </svg>}
       {Icon && <g opacity={propOpacity} transform={`translate(${clamp(mix(from.x, to.x, ease), 15 - x, innerWidth - x - 15)} ${clamp(mix(from.y, to.y, ease), 15 - y, innerHeight - y - 15)}) scale(${.65 + .35 * propOpacity})`}>
         <Icon className="island-gesture__prop" x={-14} y={-14} size={28} />
       </g>}

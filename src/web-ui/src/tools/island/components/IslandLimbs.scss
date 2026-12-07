@@ -109,11 +109,7 @@ html[data-motion='full'] .island-limbs {
     stroke-linecap: round;
   }
   &__hand { fill: var(--gesture-ink); stroke: var(--gesture-ink); stroke-width: calc(var(--style-stroke-width) + var(--gesture-outline)); }
-  &__outline {
-    --gesture-ink: var(--gesture-rim);
-
-    --gesture-outline: var(--size-gap-1);
-  }
+  &__hand-rim { fill: none; stroke: var(--gesture-rim); stroke-width: var(--size-gap-1); }
   &__prop {
     color: var(--color-accent);
     fill: var(--color-bg-primary);
@@ -129,13 +125,14 @@ html[data-motion='full'] .island-limbs {
   padding: var(--size-gap-12);
   box-sizing: border-box;
 
-  &__stage { position: relative; width: min(100%, 20rem); height: calc(var(--size-gap-16) + var(--size-gap-8)); }
-  &__stage[data-compact='true'] { width: min(100%, 10rem); height: var(--size-gap-10); }
-  &__body {
-    height: 100%;
+  &__stage { position: relative; width: max-content; }
+  &__body.dynamic-island {
+    box-sizing: border-box;
+    border-color: transparent;
+    box-shadow: none;
+    transition: none;
     display: grid;
     place-items: center;
-    border-radius: var(--size-radius-full);
     background: var(--color-bg-primary);
     color: var(--color-text-primary);
   }

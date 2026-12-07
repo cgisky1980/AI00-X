@@ -5,7 +5,7 @@
   .player-controls, .player-timeline { display: flex; flex-wrap: wrap; gap: var(--size-gap-2); align-items: center; margin-block: var(--size-gap-4); }
   button, select { font: inherit; padding: var(--size-gap-2); border-radius: var(--size-radius-base); cursor: pointer; }
   .player-stage {
-    min-height: 20rem; display: grid; place-items: center; background: var(--skin-ink);
+    min-height: 28rem; display: grid; place-items: center; background: var(--skin-ink);
     border-radius: var(--size-radius-lg);
     &[data-dark='true'] { background: var(--color-bg-primary); }
   }

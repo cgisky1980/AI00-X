@@ -7,9 +7,11 @@ import '../tools/island/components/DynamicIsland.scss'
 import '../tools/island/components/IslandLimbs.scss'
 import './gesture-player.scss'
 
-const actions = [...islandGestures, ...compactGestures]
+
 function Player() {
-  const [index, setIndex] = useState(50)
+  const [level, setLevel] = useState<1 | 3>(1)
+  const actions = level === 1 ? compactGestures : islandGestures
+  const [index, setIndex] = useState(0)
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(true)
   const [restart, setRestart] = useState(0)
@@ -44,6 +46,9 @@ function Player() {
   return <main className="gesture-player">
     <h1>灵动岛动作预览</h1>
     <div className="player-controls">
+      <label>动作组 <select value={level} onChange={e => { setLevel(Number(e.target.value) === 1 ? 1 : 3); choose(0) }}>
+        <option value={1}>L1 · 待机</option><option value={3}>L3 · 对话</option>
+      </select></label>
       <label>动作 <select value={index} onChange={e => choose(Number(e.target.value))}>
         {actions.map((item, i) => <option key={item.id} value={i}>{item.id} · {item.name}</option>)}
       </select></label>
@@ -51,7 +56,7 @@ function Player() {
     </div>
     <section className="player-stage" data-dark={dark}>
       <div className="island-gesture-preview__stage" data-compact={compact}>
-        <div className="island-gesture-preview__body"><IslandEyes playing={false} expression={action.eyes} /></div>
+        <div className={'island-gesture-preview__body dynamic-island dynamic-island--' + (compact ? 'compact' : 'voice')}><IslandEyes playing={false} expression={action.eyes} /></div>
         <IslandGestureLayer key={action.id} action={action} level={compact ? 1 : 3} reduced={still} time={time} />
       </div>
     </section>
