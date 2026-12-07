@@ -108,8 +108,7 @@ html[data-motion='full'] .island-limbs {
     stroke-width: calc(var(--size-gap-2) + var(--gesture-outline));
     stroke-linecap: round;
   }
-  &__hand { fill: var(--gesture-ink); stroke: var(--gesture-ink); stroke-width: calc(var(--style-stroke-width) + var(--gesture-outline)); }
-  &__hand-rim { fill: none; stroke: var(--gesture-rim); stroke-width: var(--size-gap-1); }
+  &__inside { --gesture-ink: color-mix(in srgb, var(--gesture-rim) 32%, var(--color-bg-primary)); }
   &__prop {
     color: var(--color-accent);
     fill: var(--color-bg-primary);

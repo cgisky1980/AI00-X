@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { AudioLines, Check, BookOpen, Box, Cake, Clipboard, CloudMoon, Coffee, Circle, Drum, Flower, Flower2, Flag, Gift, Guitar, Heart, Lamp, Mic, Search, Shirt, Snowflake, Sparkles, Sprout, Square, Star, Umbrella, WandSparkles } from 'lucide-react'
-import type { Hand, IslandGesture, Limb, Pose, Prop } from '../store/islandGestures'
+import type { IslandGesture, Limb, Pose, Prop } from '../store/islandGestures'
 
 const props = {
   flower: Flower2, bouquet: Flower, heart: Heart, star: Star, note: Clipboard, lens: Search, gift: Gift,
@@ -8,15 +8,6 @@ const props = {
   cloth: Shirt, cup: Coffee, book: BookOpen, guitar: Guitar, drum: Drum, mic: Mic, cake: Cake,
   confetti: Sparkles, snow: Snowflake, lantern: Lamp, moon: CloudMoon, sprout: Sprout, box: Box,
 } satisfies Partial<Record<Prop, typeof Star>>
-
-const hands: Record<Hand, string> = {
-  palm: 'M-4 3Q-6 0-5-2L-4-5Q-3-6-2-4L-2-7Q-1-8 0-6L1-7Q3-8 3-5L4-5Q6-5 5-2L4 2Q2 6-2 5Z',
-  fist: 'M-5 1L-5-2Q-5-5-2-5H3Q6-4 6-1L5 3Q4 6 0 5L-3 4Z',
-  point: 'M-4 4L-5 0Q-5-2-2-2H-1V-9Q1-11 2-8V-3Q6-3 5 2L4 5Z',
-  pinch: 'M-4 4Q-7 1-5-3L-1-6Q1-7 3-5L5-2L3 0L1-2L-1-1L3 1L4 4Z',
-  peace: 'M-4 4L-5 0L-4-8Q-3-10-1-8L0-3L2-8Q4-10 5-8L3-2Q7-1 5 3L4 5Z',
-  thumb: 'M-5 3V-2L-2-4L-1-9Q2-11 3-8L2-4H5Q8-3 6 1L4 5H-4Z',
-}
 
 const limbs: Limb[] = ['left', 'right', 'leftFoot', 'rightFoot']
 const rest: Pose = { limbs: [] }
@@ -99,7 +90,7 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
       const dy = reach?.[2] ?? restY
       const inward = dx * direction
       const extended = !foot && inward > 24 ? mix(inward, width / 2 - 6, clamp((inward - 24) / 21, 0, 1)) * direction : dx
-      return { x: rootX + extended, y: rootY + dy, bend: reach?.[4] ?? 0, hand: reach?.[3] }
+      return { x: rootX + extended, y: rootY + dy, bend: reach?.[4] ?? 0 }
     }
     const a = resolve(before)
     const b = resolve(after)
@@ -107,8 +98,7 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
     const endY = clamp(mix(a.y, b.y, ease), 7 - y, innerHeight - y - 7)
     const bend = mix(a.bend, b.bend, ease)
     return {
-      x: endX, y: endY, foot, hand: (ease < .5 ? a.hand ?? b.hand : b.hand ?? a.hand),
-      angle: Math.atan2(endX - rootX, rootY - endY) * 180 / Math.PI,
+      x: endX, y: endY,
       path: `M${rootX} ${rootY} Q${mix(rootX, endX, .4) - bend} ${mix(rootY, endY, .42) + bend} ${endX} ${endY}`,
     }
   }
@@ -127,23 +117,11 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
       <defs>
         <clipPath id={id}><rect x={8} y={8} width={Math.max(0, width - 16)} height={Math.max(0, height - 16)} rx={Math.max(0, Math.min(radius, height / 2) - 8)} /></clipPath>
         <g id={id + '-limbs'}>
-          {limbs.map(limb => {
-            const part = segments[limb]
-            return <g key={limb}>
-              <path className="island-gesture__arm" d={part.path} />
-              {part.hand && <path className="island-gesture__hand" d={hands[part.hand]} transform={`translate(${part.x} ${part.y}) rotate(${part.angle})`} />}
-              {part.foot && <ellipse className="island-gesture__hand" cx={part.x} cy={part.y} rx="5" ry="3.5" />}
-            </g>
-          })}
+          {limbs.map(limb => <path key={limb} className="island-gesture__arm" d={segments[limb].path} />)}
         </g>
       </defs>
-      <g clipPath={`url(#${id})`}>
-        {limbs.map(limb => {
-          const part = segments[limb]
-          return part.hand && <path key={limb} className="island-gesture__hand-rim" d={hands[part.hand]} transform={`translate(${part.x} ${part.y}) rotate(${part.angle})`} />
-        })}
-      </g>
       <use href={'#' + id + '-limbs'} />
+      <use href={'#' + id + '-limbs'} className="island-gesture__inside" clipPath={`url(#${id})`} />
       {Icon && <g opacity={propOpacity} transform={`translate(${clamp(mix(from.x, to.x, ease), 15 - x, innerWidth - x - 15)} ${clamp(mix(from.y, to.y, ease), 15 - y, innerHeight - y - 15)}) scale(${.65 + .35 * propOpacity})`}>
         <Icon className="island-gesture__prop" x={-14} y={-14} size={28} />
       </g>}
