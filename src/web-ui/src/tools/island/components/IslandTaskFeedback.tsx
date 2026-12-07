@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Star } from 'lucide-react'
 import { useI18n } from '@/infrastructure/i18n'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import { updateTicket } from '../store/conciergeStore'
@@ -69,35 +70,34 @@ function exportRecords(tickets: Ticket[]) {
 export function IslandTaskFeedback({ ticket, tickets, anchor }: { ticket?: Ticket; tickets: Ticket[]; anchor: HTMLElement | null }) {
   const { t } = useI18n('vrm')
   const [open, setOpen] = useState(false)
-  const [score, setScore] = useState(0)
+  const [hover, setHover] = useState(0)
   const [reason, setReason] = useState('')
   const eligible = ticket && ['review', 'done', 'failed', 'stopped'].includes(ticket.phase)
   const records = tickets.filter(item => item.feedback)
-  if (!eligible && !records.length) return null
-  const record = eligible ? ticket.feedback : undefined
-  function save() {
+  if (!eligible) return null
+  const record = ticket.feedback
+  function save(score: number) {
     if (!eligible || !ticket || !score) return
     const feedback = snapshot(ticket, score, reason.trim())
     updateTicket(ticket.id, item => ({ ...item, feedback }))
     if (needsAnalysis(feedback)) void analyze(ticket.id, feedback)
   }
   return <>
-    <button type="button" onClick={() => {
-      setScore(record?.score ?? 0)
-      setReason(record?.reason ?? '')
-      setOpen(!open)
-    }}>{t(eligible ? 'islandTasks.rate' : 'islandTasks.records')}</button>
+    <div className="island-rating" role="group" aria-label={t('islandTasks.rate')} onMouseLeave={() => setHover(0)}>
+      {[1, 2, 3, 4, 5].map(value => <button type="button" key={value} aria-label={value + ' / 5'}
+        aria-pressed={value === record?.score} data-filled={value <= (hover || record?.score || 0)}
+        onMouseEnter={() => setHover(value)} onClick={() => {
+          save(value)
+          setOpen(true)
+        }}><Star aria-hidden="true" /></button>)}
+    </div>
     {open && anchor && <IslandSidecar anchor={anchor}>
       <div className="island-feedback">
         {eligible && <>
           <strong>{ticket.title}</strong>
-          <div role="group" aria-label={t('islandTasks.rate')}>
-            {[1, 2, 3, 4, 5].map(value => <button type="button" key={value} aria-pressed={value === score}
-              onClick={() => setScore(value)}>{value}</button>)}
-          </div>
           <textarea aria-label={t('islandTasks.reason')} placeholder={t('islandTasks.reason')} value={reason}
             onChange={event => setReason(event.target.value)} />
-          <button type="button" disabled={!score || (record?.score === score && record.reason === reason.trim())} onClick={save}>{t('islandTasks.save')}</button>
+          <button type="button" disabled={!record?.score || record.reason === reason.trim()} onClick={() => save(record!.score!)}>{t('islandTasks.save')}</button>
           {record?.score != null && <small role="status">{t('islandTasks.rated', { score: record.score })}</small>}
           {record?.analysis && <p>{record.analysis}</p>}
           {record && needsAnalysis(record) && !record.analysis && <button type="button" disabled={analyzing.has(record.id)}

@@ -860,21 +860,29 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
 .island-chat .island-chat__actions .island-chat__talk {
   position: relative;
   box-sizing: border-box;
-  width: var(--size-gap-12);
-  height: var(--size-gap-12);
+  width: calc(var(--size-gap-12) + var(--size-gap-5));
+  height: calc(var(--size-gap-12) + var(--size-gap-5));
   border-radius: var(--size-radius-full);
   flex: none;
   min-width: 0;
   padding: var(--size-gap-2);
   color: var(--color-text-primary);
-  border: var(--style-stroke-width) solid var(--island-accent);
-  background: linear-gradient(145deg, color-mix(in srgb, var(--island-accent) 53%, var(--color-bg-primary)), color-mix(in srgb, var(--island-accent) 16%, var(--color-bg-primary)));
-  svg { position: relative; }
+  --mic-rim: color-mix(in srgb, var(--island-accent) 48%, var(--color-bg-primary));
+  border: var(--style-stroke-width) solid var(--mic-rim);
+  background: radial-gradient(ellipse at 50% 108%, color-mix(in srgb, var(--island-accent) 25%, transparent), transparent 52%),
+    linear-gradient(155deg, color-mix(in srgb, var(--color-text-secondary) 13%, var(--color-bg-primary)), var(--color-bg-primary) 48%);
+  box-shadow: inset 0 var(--size-gap-1) var(--size-gap-2) var(--color-bg-primary), inset 0 calc(-1 * var(--style-stroke-width)) var(--size-gap-1) var(--mic-rim);
+  svg { position: relative; width: var(--size-gap-6); height: var(--size-gap-6); color: color-mix(in srgb, var(--island-accent) 30%, var(--color-text-primary)); }
   &[aria-pressed='true'], &:active {
-    box-shadow: 0 0 var(--size-gap-3) color-mix(in srgb, var(--island-accent) 62%, transparent);
+    border-color: var(--island-accent);
+    box-shadow: inset 0 var(--size-gap-1) var(--size-gap-2) var(--color-bg-primary), 0 0 var(--size-gap-3) color-mix(in srgb, var(--island-accent) 55%, transparent);
     .island-chat__halo { opacity: 1; }
   }
 }
+.island-rating { display: flex; align-items: center; justify-content: center; gap: var(--size-gap-1); }
+.island-rating button { display: grid; place-items: center; padding: var(--size-gap-1); }
+.island-rating svg { width: var(--size-gap-4); height: var(--size-gap-4); }
+.island-rating [data-filled='true'] svg { fill: currentColor; }
 .island-chat__halo {
   position: absolute;
   inset: 0;

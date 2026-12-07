@@ -85,7 +85,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const recipient = newInput ? undefined : currentTaskId
   const inputDestination = recipient ?? (!newInput && currentTopic ? 'topic:' + currentTopic.id : undefined)
   const recordingRecipient = useRef<string | undefined>(undefined)
-  const ticket = tasks.find(item => item.id === target) ?? tasks.find(unfinished) ?? tasks.at(-1)
+  const ticket = tasks.find(item => item.id === recipient)
   const stopPending = useRef(new Set<string>())
   function switchTask(item: Ticket) {
     useIslandAskStore.getState().setOpen(undefined)
@@ -734,7 +734,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (next) switchTask(next)
     else { select(undefined); setNewInput(true) }
   }
-  const taskTabs = taskSlot && ticket && createPortal(<div className="island-task-strip">
+  const taskTabs = taskSlot && tasks.length > 0 && createPortal(<div className="island-task-strip">
       <div className="island-task-strip__tabs">
         {tasks.map(item => <div key={item.id} className="island-task-tab" data-selected={item.id === recipient}>
           <button type="button" className="island-task-tab__title" aria-pressed={item.id === recipient}
@@ -788,7 +788,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       <div className="island-chat__wave" data-active={listening || speaking ? 'true' : 'false'} aria-hidden="true">
         {Array.from({ length: 23 }, (_, index) => <span key={index} />)}
       </div>
-      <IslandCaption className="island-chat__sentence" text={pendingMaterial ? greeting : assistantLine === progress ? '' : assistantLine} />
+      <IslandCaption className="island-chat__sentence" text={pendingMaterial ? greeting : currentTopic && !messages.length ? currentTopic.title : assistantLine === progress ? '' : assistantLine} />
       <IslandCaption className="island-chat__caption" text={userLine ? '你 · ' + userLine : ''} />
       {progress && <div className="island-chat__cua" role="status" title={progress}>{progress}</div>}
       <IslandTaskFeedback key={ticket?.id} ticket={ticket} tickets={desk.tickets} anchor={anchor} />
@@ -892,7 +892,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         title={t('islandTasks.new')} aria-label={t('islandTasks.new')} onClick={() => {
           useIslandAskStore.getState().setOpen(undefined)
           select(undefined)
-          setNewInput(true)
+          useIslandTopicStore.getState().createTopic(t('islandTasks.new'))
+          setNewInput(false)
+          setError('')
+          setAskNotice('')
           setDraft('')
           input.current?.focus()
         }}>＋</button>
