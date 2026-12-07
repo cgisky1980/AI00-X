@@ -898,6 +898,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </IslandSidecar>}
     {anchor && !region && !capturing && <IslandBasket anchor={anchor} onToggle={setHistoryOpen}>
       {history}
+    </IslandBasket>}
+    <div className="island-chat__attachments">
       {[...(pendingMaterial?.window || pendingMaterial?.image ? [pendingMaterial] : []), ...(currentTopic ? materialEntries[currentTopic.id] ?? [] : [])].map(item => (
         <div className="island-material-row" key={item.id}>
           {item.image ? <img src={item.image} alt="截图附件" /> : <FileText size={16} aria-hidden="true" />}
@@ -920,7 +922,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         <button type="button" title="添加文件" aria-label="添加文件" onClick={() => void pickAttachments()}><FilePlus size={16} aria-hidden="true"/></button>
         <button type="button" title="粘贴剪贴板文字" aria-label="粘贴剪贴板文字" onClick={() => void pasteAttachment()}><Clipboard size={16} aria-hidden="true"/></button>
       </div>
-    </IslandBasket>}
+    </div>
     {region && createPortal(<div className="island-region-picker no-penetrate" role="dialog" aria-label="框选截图" tabIndex={0}
       ref={node => node?.focus()}
       onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); closeRegion() } }}
@@ -954,8 +956,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>, document.body)}
 
     <div className="island-chat__actions">
-      <button type="button" className="island-chat__keyboard"
-        title={t('islandTasks.new')} aria-label={t('islandTasks.new')} onClick={newConversation}>＋</button>
+      {statusSlot && createPortal(<button type="button" className="island-chat__new"
+        onPointerDown={e => e.stopPropagation()} title={t('islandTasks.new')} aria-label={t('islandTasks.new')} onClick={newConversation}>＋</button>, statusSlot)}
       {keyboard ? <form className="island-chat__form" onSubmit={e => {
         e.preventDefault()
         if (draft.trim()) void sendTyped(draft)
