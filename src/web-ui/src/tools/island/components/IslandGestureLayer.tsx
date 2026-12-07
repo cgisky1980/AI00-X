@@ -88,8 +88,9 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
       const reach = pose.limbs.find(item => item[0] === limb)
       const restX = level === 1 ? 5 : foot ? 4 : 13
       const restY = level === 1 ? (foot ? 6 : -6) : 15
-      const dx = reach ? reach[1] : -direction * restX
-      const dy = reach?.[2] ?? restY
+      const lengthScale = level === 3 ? 1.08 : 1
+      const dx = (reach ? reach[1] : -direction * restX) * lengthScale
+      const dy = (reach?.[2] ?? restY) * lengthScale
       const inward = dx * direction
       const extended = !foot && inward > 24 ? mix(inward, width / 2 - 6, clamp((inward - 24) / 21, 0, 1)) * direction : dx
       return { x: rootX + extended, y: rootY + dy, bend: reach?.[4] ?? 0 }
@@ -115,7 +116,7 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
   const Icon = prop && props[prop]
   const propOpacity = before.prop && after.prop ? 1 : before.prop ? 1 - ease : after.prop ? ease : 0
   return (
-    <svg ref={svg} className="island-gesture" data-gesture={action.id} aria-hidden="true">
+    <svg ref={svg} className="island-gesture" data-gesture={action.id} data-level={level} aria-hidden="true">
       <defs>
         <clipPath id={id + '-face'}><path clipRule="evenodd" d={`M-256 -256H${width + 256}V${height + 256}H-256Z ${geometry.eyeCutout}`} /></clipPath>
         <clipPath id={id}><rect x={8} y={8} width={Math.max(0, width - 16)} height={Math.max(0, height - 16)} rx={Math.max(0, Math.min(radius, height / 2) - 8)} /></clipPath>

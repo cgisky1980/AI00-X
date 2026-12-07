@@ -24,6 +24,7 @@
 
   // 收音/播报时手稍抬（脚不动）。
   &--l1 path { stroke-width: 10; }
+  &--l3 path { stroke-width: 13; scale: 1.08; }
   &[data-mood='listening'] .island-limbs__left { transform: rotate(65deg); }
   &[data-mood='processing'] .island-limbs__left { transform: rotate(85deg); }
   &[data-mood='pleased'] .island-limbs__left { transform: rotate(90deg); }
@@ -108,6 +109,7 @@ html[data-motion='full'] .island-limbs {
     stroke-width: calc(var(--size-gap-2) + var(--gesture-outline));
     stroke-linecap: round;
   }
+  &[data-level='3'] &__arm { stroke-width: calc(var(--size-gap-2) * 1.125); }
   &__inside { --gesture-ink: color-mix(in srgb, var(--gesture-rim) 32%, var(--color-bg-primary)); }
   &__prop {
     color: var(--skin-info);
