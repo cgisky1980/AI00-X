@@ -181,8 +181,11 @@ mod native {
         ctrl: bool,
     }
 
+    /// 手势状态与完成回调通道：鼠标/键盘钩子在同一线程本地共享。
+    type HookState = Option<(Chord, mpsc::Sender<(POINT, POINT, bool)>)>;
+
     thread_local! {
-        static HOOK_STATE: RefCell<Option<(Chord, mpsc::Sender<(POINT, POINT, bool)>)>> = const { RefCell::new(None) };
+        static HOOK_STATE: RefCell<HookState> = const { RefCell::new(None) };
     }
 
     unsafe extern "system" fn mouse(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {

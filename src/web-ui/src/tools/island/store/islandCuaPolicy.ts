@@ -11,15 +11,25 @@ export const TOOL_OCCUPANCY_CAP_MS = 30_000
 /**
  * 工作流总超时：按窗口进程与指令复杂度估算，上限 5 分钟。
  *
- * Office 启动慢、浏览器导航有等待、IDE 操作偏长；「启动/安装/下载」与
- * 「搜索全部」再加权，多步指令再加 20%。
+ * Office 启动慢、浏览器导航有等待、IDE 操作偏长；「安装/下载」与「搜索全部」再加权，
+ * 多步指令再加 20%。
+ *
+ * 两处刻意为之：
+ * - PowerPoint 的进程名是 `POWERPNT.EXE`，不是 `powerpoint`，必须单独列进 Office 档，
+ *   否则 Office 窗口拿不到 ≥240s 的判据。
+ * - 目标窗口已经是浏览器时，「打开/启动」是导航而不是拉起进程，浏览器档的 ×1.3
+ *   已经覆盖导航等待，不再叠加启动权重——否则「打开首页」会算出 234s，
+ *   直接违反 P2.2「简单浏览器导航 ≤160s」的判据。安装/下载在任何进程下都仍加权。
  */
 export function calculateWorkflowTimeout(instruction: string, processName: string): number {
+  const isOffice = /excel|winword|word|powerpnt|powerpoint|outlook|office/i.test(processName)
+  const isBrowser = /chrome|firefox|edge|browser/i.test(processName)
   let multiplier = 1
-  if (/excel|word|powerpoint|outlook|office/i.test(processName)) multiplier = 2
-  else if (/chrome|firefox|edge|browser/i.test(processName)) multiplier = 1.3
+  if (isOffice) multiplier = 2
+  else if (isBrowser) multiplier = 1.3
   else if (/vscode|idea|studio/i.test(processName)) multiplier = 1.5
-  if (/启动|打开|安装|下载/.test(instruction)) multiplier *= 1.5
+  if (/安装|下载/.test(instruction)) multiplier *= 1.5
+  else if (!isBrowser && /启动|打开/.test(instruction)) multiplier *= 1.5
   if (/搜索|查找/.test(instruction) && /所有|全部/.test(instruction)) multiplier *= 1.4
   if (instruction.split(/[，。；]/).filter(step => step.trim()).length > 3) multiplier *= 1.2
   return Math.min(Math.round(120_000 * multiplier), 300_000)

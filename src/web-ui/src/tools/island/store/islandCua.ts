@@ -22,6 +22,13 @@ import { useTodoStore } from '../../todo/store/todoStore'
 import { transition, type Ticket } from './concierge'
 import { updateTicket, useConcierge } from './conciergeStore'
 import { takeDecisionLatency } from './islandDispatch'
+import {
+  TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, friendlyTool,
+  parseArgs, requiresApproval, toolSummary,
+} from './islandCuaPolicy'
+
+/** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
+export { calculateWorkflowTimeout } from './islandCuaPolicy'
 
 const log = createLogger('IslandCua')
 /** 工具回执写进 waiting 的前缀；assistant 流式刷新不得覆盖它。 */
@@ -52,7 +59,7 @@ export async function listIslandWindows(): Promise<WindowBrief[]> {
 
 let mux: DshMuxConnection | null = null
 const watched = new Set<string>()
-type Observation = { id: string; tool: string; text: string }
+type Observation = { id: string; tool: string; /** 本轮第几个工具回执（验收提示词里定位用）。 */ index: number; text: string }
 
 /** 一次工具调用的跟踪：独立计时与独立超时，一个卡住的工具不再拖垮整轮。 */
 interface ToolCallTracker {
@@ -100,6 +107,8 @@ interface ExecutionTrace {
   /** 信封命中/兜底计数（P1.2 验收）。 */
   envelopeHits: number
   envelopeFallbacks: number
+  /** 本轮遥测是否已落盘：停止/换窗口与正常结束可能撞车，只报一次。 */
+  reported?: boolean
 }
 
 /** P1.1：一轮 CUA 的阶段耗时（毫秒），整轮结束或超时时一次性落盘。 */
@@ -118,6 +127,19 @@ interface CuaSpans {
   total_ms?: number
 }
 const traces = new Map<string, ExecutionTrace>()
+/** P1.5：验收观察窗保留条数。 */
+const OBSERVATION_KEEP = 8
+/** 较早观察的单边保留长度（头 + 尾各这么多）。 */
+const OBSERVATION_SLICE = 6000
+/** 最后一条观察的硬顶：不截断优先，但不能把验收请求顶过 150KB。 */
+const FINAL_OBSERVATION_CAP = 120_000
+
+function clipObservation(text: string): string {
+  return text.length > OBSERVATION_SLICE * 2
+    ? text.slice(0, OBSERVATION_SLICE) + text.slice(-OBSERVATION_SLICE)
+    : text
+}
+
 const readTool = /(?:^|__)(?:get_window_state|snapshot|browser_snapshot|read_document)$/i
 /** 只读/幂等工具：超时后可以放心让执行器换方式重试。 */
 const idempotentTool = /(?:^|__)(?:get_window_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_processes)$/i
@@ -140,10 +162,18 @@ function resumeCalls(sessionId: string, ticket: Ticket, trace: ExecutionTrace | 
   }
 }
 
-function forgetSession(id: string) {
+/**
+ * 收掉一个会话：停计时、报遥测、关受控浏览器页面。
+ *
+ * 停止与换窗口重发都会走到这里；不报遥测的话这两类轮次会静默消失，
+ * P1.1 的「100% 运行都有记录」就成了假绿。
+ */
+function forgetSession(id: string, outcome = 'stopped') {
   watched.delete(id)
-  clearTimeout(traces.get(id)?.timer)
-  clearCallTimers(traces.get(id))
+  const trace = traces.get(id)
+  clearTimeout(trace?.timer)
+  clearCallTimers(trace)
+  if (trace) reportTelemetry(trace, outcome)
   traces.delete(id)
   abortBrowserSession(id)
 }
@@ -152,119 +182,6 @@ function publish(ticket: Ticket, message: string) {
   if (ticket.goal?.topicId) useIslandTopicStore.getState().appendMessage(ticket.goal.topicId, {
     id: crypto.randomUUID(), role: 'assistant', source: '系统', kind: 'progress', text: message, at: Date.now(),
   })
-}
-
-/**
- * 工作流总超时：按窗口进程与指令复杂度估算，上限 5 分钟。
- *
- * Office 启动慢、浏览器导航有等待、IDE 操作偏长；「启动/安装/下载」与
- * 「搜索全部」再加权，多步指令再加 20%。
- */
-export function calculateWorkflowTimeout(instruction: string, processName: string): number {
-  let multiplier = 1
-  if (/excel|word|powerpoint|outlook|office/i.test(processName)) multiplier = 2
-  else if (/chrome|firefox|edge|browser/i.test(processName)) multiplier = 1.3
-  else if (/vscode|idea|studio/i.test(processName)) multiplier = 1.5
-  if (/启动|打开|安装|下载/.test(instruction)) multiplier *= 1.5
-  if (/搜索|查找/.test(instruction) && /所有|全部/.test(instruction)) multiplier *= 1.4
-  if (instruction.split(/[，。；]/).filter(step => step.trim()).length > 3) multiplier *= 1.2
-  return Math.min(Math.round(120_000 * multiplier), 300_000)
-}
-
-/** 单个工具的超时预算：观察类 15s、交互类 10s、命令类 30s、导航类 20s。 */
-function calculateToolTimeout(name: string): number {
-  if (/get_window_state|snapshot|screenshot|read_document/i.test(name)) return 15_000
-  if (/click|type|fill|scroll|move|shortcut/i.test(name)) return 10_000
-  if (/powershell|cmd|shell|run_command/i.test(name)) return 30_000
-  if (/navigate|open|goto|launch/i.test(name)) return 20_000
-  return 15_000
-}
-
-/** 单个调用占用工作流的上限（P2.1：任何工具都不得超过 30s）。 */
-const TOOL_OCCUPANCY_CAP_MS = 30_000
-
-function parseArgs(raw: unknown): Record<string, unknown> {
-  if (raw && typeof raw === 'object') return raw as Record<string, unknown>
-  if (typeof raw !== 'string' || !raw.trim()) return {}
-  try {
-    const parsed = JSON.parse(raw) as unknown
-    return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
-  } catch {
-    return {}
-  }
-}
-
-function pickText(args: Record<string, unknown>, keys: string[]): string {
-  for (const key of keys) {
-    const value = args[key]
-    if (typeof value === 'string' && value.trim()) return value.trim()
-    if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-  }
-  return ''
-}
-
-function shorten(text: string, max = 24): string {
-  const chars = Array.from(text.replace(/\s+/g, ' ').trim())
-  return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('')
-}
-
-/** 把一次工具调用翻成岛上一句话（只取关键参数，不回显长文本）。 */
-function toolSummary(name: string, args: Record<string, unknown>): string {
-  const tool = name.split('__').at(-1) ?? name
-  if (/screenshot/i.test(tool)) return '已截图'
-  if (/get_window_state|snapshot|read_document/i.test(tool)) return '已读取界面内容'
-  if (/list_windows/i.test(tool)) return '已列出窗口'
-  if (/list_processes/i.test(tool)) return '已列出进程'
-  if (/click/i.test(tool)) {
-    const target = shorten(pickText(args, ['elementText', 'text', 'name', 'label', 'title', 'target']))
-    return target ? `已点击「${target}」` : '已点击'
-  }
-  if (/type|fill/i.test(tool)) {
-    const text = shorten(pickText(args, ['text', 'value', 'input']))
-    return text ? `已输入「${text}」` : '已输入文字'
-  }
-  if (/shortcut|key|press/i.test(tool)) {
-    const keys = shorten(pickText(args, ['keys', 'key', 'shortcut']))
-    return keys ? `已按 ${keys}` : '已按快捷键'
-  }
-  if (/scroll/i.test(tool)) return '已滚动'
-  if (/move/i.test(tool)) return '已移动指针'
-  if (/wait/i.test(tool)) return '已等待界面响应'
-  if (/navigate|goto|open|launch/i.test(tool)) {
-    const url = shorten(pickText(args, ['url', 'target']), 40)
-    return url ? `已打开 ${url}` : '已打开页面'
-  }
-  if (/powershell|cmd|shell|run_command/i.test(tool)) return '已执行命令'
-  return `已完成 ${friendlyTool(name)}`
-}
-
-const SAFE_TOOL = /(?:^|__)(?:get_window_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_processes|get_title|get_url|wait_for)$/i
-const HIGH_RISK_TOOL = /(?:^|__)(?:powershell|cmd|shell|run_command|file_delete|file_write|registry|browser_eval|eval)/i
-const DANGER_WORDS = ['delete', 'remove', 'uninstall', 'format', 'erase', '删除', '卸载', '格式化', '清空']
-const SENSITIVE_FIELD = /password|passwd|密码|credit|card|银行卡|身份证|secret|token/i
-
-/**
- * 审批分级：只读与普通交互自动放行；改系统、危险点击、敏感字段输入必须由人确认。
- *
- * 宿主无法重放单个工具，所以「自动放行」只针对可逆动作；
- * 删除类点击与敏感输入即使工具本身是 click/type 也要拦下。
- */
-function requiresApproval(toolName: string, args: Record<string, unknown>, reason?: string): { required: boolean; reason?: string } {
-  if (SAFE_TOOL.test(toolName)) return { required: false }
-  if (HIGH_RISK_TOOL.test(toolName)) {
-    return { required: true, reason: reason || `${friendlyTool(toolName)} 可能修改系统` }
-  }
-  if (/click/i.test(toolName)) {
-    const element = pickText(args, ['elementText', 'text', 'name', 'label', 'title']).toLowerCase()
-    if (DANGER_WORDS.some(word => element.includes(word))) {
-      return { required: true, reason: `点击「${shorten(element)}」按钮` }
-    }
-  }
-  if (/type|fill/i.test(toolName)) {
-    const field = pickText(args, ['fieldType', 'name', 'label', 'placeholder', 'selector'])
-    if (SENSITIVE_FIELD.test(field)) return { required: true, reason: '在敏感字段输入内容' }
-  }
-  return { required: false }
 }
 
 function monitor(sessionId: string, ticket: Ticket) {
@@ -289,6 +206,8 @@ function monitor(sessionId: string, ticket: Ticket) {
  * （`island_cua_telemetry` → `<user_data>/island_cua/island_cua_telemetry.ndjson`）。
  */
 function reportTelemetry(trace: ExecutionTrace, outcome: string) {
+  if (trace.reported) return
+  trace.reported = true
   const spans = trace.spans
   spans.total_ms = Date.now() - trace.startedAt
   spans.mux_wait_ms = trace.muxWaitMs
@@ -301,12 +220,12 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     `cua run ${trace.ticketId} total=${spans.total_ms}ms gaps=${sum(gaps)}ms tools=${sum(tools)}ms verify=${spans.verify_ms ?? 0}ms`
       + ` outcome=${outcome} envelope=${trace.envelopeHits}/${trace.envelopeHits + trace.envelopeFallbacks}`,
   )
-  const record = {
+  emitTelemetry({
     at: new Date().toISOString(),
     ticketId: trace.ticketId,
     outcome,
     workflowTimeoutMs: trace.timeoutMs,
-    spans,
+    ...normalizeSpans(spans),
     toolCount: trace.tools.length,
     tools: trace.tools,
     timeouts: trace.timeouts,
@@ -315,9 +234,82 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     envelopeHits: trace.envelopeHits,
     envelopeFallbacks: trace.envelopeFallbacks,
     uiFeedbackMaxMs: Math.max(0, ...spans.ui_feedback_delay_ms),
+  })
+}
+
+/**
+ * P1.1 判据要求「11 个 span 字段齐全，缺的显式 null 并给原因」。
+ *
+ * JSON.stringify 会把 undefined 直接吞掉，缺字段就等于没上报；这里统一补 null，
+ * 并把每个 null 的成因写进 `nullSpans`，离线复算时能区分「没发生」和「丢了」。
+ */
+const NULL_SPAN_REASON: Record<string, string> = {
+  intent_ms: '本轮没有经过意图判别（缓存命中或直接指定窗口）',
+  scope_ms: '未做范围分析',
+  capture_ms: '未采集目标窗口',
+  session_create_ms: '会话创建未执行',
+  mux_wait_ms: '未等待订阅确认',
+  first_response_ms: '未收到首个流式回复',
+  verify_ms: '未进入验收',
+  total_ms: '未完成整轮',
+}
+
+function normalizeSpans(spans: Partial<CuaSpans>): { spans: Record<string, unknown>; nullSpans: Record<string, string> } {
+  const numeric: Array<keyof CuaSpans> = [
+    'intent_ms', 'scope_ms', 'capture_ms', 'session_create_ms', 'mux_wait_ms',
+    'first_response_ms', 'verify_ms', 'total_ms',
+  ]
+  const arrays: Array<keyof CuaSpans> = ['tool_ms', 'gap_ms', 'ui_feedback_delay_ms']
+  const out: Record<string, unknown> = {}
+  const nullSpans: Record<string, string> = {}
+  for (const key of numeric) {
+    const value = spans[key]
+    if (typeof value === 'number' && Number.isFinite(value)) out[key] = value
+    else {
+      out[key] = null
+      nullSpans[key] = NULL_SPAN_REASON[key] ?? '本轮未产生该阶段'
+    }
   }
+  for (const key of arrays) out[key] = Array.isArray(spans[key]) ? spans[key] : []
+  return { spans: out, nullSpans }
+}
+
+/** 落一条遥测记录；失败只吞掉，不阻断岛上回执。 */
+function emitTelemetry(record: Record<string, unknown>) {
   void invoke('island_cua_telemetry', { record }).catch(() => {
     // 遥测落盘失败不阻断岛上回执。
+  })
+}
+
+/**
+ * P1.1：建会话前就中止的轮次也要留一条记录（否则「100% 运行都有遥测」是假绿）。
+ *
+ * 这些路径没有 ExecutionTrace，只有 `startIslandCua` 已经量到的几个阶段。
+ */
+function reportAbortTelemetry(
+  ticketId: string,
+  outcome: string,
+  reason: string,
+  partial: { intent_ms?: number; scope_ms?: number; capture_ms?: number; session_create_ms?: number },
+) {
+  const { spans, nullSpans } = normalizeSpans(partial)
+  log.info(`cua run ${ticketId} aborted outcome=${outcome} reason=${reason}`)
+  emitTelemetry({
+    at: new Date().toISOString(),
+    ticketId,
+    outcome,
+    reason,
+    workflowTimeoutMs: null,
+    spans,
+    nullSpans,
+    toolCount: 0,
+    tools: [],
+    timeouts: [],
+    parallelOverlaps: 0,
+    observations: 0,
+    envelopeHits: 0,
+    envelopeFallbacks: 0,
+    uiFeedbackMaxMs: 0,
   })
 }
 
@@ -446,12 +438,6 @@ function waitMuxSubscribed(sessionId: string, timeoutMs = 1200): Promise<number>
 
 function ticketOf(sessionId: string): Ticket | undefined {
   return useConcierge.getState().desk.tickets.find(t => t.agentSessionId === sessionId && t.cua)
-}
-
-function friendlyTool(name: string): string {
-  const parts = name.split('__')
-  if (parts.length >= 3) return `${parts[1]} · ${parts.slice(2).join('__')}`
-  return name || '工具'
 }
 
 function turnError(event: { data?: unknown }): string | undefined {
@@ -642,8 +628,12 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       measureFeedback(trace, arrivedAt)
       publish(ticket, summary)
       if (readTool.test(tool) && call.revision === trace.revision && value.trim()) {
-        trace.observations.push({ id, tool, text: value.slice(0, 6000) + (value.length > 6000 ? value.slice(-6000) : '') })
-        trace.observations = trace.observations.slice(-8)
+        // P1.5：验收观察窗 = 最近 8 条；较早的按 6KB 头 + 6KB 尾截断，
+        // **最后一条不截断**（验收要求逐字引用最终状态），只受 120KB 硬顶保护，
+        // 保证整份验收请求仍在 150KB 以内。
+        trace.observations = trace.observations.map(o => ({ ...o, text: clipObservation(o.text) }))
+        trace.observations.push({ id, tool, index: trace.tools.length, text: value.slice(0, FINAL_OBSERVATION_CAP) })
+        trace.observations = trace.observations.slice(-OBSERVATION_KEEP)
       }
     }
     return
@@ -852,7 +842,7 @@ export async function startIslandCua(
   if (!ticket) return 'failed'
   // 换窗口重发：先停掉旧会话，避免两个界面代理同时操作桌面。
   if (ticket.agentSessionId) {
-    forgetSession(ticket.agentSessionId)
+    forgetSession(ticket.agentSessionId, 'replaced')
     updateTicket(ticketId, t => ({ ...t, agentSessionId: undefined }))
     try {
       await dshSession.cancel(ticket.agentSessionId)
@@ -869,12 +859,15 @@ export async function startIslandCua(
       ? await invoke<WindowContext>('island_capture_window', { windowId })
       : await invoke<WindowContext>('island_capture_context')
   } catch (error) {
+    const captureMs = Math.round(performance.now() - captureStarted)
     // P2.4：截图硬失败（宿主已重试 3 次）→ 建会话前中止并让用户处理，绝不盲跑。
     if (captureErrorKind(error) === 'screenshotUnavailable') {
+      reportAbortTelemetry(ticketId, 'aborted-capture', captureErrorReason(error), { intent_ms: takeDecisionLatency(), capture_ms: captureMs })
       abort(ticketId, '无法截取目标窗口，请还原窗口或改选窗口。', `界面操作未启动：${captureErrorReason(error)}`, 'question')
       return 'failed'
     }
     if (windowId) {
+      reportAbortTelemetry(ticketId, 'aborted-capture', captureErrorReason(error), { intent_ms: takeDecisionLatency(), capture_ms: captureMs })
       abort(ticketId, '指定的窗口不可用，请重新选择。', `界面操作未启动：${captureErrorReason(error)}`, 'question')
       return 'failed'
     }
@@ -893,6 +886,7 @@ export async function startIslandCua(
     try {
       projectDir = await invoke<string>('island_cua_workspace', { requestId: ticketId })
     } catch (error) {
+      reportAbortTelemetry(ticketId, 'aborted-workspace', String(error), { intent_ms: takeDecisionLatency(), capture_ms: captureMs })
       abort(ticketId, '无法准备岛内工作目录。', `界面操作未启动：${String(error)}`, 'failed')
       return 'failed'
     }
@@ -1190,6 +1184,9 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
   const context = entry.context
   const projectDir = entry.projectDir
   if (!context || !projectDir) {
+    reportAbortTelemetry(ticketId, 'aborted-preflight', '界面操作缺少目标窗口或工作目录。', {
+      intent_ms: takeDecisionLatency(), capture_ms: entry.spans?.capture_ms, scope_ms: entry.spans?.scope_ms,
+    })
     abort(ticketId, undefined, '界面操作缺少目标窗口或工作目录。', 'failed')
     return
   }
@@ -1254,6 +1251,10 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
   }
   const sessionCreateMs = Math.round(performance.now() - createStarted)
   if (!sessionId) {
+    reportAbortTelemetry(ticketId, 'session-create-failed', String(createError), {
+      intent_ms: takeDecisionLatency(), capture_ms: entry.spans?.capture_ms,
+      scope_ms: entry.spans?.scope_ms, session_create_ms: sessionCreateMs,
+    })
     updateTicket(ticketId, t => transition({
       ...t,
       waiting: undefined,
@@ -1343,6 +1344,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       return
     }
     watched.delete(sessionId)
+    reportTelemetry(trace, 'dispatch-failed')
     clearTimeout(traces.get(sessionId)?.timer)
     clearCallTimers(traces.get(sessionId))
     traces.delete(sessionId)
