@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Globe, X } from 'lucide-react'
 import BrowserPanel from './scenes/browser/BrowserPanel'
 import { WindowTitleBar } from '@/infrastructure/windows/WindowTitleBar'
@@ -8,6 +8,22 @@ interface Page { id: string; url: string }
 export default function BrowserWindowApp() {
   const [pages, setPages] = useState<Page[]>([])
   const [active, select] = useState('')
+  const [menu, setMenu] = useState<HTMLDivElement | null>(null)
+  const [clearance, setClearance] = useState(0)
+  const content = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (!menu) { setClearance(0); return }
+    // The page is a native child WebView above all DOM layers. Reserve the menu's
+    // footprint so the existing viewport observer moves and resizes that child.
+    const measure = () => {
+      if (content.current) setClearance(Math.max(0, Math.ceil(menu.getBoundingClientRect().bottom - content.current.getBoundingClientRect().top)))
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(menu)
+    const frame = requestAnimationFrame(measure)
+    window.addEventListener('resize', measure)
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', measure) }
+  }, [menu])
   useEffect(() => {
     const receive = () => {
       const added = takePendingWindowGroup<Page>('browser:open').filter(page =>
@@ -34,8 +50,8 @@ export default function BrowserWindowApp() {
           }}><X aria-hidden="true" /></button>}
       </div>
     })}</nav>
-  return <WindowTitleBar title="浏览器" leading={tabs}>
-    <main className="browser-window">
+  return <WindowTitleBar title="浏览器" leading={tabs} skinMenuRef={setMenu}>
+    <main className="browser-window" ref={content} style={{ boxSizing: 'border-box', paddingTop: clearance }}>
     {pages.map(page => <section hidden={page.id !== active} key={page.id}>
       <BrowserPanel isActive={page.id === active} initialUrl={page.url} taskId={page.id} />
     </section>)}

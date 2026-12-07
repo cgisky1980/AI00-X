@@ -30,6 +30,7 @@ import { useTheme } from '@/infrastructure/theme/hooks/useTheme';
 import './WindowTitleBar.scss';
 
 export interface WindowTitleBarProps {
+  skinMenuRef?: (element: HTMLDivElement | null) => void;
   /** 窗口标题（与 app-windows.json 的 title 一致） */
   title: string;
   /** 标题后跟随的左侧元信息插槽（如 Lv/积分徽标） */
@@ -40,7 +41,7 @@ export interface WindowTitleBarProps {
   children: ReactNode;
 }
 
-export function WindowTitleBar({ title, leading, actions, children }: WindowTitleBarProps) {
+export function WindowTitleBar({ title, leading, actions, children, skinMenuRef }: WindowTitleBarProps) {
   const { handleMinimize, handleMaximize, handleClose, isMaximized } = useWindowControls();
   const { t } = useTranslation('common');
   /** 皮肤：与设置页同一持久化链路 */
@@ -85,7 +86,7 @@ export function WindowTitleBar({ title, leading, actions, children }: WindowTitl
                 <Palette size={16} />
               </IconButton>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent align="end" ref={skinMenuRef}>
               <DropdownMenuLabel>{t('theme.skin', { defaultValue: '界面皮肤' })}</DropdownMenuLabel>
               <DropdownMenuRadioGroup
                 value={skinId}
