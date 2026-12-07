@@ -169,6 +169,8 @@ def main():
     parser.add_argument("--compare-factored", action="store_true")
     parser.add_argument("--holdout", type=Path)
     parser.add_argument("--extra-training", type=Path)
+    parser.add_argument("--targeted-training", type=Path)
+    parser.add_argument("--targeted-eval", type=Path)
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
@@ -186,6 +188,8 @@ def main():
         parser.error("--compare-factored requires --more-prompts")
     if args.extra_training and (not args.more_prompts or args.compare_factored):
         parser.error("--extra-training requires --more-prompts without --compare-factored")
+    if bool(args.targeted_training) != bool(args.targeted_eval) or (args.targeted_training and not args.extra_training):
+        parser.error("targeted comparison requires --targeted-training, --targeted-eval and --extra-training")
     torch.set_num_threads(4)
     args.output.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(args.jev_root / "src"))
@@ -208,7 +212,9 @@ def main():
         compare_prompts(args.output, checkpoint.name, model, tokenizer, device, args.batch_size,
                         seed, train, test, external, args.more_prompts,
                         read_jsonl(args.holdout) if args.holdout else [], args.compare_factored,
-                        read_jsonl(args.extra_training) if args.extra_training else [])
+                        read_jsonl(args.extra_training) if args.extra_training else [],
+                        read_jsonl(args.targeted_training) if args.targeted_training else [],
+                        read_jsonl(args.targeted_eval) if args.targeted_eval else [])
         return
     external = read_jsonl(client / "test" / "island-intent-eval-en-ja-v1.jsonl") if args.compare_architectures else []
     features = extract(train + test + external, model, tokenizer, device, args.batch_size)
@@ -297,15 +303,17 @@ def compare_architectures(output, x, y, original, original_labels, external, row
 
 
 def compare_prompts(output, checkpoint, model, tokenizer, device, batch_size, seed, train, test, external,
-                    more=False, holdout=(), factored=False, extra=()):
+                    more=False, holdout=(), factored=False, extra=(), targeted=(), targeted_eval=()):
     labels = torch.tensor([LABELS.index(row["label"]) for row in train])
-    evaluation = test + external + list(holdout)
+    evaluation = test + external + list(holdout) + list(targeted_eval)
     expected = torch.tensor([LABELS.index(row["kind"]) for row in evaluation])
     by_set = {"original": torch.arange(len(test))}
     for locale in sorted({row["locale"] for row in external}):
         by_set[locale] = torch.tensor([len(test) + i for i, row in enumerate(external) if row["locale"] == locale])
     if holdout:
-        by_set["holdout"] = torch.arange(len(test) + len(external), len(evaluation))
+        by_set["holdout"] = torch.arange(len(test) + len(external), len(evaluation) - len(targeted_eval))
+    if targeted_eval:
+        by_set["targeted-eval"] = torch.arange(len(evaluation) - len(targeted_eval), len(evaluation))
     weights = torch.ones(len(train))
     weights[len(seed):] = len(seed) / (len(train) - len(seed))
     variants = {"baseline": PREFIX}
@@ -327,8 +335,9 @@ def compare_prompts(output, checkpoint, model, tokenizer, device, batch_size, se
         formats = {"contrast-examples": formats["contrast-examples"]}
     for name, (prefix, suffix) in formats.items():
         print(f"Prompt: {name}", flush=True)
-        features = extract(train + list(extra) + evaluation, model, tokenizer, device, batch_size, prefix, suffix)
-        fit_x, test_x = features[:len(train) + len(extra)], features[len(train) + len(extra):]
+        features = extract(train + list(extra) + list(targeted) + evaluation, model, tokenizer, device,
+                           batch_size, prefix, suffix)
+        fit_x, targeted_x, test_x = features.split((len(train) + len(extra), len(targeted), len(evaluation)))
         head = fit(fit_x[:len(train)], labels, weights)
         logits = test_x @ head["weight"].T + head["bias"]
         report[name] = {key: evaluate(logits[indices], expected[indices]) for key, indices in by_set.items()}
@@ -342,6 +351,31 @@ def compare_prompts(output, checkpoint, model, tokenizer, device, batch_size, se
                 "labels": json.dumps(LABELS), "checkpoint": checkpoint, "prompt_prefix": prefix,
                 "prompt_suffix": suffix,
             })
+            if targeted:
+                all_x = torch.cat((fit_x, targeted_x))
+                all_y = torch.cat((expanded_labels, torch.tensor([LABELS.index(row["label"]) for row in targeted])))
+                all_weights = torch.cat((expanded_weights, torch.full((len(targeted),), 0.25 * len(seed) / len(targeted))))
+                updated = fit(all_x, all_y, all_weights)
+                updated_logits = test_x @ updated["weight"].T + updated["bias"]
+                rescored = updated_logits.clone()
+                top = updated_logits.topk(2, dim=1)
+                for pair in (("delegate", "qa"), ("delegate", "vision"), ("delegate", "followup"),
+                             ("tasks", "projects"), ("desktop", "vision"), ("desktop", "navigate")):
+                    i, j = (LABELS.index(label) for label in pair)
+                    eligible = ((top.indices == i).any(1) & (top.indices == j).any(1)
+                                & (top.values[:, 0] - top.values[:, 1] < 2.0))
+                    subset = (all_y == i) | (all_y == j)
+                    binary = fit(all_x[subset], (all_y[subset] == j).long(), all_weights[subset], class_count=2)
+                    pair_logits = test_x[eligible] @ binary["weight"].T + binary["bias"]
+                    total = updated_logits[eligible][:, [i, j]].logsumexp(1, keepdim=True)
+                    rescored[eligible, i] = (total + pair_logits.log_softmax(1))[:, 0]
+                    rescored[eligible, j] = (total + pair_logits.log_softmax(1))[:, 1]
+                for name_, scores in (("targeted", updated_logits), ("targeted-pairwise", rescored)):
+                    report[name_] = {key: evaluate(scores[ix], expected[ix]) for key, ix in by_set.items()}
+                save_file(updated, str(output / "island-targeted.safetensors"), metadata={
+                    "labels": json.dumps(LABELS), "checkpoint": checkpoint, "prompt_prefix": prefix,
+                    "prompt_suffix": suffix,
+                })
         if factored:
             fit_x, test_x = features[:len(train)], features[len(train):]
             clarify = labels == LABELS.index("clarify")

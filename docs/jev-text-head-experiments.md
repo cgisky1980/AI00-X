@@ -55,4 +55,20 @@ For desktop shadow testing, copy `scripts/jev/models/island-text-head.safetensor
 
 Candidate SHA-256: `a4009ae7c905b4c194004313b4c9d05e7e30afcff8533d1f2e2571d29a55dce6`. Refit using `--compare-prompts --more-prompts --holdout test/island-intent-prompt-holdout-v1.jsonl --extra-training scripts/jev/data/island-intent-train-v3-boundaries.jsonl`.
 
+## Targeted boundary training
+
+The 4,785-row experiment adds 81 authored Chinese, English, and Japanese records focused on new deliverables, project and task lookup, and desktop operation. The additional evaluation set contains 54 authored records with no normalized exact text matches against the earlier evaluation or training records.
+
+| Model | Prior 477 | New 54 | Combined |
+| --- | ---: | ---: | ---: |
+| 4,704-row head, HF | 436 | 41 | 477/531 |
+| 4,785-row head, HF | 431 | 48 | 479/531 |
+| 4,785-row head with binary rescoring, HF | 430 | 49 | 479/531 |
+| 4,704-row head, desktop Q8 | 433 | 41 | 474/531 |
+| 4,785-row head, desktop Q8 | 432 | 48 | 480/531 |
+
+Binary rescoring uses the same hidden state and only considers six selected label pairs when they are the top two and the logit gap is below 2.0. It produced no combined gain over the targeted head. At 0.9 the targeted desktop head classified 371 of 380 accepted inputs correctly. Its native CUDA warm P95 was 33.1 ms over 531 requests. The existing shadow asset remains pinned while the targeted candidate needs latency work and validation on real requests.
+
+To reproduce, append `--targeted-training scripts/jev/data/island-intent-train-v4-targeted.jsonl --targeted-eval test/island-intent-targeted-v1.jsonl` to the preceding refit options.
+
 Use `train_island_intent_head.py --compare-architectures` for the HF comparison, `train_extension_heads.py` for the six prototypes, and `cargo build --release -p ai00-x-desktop --example jev_text_probe` for desktop replay. The replay reads JSONL from stdin with `id`, `expected`, and a compact JSON string in `payload`. Use the desktop runtime path through `AI00X_RUNTIME_DIR` when running the probe from the examples directory.

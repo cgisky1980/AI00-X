@@ -1,0 +1,54 @@
+{"id":"target-test-qa-1-1","locale":"zh-CN","kind":"qa","text":"不改文件，解释一下折旧表为什么有两套金额"}
+{"id":"target-test-qa-1-2","locale":"en-US","kind":"qa","text":"Why would a depreciation sheet contain two different amounts?"}
+{"id":"target-test-qa-1-3","locale":"ja-JP","kind":"qa","text":"減価償却表に金額が二種類あるのはなぜ？"}
+{"id":"target-test-qa-2-1","locale":"zh-CN","kind":"qa","text":"怎么判断一条物料验收记录完整不完整"}
+{"id":"target-test-qa-2-2","locale":"en-US","kind":"qa","text":"What makes a receiving inspection entry complete?"}
+{"id":"target-test-qa-2-3","locale":"ja-JP","kind":"qa","text":"資材の検収記録が完全かどうか、どう判断する？"}
+{"id":"target-test-delegate-1-1","locale":"zh-CN","kind":"delegate","text":"照随附的课程表，另做一张能寄给家长的放学指引","materials":["schedule.csv"]}
+{"id":"target-test-delegate-1-2","locale":"en-US","kind":"delegate","text":"Use the attached timetable to produce a new dismissal guide we can send to parents.","materials":["schedule.csv"]}
+{"id":"target-test-delegate-1-3","locale":"ja-JP","kind":"delegate","text":"添付の時間割をもとに、保護者に送れる下校案内を新しく作って。","materials":["schedule.csv"]}
+{"id":"target-test-delegate-2-1","locale":"zh-CN","kind":"delegate","text":"另起一份温室巡检交接文档，旧的温室平面图先不要动","tasks":[{"id":"t1","title":"温室平面图"}]}
+{"id":"target-test-delegate-2-2","locale":"en-US","kind":"delegate","text":"Produce a separate greenhouse inspection handover document. Leave the existing floor plan as it is.","tasks":[{"id":"t1","title":"Greenhouse floor plan"}]}
+{"id":"target-test-delegate-2-3","locale":"ja-JP","kind":"delegate","text":"既存の温室平面図はそのままで、点検の引き継ぎ資料を別に作成して。","tasks":[{"id":"t1","title":"温室平面図"}]}
+{"id":"target-test-followup-1-1","locale":"zh-CN","kind":"followup","text":"接着做之前的下校指引，加一条下雨天的接人路线","tasks":[{"id":"t1","title":"下校指引"}]}
+{"id":"target-test-followup-1-2","locale":"en-US","kind":"followup","text":"Keep working on the existing dismissal guide and include pickup directions for rainy days.","tasks":[{"id":"t1","title":"Dismissal guide"}]}
+{"id":"target-test-followup-1-3","locale":"ja-JP","kind":"followup","text":"作成中の下校案内に、雨天時の迎えの動線を追加して続けて。","tasks":[{"id":"t1","title":"下校案内"}]}
+{"id":"target-test-followup-2-1","locale":"zh-CN","kind":"followup","text":"那份在做的温室平面图继续修改，标出二号门","tasks":[{"id":"t1","title":"温室平面图"}]}
+{"id":"target-test-followup-2-2","locale":"en-US","kind":"followup","text":"Resume the greenhouse floor plan edit and mark door two.","tasks":[{"id":"t1","title":"Greenhouse floor plan"}]}
+{"id":"target-test-followup-2-3","locale":"ja-JP","kind":"followup","text":"作業中の温室平面図を再開して、二番の入口を記入して。","tasks":[{"id":"t1","title":"温室平面図"}]}
+{"id":"target-test-projects-1-1","locale":"zh-CN","kind":"projects","text":"纸质票据归档项目是什么时候开始的","projects":[{"id":"p1","name":"纸质票据归档"}]}
+{"id":"target-test-projects-1-2","locale":"en-US","kind":"projects","text":"When did the Paper Receipt Archive project start?","projects":[{"id":"p1","name":"Paper Receipt Archive"}]}
+{"id":"target-test-projects-1-3","locale":"ja-JP","kind":"projects","text":"紙の領収書アーカイブのプロジェクトはいつ始まった？","projects":[{"id":"p1","name":"紙の領収書アーカイブ"}]}
+{"id":"target-test-projects-2-1","locale":"zh-CN","kind":"projects","text":"春季展演项目由谁牵头","projects":[{"id":"p1","name":"春季展演"}]}
+{"id":"target-test-projects-2-2","locale":"en-US","kind":"projects","text":"Who's leading the Spring Showcase project?","projects":[{"id":"p1","name":"Spring Showcase"}]}
+{"id":"target-test-projects-2-3","locale":"ja-JP","kind":"projects","text":"春の発表会プロジェクトの責任者は誰？","projects":[{"id":"p1","name":"春の発表会"}]}
+{"id":"target-test-tasks-1-1","locale":"zh-CN","kind":"tasks","text":"纸质票据归档项目里还剩几项待签字","projects":[{"id":"p1","name":"纸质票据归档"}]}
+{"id":"target-test-tasks-1-2","locale":"en-US","kind":"tasks","text":"How many assignments in Paper Receipt Archive are still awaiting sign-off?","projects":[{"id":"p1","name":"Paper Receipt Archive"}]}
+{"id":"target-test-tasks-1-3","locale":"ja-JP","kind":"tasks","text":"紙の領収書アーカイブで承認待ちのタスクは何件？","projects":[{"id":"p1","name":"紙の領収書アーカイブ"}]}
+{"id":"target-test-tasks-2-1","locale":"zh-CN","kind":"tasks","text":"春季展演项目下哪条待办上周被退回了","projects":[{"id":"p1","name":"春季展演"}]}
+{"id":"target-test-tasks-2-2","locale":"en-US","kind":"tasks","text":"Which task under Spring Showcase was returned for changes last week?","projects":[{"id":"p1","name":"Spring Showcase"}]}
+{"id":"target-test-tasks-2-3","locale":"ja-JP","kind":"tasks","text":"春の発表会で先週差し戻されたタスクはどれ？","projects":[{"id":"p1","name":"春の発表会"}]}
+{"id":"target-test-desktop-1-1","locale":"zh-CN","kind":"desktop","text":"照截图标的顺序，在当前文档里实际点开那两个选项","materials":["reference.png"]}
+{"id":"target-test-desktop-1-2","locale":"en-US","kind":"desktop","text":"Use the screenshot as a guide and open those two options in the current document.","materials":["reference.png"]}
+{"id":"target-test-desktop-1-3","locale":"ja-JP","kind":"desktop","text":"画像で示された順番で、今の文書の二つの項目を実際に開いて。","materials":["reference.png"]}
+{"id":"target-test-desktop-2-1","locale":"zh-CN","kind":"desktop","text":"进 https://example.com/roster 后切到夜班名单"}
+{"id":"target-test-desktop-2-2","locale":"en-US","kind":"desktop","text":"Go to https://example.com/roster and switch to the night-shift list."}
+{"id":"target-test-desktop-2-3","locale":"ja-JP","kind":"desktop","text":"https://example.com/roster を開いて、夜勤の一覧に切り替えて。"}
+{"id":"target-test-vision-1-1","locale":"zh-CN","kind":"vision","text":"截图中哪两个选项被圈起来了","materials":["reference.png"]}
+{"id":"target-test-vision-1-2","locale":"en-US","kind":"vision","text":"Which two options are circled in the screenshot?","materials":["reference.png"]}
+{"id":"target-test-vision-1-3","locale":"ja-JP","kind":"vision","text":"スクリーンショットではどの2項目が丸で囲まれている？","materials":["reference.png"]}
+{"id":"target-test-vision-2-1","locale":"zh-CN","kind":"vision","text":"发来的照片里标签是倒着贴的吗","materials":["reference.png"]}
+{"id":"target-test-vision-2-2","locale":"en-US","kind":"vision","text":"Is the label upside down in the attached photo?","materials":["reference.png"]}
+{"id":"target-test-vision-2-3","locale":"ja-JP","kind":"vision","text":"添付写真のラベルは逆さまに貼られている？","materials":["reference.png"]}
+{"id":"target-test-navigate-1-1","locale":"zh-CN","kind":"navigate","text":"进 https://example.com/roster 就好"}
+{"id":"target-test-navigate-1-2","locale":"en-US","kind":"navigate","text":"Just open https://example.com/roster."}
+{"id":"target-test-navigate-1-3","locale":"ja-JP","kind":"navigate","text":"https://example.com/roster を開くだけでいいよ。"}
+{"id":"target-test-navigate-2-1","locale":"zh-CN","kind":"navigate","text":"在浏览器中调出 https://example.net/staff/calendar?shift=late"}
+{"id":"target-test-navigate-2-2","locale":"en-US","kind":"navigate","text":"Bring up https://example.net/staff/calendar?shift=late in the browser."}
+{"id":"target-test-navigate-2-3","locale":"ja-JP","kind":"navigate","text":"ブラウザーで https://example.net/staff/calendar?shift=late を表示して。"}
+{"id":"target-test-clarify-1-1","locale":"zh-CN","kind":"clarify","text":"截图中哪两个选项被圈起来了"}
+{"id":"target-test-clarify-1-2","locale":"en-US","kind":"clarify","text":"Which two options are circled in the screenshot?"}
+{"id":"target-test-clarify-1-3","locale":"ja-JP","kind":"clarify","text":"スクリーンショットではどの2項目が丸で囲まれている？"}
+{"id":"target-test-clarify-2-1","locale":"zh-CN","kind":"clarify","text":"继续弄昨天那份修改稿","tasks":[{"id":"t1","title":"Revision A"},{"id":"t2","title":"Revision B"}]}
+{"id":"target-test-clarify-2-2","locale":"en-US","kind":"clarify","text":"Keep going with yesterday's revision.","tasks":[{"id":"t1","title":"Revision A"},{"id":"t2","title":"Revision B"}]}
+{"id":"target-test-clarify-2-3","locale":"ja-JP","kind":"clarify","text":"昨日の修正版の続きをお願い。","tasks":[{"id":"t1","title":"Revision A"},{"id":"t2","title":"Revision B"}]}
