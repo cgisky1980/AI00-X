@@ -72,6 +72,7 @@ export interface Ticket {
   dependsOn?: string
   waiting?: string
   result?: string; workbenchId?: string; taskId?: string
+  goal?: { request: string; criteria: string[]; topicId?: string }
   handoff?: { workbenchId: string; goal: string; topicId?: string }
   projectId?: string; projectName?: string
   agentSessionId?: string

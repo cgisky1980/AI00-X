@@ -1,12 +1,17 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { Ticket } from '../src/tools/island/store/concierge'
+import type { DshMuxFrame } from '../src/infrastructure/api/service-api/DshAPI'
 
 const mocks = vi.hoisted(() => ({
-  invoke: vi.fn(), prompt: vi.fn(), create: vi.fn(), ticket: {} as Ticket,
+  invoke: vi.fn(), prompt: vi.fn(), create: vi.fn(), verify: vi.fn(), ticket: {} as Ticket,
+  frame: undefined as unknown as (frame: DshMuxFrame, rpc: string) => Promise<void>,
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
-vi.mock('@/infrastructure/api/service-api/AIApi', () => ({ aiApi: { completeOnce: vi.fn().mockRejectedValue(Error()) } }))
-vi.mock('@/infrastructure/api/service-api/DshAPI', () => ({ connectMux: vi.fn(), dshSession: { prompt: mocks.prompt }, dshApproval: {} }))
+vi.mock('@/infrastructure/api/service-api/AIApi', () => ({ aiApi: { completeOnce: mocks.verify } }))
+vi.mock('@/infrastructure/api/service-api/DshAPI', () => ({
+  connectMux: (handler: typeof mocks.frame) => { mocks.frame = handler; return {} },
+  dshSession: { prompt: mocks.prompt, cancel: vi.fn().mockResolvedValue(undefined) }, dshApproval: {},
+}))
 vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({ getWorkbenchById: vi.fn() }))
 vi.mock('@/infrastructure/plugins/workbenchSession', () => ({ createWorkbenchPresetSession: mocks.create }))
 vi.mock('../src/tools/island/store/islandDispatch', () => ({ islandModel: () => 'primary' }))
@@ -20,6 +25,7 @@ import { answerIslandCua, startIslandCua } from '../src/tools/island/store/islan
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.verify.mockRejectedValue(Error())
   mocks.ticket = { id: 't', notes: [] } as unknown as Ticket
   mocks.invoke.mockImplementation(async command => command === 'island_list_windows' ? [] : command === 'island_cua_workspace' ? 'C:/island' :
     { windowId: '1', title: '浏览器', rect: { left: 0, top: 0, width: 800, height: 600 } })
@@ -47,4 +53,26 @@ it('口头补充窗口后接回原指令，只启动一次', async () => {
   expect(await answerIslandCua(mocks.ticket, '就用记事本。')).toBe('开始操作。')
   expect(mocks.prompt).toHaveBeenCalledTimes(1)
   expect(mocks.prompt).toHaveBeenCalledWith('session', expect.stringContaining(original))
+})
+
+async function event(type: string, data: unknown) {
+  await mocks.frame({ type: 'session/event', sessionId: 'session', event: { type, data } } as DshMuxFrame, 'rpc')
+}
+
+async function tool(name: string, callId: string, text: string) {
+  await event('tool/call', { name, callId })
+  await event('tool/result', { message: { source: { callId }, content: [{ type: 'text', text }] } })
+}
+
+it.each(['只有代理自述', '观察后又输入', '引用不匹配', '有已发送回执'])('回复 BO 的最终验收：%s', async scenario => {
+  await startIslandCua('t', '回复 BO 的留言')
+  await mocks.frame({ type: 'session/assistant-stream', sessionId: 'session', live: { text: '已核验：已回复 BO' } } as DshMuxFrame, 'rpc')
+  const sent = 'BO 的会话：我：收到（已发送）'
+  if (scenario !== '只有代理自述') await tool('mcp__cua_driver_native__get_window_state', 'read', sent)
+  if (scenario === '观察后又输入') await tool('mcp__cua_driver_native__type', 'write', 'OK')
+  mocks.verify.mockResolvedValue({ text: JSON.stringify({
+    complete: true, evidenceId: 'read', quote: scenario === '引用不匹配' ? '不存在的引文' : sent, summary: '已回复 BO。',
+  }) })
+  await event('turn/end', {})
+  expect(mocks.ticket.phase).toBe(scenario === '有已发送回执' ? 'done' : 'failed')
 })

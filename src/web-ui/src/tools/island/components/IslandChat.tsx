@@ -426,15 +426,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       } : undefined
     }
     if (decision?.kind === 'navigate' && decision.url) {
-      let message: string
       try {
         await systemAPI.openExternal(decision.url)
-        message = '已将 ' + decision.url + ' 交给默认浏览器打开。'
+        decision.steps = ['只读检查刚打开的默认浏览器地址栏和页面，核实已加载 ' + decision.url + '。若无法读取请报告；不要再次导航。']
+        route = { kind: 'uiTask', text, requestId, message: decision.steps[0] }
       } catch {
-        message = '默认浏览器未能打开 ' + decision.url + '。'
+        update(d => ({ ...d, messages: [...d.messages, { id: requestId, role: '你', source, text }] }))
+        return clarify('默认浏览器未能打开 ' + decision.url + '。', turn.topicId)
       }
-      update(d => ({ ...d, messages: [...d.messages, { id: requestId, role: '你', source, text }] }))
-      return clarify(message, turn.topicId)
     }
     const data = useTodoStore.getState().data
     const project = decision?.projectId ? data.projects.find(p => p.id === decision.projectId) : undefined
@@ -462,9 +461,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         })
       }
       const outcome = submit(baseDesk, text, source, { request: requestId, target: dest, intent, local: route, project })
-      if (decision?.handoff) {
+      if (route.kind === 'uiTask') {
         const ticket = outcome.desk.tickets.find(item => !baseDesk.tickets.some(old => old.id === item.id))
-        if (ticket) ticket.handoff = { ...decision.handoff, topicId: turn.topicId }
+        if (ticket) {
+          ticket.goal = { request: text, criteria: decision?.steps ?? [], topicId: turn.topicId }
+          if (decision?.handoff) ticket.handoff = { ...decision.handoff, topicId: turn.topicId }
+        }
       }
       // 临时桌面命令的回执统一记为 action；普通问句/状态说明仍走 chat。
       const reply = await finish(outcome, source, turn.topicId, 'action')
@@ -473,7 +475,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         // 先采集窗口与目录并停在目标门禁；用户确认后才创建界面代理会话。
         if (created) {
           select(created.id)
-          const windowId = useIslandMaterials.getState().entries[turn.topicId ?? '']?.filter(item => item.window).at(-1)?.window?.windowId
+          const windowId = decision?.kind === 'navigate' ? undefined : materials.filter(item => item.window).at(-1)?.window?.windowId
           let status
           try {
             status = await startIslandCua(created.id, [text, ...(decision?.steps ?? [])].join('\n'), project?.id, windowId)
@@ -572,8 +574,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       : ticket.phase === 'failed' ? ticket.notes.at(-1) : undefined
     if (!notice || lastCuaNotice.current === ticket.id + notice) return
     lastCuaNotice.current = ticket.id + notice
-    const topic = useIslandTopicStore.getState().currentTopicId
-    appendTopic(topic, { role: 'assistant', source: '系统', kind: 'action', text: notice })
+    const topic = ticket.goal?.topicId ?? useIslandTopicStore.getState().currentTopicId
+    if (!ticket.goal || ticket.cua.approval) appendTopic(topic, { role: 'assistant', source: '系统', kind: 'action', text: notice })
     if (getIslandPersona().speak) void speak.current(notice)
   }, [visible, ticket])
   const greeting = pendingMaterial?.files?.length
