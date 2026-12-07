@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { Window } from '@tauri-apps/api/window'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import { WindowAPI } from '@/infrastructure/windows/WindowAPI'
 import { publishWindowMessage, queueWindowIntent } from '@/infrastructure/windows/windowBus'
@@ -14,6 +15,18 @@ interface Observation {
   controls: Array<{ index: number; name: string }>
 }
 
+let opening: Promise<void> | undefined
+function showBrowser() {
+  opening ??= (async () => {
+    const window = await Window.getByLabel('browser')
+    if (!window) return WindowAPI.open('browser')
+    await window.unminimize()
+    await window.show()
+    await window.setFocus()
+  })().finally(() => { opening = undefined })
+  return opening
+}
+
 export async function runEmbeddedBrowser(id: string, url: string, goal: string) {
   const label = 'embedded-browser-task-' + id + '-0'
   function checkActive() {
@@ -26,7 +39,7 @@ export async function runEmbeddedBrowser(id: string, url: string, goal: string) 
   }
   queueWindowIntent('browser:open:' + id, { id, url }, 60000)
   publishWindowMessage('browser:open', { id, url })
-  await WindowAPI.open('browser')
+  await showBrowser()
   let page: Observation | undefined
   let lastError: unknown
   async function observe() {

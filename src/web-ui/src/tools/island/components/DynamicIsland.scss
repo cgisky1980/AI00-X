@@ -22,7 +22,7 @@
     transform 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.dynamic-island, .island-sidecar, .island-basket {
+.dynamic-island, .island-sidecar, .island-basket, .island-task-slot {
   // 灵动岛使用固定黑底与配套前景，覆盖其子组件读取的主题颜色。
   --color-bg-primary: black;
   --color-text-primary: #f4f7fa;
@@ -309,11 +309,17 @@
   gap: var(--size-gap-1);
 }
 .island-task-slot {
-  grid-area: 2 / 1;
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 100%;
   min-width: 0;
+  pointer-events: auto;
   &:empty { display: none; }
-  &:not(:empty) ~ .island-l3-eyes { grid-row: 3; margin-top: 0; }
 }
+.island-shell:has(.island-task-strip) { margin-top: var(--size-gap-8); }
 .island-task-strip, .island-task-strip__tabs {
   display: flex;
   align-items: center;
@@ -321,6 +327,7 @@
   min-width: 0;
 }
 .island-task-strip {
+  max-width: 100%;
   font-size: var(--font-size-xs);
   white-space: nowrap;
   cursor: default;
@@ -331,14 +338,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--color-text-primary);
-    background: transparent;
+    background: var(--color-bg-primary);
     border: var(--style-stroke-width) solid color-mix(in oklab, var(--island-accent) 35%, transparent);
-    border-radius: var(--size-radius-sm);
+    border-radius: var(--size-radius-sm) var(--size-radius-sm) 0 0;
     cursor: pointer;
     &[aria-pressed=true], &:hover { color: var(--island-accent); border-color: currentColor; }
   }
 }
-.island-task-strip__tabs { flex: 1; overflow-x: auto; }
+.island-task-strip__tabs { flex: 1; overflow-x: auto; scrollbar-width: none; }
 .island-feedback {
   display: grid;
   gap: var(--size-gap-2);

@@ -157,7 +157,8 @@ export const DynamicIsland: React.FC = () => {
     suppressClick.current = false
     const rect = islandRef.current.getBoundingClientRect()
     cancelAnimationFrame(flight.current)
-    dragRef.current = { id: event.pointerId, startX: event.clientX, startY: event.clientY, top: rect.top, center: rect.left + rect.width / 2, moved: false }
+    const margin = shellRef.current ? parseFloat(getComputedStyle(shellRef.current).marginTop) : 0
+    dragRef.current = { id: event.pointerId, startX: event.clientX, startY: event.clientY, top: rect.top - margin, center: rect.left + rect.width / 2, moved: false }
     if (event.target instanceof Element) event.target.setPointerCapture(event.pointerId)
   }
 
@@ -313,6 +314,7 @@ export const DynamicIsland: React.FC = () => {
   return createPortal(
     <>
       <div ref={shellRef} className="island-shell" data-level={level}>
+        <div ref={setTaskSlot} className="island-task-slot no-penetrate" />
         <div
           ref={islandRef}
           className={`dynamic-island no-penetrate ${stateClass}${playingClass}${attentionClass}`}
@@ -346,7 +348,6 @@ export const DynamicIsland: React.FC = () => {
                 }}>
                 {state === 'voice' ? (
                   <div className="island-l3-head">
-                    <div ref={setTaskSlot} className="island-task-slot" onPointerDown={e => e.stopPropagation()} />
                     <div className="island-l3-eyes">
                       <IslandEyes playing={isPlaying} expression={reaction === 'concerned' ? 'worried' : reaction === 'pleased' ? 'happy' : voiceMode === 'processing' ? 'thinking' : openAskKey ? 'curious' : undefined} />
                     </div>
@@ -409,6 +410,7 @@ export const DynamicIsland: React.FC = () => {
                 onVoiceMode={updateVoice}
                 statusSlot={statusSlot}
                 taskSlot={taskSlot}
+                openChat={() => setState('voice')}
               />
 
               {state !== 'voice' && (overview || panel === 'radio') && <div className="dynamic-island__row dynamic-island__row--music">

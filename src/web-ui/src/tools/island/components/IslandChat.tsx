@@ -64,7 +64,8 @@ export type IslandVoiceMode = 'idle' | 'listening' | 'processing' | 'speaking'
 
 const unfinished = (item: Ticket) => active(item) && item.phase !== 'failed'
 
-export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMode, statusSlot, taskSlot }: {
+export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMode, statusSlot, taskSlot, openChat }: {
+  openChat: () => void
   visible: boolean
   target?: string
   select: (id?: string) => void
@@ -715,7 +716,19 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const frame = requestAnimationFrame(refreshRegions)
     return () => { cancelAnimationFrame(frame); requestAnimationFrame(refreshRegions) }
   }, [region])
-  if (!visible) return null
+  const taskTabs = taskSlot && ticket && createPortal(<div className="island-task-strip">
+      <div className="island-task-strip__tabs">
+        <button type="button" title={t('islandTasks.new')} aria-label={t('islandTasks.new')} aria-pressed={!recipient && !openAskKey} onClick={() => {
+          useIslandAskStore.getState().setOpen(undefined)
+          setRecipient(undefined)
+          openChat()
+        }}><span aria-hidden="true">＋</span></button>
+        {tasks.map(item => <button type="button" key={item.id}
+          aria-pressed={item.id === recipient} title={[item.request || item.title, labels[item.phase]].join('\n')}
+          onClick={() => { switchTask(item); openChat() }}>{item.title}</button>)}
+      </div>
+    </div>, taskSlot)
+  if (!visible) return taskTabs || null
 
   const listening = voice.mode === 'listening'
   const speaking = voice.mode === 'speaking'
@@ -760,17 +773,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       <IslandTaskFeedback key={ticket?.id} ticket={ticket} tickets={desk.tickets} anchor={anchor} />
     </div>
 
-    {taskSlot && ticket && createPortal(<div className="island-task-strip">
-      <span>{t('islandTasks.active', { count: tasks.filter(unfinished).length })}</span>
-      <div className="island-task-strip__tabs">
-        <button type="button" aria-pressed={!recipient && !openAskKey} onClick={() => {
-          useIslandAskStore.getState().setOpen(undefined)
-          setRecipient(undefined)
-        }}>{t('islandTasks.new')}</button>
-        {tasks.map(item => <button type="button" key={item.id}
-          aria-pressed={item.id === recipient} title={[item.request || item.title, labels[item.phase]].join('\n')}
-          onClick={() => switchTask(item)}>{item.title}</button>)}
-      </div>
+    {taskTabs}
+    {ticket && recipient === ticket.id && <div className="island-chat__task-action">
       <button type="button" disabled={ticket.phase === 'stopping'} onClick={() => {
         if (unfinished(ticket)) void stopTask(ticket)
         else {
@@ -780,7 +784,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           else { select(undefined); setRecipient(undefined) }
         }
       }}>{t(unfinished(ticket) ? 'islandTasks.stop' : 'islandTasks.clear')}</button>
-    </div>, taskSlot)}
+    </div>}
     {statusSlot && createPortal(<span role="status" title={error || voice.error || askNotice || statusText}>
       {error || voice.error || askNotice || (micUnavailable && !keyboard ? '麦克风不可用' : voice.mode !== 'idle' ? (listening ? '正在听' : statusText) : '')}
     </span>, statusSlot)}
