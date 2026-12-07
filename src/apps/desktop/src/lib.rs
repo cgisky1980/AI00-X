@@ -533,6 +533,7 @@ pub async fn run() {
             api::voice_api::get_global_voice_input_status,
             api::voice_api::set_island_voice_target,
             api::jev_api::jev_status,
+            api::jev_api::jev_classify_island,
             api::jev_api::jev_classify_wav,
             api::jev_api::jev_debug_trace,
             island_route_input,

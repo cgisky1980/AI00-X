@@ -1,0 +1,372 @@
+{"id":"seed-qa-01-zh-CN","scenarioId":"seed-qa-01","locale":"zh-CN","label":"qa","text":"也门的咖啡为什么有名？","source":"ai00-x-authored"}
+{"id":"seed-qa-01-en-US","scenarioId":"seed-qa-01","locale":"en-US","label":"qa","text":"Why is Yemeni coffee well known?","source":"ai00-x-authored"}
+{"id":"seed-qa-01-ja-JP","scenarioId":"seed-qa-01","locale":"ja-JP","label":"qa","text":"イエメンのコーヒーはなぜ有名なの？","source":"ai00-x-authored"}
+{"id":"seed-qa-02-zh-CN","scenarioId":"seed-qa-02","locale":"zh-CN","label":"qa","text":"把“欢迎提前预约”翻成法语","source":"ai00-x-authored"}
+{"id":"seed-qa-02-en-US","scenarioId":"seed-qa-02","locale":"en-US","label":"qa","text":"Translate “advance bookings are welcome” into French.","source":"ai00-x-authored"}
+{"id":"seed-qa-02-ja-JP","scenarioId":"seed-qa-02","locale":"ja-JP","label":"qa","text":"「事前予約歓迎」をフランス語にして。","source":"ai00-x-authored"}
+{"id":"seed-qa-03-zh-CN","scenarioId":"seed-qa-03","locale":"zh-CN","label":"qa","text":"日历里的 ISO 周数怎么计算？","source":"ai00-x-authored"}
+{"id":"seed-qa-03-en-US","scenarioId":"seed-qa-03","locale":"en-US","label":"qa","text":"How are ISO week numbers calculated?","source":"ai00-x-authored"}
+{"id":"seed-qa-03-ja-JP","scenarioId":"seed-qa-03","locale":"ja-JP","label":"qa","text":"カレンダーのISO週番号はどう計算するの？","source":"ai00-x-authored"}
+{"id":"seed-qa-04-zh-CN","scenarioId":"seed-qa-04","locale":"zh-CN","label":"qa","text":"久坐后站起来头晕可能是什么原因？","source":"ai00-x-authored"}
+{"id":"seed-qa-04-en-US","scenarioId":"seed-qa-04","locale":"en-US","label":"qa","text":"Why might I feel dizzy after standing up from sitting for a long time?","source":"ai00-x-authored"}
+{"id":"seed-qa-04-ja-JP","scenarioId":"seed-qa-04","locale":"ja-JP","label":"qa","text":"長く座ったあとに立ち上がるとめまいがするのはなぜ？","source":"ai00-x-authored"}
+{"id":"seed-qa-05-zh-CN","scenarioId":"seed-qa-05","locale":"zh-CN","label":"qa","text":"这个折扣是先打八折再减十元，原价一百最后多少？","source":"ai00-x-authored"}
+{"id":"seed-qa-05-en-US","scenarioId":"seed-qa-05","locale":"en-US","label":"qa","text":"What is the total after 20% off $100 and then another $10 off?","source":"ai00-x-authored"}
+{"id":"seed-qa-05-ja-JP","scenarioId":"seed-qa-05","locale":"ja-JP","label":"qa","text":"100円を2割引きしてから10円引くといくら？","source":"ai00-x-authored"}
+{"id":"seed-qa-06-zh-CN","scenarioId":"seed-qa-06","locale":"zh-CN","label":"qa","text":"用三句话解释进程和线程","source":"ai00-x-authored"}
+{"id":"seed-qa-06-en-US","scenarioId":"seed-qa-06","locale":"en-US","label":"qa","text":"Explain processes and threads in three sentences.","source":"ai00-x-authored"}
+{"id":"seed-qa-06-ja-JP","scenarioId":"seed-qa-06","locale":"ja-JP","label":"qa","text":"プロセスとスレッドの違いを3文で説明して。","source":"ai00-x-authored"}
+{"id":"seed-qa-07-zh-CN","scenarioId":"seed-qa-07","locale":"zh-CN","label":"qa","text":"为什么表格中的 001 会变成 1？","source":"ai00-x-authored"}
+{"id":"seed-qa-07-en-US","scenarioId":"seed-qa-07","locale":"en-US","label":"qa","text":"Why does my spreadsheet turn 001 into 1?","source":"ai00-x-authored"}
+{"id":"seed-qa-07-ja-JP","scenarioId":"seed-qa-07","locale":"ja-JP","label":"qa","text":"表計算ソフトで001が1になるのはなぜ？","source":"ai00-x-authored"}
+{"id":"seed-qa-08-zh-CN","scenarioId":"seed-qa-08","locale":"zh-CN","label":"qa","text":"闰秒和闰年有什么关系？","source":"ai00-x-authored"}
+{"id":"seed-qa-08-en-US","scenarioId":"seed-qa-08","locale":"en-US","label":"qa","text":"How are leap seconds related to leap years?","source":"ai00-x-authored"}
+{"id":"seed-qa-08-ja-JP","scenarioId":"seed-qa-08","locale":"ja-JP","label":"qa","text":"うるう秒とうるう年はどう関係するの？","source":"ai00-x-authored"}
+{"id":"seed-qa-09-zh-CN","scenarioId":"seed-qa-09","locale":"zh-CN","label":"qa","text":"怎么判断一条新闻的来源靠不靠谱？","source":"ai00-x-authored"}
+{"id":"seed-qa-09-en-US","scenarioId":"seed-qa-09","locale":"en-US","label":"qa","text":"How can I tell whether a news source is reliable?","source":"ai00-x-authored"}
+{"id":"seed-qa-09-ja-JP","scenarioId":"seed-qa-09","locale":"ja-JP","label":"qa","text":"ニュースの出典が信頼できるかどうか、どう見分ける？","source":"ai00-x-authored"}
+{"id":"seed-qa-10-zh-CN","scenarioId":"seed-qa-10","locale":"zh-CN","label":"qa","text":"维修单里写“已复现”是什么意思？","source":"ai00-x-authored"}
+{"id":"seed-qa-10-en-US","scenarioId":"seed-qa-10","locale":"en-US","label":"qa","text":"What does “reproduced” mean on a repair ticket?","source":"ai00-x-authored"}
+{"id":"seed-qa-10-ja-JP","scenarioId":"seed-qa-10","locale":"ja-JP","label":"qa","text":"修理票の「再現済み」ってどういう意味？","source":"ai00-x-authored"}
+{"id":"seed-qa-11-zh-CN","scenarioId":"seed-qa-11","locale":"zh-CN","label":"qa","text":"解释一下为什么海边温差通常比内陆小","source":"ai00-x-authored"}
+{"id":"seed-qa-11-en-US","scenarioId":"seed-qa-11","locale":"en-US","label":"qa","text":"Why are temperature swings often smaller by the coast?","source":"ai00-x-authored"}
+{"id":"seed-qa-11-ja-JP","scenarioId":"seed-qa-11","locale":"ja-JP","label":"qa","text":"海沿いの寒暖差が内陸より小さくなりやすい理由を教えて。","source":"ai00-x-authored"}
+{"id":"seed-qa-12-zh-CN","scenarioId":"seed-qa-12","locale":"zh-CN","label":"qa","text":"把这句改得更正式：我明早再给你消息。","source":"ai00-x-authored"}
+{"id":"seed-qa-12-en-US","scenarioId":"seed-qa-12","locale":"en-US","label":"qa","text":"Make this sentence more formal: I'll get back to you tomorrow morning.","source":"ai00-x-authored"}
+{"id":"seed-qa-12-ja-JP","scenarioId":"seed-qa-12","locale":"ja-JP","label":"qa","text":"「明日の朝また連絡するね」を丁寧な言い方にして。","source":"ai00-x-authored"}
+{"id":"seed-vision-01-zh-CN","scenarioId":"seed-vision-01","locale":"zh-CN","label":"vision","text":"看下这张物流面单，寄件邮编是什么？","source":"ai00-x-authored","context":{"materials":["sample-1.png"]}}
+{"id":"seed-vision-01-en-US","scenarioId":"seed-vision-01","locale":"en-US","label":"vision","text":"What's the sender's postal code on this shipping label?","source":"ai00-x-authored","context":{"materials":["sample-1.png"]}}
+{"id":"seed-vision-01-ja-JP","scenarioId":"seed-vision-01","locale":"ja-JP","label":"vision","text":"この配送ラベルの差出人の郵便番号を教えて。","source":"ai00-x-authored","context":{"materials":["sample-1.png"]}}
+{"id":"seed-vision-02-zh-CN","scenarioId":"seed-vision-02","locale":"zh-CN","label":"vision","text":"图例里面的三角符号对应什么？","source":"ai00-x-authored","context":{"materials":["sample-2.png"]}}
+{"id":"seed-vision-02-en-US","scenarioId":"seed-vision-02","locale":"en-US","label":"vision","text":"What does the triangle in the legend stand for?","source":"ai00-x-authored","context":{"materials":["sample-2.png"]}}
+{"id":"seed-vision-02-ja-JP","scenarioId":"seed-vision-02","locale":"ja-JP","label":"vision","text":"凡例の三角マークは何を表している？","source":"ai00-x-authored","context":{"materials":["sample-2.png"]}}
+{"id":"seed-vision-03-zh-CN","scenarioId":"seed-vision-03","locale":"zh-CN","label":"vision","text":"这个接口叫什么？","source":"ai00-x-authored","context":{"materials":["sample-3.png"]}}
+{"id":"seed-vision-03-en-US","scenarioId":"seed-vision-03","locale":"en-US","label":"vision","text":"What's this connector called?","source":"ai00-x-authored","context":{"materials":["sample-3.png"]}}
+{"id":"seed-vision-03-ja-JP","scenarioId":"seed-vision-03","locale":"ja-JP","label":"vision","text":"この端子は何という名前？","source":"ai00-x-authored","context":{"materials":["sample-3.png"]}}
+{"id":"seed-vision-04-zh-CN","scenarioId":"seed-vision-04","locale":"zh-CN","label":"vision","text":"附件地图上哪条路线穿过河流？","source":"ai00-x-authored","context":{"materials":["sample-4.png"]}}
+{"id":"seed-vision-04-en-US","scenarioId":"seed-vision-04","locale":"en-US","label":"vision","text":"Which route crosses the river on the attached map?","source":"ai00-x-authored","context":{"materials":["sample-4.png"]}}
+{"id":"seed-vision-04-ja-JP","scenarioId":"seed-vision-04","locale":"ja-JP","label":"vision","text":"添付地図で川を渡るのはどのルート？","source":"ai00-x-authored","context":{"materials":["sample-4.png"]}}
+{"id":"seed-vision-05-zh-CN","scenarioId":"seed-vision-05","locale":"zh-CN","label":"vision","text":"这张票上写的检票口是几号？","source":"ai00-x-authored","context":{"materials":["sample-5.png"]}}
+{"id":"seed-vision-05-en-US","scenarioId":"seed-vision-05","locale":"en-US","label":"vision","text":"Which gate is printed on this ticket?","source":"ai00-x-authored","context":{"materials":["sample-5.png"]}}
+{"id":"seed-vision-05-ja-JP","scenarioId":"seed-vision-05","locale":"ja-JP","label":"vision","text":"このチケットに書かれている改札口は何番？","source":"ai00-x-authored","context":{"materials":["sample-5.png"]}}
+{"id":"seed-vision-06-zh-CN","scenarioId":"seed-vision-06","locale":"zh-CN","label":"vision","text":"照片里招牌上第二行是什么字？","source":"ai00-x-authored","context":{"materials":["sample-6.png"]}}
+{"id":"seed-vision-06-en-US","scenarioId":"seed-vision-06","locale":"en-US","label":"vision","text":"What does the second line on the sign say?","source":"ai00-x-authored","context":{"materials":["sample-6.png"]}}
+{"id":"seed-vision-06-ja-JP","scenarioId":"seed-vision-06","locale":"ja-JP","label":"vision","text":"写真の看板の2行目には何と書いてある？","source":"ai00-x-authored","context":{"materials":["sample-6.png"]}}
+{"id":"seed-vision-07-zh-CN","scenarioId":"seed-vision-07","locale":"zh-CN","label":"vision","text":"这两个页面哪个显示上传成功？","source":"ai00-x-authored","context":{"materials":["upload-a.png","upload-b.png"]}}
+{"id":"seed-vision-07-en-US","scenarioId":"seed-vision-07","locale":"en-US","label":"vision","text":"Which of these two screenshots shows a successful upload?","source":"ai00-x-authored","context":{"materials":["upload-a.png","upload-b.png"]}}
+{"id":"seed-vision-07-ja-JP","scenarioId":"seed-vision-07","locale":"ja-JP","label":"vision","text":"この2枚の画面のうち、アップロード完了が表示されているのはどっち？","source":"ai00-x-authored","context":{"materials":["upload-a.png","upload-b.png"]}}
+{"id":"seed-vision-08-zh-CN","scenarioId":"seed-vision-08","locale":"zh-CN","label":"vision","text":"看得出附件里的硬币是哪一年的吗？","source":"ai00-x-authored","context":{"materials":["sample-8.png"]}}
+{"id":"seed-vision-08-en-US","scenarioId":"seed-vision-08","locale":"en-US","label":"vision","text":"Can you read the year on the coin in the attachment?","source":"ai00-x-authored","context":{"materials":["sample-8.png"]}}
+{"id":"seed-vision-08-ja-JP","scenarioId":"seed-vision-08","locale":"ja-JP","label":"vision","text":"添付写真の硬貨の年号は読み取れる？","source":"ai00-x-authored","context":{"materials":["sample-8.png"]}}
+{"id":"seed-vision-09-zh-CN","scenarioId":"seed-vision-09","locale":"zh-CN","label":"vision","text":"帮我抄一下截图里的四位门牌号","source":"ai00-x-authored","context":{"materials":["sample-9.png"]}}
+{"id":"seed-vision-09-en-US","scenarioId":"seed-vision-09","locale":"en-US","label":"vision","text":"Please transcribe the four-digit address number in the screenshot.","source":"ai00-x-authored","context":{"materials":["sample-9.png"]}}
+{"id":"seed-vision-09-ja-JP","scenarioId":"seed-vision-09","locale":"ja-JP","label":"vision","text":"スクリーンショットの4桁の番地を書き起こして。","source":"ai00-x-authored","context":{"materials":["sample-9.png"]}}
+{"id":"seed-vision-10-zh-CN","scenarioId":"seed-vision-10","locale":"zh-CN","label":"vision","text":"图里的指针停在多少刻度？","source":"ai00-x-authored","context":{"materials":["sample-10.png"]}}
+{"id":"seed-vision-10-en-US","scenarioId":"seed-vision-10","locale":"en-US","label":"vision","text":"What mark is the needle pointing to in the image?","source":"ai00-x-authored","context":{"materials":["sample-10.png"]}}
+{"id":"seed-vision-10-ja-JP","scenarioId":"seed-vision-10","locale":"ja-JP","label":"vision","text":"画像の針は目盛りのどこを指している？","source":"ai00-x-authored","context":{"materials":["sample-10.png"]}}
+{"id":"seed-vision-11-zh-CN","scenarioId":"seed-vision-11","locale":"zh-CN","label":"vision","text":"看下包装照片上有没有回收标记","source":"ai00-x-authored","context":{"materials":["sample-11.png"]}}
+{"id":"seed-vision-11-en-US","scenarioId":"seed-vision-11","locale":"en-US","label":"vision","text":"Is there a recycling symbol in the packaging photo?","source":"ai00-x-authored","context":{"materials":["sample-11.png"]}}
+{"id":"seed-vision-11-ja-JP","scenarioId":"seed-vision-11","locale":"ja-JP","label":"vision","text":"パッケージの写真にリサイクルマークはある？","source":"ai00-x-authored","context":{"materials":["sample-11.png"]}}
+{"id":"seed-vision-12-zh-CN","scenarioId":"seed-vision-12","locale":"zh-CN","label":"vision","text":"读取截图里底部的版本号","source":"ai00-x-authored","context":{"materials":["sample-12.png"]}}
+{"id":"seed-vision-12-en-US","scenarioId":"seed-vision-12","locale":"en-US","label":"vision","text":"Read the version number at the bottom of the screenshot.","source":"ai00-x-authored","context":{"materials":["sample-12.png"]}}
+{"id":"seed-vision-12-ja-JP","scenarioId":"seed-vision-12","locale":"ja-JP","label":"vision","text":"スクリーンショット下部のバージョン番号を読み取って。","source":"ai00-x-authored","context":{"materials":["sample-12.png"]}}
+{"id":"seed-desktop-01-zh-CN","scenarioId":"seed-desktop-01","locale":"zh-CN","label":"desktop","text":"在设置里把默认下载位置改成文档文件夹","source":"ai00-x-authored"}
+{"id":"seed-desktop-01-en-US","scenarioId":"seed-desktop-01","locale":"en-US","label":"desktop","text":"Change the default download folder to Documents in settings.","source":"ai00-x-authored"}
+{"id":"seed-desktop-01-ja-JP","scenarioId":"seed-desktop-01","locale":"ja-JP","label":"desktop","text":"設定で既定のダウンロード先を「ドキュメント」に変更して。","source":"ai00-x-authored"}
+{"id":"seed-desktop-02-zh-CN","scenarioId":"seed-desktop-02","locale":"zh-CN","label":"desktop","text":"打开网页后，把价格从低到高排列","source":"ai00-x-authored"}
+{"id":"seed-desktop-02-en-US","scenarioId":"seed-desktop-02","locale":"en-US","label":"desktop","text":"Open the webpage and sort the prices low to high.","source":"ai00-x-authored"}
+{"id":"seed-desktop-02-ja-JP","scenarioId":"seed-desktop-02","locale":"ja-JP","label":"desktop","text":"ページを開いて、価格を安い順に並べ替えて。","source":"ai00-x-authored"}
+{"id":"seed-desktop-03-zh-CN","scenarioId":"seed-desktop-03","locale":"zh-CN","label":"desktop","text":"浏览器切换成竖屏模拟，看看菜单有没有消失","source":"ai00-x-authored"}
+{"id":"seed-desktop-03-en-US","scenarioId":"seed-desktop-03","locale":"en-US","label":"desktop","text":"Switch the browser to portrait emulation and see whether the menu disappears.","source":"ai00-x-authored"}
+{"id":"seed-desktop-03-ja-JP","scenarioId":"seed-desktop-03","locale":"ja-JP","label":"desktop","text":"ブラウザーを縦向きのエミュレーションに切り替えて、メニューが消えるか確認して。","source":"ai00-x-authored"}
+{"id":"seed-desktop-04-zh-CN","scenarioId":"seed-desktop-04","locale":"zh-CN","label":"desktop","text":"把手头两个窗口左右平铺","source":"ai00-x-authored"}
+{"id":"seed-desktop-04-en-US","scenarioId":"seed-desktop-04","locale":"en-US","label":"desktop","text":"Tile the two open windows side by side.","source":"ai00-x-authored"}
+{"id":"seed-desktop-04-ja-JP","scenarioId":"seed-desktop-04","locale":"ja-JP","label":"desktop","text":"開いている二つのウィンドウを左右に並べて。","source":"ai00-x-authored"}
+{"id":"seed-desktop-05-zh-CN","scenarioId":"seed-desktop-05","locale":"zh-CN","label":"desktop","text":"先打开班车时刻表，展开周末那一栏","source":"ai00-x-authored"}
+{"id":"seed-desktop-05-en-US","scenarioId":"seed-desktop-05","locale":"en-US","label":"desktop","text":"Open the shuttle timetable and expand the weekend section.","source":"ai00-x-authored"}
+{"id":"seed-desktop-05-ja-JP","scenarioId":"seed-desktop-05","locale":"ja-JP","label":"desktop","text":"送迎バスの時刻表を開いて、週末の欄を展開して。","source":"ai00-x-authored"}
+{"id":"seed-desktop-06-zh-CN","scenarioId":"seed-desktop-06","locale":"zh-CN","label":"desktop","text":"把我选中的图片顺时针旋转九十度","source":"ai00-x-authored"}
+{"id":"seed-desktop-06-en-US","scenarioId":"seed-desktop-06","locale":"en-US","label":"desktop","text":"Rotate the selected picture 90 degrees clockwise.","source":"ai00-x-authored"}
+{"id":"seed-desktop-06-ja-JP","scenarioId":"seed-desktop-06","locale":"ja-JP","label":"desktop","text":"選択中の写真を右に90度回転させて。","source":"ai00-x-authored"}
+{"id":"seed-desktop-07-zh-CN","scenarioId":"seed-desktop-07","locale":"zh-CN","label":"desktop","text":"帮我在当前网页查找“使用条款”","source":"ai00-x-authored"}
+{"id":"seed-desktop-07-en-US","scenarioId":"seed-desktop-07","locale":"en-US","label":"desktop","text":"Use Find on the current page for “Terms of Use.”","source":"ai00-x-authored"}
+{"id":"seed-desktop-07-ja-JP","scenarioId":"seed-desktop-07","locale":"ja-JP","label":"desktop","text":"今のページ内で「利用規約」を検索して。","source":"ai00-x-authored"}
+{"id":"seed-desktop-08-zh-CN","scenarioId":"seed-desktop-08","locale":"zh-CN","label":"desktop","text":"在文件列表打开隐藏文件显示","source":"ai00-x-authored"}
+{"id":"seed-desktop-08-en-US","scenarioId":"seed-desktop-08","locale":"en-US","label":"desktop","text":"Enable hidden items in the file list.","source":"ai00-x-authored"}
+{"id":"seed-desktop-08-ja-JP","scenarioId":"seed-desktop-08","locale":"ja-JP","label":"desktop","text":"ファイル一覧で隠しファイルの表示をオンにして。","source":"ai00-x-authored"}
+{"id":"seed-desktop-09-zh-CN","scenarioId":"seed-desktop-09","locale":"zh-CN","label":"desktop","text":"把下载列表里已完成的条目收起来","source":"ai00-x-authored"}
+{"id":"seed-desktop-09-en-US","scenarioId":"seed-desktop-09","locale":"en-US","label":"desktop","text":"Collapse completed items in the downloads list.","source":"ai00-x-authored"}
+{"id":"seed-desktop-09-ja-JP","scenarioId":"seed-desktop-09","locale":"ja-JP","label":"desktop","text":"ダウンロード一覧の完了済み項目を折りたたんで。","source":"ai00-x-authored"}
+{"id":"seed-desktop-10-zh-CN","scenarioId":"seed-desktop-10","locale":"zh-CN","label":"desktop","text":"打开 https://example.org/venues 然后把地区筛选设成北区","source":"ai00-x-authored"}
+{"id":"seed-desktop-10-en-US","scenarioId":"seed-desktop-10","locale":"en-US","label":"desktop","text":"Open https://example.org/venues and set the region filter to North.","source":"ai00-x-authored"}
+{"id":"seed-desktop-10-ja-JP","scenarioId":"seed-desktop-10","locale":"ja-JP","label":"desktop","text":"https://example.org/venues を開いて、地域フィルターを北地区にして。","source":"ai00-x-authored"}
+{"id":"seed-desktop-11-zh-CN","scenarioId":"seed-desktop-11","locale":"zh-CN","label":"desktop","text":"把编辑器切换到只读预览","source":"ai00-x-authored"}
+{"id":"seed-desktop-11-en-US","scenarioId":"seed-desktop-11","locale":"en-US","label":"desktop","text":"Switch the editor to read-only preview.","source":"ai00-x-authored"}
+{"id":"seed-desktop-11-ja-JP","scenarioId":"seed-desktop-11","locale":"ja-JP","label":"desktop","text":"エディターを読み取り専用のプレビューに切り替えて。","source":"ai00-x-authored"}
+{"id":"seed-desktop-12-zh-CN","scenarioId":"seed-desktop-12","locale":"zh-CN","label":"desktop","text":"从显示设置里把第二个显示器设成主屏","source":"ai00-x-authored"}
+{"id":"seed-desktop-12-en-US","scenarioId":"seed-desktop-12","locale":"en-US","label":"desktop","text":"Set the second monitor as primary in display settings.","source":"ai00-x-authored"}
+{"id":"seed-desktop-12-ja-JP","scenarioId":"seed-desktop-12","locale":"ja-JP","label":"desktop","text":"ディスプレイ設定で2台目をメインに設定して。","source":"ai00-x-authored"}
+{"id":"seed-navigate-01-zh-CN","scenarioId":"seed-navigate-01","locale":"zh-CN","label":"navigate","text":"打开 https://example.org/tickets","source":"ai00-x-authored","expected":{"url":"https://example.org/tickets"}}
+{"id":"seed-navigate-01-en-US","scenarioId":"seed-navigate-01","locale":"en-US","label":"navigate","text":"Open https://example.org/tickets.","source":"ai00-x-authored","expected":{"url":"https://example.org/tickets"}}
+{"id":"seed-navigate-01-ja-JP","scenarioId":"seed-navigate-01","locale":"ja-JP","label":"navigate","text":"https://example.org/tickets を開いて。","source":"ai00-x-authored","expected":{"url":"https://example.org/tickets"}}
+{"id":"seed-navigate-02-zh-CN","scenarioId":"seed-navigate-02","locale":"zh-CN","label":"navigate","text":"浏览器里进 https://www.iana.org/domains","source":"ai00-x-authored","expected":{"url":"https://www.iana.org/domains"}}
+{"id":"seed-navigate-02-en-US","scenarioId":"seed-navigate-02","locale":"en-US","label":"navigate","text":"Go to https://www.iana.org/domains in the browser.","source":"ai00-x-authored","expected":{"url":"https://www.iana.org/domains"}}
+{"id":"seed-navigate-02-ja-JP","scenarioId":"seed-navigate-02","locale":"ja-JP","label":"navigate","text":"ブラウザーで https://www.iana.org/domains を開いて。","source":"ai00-x-authored","expected":{"url":"https://www.iana.org/domains"}}
+{"id":"seed-navigate-03-zh-CN","scenarioId":"seed-navigate-03","locale":"zh-CN","label":"navigate","text":"访问东京国立博物馆官网首页","source":"ai00-x-authored","expected":{"url":"https://www.tnm.jp/"}}
+{"id":"seed-navigate-03-en-US","scenarioId":"seed-navigate-03","locale":"en-US","label":"navigate","text":"Take me to the Tokyo National Museum homepage.","source":"ai00-x-authored","expected":{"url":"https://www.tnm.jp/"}}
+{"id":"seed-navigate-03-ja-JP","scenarioId":"seed-navigate-03","locale":"ja-JP","label":"navigate","text":"東京国立博物館の公式サイトのトップを開いて。","source":"ai00-x-authored","expected":{"url":"https://www.tnm.jp/"}}
+{"id":"seed-navigate-04-zh-CN","scenarioId":"seed-navigate-04","locale":"zh-CN","label":"navigate","text":"电脑上打开 https://example.net/order?id=15","source":"ai00-x-authored","expected":{"url":"https://example.net/order?id=15"}}
+{"id":"seed-navigate-04-en-US","scenarioId":"seed-navigate-04","locale":"en-US","label":"navigate","text":"Open https://example.net/order?id=15 on this computer.","source":"ai00-x-authored","expected":{"url":"https://example.net/order?id=15"}}
+{"id":"seed-navigate-04-ja-JP","scenarioId":"seed-navigate-04","locale":"ja-JP","label":"navigate","text":"このパソコンで https://example.net/order?id=15 を開いて。","source":"ai00-x-authored","expected":{"url":"https://example.net/order?id=15"}}
+{"id":"seed-navigate-05-zh-CN","scenarioId":"seed-navigate-05","locale":"zh-CN","label":"navigate","text":"去日本气象厅官网","source":"ai00-x-authored","expected":{"url":"https://www.jma.go.jp/"}}
+{"id":"seed-navigate-05-en-US","scenarioId":"seed-navigate-05","locale":"en-US","label":"navigate","text":"Go to the Japan Meteorological Agency website.","source":"ai00-x-authored","expected":{"url":"https://www.jma.go.jp/"}}
+{"id":"seed-navigate-05-ja-JP","scenarioId":"seed-navigate-05","locale":"ja-JP","label":"navigate","text":"気象庁の公式サイトを開いて。","source":"ai00-x-authored","expected":{"url":"https://www.jma.go.jp/"}}
+{"id":"seed-navigate-06-zh-CN","scenarioId":"seed-navigate-06","locale":"zh-CN","label":"navigate","text":"进一下 https://www.gutenberg.org/ebooks/","source":"ai00-x-authored","expected":{"url":"https://www.gutenberg.org/ebooks/"}}
+{"id":"seed-navigate-06-en-US","scenarioId":"seed-navigate-06","locale":"en-US","label":"navigate","text":"Go to https://www.gutenberg.org/ebooks/.","source":"ai00-x-authored","expected":{"url":"https://www.gutenberg.org/ebooks/"}}
+{"id":"seed-navigate-06-ja-JP","scenarioId":"seed-navigate-06","locale":"ja-JP","label":"navigate","text":"https://www.gutenberg.org/ebooks/ にアクセスして。","source":"ai00-x-authored","expected":{"url":"https://www.gutenberg.org/ebooks/"}}
+{"id":"seed-navigate-07-zh-CN","scenarioId":"seed-navigate-07","locale":"zh-CN","label":"navigate","text":"用默认浏览器打开 https://example.org/guide#start","source":"ai00-x-authored","expected":{"url":"https://example.org/guide#start"}}
+{"id":"seed-navigate-07-en-US","scenarioId":"seed-navigate-07","locale":"en-US","label":"navigate","text":"Open https://example.org/guide#start in the default browser.","source":"ai00-x-authored","expected":{"url":"https://example.org/guide#start"}}
+{"id":"seed-navigate-07-ja-JP","scenarioId":"seed-navigate-07","locale":"ja-JP","label":"navigate","text":"既定のブラウザーで https://example.org/guide#start を開いて。","source":"ai00-x-authored","expected":{"url":"https://example.org/guide#start"}}
+{"id":"seed-navigate-08-zh-CN","scenarioId":"seed-navigate-08","locale":"zh-CN","label":"navigate","text":"转到 https://example.com/research/2025","source":"ai00-x-authored","expected":{"url":"https://example.com/research/2025"}}
+{"id":"seed-navigate-08-en-US","scenarioId":"seed-navigate-08","locale":"en-US","label":"navigate","text":"Go to https://example.com/research/2025.","source":"ai00-x-authored","expected":{"url":"https://example.com/research/2025"}}
+{"id":"seed-navigate-08-ja-JP","scenarioId":"seed-navigate-08","locale":"ja-JP","label":"navigate","text":"https://example.com/research/2025 に移動して。","source":"ai00-x-authored","expected":{"url":"https://example.com/research/2025"}}
+{"id":"seed-navigate-09-zh-CN","scenarioId":"seed-navigate-09","locale":"zh-CN","label":"navigate","text":"访问 https://www.unicode.org/reports/","source":"ai00-x-authored","expected":{"url":"https://www.unicode.org/reports/"}}
+{"id":"seed-navigate-09-en-US","scenarioId":"seed-navigate-09","locale":"en-US","label":"navigate","text":"Visit https://www.unicode.org/reports/.","source":"ai00-x-authored","expected":{"url":"https://www.unicode.org/reports/"}}
+{"id":"seed-navigate-09-ja-JP","scenarioId":"seed-navigate-09","locale":"ja-JP","label":"navigate","text":"https://www.unicode.org/reports/ を見に行って。","source":"ai00-x-authored","expected":{"url":"https://www.unicode.org/reports/"}}
+{"id":"seed-navigate-10-zh-CN","scenarioId":"seed-navigate-10","locale":"zh-CN","label":"navigate","text":"帮我开 https://example.net/help/faq","source":"ai00-x-authored","expected":{"url":"https://example.net/help/faq"}}
+{"id":"seed-navigate-10-en-US","scenarioId":"seed-navigate-10","locale":"en-US","label":"navigate","text":"Could you open https://example.net/help/faq?","source":"ai00-x-authored","expected":{"url":"https://example.net/help/faq"}}
+{"id":"seed-navigate-10-ja-JP","scenarioId":"seed-navigate-10","locale":"ja-JP","label":"navigate","text":"https://example.net/help/faq を開いてくれる？","source":"ai00-x-authored","expected":{"url":"https://example.net/help/faq"}}
+{"id":"seed-navigate-11-zh-CN","scenarioId":"seed-navigate-11","locale":"zh-CN","label":"navigate","text":"跳到 https://www.openstreetmap.org/about","source":"ai00-x-authored","expected":{"url":"https://www.openstreetmap.org/about"}}
+{"id":"seed-navigate-11-en-US","scenarioId":"seed-navigate-11","locale":"en-US","label":"navigate","text":"Take me to https://www.openstreetmap.org/about.","source":"ai00-x-authored","expected":{"url":"https://www.openstreetmap.org/about"}}
+{"id":"seed-navigate-11-ja-JP","scenarioId":"seed-navigate-11","locale":"ja-JP","label":"navigate","text":"https://www.openstreetmap.org/about に飛んで。","source":"ai00-x-authored","expected":{"url":"https://www.openstreetmap.org/about"}}
+{"id":"seed-navigate-12-zh-CN","scenarioId":"seed-navigate-12","locale":"zh-CN","label":"navigate","text":"浏览器进入下面这个地址：https://example.org/venues","source":"ai00-x-authored","expected":{"url":"https://example.org/venues"}}
+{"id":"seed-navigate-12-en-US","scenarioId":"seed-navigate-12","locale":"en-US","label":"navigate","text":"In the browser, go to https://example.org/venues.","source":"ai00-x-authored","expected":{"url":"https://example.org/venues"}}
+{"id":"seed-navigate-12-ja-JP","scenarioId":"seed-navigate-12","locale":"ja-JP","label":"navigate","text":"ブラウザーで次のアドレスを開いて：https://example.org/venues","source":"ai00-x-authored","expected":{"url":"https://example.org/venues"}}
+{"id":"seed-delegate-01-zh-CN","scenarioId":"seed-delegate-01","locale":"zh-CN","label":"delegate","text":"做一页可直接张贴的共享厨房清洁规范","source":"ai00-x-authored"}
+{"id":"seed-delegate-01-en-US","scenarioId":"seed-delegate-01","locale":"en-US","label":"delegate","text":"Create a one-page shared kitchen cleaning guide ready to post.","source":"ai00-x-authored"}
+{"id":"seed-delegate-01-ja-JP","scenarioId":"seed-delegate-01","locale":"ja-JP","label":"delegate","text":"共有キッチンに貼れる1ページの清掃ルールを作って。","source":"ai00-x-authored"}
+{"id":"seed-delegate-02-zh-CN","scenarioId":"seed-delegate-02","locale":"zh-CN","label":"delegate","text":"新建一项委托，产出季度库存盘点表","source":"ai00-x-authored"}
+{"id":"seed-delegate-02-en-US","scenarioId":"seed-delegate-02","locale":"en-US","label":"delegate","text":"Start a new assignment to deliver a quarterly inventory checklist.","source":"ai00-x-authored"}
+{"id":"seed-delegate-02-ja-JP","scenarioId":"seed-delegate-02","locale":"ja-JP","label":"delegate","text":"四半期の棚卸し表を納品する新規依頼を始めて。","source":"ai00-x-authored"}
+{"id":"seed-delegate-03-zh-CN","scenarioId":"seed-delegate-03","locale":"zh-CN","label":"delegate","text":"给我一份可编辑的双语展签文档","source":"ai00-x-authored"}
+{"id":"seed-delegate-03-en-US","scenarioId":"seed-delegate-03","locale":"en-US","label":"delegate","text":"Deliver editable bilingual exhibit labels in a document.","source":"ai00-x-authored"}
+{"id":"seed-delegate-03-ja-JP","scenarioId":"seed-delegate-03","locale":"ja-JP","label":"delegate","text":"編集できるバイリンガルの展示キャプション文書を作って。","source":"ai00-x-authored"}
+{"id":"seed-delegate-04-zh-CN","scenarioId":"seed-delegate-04","locale":"zh-CN","label":"delegate","text":"建个新任务，交付下周早餐供应计划","source":"ai00-x-authored"}
+{"id":"seed-delegate-04-en-US","scenarioId":"seed-delegate-04","locale":"en-US","label":"delegate","text":"Create a new task to deliver next week's breakfast service plan.","source":"ai00-x-authored"}
+{"id":"seed-delegate-04-ja-JP","scenarioId":"seed-delegate-04","locale":"ja-JP","label":"delegate","text":"来週の朝食提供計画を納品する新しいタスクを作って。","source":"ai00-x-authored"}
+{"id":"seed-delegate-05-zh-CN","scenarioId":"seed-delegate-05","locale":"zh-CN","label":"delegate","text":"设计一套可打印的家庭用药记录卡","source":"ai00-x-authored"}
+{"id":"seed-delegate-05-en-US","scenarioId":"seed-delegate-05","locale":"en-US","label":"delegate","text":"Make a printable set of household medication record cards.","source":"ai00-x-authored"}
+{"id":"seed-delegate-05-ja-JP","scenarioId":"seed-delegate-05","locale":"ja-JP","label":"delegate","text":"印刷できる家庭用の服薬記録カードを一式作って。","source":"ai00-x-authored"}
+{"id":"seed-delegate-06-zh-CN","scenarioId":"seed-delegate-06","locale":"zh-CN","label":"delegate","text":"写个包含样例的供应商付款流程手册，交付 Markdown","source":"ai00-x-authored"}
+{"id":"seed-delegate-06-en-US","scenarioId":"seed-delegate-06","locale":"en-US","label":"delegate","text":"Deliver a Markdown supplier payment handbook with examples.","source":"ai00-x-authored"}
+{"id":"seed-delegate-06-ja-JP","scenarioId":"seed-delegate-06","locale":"ja-JP","label":"delegate","text":"例を含む仕入先支払い手順書をMarkdownで納品して。","source":"ai00-x-authored"}
+{"id":"seed-delegate-07-zh-CN","scenarioId":"seed-delegate-07","locale":"zh-CN","label":"delegate","text":"把现有议题做成理事会简报，给我可修改的源文件","source":"ai00-x-authored"}
+{"id":"seed-delegate-07-en-US","scenarioId":"seed-delegate-07","locale":"en-US","label":"delegate","text":"Turn the agenda items into a board briefing and provide the editable source.","source":"ai00-x-authored"}
+{"id":"seed-delegate-07-ja-JP","scenarioId":"seed-delegate-07","locale":"ja-JP","label":"delegate","text":"今ある議題を理事会向けの説明資料にまとめて、編集できる元ファイルを渡して。","source":"ai00-x-authored"}
+{"id":"seed-delegate-08-zh-CN","scenarioId":"seed-delegate-08","locale":"zh-CN","label":"delegate","text":"起草一份正式的公园志愿服务招募通知","source":"ai00-x-authored"}
+{"id":"seed-delegate-08-en-US","scenarioId":"seed-delegate-08","locale":"en-US","label":"delegate","text":"Draft a formal volunteer recruitment notice for the park.","source":"ai00-x-authored"}
+{"id":"seed-delegate-08-ja-JP","scenarioId":"seed-delegate-08","locale":"ja-JP","label":"delegate","text":"公園ボランティア募集の正式な告知文を起草して。","source":"ai00-x-authored"}
+{"id":"seed-delegate-09-zh-CN","scenarioId":"seed-delegate-09","locale":"zh-CN","label":"delegate","text":"做一份能直接使用的宠物寄养交接表","source":"ai00-x-authored"}
+{"id":"seed-delegate-09-en-US","scenarioId":"seed-delegate-09","locale":"en-US","label":"delegate","text":"Create a pet boarding handover form ready to use.","source":"ai00-x-authored"}
+{"id":"seed-delegate-09-ja-JP","scenarioId":"seed-delegate-09","locale":"ja-JP","label":"delegate","text":"そのまま使えるペット預かりの引き継ぎ表を作って。","source":"ai00-x-authored"}
+{"id":"seed-delegate-10-zh-CN","scenarioId":"seed-delegate-10","locale":"zh-CN","label":"delegate","text":"另起一项，交付展销会成本估算电子表","source":"ai00-x-authored"}
+{"id":"seed-delegate-10-en-US","scenarioId":"seed-delegate-10","locale":"en-US","label":"delegate","text":"Start a separate task to deliver a trade show cost estimate spreadsheet.","source":"ai00-x-authored"}
+{"id":"seed-delegate-10-ja-JP","scenarioId":"seed-delegate-10","locale":"ja-JP","label":"delegate","text":"展示即売会の費用見積もり表を作る別の依頼を始めて。","source":"ai00-x-authored"}
+{"id":"seed-delegate-11-zh-CN","scenarioId":"seed-delegate-11","locale":"zh-CN","label":"delegate","text":"帮我产出校友会圆桌会议主持稿","source":"ai00-x-authored"}
+{"id":"seed-delegate-11-en-US","scenarioId":"seed-delegate-11","locale":"en-US","label":"delegate","text":"Produce a moderator script for the alumni roundtable.","source":"ai00-x-authored"}
+{"id":"seed-delegate-11-ja-JP","scenarioId":"seed-delegate-11","locale":"ja-JP","label":"delegate","text":"同窓会の座談会用に司会進行台本を作って。","source":"ai00-x-authored"}
+{"id":"seed-delegate-12-zh-CN","scenarioId":"seed-delegate-12","locale":"zh-CN","label":"delegate","text":"把这些验收项做成能给承包商签字的表单","source":"ai00-x-authored"}
+{"id":"seed-delegate-12-en-US","scenarioId":"seed-delegate-12","locale":"en-US","label":"delegate","text":"Turn these acceptance criteria into a form the contractor can sign.","source":"ai00-x-authored"}
+{"id":"seed-delegate-12-ja-JP","scenarioId":"seed-delegate-12","locale":"ja-JP","label":"delegate","text":"この検収項目を施工業者が署名できる書式にして。","source":"ai00-x-authored"}
+{"id":"seed-followup-01-zh-CN","scenarioId":"seed-followup-01","locale":"zh-CN","label":"followup","text":"接着做展馆动线方案，把电梯标出来","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"展馆动线方案"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-01-en-US","scenarioId":"seed-followup-01","locale":"en-US","label":"followup","text":"Resume the gallery circulation plan and mark the elevators.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Gallery circulation plan"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-01-ja-JP","scenarioId":"seed-followup-01","locale":"ja-JP","label":"followup","text":"展示室の動線計画を再開して、エレベーターを明記して。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"展示室の動線計画"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-02-zh-CN","scenarioId":"seed-followup-02","locale":"zh-CN","label":"followup","text":"把上一版社区通讯改成半页，沿用原来那项","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"社区通讯"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-02-en-US","scenarioId":"seed-followup-02","locale":"en-US","label":"followup","text":"Shorten the community newsletter to half a page in the existing task.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Community newsletter"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-02-ja-JP","scenarioId":"seed-followup-02","locale":"ja-JP","label":"followup","text":"既存の地域だよりの依頼のまま、半ページに短くして。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"地域だより"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-03-zh-CN","scenarioId":"seed-followup-03","locale":"zh-CN","label":"followup","text":"刚才那项先恢复","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"空间租赁清单"}],"linkedTaskIds":["task-1"]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-03-en-US","scenarioId":"seed-followup-03","locale":"en-US","label":"followup","text":"Resume that assignment from just now.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Room rental checklist"}],"linkedTaskIds":["task-1"]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-03-ja-JP","scenarioId":"seed-followup-03","locale":"ja-JP","label":"followup","text":"さっきの依頼を再開して。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"会場貸出チェックリスト"}],"linkedTaskIds":["task-1"]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-04-zh-CN","scenarioId":"seed-followup-04","locale":"zh-CN","label":"followup","text":"接着改产品保修页，新增退换货链接","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"产品保修页"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-04-en-US","scenarioId":"seed-followup-04","locale":"en-US","label":"followup","text":"Keep editing the warranty page and add a returns link.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Product warranty page"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-04-ja-JP","scenarioId":"seed-followup-04","locale":"ja-JP","label":"followup","text":"保証ページの編集を続けて、返品交換リンクを追加して。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"製品保証ページ"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-05-zh-CN","scenarioId":"seed-followup-05","locale":"zh-CN","label":"followup","text":"把在做的食谱手册再补两道素菜","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"食谱手册"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-05-en-US","scenarioId":"seed-followup-05","locale":"en-US","label":"followup","text":"Add two vegetarian dishes to the cookbook already in progress.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Cookbook"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-05-ja-JP","scenarioId":"seed-followup-05","locale":"ja-JP","label":"followup","text":"作成中のレシピ集に野菜料理を2品追加して。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"レシピ集"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-06-zh-CN","scenarioId":"seed-followup-06","locale":"zh-CN","label":"followup","text":"续做车站无障碍调查，补访谈提纲","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"车站无障碍调查"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-06-en-US","scenarioId":"seed-followup-06","locale":"en-US","label":"followup","text":"Continue the station accessibility study and add interview prompts.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Station accessibility study"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-06-ja-JP","scenarioId":"seed-followup-06","locale":"ja-JP","label":"followup","text":"駅のバリアフリー調査を続けて、聞き取り項目を追加して。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"駅のバリアフリー調査"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-07-zh-CN","scenarioId":"seed-followup-07","locale":"zh-CN","label":"followup","text":"回到器材登记那项，把借出期限改成三天","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"器材登记"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-07-en-US","scenarioId":"seed-followup-07","locale":"en-US","label":"followup","text":"Return to the equipment register task and set the borrowing period to three days.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Equipment register"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-07-ja-JP","scenarioId":"seed-followup-07","locale":"ja-JP","label":"followup","text":"備品台帳の依頼に戻って、貸出期限を3日に変更して。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"備品台帳"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-08-zh-CN","scenarioId":"seed-followup-08","locale":"zh-CN","label":"followup","text":"继续原来的展商邮件任务，把语气放松一点","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"展商邮件"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-08-en-US","scenarioId":"seed-followup-08","locale":"en-US","label":"followup","text":"Keep working on the existing exhibitor email and make the tone less formal.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Exhibitor email"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-08-ja-JP","scenarioId":"seed-followup-08","locale":"ja-JP","label":"followup","text":"既存の出展者向けメールの作業を続けて、もっと柔らかい文面にして。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"出展者向けメール"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-09-zh-CN","scenarioId":"seed-followup-09","locale":"zh-CN","label":"followup","text":"接着把上回未完的巡检表做完","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"巡检表"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-09-en-US","scenarioId":"seed-followup-09","locale":"en-US","label":"followup","text":"Finish the inspection checklist left unfinished last time.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Inspection checklist"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-09-ja-JP","scenarioId":"seed-followup-09","locale":"ja-JP","label":"followup","text":"前回途中だった点検表を仕上げて。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"点検表"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-10-zh-CN","scenarioId":"seed-followup-10","locale":"zh-CN","label":"followup","text":"更新现有的租赁合同对照任务，加上早退条款","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"租赁合同对照"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-10-en-US","scenarioId":"seed-followup-10","locale":"en-US","label":"followup","text":"Update the existing rental contract comparison with the early termination clause.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Rental contract comparison"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-10-ja-JP","scenarioId":"seed-followup-10","locale":"ja-JP","label":"followup","text":"既存の賃貸契約比較に中途解約条項を追加して。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"賃貸契約比較"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-11-zh-CN","scenarioId":"seed-followup-11","locale":"zh-CN","label":"followup","text":"接着做泳池告示牌，换成大字版","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"泳池告示牌"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-11-en-US","scenarioId":"seed-followup-11","locale":"en-US","label":"followup","text":"Continue the pool signage task and use larger print.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Pool signage"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-11-ja-JP","scenarioId":"seed-followup-11","locale":"ja-JP","label":"followup","text":"プール案内掲示の依頼を続けて、大きい文字に変えて。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"プール案内掲示"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-12-zh-CN","scenarioId":"seed-followup-12","locale":"zh-CN","label":"followup","text":"这个任务就按原规格继续","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"平面图标注"}],"linkedTaskIds":["task-1"]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-12-en-US","scenarioId":"seed-followup-12","locale":"en-US","label":"followup","text":"Continue this task using its original specifications.","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Floor plan annotations"}],"linkedTaskIds":["task-1"]},"expected":{"taskId":"task-1"}}
+{"id":"seed-followup-12-ja-JP","scenarioId":"seed-followup-12","locale":"ja-JP","label":"followup","text":"このタスクは元の仕様のまま進めて。","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"平面図の注記"}],"linkedTaskIds":["task-1"]},"expected":{"taskId":"task-1"}}
+{"id":"seed-projects-01-zh-CN","scenarioId":"seed-projects-01","locale":"zh-CN","label":"projects","text":"有哪些项目归运营组？","source":"ai00-x-authored"}
+{"id":"seed-projects-01-en-US","scenarioId":"seed-projects-01","locale":"en-US","label":"projects","text":"Which projects belong to the operations team?","source":"ai00-x-authored"}
+{"id":"seed-projects-01-ja-JP","scenarioId":"seed-projects-01","locale":"ja-JP","label":"projects","text":"運営チームのプロジェクトはどれ？","source":"ai00-x-authored"}
+{"id":"seed-projects-02-zh-CN","scenarioId":"seed-projects-02","locale":"zh-CN","label":"projects","text":"帮我查“街区绿化”项目的归档日期","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"街区绿化"}]},"expected":{"projectId":"project-1"}}
+{"id":"seed-projects-02-en-US","scenarioId":"seed-projects-02","locale":"en-US","label":"projects","text":"Find the archive date for the Neighborhood Greening project.","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"Neighborhood Greening"}]},"expected":{"projectId":"project-1"}}
+{"id":"seed-projects-02-ja-JP","scenarioId":"seed-projects-02","locale":"ja-JP","label":"projects","text":"「街区緑化」プロジェクトのアーカイブ日を調べて。","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"街区緑化"}]},"expected":{"projectId":"project-1"}}
+{"id":"seed-projects-03-zh-CN","scenarioId":"seed-projects-03","locale":"zh-CN","label":"projects","text":"有没有我可以参与的公开项目？","source":"ai00-x-authored"}
+{"id":"seed-projects-03-en-US","scenarioId":"seed-projects-03","locale":"en-US","label":"projects","text":"Which public projects can I join?","source":"ai00-x-authored"}
+{"id":"seed-projects-03-ja-JP","scenarioId":"seed-projects-03","locale":"ja-JP","label":"projects","text":"参加できる公開プロジェクトはある？","source":"ai00-x-authored"}
+{"id":"seed-projects-04-zh-CN","scenarioId":"seed-projects-04","locale":"zh-CN","label":"projects","text":"把项目按负责团队分组给我看","source":"ai00-x-authored"}
+{"id":"seed-projects-04-en-US","scenarioId":"seed-projects-04","locale":"en-US","label":"projects","text":"Show my projects grouped by owner team.","source":"ai00-x-authored"}
+{"id":"seed-projects-04-ja-JP","scenarioId":"seed-projects-04","locale":"ja-JP","label":"projects","text":"プロジェクトを担当チーム別にまとめて表示して。","source":"ai00-x-authored"}
+{"id":"seed-projects-05-zh-CN","scenarioId":"seed-projects-05","locale":"zh-CN","label":"projects","text":"我当前选中的项目是什么？","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"场馆维护"}],"history":[["assistant","当前选中项目：场馆维护"]]},"expected":{"projectId":"project-1"}}
+{"id":"seed-projects-05-en-US","scenarioId":"seed-projects-05","locale":"en-US","label":"projects","text":"Which project am I currently in?","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"Venue maintenance"}],"history":[["assistant","Selected project: Venue maintenance"]]},"expected":{"projectId":"project-1"}}
+{"id":"seed-projects-05-ja-JP","scenarioId":"seed-projects-05","locale":"ja-JP","label":"projects","text":"いま選択しているプロジェクトはどれ？","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"会場保守"}],"history":[["assistant","選択中のプロジェクト：会場保守"]]},"expected":{"projectId":"project-1"}}
+{"id":"seed-projects-06-zh-CN","scenarioId":"seed-projects-06","locale":"zh-CN","label":"projects","text":"查一下没有分配负责人的项目","source":"ai00-x-authored"}
+{"id":"seed-projects-06-en-US","scenarioId":"seed-projects-06","locale":"en-US","label":"projects","text":"Find projects with no owner assigned.","source":"ai00-x-authored"}
+{"id":"seed-projects-06-ja-JP","scenarioId":"seed-projects-06","locale":"ja-JP","label":"projects","text":"担当者が割り当てられていないプロジェクトを探して。","source":"ai00-x-authored"}
+{"id":"seed-projects-07-zh-CN","scenarioId":"seed-projects-07","locale":"zh-CN","label":"projects","text":"有哪些项目的简介提到“无障碍”？","source":"ai00-x-authored"}
+{"id":"seed-projects-07-en-US","scenarioId":"seed-projects-07","locale":"en-US","label":"projects","text":"Which project descriptions mention accessibility?","source":"ai00-x-authored"}
+{"id":"seed-projects-07-ja-JP","scenarioId":"seed-projects-07","locale":"ja-JP","label":"projects","text":"説明に「バリアフリー」とあるプロジェクトはどれ？","source":"ai00-x-authored"}
+{"id":"seed-projects-08-zh-CN","scenarioId":"seed-projects-08","locale":"zh-CN","label":"projects","text":"给我看下我加入的跨部门项目","source":"ai00-x-authored"}
+{"id":"seed-projects-08-en-US","scenarioId":"seed-projects-08","locale":"en-US","label":"projects","text":"Show the cross-department projects I've joined.","source":"ai00-x-authored"}
+{"id":"seed-projects-08-ja-JP","scenarioId":"seed-projects-08","locale":"ja-JP","label":"projects","text":"参加している部門横断プロジェクトを見せて。","source":"ai00-x-authored"}
+{"id":"seed-projects-09-zh-CN","scenarioId":"seed-projects-09","locale":"zh-CN","label":"projects","text":"查“旧馆搬迁”项目现在是否归档","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"旧馆搬迁"}]},"expected":{"projectId":"project-1"}}
+{"id":"seed-projects-09-en-US","scenarioId":"seed-projects-09","locale":"en-US","label":"projects","text":"Check whether the Old Gallery Move project is archived.","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"Old Gallery Move"}]},"expected":{"projectId":"project-1"}}
+{"id":"seed-projects-09-ja-JP","scenarioId":"seed-projects-09","locale":"ja-JP","label":"projects","text":"「旧館移転」プロジェクトがアーカイブ済みか確認して。","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"旧館移転"}]},"expected":{"projectId":"project-1"}}
+{"id":"seed-projects-10-zh-CN","scenarioId":"seed-projects-10","locale":"zh-CN","label":"projects","text":"项目名称里带季度的有哪些？","source":"ai00-x-authored"}
+{"id":"seed-projects-10-en-US","scenarioId":"seed-projects-10","locale":"en-US","label":"projects","text":"Which project names contain a quarter number?","source":"ai00-x-authored"}
+{"id":"seed-projects-10-ja-JP","scenarioId":"seed-projects-10","locale":"ja-JP","label":"projects","text":"四半期の番号が名前に入っているプロジェクトはどれ？","source":"ai00-x-authored"}
+{"id":"seed-projects-11-zh-CN","scenarioId":"seed-projects-11","locale":"zh-CN","label":"projects","text":"这两个项目各自是什么时候成立的？","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"街区走访"},{"id":"project-2","name":"公共空间照明"}],"history":[["assistant","刚刚选择了两个项目。"]]}}
+{"id":"seed-projects-11-en-US","scenarioId":"seed-projects-11","locale":"en-US","label":"projects","text":"When were each of these two projects started?","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"Neighborhood visits"},{"id":"project-2","name":"Public space lighting"}],"history":[["assistant","Both projects are selected."]]}}
+{"id":"seed-projects-11-ja-JP","scenarioId":"seed-projects-11","locale":"ja-JP","label":"projects","text":"この2件のプロジェクトはそれぞれいつ始まった？","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"街区訪問"},{"id":"project-2","name":"公共空間の照明"}],"history":[["assistant","この2件のプロジェクトが選択中です。"]]}}
+{"id":"seed-projects-12-zh-CN","scenarioId":"seed-projects-12","locale":"zh-CN","label":"projects","text":"查看我负责、但还没归档的所有项目","source":"ai00-x-authored"}
+{"id":"seed-projects-12-en-US","scenarioId":"seed-projects-12","locale":"en-US","label":"projects","text":"Show all unarchived projects I own.","source":"ai00-x-authored"}
+{"id":"seed-projects-12-ja-JP","scenarioId":"seed-projects-12","locale":"ja-JP","label":"projects","text":"自分が担当していて未アーカイブのプロジェクトをすべて表示して。","source":"ai00-x-authored"}
+{"id":"seed-tasks-01-zh-CN","scenarioId":"seed-tasks-01","locale":"zh-CN","label":"tasks","text":"给我看高优先级待办","source":"ai00-x-authored"}
+{"id":"seed-tasks-01-en-US","scenarioId":"seed-tasks-01","locale":"en-US","label":"tasks","text":"Show my high-priority to-dos.","source":"ai00-x-authored"}
+{"id":"seed-tasks-01-ja-JP","scenarioId":"seed-tasks-01","locale":"ja-JP","label":"tasks","text":"優先度の高いタスクを表示して。","source":"ai00-x-authored"}
+{"id":"seed-tasks-02-zh-CN","scenarioId":"seed-tasks-02","locale":"zh-CN","label":"tasks","text":"展馆动线方案那项现在进入审核了吗？","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"展馆动线方案"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-tasks-02-en-US","scenarioId":"seed-tasks-02","locale":"en-US","label":"tasks","text":"Has the gallery circulation plan reached review yet?","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Gallery circulation plan"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-tasks-02-ja-JP","scenarioId":"seed-tasks-02","locale":"ja-JP","label":"tasks","text":"展示室の動線計画はもうレビューに入った？","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"展示室の動線計画"}]},"expected":{"taskId":"task-1"}}
+{"id":"seed-tasks-03-zh-CN","scenarioId":"seed-tasks-03","locale":"zh-CN","label":"tasks","text":"这个星期分给设计组的任务都有哪些？","source":"ai00-x-authored"}
+{"id":"seed-tasks-03-en-US","scenarioId":"seed-tasks-03","locale":"en-US","label":"tasks","text":"Which tasks were assigned to the design team this week?","source":"ai00-x-authored"}
+{"id":"seed-tasks-03-ja-JP","scenarioId":"seed-tasks-03","locale":"ja-JP","label":"tasks","text":"今週デザインチームに割り当てられたタスクはどれ？","source":"ai00-x-authored"}
+{"id":"seed-tasks-04-zh-CN","scenarioId":"seed-tasks-04","locale":"zh-CN","label":"tasks","text":"查查今天新增了几条委托","source":"ai00-x-authored"}
+{"id":"seed-tasks-04-en-US","scenarioId":"seed-tasks-04","locale":"en-US","label":"tasks","text":"How many assignments were added today?","source":"ai00-x-authored"}
+{"id":"seed-tasks-04-ja-JP","scenarioId":"seed-tasks-04","locale":"ja-JP","label":"tasks","text":"今日追加された依頼は何件？","source":"ai00-x-authored"}
+{"id":"seed-tasks-05-zh-CN","scenarioId":"seed-tasks-05","locale":"zh-CN","label":"tasks","text":"哪些任务还等着上传成果？","source":"ai00-x-authored"}
+{"id":"seed-tasks-05-en-US","scenarioId":"seed-tasks-05","locale":"en-US","label":"tasks","text":"Which tasks are still waiting for a deliverable upload?","source":"ai00-x-authored"}
+{"id":"seed-tasks-05-ja-JP","scenarioId":"seed-tasks-05","locale":"ja-JP","label":"tasks","text":"成果物のアップロード待ちのタスクはどれ？","source":"ai00-x-authored"}
+{"id":"seed-tasks-06-zh-CN","scenarioId":"seed-tasks-06","locale":"zh-CN","label":"tasks","text":"我昨天推迟的那条待办叫什么？","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"电表读数复核"}],"linkedTaskIds":["task-1"]},"expected":{"taskId":"task-1"}}
+{"id":"seed-tasks-06-en-US","scenarioId":"seed-tasks-06","locale":"en-US","label":"tasks","text":"What was the title of the to-do I deferred yesterday?","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"Meter reading review"}],"linkedTaskIds":["task-1"]},"expected":{"taskId":"task-1"}}
+{"id":"seed-tasks-06-ja-JP","scenarioId":"seed-tasks-06","locale":"ja-JP","label":"tasks","text":"昨日延期したタスクの名前は？","source":"ai00-x-authored","context":{"tasks":[{"id":"task-1","title":"電力メーター値の再確認"}],"linkedTaskIds":["task-1"]},"expected":{"taskId":"task-1"}}
+{"id":"seed-tasks-07-zh-CN","scenarioId":"seed-tasks-07","locale":"zh-CN","label":"tasks","text":"任务列表过滤出五月到期的事项","source":"ai00-x-authored"}
+{"id":"seed-tasks-07-en-US","scenarioId":"seed-tasks-07","locale":"en-US","label":"tasks","text":"Filter the task list to items due in May.","source":"ai00-x-authored"}
+{"id":"seed-tasks-07-ja-JP","scenarioId":"seed-tasks-07","locale":"ja-JP","label":"tasks","text":"タスク一覧を5月締め切りの項目に絞って。","source":"ai00-x-authored"}
+{"id":"seed-tasks-08-zh-CN","scenarioId":"seed-tasks-08","locale":"zh-CN","label":"tasks","text":"把没有负责人的待办查出来","source":"ai00-x-authored"}
+{"id":"seed-tasks-08-en-US","scenarioId":"seed-tasks-08","locale":"en-US","label":"tasks","text":"Find the to-dos with no assignee.","source":"ai00-x-authored"}
+{"id":"seed-tasks-08-ja-JP","scenarioId":"seed-tasks-08","locale":"ja-JP","label":"tasks","text":"担当者未設定のタスクを探して。","source":"ai00-x-authored"}
+{"id":"seed-tasks-09-zh-CN","scenarioId":"seed-tasks-09","locale":"zh-CN","label":"tasks","text":"新入职培训项目里还剩哪些工作没分配？","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"新入职培训"}]},"expected":{"projectId":"project-1"}}
+{"id":"seed-tasks-09-en-US","scenarioId":"seed-tasks-09","locale":"en-US","label":"tasks","text":"Which remaining tasks in the onboarding project are unassigned?","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"Onboarding project"}]},"expected":{"projectId":"project-1"}}
+{"id":"seed-tasks-09-ja-JP","scenarioId":"seed-tasks-09","locale":"ja-JP","label":"tasks","text":"新人研修プロジェクトで、未割り当ての残タスクはどれ？","source":"ai00-x-authored","context":{"projects":[{"id":"project-1","name":"新人研修"}]},"expected":{"projectId":"project-1"}}
+{"id":"seed-tasks-10-zh-CN","scenarioId":"seed-tasks-10","locale":"zh-CN","label":"tasks","text":"查最近被退回的那一项委托","source":"ai00-x-authored"}
+{"id":"seed-tasks-10-en-US","scenarioId":"seed-tasks-10","locale":"en-US","label":"tasks","text":"Find the most recently returned assignment.","source":"ai00-x-authored"}
+{"id":"seed-tasks-10-ja-JP","scenarioId":"seed-tasks-10","locale":"ja-JP","label":"tasks","text":"直近で差し戻された依頼を調べて。","source":"ai00-x-authored"}
+{"id":"seed-tasks-11-zh-CN","scenarioId":"seed-tasks-11","locale":"zh-CN","label":"tasks","text":"看看周末前需要提交哪些交付件","source":"ai00-x-authored"}
+{"id":"seed-tasks-11-en-US","scenarioId":"seed-tasks-11","locale":"en-US","label":"tasks","text":"Which assignments require a delivery before the weekend?","source":"ai00-x-authored"}
+{"id":"seed-tasks-11-ja-JP","scenarioId":"seed-tasks-11","locale":"ja-JP","label":"tasks","text":"週末までに納品が必要な依頼はどれ？","source":"ai00-x-authored"}
+{"id":"seed-tasks-12-zh-CN","scenarioId":"seed-tasks-12","locale":"zh-CN","label":"tasks","text":"待执行和处理中分别有多少任务？","source":"ai00-x-authored"}
+{"id":"seed-tasks-12-en-US","scenarioId":"seed-tasks-12","locale":"en-US","label":"tasks","text":"How many tasks are queued and how many are in progress?","source":"ai00-x-authored"}
+{"id":"seed-tasks-12-ja-JP","scenarioId":"seed-tasks-12","locale":"ja-JP","label":"tasks","text":"未着手と進行中のタスクはそれぞれ何件？","source":"ai00-x-authored"}
+{"id":"seed-clarify-01-zh-CN","scenarioId":"seed-followup-03","locale":"zh-CN","label":"clarify","text":"刚才那项先恢复","source":"ai00-x-authored","expected":{"missing":"task"},"context":{"tasks":[{"id":"task-1","title":"会议室指引"},{"id":"task-2","title":"展台预约说明"}]}}
+{"id":"seed-clarify-01-en-US","scenarioId":"seed-followup-03","locale":"en-US","label":"clarify","text":"Resume that assignment from just now.","source":"ai00-x-authored","expected":{"missing":"task"},"context":{"tasks":[{"id":"task-1","title":"Meeting room directions"},{"id":"task-2","title":"Booth booking instructions"}]}}
+{"id":"seed-clarify-01-ja-JP","scenarioId":"seed-followup-03","locale":"ja-JP","label":"clarify","text":"さっきの依頼を再開して。","source":"ai00-x-authored","expected":{"missing":"task"},"context":{"tasks":[{"id":"task-1","title":"会議室案内"},{"id":"task-2","title":"展示ブース予約案内"}]}}
+{"id":"seed-clarify-02-zh-CN","scenarioId":"seed-vision-03","locale":"zh-CN","label":"clarify","text":"这个接口叫什么？","source":"ai00-x-authored","expected":{"missing":"attachment"}}
+{"id":"seed-clarify-02-en-US","scenarioId":"seed-vision-03","locale":"en-US","label":"clarify","text":"What's this connector called?","source":"ai00-x-authored","expected":{"missing":"attachment"}}
+{"id":"seed-clarify-02-ja-JP","scenarioId":"seed-vision-03","locale":"ja-JP","label":"clarify","text":"この端子は何という名前？","source":"ai00-x-authored","expected":{"missing":"attachment"}}
+{"id":"seed-clarify-03-zh-CN","scenarioId":"seed-clarify-03","locale":"zh-CN","label":"clarify","text":"你把那件事处理了就行","source":"ai00-x-authored","expected":{"missing":"request"}}
+{"id":"seed-clarify-03-en-US","scenarioId":"seed-clarify-03","locale":"en-US","label":"clarify","text":"Just take care of that thing.","source":"ai00-x-authored","expected":{"missing":"request"}}
+{"id":"seed-clarify-03-ja-JP","scenarioId":"seed-clarify-03","locale":"ja-JP","label":"clarify","text":"例の件をやっておいて。","source":"ai00-x-authored","expected":{"missing":"request"}}
+{"id":"seed-clarify-04-zh-CN","scenarioId":"seed-clarify-04","locale":"zh-CN","label":"clarify","text":"开一下我说的那个站点","source":"ai00-x-authored","expected":{"missing":"url"}}
+{"id":"seed-clarify-04-en-US","scenarioId":"seed-clarify-04","locale":"en-US","label":"clarify","text":"Open the site I mentioned.","source":"ai00-x-authored","expected":{"missing":"url"}}
+{"id":"seed-clarify-04-ja-JP","scenarioId":"seed-clarify-04","locale":"ja-JP","label":"clarify","text":"さっき言ったサイトを開いて。","source":"ai00-x-authored","expected":{"missing":"url"}}
+{"id":"seed-clarify-05-zh-CN","scenarioId":"seed-clarify-05","locale":"zh-CN","label":"clarify","text":"把表格里的这个数换了","source":"ai00-x-authored","expected":{"missing":"cell"}}
+{"id":"seed-clarify-05-en-US","scenarioId":"seed-clarify-05","locale":"en-US","label":"clarify","text":"Change this number in the spreadsheet.","source":"ai00-x-authored","expected":{"missing":"cell"}}
+{"id":"seed-clarify-05-ja-JP","scenarioId":"seed-clarify-05","locale":"ja-JP","label":"clarify","text":"表のこの数字を変えて。","source":"ai00-x-authored","expected":{"missing":"cell"}}
+{"id":"seed-clarify-06-zh-CN","scenarioId":"seed-followup-12","locale":"zh-CN","label":"clarify","text":"这个任务就按原规格继续","source":"ai00-x-authored","expected":{"missing":"task"},"context":{"tasks":[{"id":"task-1","title":"会议室指引"},{"id":"task-2","title":"展台预约说明"}]}}
+{"id":"seed-clarify-06-en-US","scenarioId":"seed-followup-12","locale":"en-US","label":"clarify","text":"Continue this task using its original specifications.","source":"ai00-x-authored","expected":{"missing":"task"},"context":{"tasks":[{"id":"task-1","title":"Meeting room directions"},{"id":"task-2","title":"Booth booking instructions"}]}}
+{"id":"seed-clarify-06-ja-JP","scenarioId":"seed-followup-12","locale":"ja-JP","label":"clarify","text":"このタスクは元の仕様のまま進めて。","source":"ai00-x-authored","expected":{"missing":"task"},"context":{"tasks":[{"id":"task-1","title":"会議室案内"},{"id":"task-2","title":"展示ブース予約案内"}]}}
+{"id":"seed-clarify-07-zh-CN","scenarioId":"seed-clarify-07","locale":"zh-CN","label":"clarify","text":"帮我做个能交上去的","source":"ai00-x-authored","expected":{"missing":"deliverable"}}
+{"id":"seed-clarify-07-en-US","scenarioId":"seed-clarify-07","locale":"en-US","label":"clarify","text":"Make me something I can submit.","source":"ai00-x-authored","expected":{"missing":"deliverable"}}
+{"id":"seed-clarify-07-ja-JP","scenarioId":"seed-clarify-07","locale":"ja-JP","label":"clarify","text":"提出できるものを何か作って。","source":"ai00-x-authored","expected":{"missing":"deliverable"}}
+{"id":"seed-clarify-08-zh-CN","scenarioId":"seed-clarify-08","locale":"zh-CN","label":"clarify","text":"读一下第二个附件的标签","source":"ai00-x-authored","expected":{"missing":"attachment"}}
+{"id":"seed-clarify-08-en-US","scenarioId":"seed-clarify-08","locale":"en-US","label":"clarify","text":"Read the label in the second attachment.","source":"ai00-x-authored","expected":{"missing":"attachment"}}
+{"id":"seed-clarify-08-ja-JP","scenarioId":"seed-clarify-08","locale":"ja-JP","label":"clarify","text":"2つ目の添付ファイルにあるラベルを読んで。","source":"ai00-x-authored","expected":{"missing":"attachment"}}
+{"id":"seed-clarify-09-zh-CN","scenarioId":"seed-clarify-09","locale":"zh-CN","label":"clarify","text":"给周五那个项目看看","source":"ai00-x-authored","expected":{"missing":"project"}}
+{"id":"seed-clarify-09-en-US","scenarioId":"seed-clarify-09","locale":"en-US","label":"clarify","text":"Take a look at the project from Friday.","source":"ai00-x-authored","expected":{"missing":"project"}}
+{"id":"seed-clarify-09-ja-JP","scenarioId":"seed-clarify-09","locale":"ja-JP","label":"clarify","text":"金曜日のプロジェクトを見て。","source":"ai00-x-authored","expected":{"missing":"project"}}
+{"id":"seed-clarify-10-zh-CN","scenarioId":"seed-clarify-10","locale":"zh-CN","label":"clarify","text":"把那项移到另一个工作台","source":"ai00-x-authored","expected":{"missing":"task-or-workbench"}}
+{"id":"seed-clarify-10-en-US","scenarioId":"seed-clarify-10","locale":"en-US","label":"clarify","text":"Move that assignment to the other workbench.","source":"ai00-x-authored","expected":{"missing":"task-or-workbench"}}
+{"id":"seed-clarify-10-ja-JP","scenarioId":"seed-clarify-10","locale":"ja-JP","label":"clarify","text":"あの依頼を別のワークベンチに移して。","source":"ai00-x-authored","expected":{"missing":"task-or-workbench"}}
+{"id":"seed-clarify-11-zh-CN","scenarioId":"seed-clarify-11","locale":"zh-CN","label":"clarify","text":"把它发给他们","source":"ai00-x-authored","expected":{"missing":"object-or-recipient"}}
+{"id":"seed-clarify-11-en-US","scenarioId":"seed-clarify-11","locale":"en-US","label":"clarify","text":"Send it to them.","source":"ai00-x-authored","expected":{"missing":"object-or-recipient"}}
+{"id":"seed-clarify-11-ja-JP","scenarioId":"seed-clarify-11","locale":"ja-JP","label":"clarify","text":"それをあの人たちに送って。","source":"ai00-x-authored","expected":{"missing":"object-or-recipient"}}
+{"id":"seed-clarify-12-zh-CN","scenarioId":"seed-clarify-12","locale":"zh-CN","label":"clarify","text":"把缺的补齐就可以交了","source":"ai00-x-authored","expected":{"missing":"deliverable"}}
+{"id":"seed-clarify-12-en-US","scenarioId":"seed-clarify-12","locale":"en-US","label":"clarify","text":"Fill in what's missing and then submit it.","source":"ai00-x-authored","expected":{"missing":"deliverable"}}
+{"id":"seed-clarify-12-ja-JP","scenarioId":"seed-clarify-12","locale":"ja-JP","label":"clarify","text":"足りないところを埋めて提出して。","source":"ai00-x-authored","expected":{"missing":"deliverable"}}
+{"id":"massive-zh-CN-14997","scenarioId":"massive-14997","locale":"zh-CN","label":"qa","text":"安顿下来是什么意思","source":"AmazonScience/massive","sourceId":"14997","sourceIntent":"qa_definition"}
+{"id":"massive-zh-CN-14052","scenarioId":"massive-14052","locale":"zh-CN","label":"qa","text":"移民是什么","source":"AmazonScience/massive","sourceId":"14052","sourceIntent":"qa_definition"}
+{"id":"massive-zh-CN-13116","scenarioId":"massive-13116","locale":"zh-CN","label":"qa","text":"尼日利亚的首都在哪里","source":"AmazonScience/massive","sourceId":"13116","sourceIntent":"qa_factoid"}
+{"id":"massive-zh-CN-13041","scenarioId":"massive-13041","locale":"zh-CN","label":"qa","text":"一夸脱有多少盎司","source":"AmazonScience/massive","sourceId":"13041","sourceIntent":"qa_factoid"}
+{"id":"massive-zh-CN-13626","scenarioId":"massive-13626","locale":"zh-CN","label":"qa","text":"钢琴有多少个键","source":"AmazonScience/massive","sourceId":"13626","sourceIntent":"qa_factoid"}
+{"id":"massive-zh-CN-14123","scenarioId":"massive-14123","locale":"zh-CN","label":"qa","text":"请告诉我闰年有多少天","source":"AmazonScience/massive","sourceId":"14123","sourceIntent":"qa_factoid"}
+{"id":"massive-zh-CN-14216","scenarioId":"massive-14216","locale":"zh-CN","label":"qa","text":"将十英寸转换为厘米","source":"AmazonScience/massive","sourceId":"14216","sourceIntent":"qa_maths"}
+{"id":"massive-zh-CN-4931","scenarioId":"massive-4931","locale":"zh-CN","label":"qa","text":"七夕节是哪一天","source":"AmazonScience/massive","sourceId":"4931","sourceIntent":"datetime_query"}
+{"id":"massive-zh-CN-4540","scenarioId":"massive-4540","locale":"zh-CN","label":"desktop","text":"调高媒体音量","source":"AmazonScience/massive","sourceId":"4540","sourceIntent":"audio_volume_up"}
+{"id":"massive-zh-CN-4267","scenarioId":"massive-4267","locale":"zh-CN","label":"desktop","text":"调高音乐音量","source":"AmazonScience/massive","sourceId":"4267","sourceIntent":"audio_volume_up"}
+{"id":"massive-zh-CN-1520","scenarioId":"massive-1520","locale":"zh-CN","label":"desktop","text":"将音量增加到五成","source":"AmazonScience/massive","sourceId":"1520","sourceIntent":"audio_volume_up"}
+{"id":"massive-zh-CN-1472","scenarioId":"massive-1472","locale":"zh-CN","label":"desktop","text":"调低音量到二成","source":"AmazonScience/massive","sourceId":"1472","sourceIntent":"audio_volume_down"}
+{"id":"massive-zh-CN-1521","scenarioId":"massive-1521","locale":"zh-CN","label":"desktop","text":"将音量降低十档","source":"AmazonScience/massive","sourceId":"1521","sourceIntent":"audio_volume_down"}
+{"id":"massive-zh-CN-1985","scenarioId":"massive-1985","locale":"zh-CN","label":"desktop","text":"把音量调到静音","source":"AmazonScience/massive","sourceId":"1985","sourceIntent":"audio_volume_mute"}
+{"id":"massive-zh-CN-4406","scenarioId":"massive-4406","locale":"zh-CN","label":"desktop","text":"把声音静音","source":"AmazonScience/massive","sourceId":"4406","sourceIntent":"audio_volume_mute"}
+{"id":"massive-zh-CN-1049","scenarioId":"massive-1049","locale":"zh-CN","label":"desktop","text":"改变音频设置","source":"AmazonScience/massive","sourceId":"1049","sourceIntent":"audio_volume_other"}
+{"id":"massive-en-US-13094","scenarioId":"massive-13094","locale":"en-US","label":"qa","text":"what does session mean","source":"AmazonScience/massive","sourceId":"13094","sourceIntent":"qa_definition"}
+{"id":"massive-en-US-14843","scenarioId":"massive-14843","locale":"en-US","label":"qa","text":"how is a typhoon defined","source":"AmazonScience/massive","sourceId":"14843","sourceIntent":"qa_definition"}
+{"id":"massive-en-US-14131","scenarioId":"massive-14131","locale":"en-US","label":"qa","text":"how would i use formidable in a sentence","source":"AmazonScience/massive","sourceId":"14131","sourceIntent":"qa_definition"}
+{"id":"massive-en-US-15054","scenarioId":"massive-15054","locale":"en-US","label":"qa","text":"what is the distance between new york and berlin","source":"AmazonScience/massive","sourceId":"15054","sourceIntent":"qa_factoid"}
+{"id":"massive-en-US-13961","scenarioId":"massive-13961","locale":"en-US","label":"qa","text":"where is located the biggest waterfall in the world","source":"AmazonScience/massive","sourceId":"13961","sourceIntent":"qa_factoid"}
+{"id":"massive-en-US-14219","scenarioId":"massive-14219","locale":"en-US","label":"qa","text":"how many centimeter make one foot","source":"AmazonScience/massive","sourceId":"14219","sourceIntent":"qa_maths"}
+{"id":"massive-en-US-14476","scenarioId":"massive-14476","locale":"en-US","label":"qa","text":"what is twenty percent of one hundred and twenty","source":"AmazonScience/massive","sourceId":"14476","sourceIntent":"qa_maths"}
+{"id":"massive-en-US-4194","scenarioId":"massive-4194","locale":"en-US","label":"qa","text":"tell me the time in boston","source":"AmazonScience/massive","sourceId":"4194","sourceIntent":"datetime_query"}
+{"id":"massive-en-US-979","scenarioId":"massive-979","locale":"en-US","label":"desktop","text":"please turn the music up","source":"AmazonScience/massive","sourceId":"979","sourceIntent":"audio_volume_up"}
+{"id":"massive-en-US-2342","scenarioId":"massive-2342","locale":"en-US","label":"desktop","text":"on the music player set the volume level at sixty","source":"AmazonScience/massive","sourceId":"2342","sourceIntent":"audio_volume_up"}
+{"id":"massive-en-US-1522","scenarioId":"massive-1522","locale":"en-US","label":"desktop","text":"increase the volume of the left speaker by ten","source":"AmazonScience/massive","sourceId":"1522","sourceIntent":"audio_volume_up"}
+{"id":"massive-en-US-1433","scenarioId":"massive-1433","locale":"en-US","label":"desktop","text":"please turn down the volume","source":"AmazonScience/massive","sourceId":"1433","sourceIntent":"audio_volume_down"}
+{"id":"massive-en-US-4167","scenarioId":"massive-4167","locale":"en-US","label":"desktop","text":"lower volume to half","source":"AmazonScience/massive","sourceId":"4167","sourceIntent":"audio_volume_down"}
+{"id":"massive-en-US-3737","scenarioId":"massive-3737","locale":"en-US","label":"desktop","text":"lower the volume on the speakers","source":"AmazonScience/massive","sourceId":"3737","sourceIntent":"audio_volume_down"}
+{"id":"massive-en-US-3794","scenarioId":"massive-3794","locale":"en-US","label":"desktop","text":"i want to mute the speaker","source":"AmazonScience/massive","sourceId":"3794","sourceIntent":"audio_volume_mute"}
+{"id":"massive-en-US-3176","scenarioId":"massive-3176","locale":"en-US","label":"desktop","text":"please mute the speakers","source":"AmazonScience/massive","sourceId":"3176","sourceIntent":"audio_volume_mute"}
+{"id":"massive-ja-JP-14309","scenarioId":"massive-14309","locale":"ja-JP","label":"qa","text":"マネタイズの意味は","source":"AmazonScience/massive","sourceId":"14309","sourceIntent":"qa_definition"}
+{"id":"massive-ja-JP-13917","scenarioId":"massive-13917","locale":"ja-JP","label":"qa","text":"籐椅子とは何ですか","source":"AmazonScience/massive","sourceId":"13917","sourceIntent":"qa_definition"}
+{"id":"massive-ja-JP-13811","scenarioId":"massive-13811","locale":"ja-JP","label":"qa","text":"エノキについて説明して","source":"AmazonScience/massive","sourceId":"13811","sourceIntent":"qa_definition"}
+{"id":"massive-ja-JP-13905","scenarioId":"massive-13905","locale":"ja-JP","label":"qa","text":"世界で一番寒い場所はどこですか","source":"AmazonScience/massive","sourceId":"13905","sourceIntent":"qa_factoid"}
+{"id":"massive-ja-JP-13573","scenarioId":"massive-13573","locale":"ja-JP","label":"qa","text":"リヨンは世界のどこにあるの","source":"AmazonScience/massive","sourceId":"13573","sourceIntent":"qa_factoid"}
+{"id":"massive-ja-JP-14577","scenarioId":"massive-14577","locale":"ja-JP","label":"qa","text":"四ルート二十七の答えは","source":"AmazonScience/massive","sourceId":"14577","sourceIntent":"qa_maths"}
+{"id":"massive-ja-JP-12936","scenarioId":"massive-12936","locale":"ja-JP","label":"qa","text":"百の十パーセントは","source":"AmazonScience/massive","sourceId":"12936","sourceIntent":"qa_maths"}
+{"id":"massive-ja-JP-2471","scenarioId":"massive-2471","locale":"ja-JP","label":"qa","text":"日の入りは何時","source":"AmazonScience/massive","sourceId":"2471","sourceIntent":"datetime_query"}
+{"id":"massive-ja-JP-5922","scenarioId":"massive-5922","locale":"ja-JP","label":"desktop","text":"スピーカーの音量を上げて","source":"AmazonScience/massive","sourceId":"5922","sourceIntent":"audio_volume_up"}
+{"id":"massive-ja-JP-4541","scenarioId":"massive-4541","locale":"ja-JP","label":"desktop","text":"メディアの音量を上げる","source":"AmazonScience/massive","sourceId":"4541","sourceIntent":"audio_volume_up"}
+{"id":"massive-ja-JP-1954","scenarioId":"massive-1954","locale":"ja-JP","label":"desktop","text":"音量を五十パーセントに上げる","source":"AmazonScience/massive","sourceId":"1954","sourceIntent":"audio_volume_up"}
+{"id":"massive-ja-JP-4944","scenarioId":"massive-4944","locale":"ja-JP","label":"desktop","text":"音量を最大レベルに上げる","source":"AmazonScience/massive","sourceId":"4944","sourceIntent":"audio_volume_up"}
+{"id":"massive-ja-JP-2706","scenarioId":"massive-2706","locale":"ja-JP","label":"desktop","text":"音量を二十パーセント下げる","source":"AmazonScience/massive","sourceId":"2706","sourceIntent":"audio_volume_down"}
+{"id":"massive-ja-JP-2021","scenarioId":"massive-2021","locale":"ja-JP","label":"desktop","text":"音量を非常に小さくして","source":"AmazonScience/massive","sourceId":"2021","sourceIntent":"audio_volume_down"}
+{"id":"massive-ja-JP-4901","scenarioId":"massive-4901","locale":"ja-JP","label":"desktop","text":"メディアの音量を下げて","source":"AmazonScience/massive","sourceId":"4901","sourceIntent":"audio_volume_down"}
+{"id":"massive-ja-JP-3578","scenarioId":"massive-3578","locale":"ja-JP","label":"desktop","text":"二十分間ミュートにする","source":"AmazonScience/massive","sourceId":"3578","sourceIntent":"audio_volume_mute"}

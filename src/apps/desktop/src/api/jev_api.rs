@@ -28,6 +28,25 @@ pub fn jev_status() -> jev::JevStatus {
     jev::status()
 }
 
+#[derive(Debug, Deserialize)]
+pub struct JevIslandRequest {
+    pub payload: String,
+}
+
+#[tauri::command]
+pub async fn jev_classify_island(
+    request: JevIslandRequest,
+) -> Result<Option<jev::IntentGuess>, String> {
+    if std::env::var("AI00_X_JEV_ISLAND").as_deref() != Ok("1") {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        jev::text::classify(jev::text::Classifier::Island, &request.payload).map(Some)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub fn jev_classify_wav(request: JevAudioRequest) -> Result<jev::IntentGuess, String> {
     let (question, criteria, samples) = inputs(request)?;
