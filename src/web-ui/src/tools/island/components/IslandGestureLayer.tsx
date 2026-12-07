@@ -68,7 +68,7 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
   const hold = highest === -Infinity ? 400 : 800
   const movingTime = action.duration - hold
   const peakAt = movingTime * (peak + 1) / (storyboard.length - 1)
-  const playhead = time === undefined ? elapsed : clamp(time, 0, action.duration)
+  const playhead = clamp(time ?? elapsed, 0, action.duration)
   const motionClock = playhead - clamp(playhead - peakAt, 0, hold)
   const position = motionClock / movingTime * (storyboard.length - 1)
   const index = Math.min(storyboard.length - 2, Math.floor(position))
