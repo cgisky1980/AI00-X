@@ -2732,6 +2732,11 @@ pub async fn start() -> Result<(), String> {
     loop {
         if tokio::time::Instant::now() >= deadline {
             let err = "dsh sidecar health check timed out".to_string();
+            // 必须杀掉刚 spawn 的 sidecar：Child 存在 mgr.child 里，kill_on_drop 不会
+            // 触发，留着它就继续占着 3210。后续每一次 start() 都会 EADDRINUSE
+            // （12:42 / 12:44 两份 startup 日志都是这个死法），端口被永久毒化到
+            // 孤儿进程自己退出为止——岛内因此永远卡在「正在准备界面操作。」。
+            kill_sidecar().await;
             mgr.set_phase(DshPhase::Failed { error: err.clone() });
             return Err(err);
         }
@@ -2831,6 +2836,20 @@ async fn exchange_auth_cookie(token: &str) -> Result<String, String> {
 /// checkpoint 恢复命令串行化用（与 dsh_restart 同锁）。
 pub(crate) async fn restart_lock_guard() -> tokio::sync::MutexGuard<'static, ()> {
     get().restart_lock.lock().await
+}
+
+/// 只杀 sidecar 并清鉴权态，**不动** `stopped_by_user` 与 phase。
+///
+/// 给 start() 的失败路径用：那里要的是「这次启动作废、端口还回来」，而不是
+/// 「用户主动停止引擎」（那会关掉自动重启）。
+async fn kill_sidecar() {
+    let mgr = get();
+    let mut child = mgr.child.lock().await;
+    if let Some(mut c) = child.take() {
+        let _ = c.kill().await;
+    }
+    *mgr.auth_token.lock().await = None;
+    *mgr.auth_cookie.lock().await = None;
 }
 
 pub async fn stop() -> Result<(), String> {
