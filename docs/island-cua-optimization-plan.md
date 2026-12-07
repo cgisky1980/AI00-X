@@ -511,3 +511,69 @@ Quick wins first; each phase ships behind a flag and is validated with the P1.1 
 - [ ] p95 total run ≤ 180 s and **no run without a visible progress signal for more than 10 s**.
 - [ ] Run success rate ≥ 85%; user cancellation rate −50% from baseline.
 - [ ] B1 remains the only unstarted item, explicitly deferred.
+
+---
+
+## 7. 实施状态（2026-12-07 核对）
+
+本节记录代码面落地情况与验证情况，**与上面的验收判据分开**：代码写完 ≠ 判据达成。
+所有以实测数据为判据的条目目前都**未验证**——`island_cua_telemetry.ndjson` 尚未产生任何记录
+（P1.1 的埋点刚补齐，还没跑过带埋点的构建）。
+
+### 7.1 本轮验证结果
+
+| 检查 | 结果 |
+|---|---|
+| `islandCuaPolicy.test.ts`（P2.1/P2.2/P2.3 纯函数） | 18/18 通过 |
+| `pnpm run type-check:web` | 通过 |
+| `pnpm run lint:web` | 0 error（3 个 warning 在 `music-window/`，与本计划无关） |
+| `cargo check --release`（browser-cdp / agent-host / desktop） | 通过 |
+| `cargo clippy --release --all-targets -- -D warnings`（同上三个 crate） | 通过（修掉 `island_summon.rs` 一处 `type_complexity`） |
+| `cargo fmt --all -- --check` | 通过 |
+| `cargo test --release -p ai00-x-browser-cdp` | 3/3 通过 |
+
+### 7.2 逐条状态
+
+| 条目 | 代码面 | 判据验证 | 仍缺 |
+|---|---|---|---|
+| **P1.1** 阶段埋点 | ✅ spans 收集 + `island_cua_telemetry` 命令落 NDJSON + 11 字段补显式 null（`nullSpans` 写成因）+ 停止/换窗口/全部建会话前中止路径都上报 | ❌ 无数据 | 跑 20 轮带埋点的构建，再按 §1 脚本复算 |
+| **P1.2** 统一信封 | ✅ `shared/types/tool-result.ts` + 监听器先解析信封再兜底；成功判定已删掉 `/^(?:Error:\|Error capturing\|Not connected)/i` | ❌ 无数据 | Windows-MCP / CUA bridge 侧尚未全面吐信封，≥95% 覆盖率大概率不达标 |
+| **P1.3** 进度流式上岛 | ✅ `progressSteps`（最近 8 条）+ `IslandChat` 渲染 + `tool/progress` 帧 | ❌ 无数据 | p95 `ui_feedback_delay_ms` < 500 ms 待测 |
+| **P1.4** 订阅确认替代固定等待 | ✅ `waitMuxSubscribed()` 由 `session/subscribed` 帧驱动 | ❌ 无数据 | `mux_wait_ms` p50/p95 待测 |
+| **P1.5** 观察窗扩容 | ✅ 最近 8 条；较早的头尾各 6KB；**最后一条不截断**（仅 120KB 硬顶）；每条带调用序号 | ❌ 无数据 | 10 题标注集上的验收成功率待测 |
+| **P1.6** 决策缓存 | ✅ 5 分钟 TTL / 100 条 / key 含话题与材料 / 命中后重校验引用 / 命中标 `(cached)` | ❌ 无数据 | 命中率待测 |
+| **P1.7** 步进回路提速 | ⚠️ ① CUA 专用模型设置已接（`islandModel('computer')` 进了会话创建）；③ 静态规则已移进 `ISLAND_CUA_PERSONA` 预设；**② 未做** | ❌ 无数据 | ② 需引擎侧丢弃同 revision 的旧观察输出 |
+| **P2.1** 单工具看门狗 | ✅ 观察 15s / 交互 10s / 命令 30s / 导航 20s，占用上限 30s，超时跳过该步而非整轮失败 | ❌ 无数据 | 模拟挂死 `Snapshot` 的恢复行为待测 |
+| **P2.2** 动态工作流超时 | ✅ 抽到 `islandCuaPolicy` 并单测 | ✅ 表格判据已过（18 条单测） | 「过早失败率 −60%」需实测 |
+| **P2.3** 三档审批 | ✅ safe / high-risk / contextual 三档 + 原因文案 | ✅ 夹具判据已过（单测） | 岛上的审批弹窗实机表现待看 |
+| **P2.4** 截图硬失败 | ✅ 类型化 `CaptureError`（ScreenshotUnavailable / WindowUnavailable / Other）+ 3×150ms 重试 + 建会话前中止 | ❌ 无数据 | 最小化窗口**不会自动还原**（`IsIconic` 直接判不可用），与计划里「re-attach if minimized」有出入 |
+| **P2.5** 多显示器 | ✅ `SM_*VIRTUALSCREEN` 归一化 + 退化帧检测 + `PrintWindow` 兜底 | ❌ 无数据 | 副屏负坐标夹具待实机验证 |
+| **P2.6** WS 抖动与看门狗 | ✅ `jittered()` + 30s 看门狗 / 45s `restart()` + `followAllSessions` 重试提到 8 | ❌ 无数据 | 杀引擎后的续跑游标待测 |
+| **P3.1** 直连 CDP | ✅ `crates/browser-cdp`（含 Job Object kill-on-close）+ `dsh-plugins/browser` + 宿主 `/ai00-internal/browser/*` | ❌ 无数据 | `agent-browser` skill **未标弃用**；`browser_navigate` p95 与孤儿进程待测 |
+| **P3.2** 工具 schema | ✅ `tools.json` 单一真源 + 派发前校验（type/required/enum/minLength/pattern/additionalProperties） | ❌ 无数据 | 模型工具目录里是否出现待核 |
+| **P3.3** 浏览器进度帧 | ✅ 插件发 `tool/progress`，宿主帧类型与岛上渲染已接 | ❌ 无数据 | 每次导航 ≥4 帧、首帧 <300ms 待测 |
+| **P3.4** 会话状态自动恢复 | ✅ `browser_state.rs`：AES-256-GCM（机器 id 派生密钥）、按话题哈希分文件 | ❌ 无数据 | 「第二次运行零登录调用」待测 |
+| **P3.5** ref 缓存 | ✅ ref→selector 缓存 + revision + `since_revision` 增量快照 | ❌ 无数据 | 表单夹具上快照次数下降幅度待测 |
+| **P3.6** 并行观察 | ❌ **未做**（只有 `parallelOverlaps` 计数用于观测） | ❌ | 依赖引擎批量派发能力 |
+| **B1** 跨平台 | ❌ 未开始（计划内明确延后） | — | — |
+
+### 7.3 两个待决策点
+
+1. **P1.7② 的实现路径**。引擎侧已有现成的 `@deepseek-ai/dsh-compaction-tool-result-pruner`
+   （worker 组里已在用：`thresholdChars: 8192 / headChars: 4096 / tailChars: 1024`），挂到
+   `island-cua` 预设上能立刻压掉模型可见上下文。但它是**截断**而不是「丢弃同 revision 的旧观察」，
+   会削弱验收证据；且判据要求「上下文 ≤ 基线 60%」本身要靠 P1.1 数据说话。
+   在拿到 20 轮基线之前不建议直接开。
+2. **P2.4 的最小化窗口行为**。当前是最小化即判 `WindowUnavailable` 并让用户还原，
+   计划原文要的是「重试时重新 attach」。前者更安全（不擅自还原用户窗口），但与判据措辞不完全一致。
+
+### 7.4 本轮修掉的两个真实缺陷
+
+单测暴露、不是测试写错：
+
+- **Office 档漏掉 PowerPoint**：进程名是 `POWERPNT.EXE`，原正则只认 `powerpoint`，
+  Office 窗口拿不到 ×2（120s < 判据要求的 240s）。已把 `powerpnt` / `winword` 补进 Office 档。
+- **浏览器 + 「打开」违反自己的判据**：浏览器 ×1.3 叠加启动动词 ×1.5 会算出 234s，
+  而 P2.2 判据要求「简单浏览器导航 ≤160s」。已改为**浏览器档不再叠加「启动/打开」权重**
+  （目标窗口已是浏览器时这是导航而非拉起进程，×1.3 已覆盖导航等待），「安装/下载」照旧加权。
+
