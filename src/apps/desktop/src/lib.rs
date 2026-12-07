@@ -945,6 +945,7 @@ pub async fn run() {
             api::miniapp_api::miniapp_ai_list_models,
             // Browser API (embedded webview)
             api::browser_api::browser_webview_eval,
+            api::browser_api::browser_task_action,
             api::browser_api::browser_get_url,
             // SSH Remote API
             api::ssh_api::ssh_list_saved_connections,

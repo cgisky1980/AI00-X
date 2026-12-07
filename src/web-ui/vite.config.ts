@@ -165,6 +165,7 @@ export default defineConfig(({ mode, command }) => {
         settings: path.resolve(__dirname, 'settings.html'),
         music: path.resolve(__dirname, 'music.html'),
         workbench: path.resolve(__dirname, 'workbench.html'),
+        browser: path.resolve(__dirname, 'browser.html'),
         design: path.resolve(__dirname, 'design.html'),
       },
       // v9 重构：原 webtorrent external 配置已移除。

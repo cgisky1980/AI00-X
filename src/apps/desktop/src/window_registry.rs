@@ -39,6 +39,23 @@ pub struct AppWindowSpec {
 /// 全部标准应用窗口
 pub const APP_WINDOWS: &[AppWindowSpec] = &[
     AppWindowSpec {
+        id: "browser",
+        label: "browser",
+        title: "Ai00-X 浏览器",
+        page: "browser",
+        width: 1100.0,
+        height: 720.0,
+        min_width: 640.0,
+        min_height: 480.0,
+        resizable: true,
+        center: true,
+        decorations: true,
+        transparent: false,
+        always_on_top: false,
+        skip_taskbar: false,
+        inject_theme: true,
+    },
+    AppWindowSpec {
         id: "community",
         label: "community",
         title: "社区",

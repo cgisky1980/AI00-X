@@ -151,6 +151,8 @@ objc2-vision = { version = "0.3.2", features = ["VNRecognizeTextRequest", "VNReq
 objc2-metal = { version = "0.3", features = ["MTLDevice", "std"] }
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.38.2"
+wv-windows = { package = "windows", version = "0.61" }
 win32job = { workspace = true }
 windows = { version = "0.62.2", features = [
   "Foundation",

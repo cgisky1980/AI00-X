@@ -99,6 +99,13 @@ export function subscribeWindowMessage(listener: WindowBusListener): () => void 
  */
 const INTENT_KEY_PREFIX = 'ai00.window-intent.';
 
+/** Cold-start requests with independent recipients (e.g. parallel browser tabs). */
+export function takePendingWindowGroup<T>(group: string): T[] {
+  const prefix = INTENT_KEY_PREFIX + group + ':';
+  return Object.keys(localStorage).filter(key => key.startsWith(prefix))
+    .flatMap(key => takePendingIntents<T>(key.slice(INTENT_KEY_PREFIX.length)));
+}
+
 /** 意图存活上限：超过则视为过期丢弃，避免陈旧意图在新窗口里"诈尸" */
 const INTENT_TTL_MS = 10_000;
 

@@ -13,7 +13,7 @@ import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/Dsh
 import { addMemory } from '@/infrastructure/api/aiMemoryApi'
 import {
   active, intentLabels, isAcceptanceRequest, isApprovalRequest, labels, transition,
-  isPageSummary, submit,
+  isPageSummary, submit, newTicket,
   type Desk, type DispatchOutcome, type IntentGuess, type Ticket,
 } from '../store/concierge'
 import { updateTicket, useConcierge } from '../store/conciergeStore'
@@ -25,7 +25,7 @@ import { recordIslandIntent } from '../store/islandDiagnostics'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
 import { decideIslandRequest, runIslandTurn, islandModel, fullLaunch, type Decision } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
-import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI'
+import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
 import { launchLocalTarget, localIntent, routeIslandInput, type LaunchTarget } from '../store/desktop'
 import { useIslandVoice } from '../hooks/useIslandVoice'
@@ -35,7 +35,7 @@ import { matchIslandAsk } from '../store/islandAskMatcher'
 import { getIslandAskQueue, type IslandAsk } from './IslandQuestion'
 import {
   answerIslandCua,
-  startIslandCua, stopIslandCua,
+  stopIslandCua,
 } from '../store/islandCua'
 
 
@@ -493,15 +493,20 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       } : undefined
     }
     if (decision?.kind === 'navigate' && decision.url) {
-      try {
-        await systemAPI.openExternal(decision.url)
-        decision.steps = ['只读检查刚打开的默认浏览器地址栏和页面，核实已加载 ' + decision.url + '。若无法读取请报告；不要再次导航。']
-        route = { kind: 'uiTask', text, requestId, message: decision.steps[0] }
-      } catch {
-        update(d => ({ ...d, messages: [...d.messages, { id: requestId, role: '你', source, text }] }))
-        return clarify('默认浏览器未能打开 ' + decision.url + '。', turn.topicId)
-      }
+      const item = transition(newTicket(text, text), 'working')
+      item.goal = { request: text, criteria: decision.steps, topicId: turn.topicId }
+      update(d => ({ ...d, tickets: [item, ...d.tickets] }))
+      select(item.id)
+      void runEmbeddedBrowser(item.id, decision.url, text).then(result => {
+        updateTicket(item.id, current => current.phase === 'working'
+          ? transition({ ...current, result, waiting: undefined }, 'done') : current)
+      }).catch(error => {
+        updateTicket(item.id, current => current.phase === 'working'
+          ? transition({ ...current, waiting: String(error), notes: [...current.notes, String(error)] }, 'failed') : current)
+      })
+      return clarify('正在 Ai00-X 浏览器中处理。', turn.topicId)
     }
+    if (route?.kind === 'uiTask' || decision?.kind === 'desktop') return clarify('当前只支持内嵌网页操作，请提供网页地址。', turn.topicId)
     const data = useTodoStore.getState().data
     const project = decision?.projectId ? data.projects.find(p => p.id === decision.projectId) : undefined
     if (decision?.kind === 'clarify') return clarify(decision.question!, turn.topicId)
@@ -524,37 +529,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         })
       }
       const outcome = submit(baseDesk, text, source, { request: requestId, target: dest, intent, local: route, project })
-      if (route.kind === 'uiTask') {
-        const ticket = outcome.desk.tickets.find(item => !baseDesk.tickets.some(old => old.id === item.id))
-        if (ticket) {
-          ticket.goal = { request: text, criteria: decision?.steps ?? [], topicId: turn.topicId }
-          if (decision?.handoff) ticket.handoff = { ...decision.handoff, topicId: turn.topicId }
-        }
-      }
       // 临时桌面命令的回执统一记为 action；普通问句/状态说明仍走 chat。
       const reply = await finish(baseDesk, outcome, source, turn.topicId, 'action')
-      if (route.kind === 'uiTask') {
-        const created = outcome.desk.tickets.find(item => !baseDesk.tickets.some(old => old.id === item.id))
-        // 先采集窗口与目录并停在目标门禁；用户确认后才创建界面代理会话。
-        if (created && !useConcierge.getState().desk.tickets.some(t => t.id === created.id && t.phase === 'stopped')) {
-          select(created.id)
-          const windowId = decision?.kind === 'navigate' ? undefined : materials.filter(item => item.window).at(-1)?.window?.windowId
-          let status
-          try {
-            status = await startIslandCua(created.id, [text, ...(decision?.steps ?? [])].join('\n'), project?.id, windowId)
-          } catch {
-            return clarify('界面操作启动失败，请重试。', turn.topicId)
-          }
-          if (status === 'failed') {
-            const current = useConcierge.getState().desk.tickets.find(t => t.id === created.id)
-            return clarify(current?.waiting || current?.notes.at(-1) || '界面操作启动失败。', turn.topicId)
-          }
-          if (status === 'confirm') {
-            const current = useConcierge.getState().desk.tickets.find(t => t.id === created.id)
-            return clarify(current?.waiting || '你想操作哪个窗口？', turn.topicId)
-          }
-        }
-      }
       return { ...reply, handled: true }
     }
     const kind = decision?.kind === 'delegate' ? decision.kind : 'qa'

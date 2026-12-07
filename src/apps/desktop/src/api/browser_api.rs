@@ -8,6 +8,49 @@
 use serde::Deserialize;
 use tauri::Manager;
 
+#[tauri::command]
+pub async fn browser_task_action(
+    caller: tauri::Webview,
+    app: tauri::AppHandle,
+    label: String,
+    action: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    if caller.label() != "overlay" || !label.starts_with("embedded-browser-task-") {
+        return Err("Invalid task view".into());
+    }
+    let view = app.get_webview(&label).ok_or("Task page closed")?;
+    let url = view.url().map_err(|e| e.to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("Task page is not ready".into());
+    }
+    #[cfg(windows)]
+    {
+        let script = format!("{}({action})", include_str!("browser_task.js"));
+        let (send, mut recv) = tokio::sync::mpsc::channel(1);
+        view.with_webview(move |platform| unsafe {
+            let done = send.clone();
+            let callback = webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |status, value| {
+                let _ = done.try_send(status.map(|_| value).map_err(|e| e.to_string()));
+                Ok(())
+            }));
+            let started = platform.controller().CoreWebView2().and_then(|core| {
+                core.ExecuteScript(&wv_windows::core::HSTRING::from(script), &callback)
+            });
+            if let Err(error) = started {
+                let _ = send.try_send(Err(error.to_string()));
+            }
+        }).map_err(|e| e.to_string())?;
+        let value = tokio::time::timeout(std::time::Duration::from_secs(5), recv.recv())
+            .await.map_err(|_| "Task page timed out")?.ok_or("Task page closed")??;
+        serde_json::from_str(&value).map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = action;
+        Err("Embedded task automation requires Windows WebView2".into())
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebviewEvalRequest {

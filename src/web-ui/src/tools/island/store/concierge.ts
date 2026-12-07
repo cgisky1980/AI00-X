@@ -217,7 +217,7 @@ function titleOf(text: string) {
   return chars.length > 40 ? `${chars.slice(0, 40).join('')}…` : chars.join('')
 }
 
-function newTicket(
+export function newTicket(
   title: string,
   request: string,
   project?: { id: string; name: string },

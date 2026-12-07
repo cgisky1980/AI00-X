@@ -108,14 +108,15 @@ export interface BrowserPanelProps {
   isActive: boolean;
   /** Optional initial URL (falls back to DEFAULT_URL) */
   initialUrl?: string;
+  taskId?: string;
 }
 
-const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl }) => {
+const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl, taskId }) => {
   const { t } = useI18n('common');
   const activeTabId = useSceneStore((s) => s.activeTabId);
   // Show webview only when this tab is active AND the session scene is visible
   const isSceneActive = activeTabId === 'session';
-  const shouldShowWebview = isActive && isSceneActive;
+  const shouldShowWebview = isActive && (isSceneActive || Boolean(taskId));
 
   const isTauri = useMemo(() => isTauriEnvironment(), []);
 
@@ -210,7 +211,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl }) => 
       import('@tauri-apps/api/webview'),
       import('@tauri-apps/api/window'),
     ]);
-    const label = `embedded-browser-panel-view-${webviewSequenceRef.current++}`;
+    const label = taskId ? `embedded-browser-task-${taskId}-${webviewSequenceRef.current++}` : `embedded-browser-panel-view-${webviewSequenceRef.current++}`;
     webviewLabelRef.current = label;
     const handle = new Webview(getCurrentWindow(), label, {
       url,
@@ -223,7 +224,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl }) => 
     await waitForWebviewCreated(handle);
     webviewRef.current = handle;
     return handle;
-  }, [closeWebview]);
+  }, [closeWebview, taskId]);
 
   const loadUrl = useCallback(async (rawUrl: string) => {
     const nextUrl = normalizeUrl(rawUrl);
@@ -246,7 +247,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl }) => 
 
     try {
       validateUrl(nextUrl);
-      await checkConnectivity(nextUrl);
+      if (!taskId) await checkConnectivity(nextUrl);
 
       if (urlPollTimerRef.current) {
         clearInterval(urlPollTimerRef.current);
@@ -306,7 +307,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl }) => 
 
       void (async () => {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
-        await webviewRef.current?.reparent(getCurrentWindow());
+        if (!taskId) await webviewRef.current?.reparent(getCurrentWindow());
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         await syncWebviewBounds();
       })()
@@ -316,6 +317,10 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl }) => 
       return;
     }
 
+    if (taskId && webviewRef.current) {
+      void webviewRef.current.hide().catch(e => log.warn('Hide browser tab failed', e));
+      return;
+    }
     if (webviewRef.current) {
       void ensureHolderWindow()
         .then((holder) => webviewRef.current?.reparent(holder))
