@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Clipboard, Crop, FilePlus, FileText, Keyboard, Mic, Monitor, X } from 'lucide-react'
+import { Clipboard, Crop, FilePlus, FileText, Keyboard, Mic, Monitor, Paperclip, X } from 'lucide-react'
 import { IslandBasket, IslandCaption, IslandSidecar } from './IslandSidecar'
 import { emotionPrompt, speechLines, type IslandEmotion } from '../store/islandEmotion'
 import { invoke, isTauri } from '@tauri-apps/api/core'
@@ -151,6 +151,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const [askNotice, setAskNotice] = useState('')
   const [candidates, setCandidates] = useState<CandidateAnswer>()
   const [keyboard, setKeyboard] = useState(false)
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false)
   const sendingTyped = useRef(false)
   const [pendingPreference, setPendingPreference] = useState<{ text: string; source: '文字' | '语音'; topicId: string }>()
   const voiceStop = useRef<() => void>(() => {})
@@ -913,7 +914,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           }}><X size={16} aria-hidden="true"/></button>
         </div>
       ))}
-      <div className="island-material-capture">
+      {attachmentsOpen && <div className="island-material-capture" role="group" aria-label="添加附件方式"
+        onClick={event => { if ((event.target as Element).closest('button')) setAttachmentsOpen(false) }}>
         <button type="button" title="框选截图（Ctrl+Shift+S）" aria-label="框选截图" aria-keyshortcuts="Control+Shift+S" onClick={() => setRegion(true)}><Crop size={16} aria-hidden="true"/></button>
         {(pendingMaterial?.window || (currentTopic && materialEntries[currentTopic.id]?.some(item => item.window))) && <button type="button" disabled={capturing} onClick={() => {
           const win = pendingMaterial?.window ?? (currentTopic && materialEntries[currentTopic.id]?.filter(item => item.window).at(-1)?.window)
@@ -921,7 +923,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         }} title="截此窗口" aria-label="截此窗口"><Monitor size={16} aria-hidden="true"/></button>}
         <button type="button" title="添加文件" aria-label="添加文件" onClick={() => void pickAttachments()}><FilePlus size={16} aria-hidden="true"/></button>
         <button type="button" title="粘贴剪贴板文字" aria-label="粘贴剪贴板文字" onClick={() => void pasteAttachment()}><Clipboard size={16} aria-hidden="true"/></button>
-      </div>
+      </div>}
     </div>
     {region && createPortal(<div className="island-region-picker no-penetrate" role="dialog" aria-label="框选截图" tabIndex={0}
       ref={node => node?.focus()}
@@ -956,6 +958,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>, document.body)}
 
     <div className="island-chat__actions">
+      <button type="button" className="island-chat__attach" aria-label="添加附件" title="添加附件"
+        aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(open => !open)}>
+        <Paperclip size={18} aria-hidden="true" />
+      </button>
       {statusSlot && createPortal(<button type="button" className="island-chat__new"
         onPointerDown={e => e.stopPropagation()} title={t('islandTasks.new')} aria-label={t('islandTasks.new')} onClick={newConversation}>＋</button>, statusSlot)}
       {keyboard ? <form className="island-chat__form" onSubmit={e => {
