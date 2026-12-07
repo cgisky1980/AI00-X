@@ -63,13 +63,40 @@ export const WORKBENCH_OPEN_SCENE = 'workbench:open-scene';
 export interface WorkbenchOpenSceneIntent {
   sceneId: string;
 }
+  /** 设置场景的目标 tab（如 `models`）；其它场景忽略。 */
+  tab?: string;
 
 /** 打开工作台并切到指定内置场景（开窗与发意图由调用方分别做）。 */
-export function requestWorkbenchScene(sceneId: string): void {
-  const payload: WorkbenchOpenSceneIntent = { sceneId };
+/**
+ * 同窗口导航事件：`BroadcastChannel` 会丢弃本窗口自己发出的消息（回声抑制），
+ * 工作台内部的调用（如模型选择器的「管理自定义 API」）只走总线会看起来「没反应」。
+ */
+const WORKBENCH_SCENE_LOCAL_EVENT = 'ai00-x:workbench-open-scene';
+
+export function requestWorkbenchScene(sceneId: string, tab?: string): void {
+  const payload: WorkbenchOpenSceneIntent = { sceneId, ...(tab ? { tab } : {}) };
   queueWindowIntent<WorkbenchOpenSceneIntent>(WORKBENCH_OPEN_SCENE, payload, 120_000);
   publishWindowMessage<WorkbenchOpenSceneIntent>(WORKBENCH_OPEN_SCENE, payload);
 }
+  try {
+    window.dispatchEvent(
+      new CustomEvent<WorkbenchOpenSceneIntent>(WORKBENCH_SCENE_LOCAL_EVENT, { detail: payload }),
+    );
+  } catch {
+    // 非浏览器环境（构建期/测试）忽略：总线与 pending 仍然生效
+  }
+}
+
+/** 订阅同窗口的「打开内置场景」请求，返回退订函数。 */
+export function subscribeWorkbenchSceneRequest(
+  listener: (intent: WorkbenchOpenSceneIntent) => void,
+): () => void {
+  const handler = (event: Event): void => {
+    const detail = (event as CustomEvent<WorkbenchOpenSceneIntent>).detail;
+    if (detail) listener(detail);
+  };
+  window.addEventListener(WORKBENCH_SCENE_LOCAL_EVENT, handler);
+  return () => window.removeEventListener(WORKBENCH_SCENE_LOCAL_EVENT, handler);
 
 /** 通知里的「去批准 / 去验收」：开窗（或聚焦）+ 定位到该任务。 */
 export function requestWorkbenchTaskFocus(taskId: string): void {
@@ -179,10 +206,15 @@ export interface EnsuredWorkbenchSession {
 export async function createWorkbenchPresetSession(
   cwd: string,
   agentPreset = 'workbench',
+  modelOverride?: string,
 ): Promise<string> {
   // workbench preset：指令根发现止于工程自身（AGENTS.local.md 作 rootMarker），
   // 不向上递归收集宿主仓库的 AGENTS.md
   const { sessionId } = await dshSession.create({ cwd, agentPreset });
+  if (modelOverride && modelOverride !== 'primary') {
+    await dshSession.selectModel(sessionId, 'ai00-x', modelOverride);
+    return sessionId;
+  }
   try {
     const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models');
     await dshSession.selectModel(sessionId, 'ai00-x', toEngineModelRef(defaults?.primary));

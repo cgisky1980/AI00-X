@@ -1,5 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import {
+  Activity,
   Bot,
   Cpu,
   Mic,
@@ -34,6 +35,8 @@ export type ConfigTab =
   | 'click-effect'
   | 'smart-desktop'
   | 'plugins'
+  | 'island-assistant'
+  | 'island-diagnostics'
   | 'account'
   | 'about'
   | 'basics';
@@ -288,6 +291,53 @@ export const SETTINGS_CATEGORIES: ConfigCategoryDef[] = [
       },
     ],
   },
+  {
+    id: 'island',
+    nameKey: 'configCenter.categories.island',
+    tabs: [
+      {
+        id: 'island-assistant',
+        labelKey: 'configCenter.tabs.islandAssistant',
+        descriptionKey: 'configCenter.tabDescriptions.islandAssistant',
+        icon: Bot,
+        keywords: [
+          'island',
+          'assistant',
+          'persona',
+          'tone',
+          'speech',
+          'tts',
+          'speaker',
+          'memory',
+          '灵动岛',
+          '助手',
+          '人设',
+          '播报',
+          '音色',
+        ],
+      },
+      {
+        id: 'island-diagnostics',
+        labelKey: 'configCenter.tabs.islandDiagnostics',
+        descriptionKey: 'configCenter.tabDescriptions.islandDiagnostics',
+        icon: Activity,
+        keywords: [
+          'island',
+          'diagnostics',
+          'jev',
+          'asr',
+          'tts',
+          'microphone',
+          'latency',
+          'confidence',
+          '灵动岛',
+          '诊断',
+          '语音意图',
+          '麦克风',
+        ],
+      },
+    ],
+  },
 ];
 
 export const DEFAULT_SETTINGS_TAB: ConfigTab = 'ui';
@@ -295,6 +345,7 @@ export const DEFAULT_SETTINGS_TAB: ConfigTab = 'ui';
 const KNOWN_TABS: ConfigTab[] = SETTINGS_CATEGORIES.flatMap((c) => c.tabs.map((t) => t.id));
 
 export function normalizeSettingsTab(section: string): ConfigTab {
+  if (section === 'island') return 'island-assistant';
   if (section === 'basics' || section === 'theme' || section === 'logging' || section === 'terminal' || section === 'system') return 'ui';
   if (section === 'lsp' || section === 'shortcuts' || section === 'keybindings' || section === 'hotkeys'
     || section === 'session-config' || section === 'ai-context' || section === 'mcp-tools' || section === 'editor'

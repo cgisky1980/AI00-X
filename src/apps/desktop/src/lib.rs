@@ -22,6 +22,10 @@ pub mod embedding;
 pub mod gguf_meta;
 pub mod headless_fetch;
 pub mod internal_api;
+pub mod island_cua;
+mod island_summon;
+pub mod island_launch;
+pub mod jev;
 pub mod kv_store;
 pub mod llama_server_manager;
 pub mod logging;
@@ -82,6 +86,7 @@ use api::diff_api::*;
 use api::git_api::*;
 use api::i18n_api::*;
 use api::lsp_api::*;
+use api::island_launch_api::*;
 use api::lsp_workspace_api::*;
 use api::mcp_api::*;
 use api::runtime_api::*;
@@ -221,6 +226,10 @@ pub async fn run() {
         .manage(api::gesture_api::GestureState::default())
         .setup(move |app| {
             #[cfg(target_os = "macos")]
+            // 岛内 Computer Use：低频记录最后一个非本应用前台窗口，
+            // 用户点开岛输入后仍能定位到刚才在看的窗口。
+            island_cua::start_foreground_tracker();
+            island_summon::start(app.handle().clone());
             {
                 app.on_menu_event(|app, event| {
                     let event_name =
@@ -249,7 +258,6 @@ pub async fn run() {
             }
             // 划词翻译：默认开启全局取词监听（拖选 / Alt+T），见 selection_translate.rs
             #[cfg(target_os = "windows")]
-            selection_translate::init_selection_translate(app_handle.clone());
             // dsh 引擎：注入 AppHandle（phase 事件推送）+ 后台静默安装启动
             // （node/dsh/plugin 自动安装链，见 dsh_manager.rs；失败只记日志不阻塞主窗口）
             {
@@ -521,6 +529,24 @@ pub async fn run() {
             api::voice_api::get_global_voice_input_status,
             api::voice_api::set_island_voice_target,
             api::voice_api::get_audio_input_devices,
+            api::jev_api::jev_status,
+            api::jev_api::jev_classify_wav,
+            api::jev_api::jev_debug_trace,
+            island_route_input,
+            island_capture_context,
+            island_list_windows,
+            island_capture_window,
+            island_capture_window_at_cursor,
+            island_summon::island_capture_region,
+            island_summon::island_read_attachments,
+            island_summon::island_read_document,
+            island_cua_workspace,
+            island_launch_target,
+            island_list_aliases,
+            island_set_alias,
+            island_delete_alias,
+            island_list_learning_events,
+            island_clear_learning_events,
             api::voice_api::get_audio_output_devices,
             auth::set_auth_info,
             auth::set_auth_info_pair,

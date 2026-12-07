@@ -19,6 +19,8 @@ import type { AutomationLink, BoardPlan, ChecklistItem, FocusSession, GoalCatego
 export interface AgentQuestionBatch {
   rpcId: string;
   questions: DshQuestionItem[];
+  /** 首次收到该批问题的时间（mux 重连重放同一 rpcId 时保留原值，用于等待时间排序）。 */
+  receivedAt?: number;
 }
 
 const DATA_VERSION = 3;
@@ -482,6 +484,8 @@ interface TodoState {
   planSteps: Record<string, { done: number; total: number; current: string | null }>;
   /** agent 提问缓存（sessionId → 待处理批次；TodoOverlay mux 订阅回填，非持久化） */
   agentQuestions: Record<string, AgentQuestionBatch[]>;
+  /** 会话待处理输入条数（sessionId → inbox 长度；TodoOverlay mux 订阅回填，非持久化） */
+  agentQueues: Record<string, number>;
   /**
    * 从盘上重读数据。
    *
@@ -526,6 +530,8 @@ interface TodoState {
   /** 问题批次 upsert（mux 重连重放同 rpcId → 去重）。 */
   upsertAgentQuestion: (sessionId: string, batch: AgentQuestionBatch) => void;
   removeAgentQuestion: (sessionId: string, rpcId: string) => void;
+  /** 覆盖会话待处理输入条数（inbox 帧是完整列表，直接替换）。 */
+  setAgentQueue: (sessionId: string, count: number) => void;
 
   addTask: (title: string, opts?: Partial<Pick<TodoTask, 'due' | 'flag' | 'listId' | 'goalId' | 'milestoneId' | 'remindAt' | 'repeat' | 'checklist' | 'notes' | 'status' | 'chat' | 'agentModule' | 'agentSessionId' | 'agentPrompt'>>) => TodoTask;
   /** 工作台任务建卡：origin='workbench' + status='doing'（loop 起点）。 */
@@ -603,6 +609,7 @@ export const useTodoStore = create<TodoState>((set, get) => ({
   planAcceptance: {},
   planSteps: {},
   agentQuestions: {},
+  agentQueues: {},
 
   load: async (options) => {
     // 本地有未落盘的改动（刚点验收 / 刚写提醒时间）→ 先不重读盘，与
@@ -717,6 +724,12 @@ export const useTodoStore = create<TodoState>((set, get) => ({
       return {
         agentQuestions: { ...s.agentQuestions, [sessionId]: list.filter(b => b.rpcId !== rpcId) },
       };
+    }),
+
+  setAgentQueue: (sessionId, count) =>
+    set((s) => {
+      if ((s.agentQueues[sessionId] ?? 0) === count) return s;
+      return { agentQueues: { ...s.agentQueues, [sessionId]: count } };
     }),
 
   addTask: (title, opts = {}) => {

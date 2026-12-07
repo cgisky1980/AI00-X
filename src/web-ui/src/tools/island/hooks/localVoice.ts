@@ -5,8 +5,15 @@ import { listen } from '@tauri-apps/api/event'
 
 interface Chunk { segment_id: number; data: string; sample_rate: number; is_last: boolean }
 
+export interface PlayReplyOptions {
+  /** 音色 id；缺省时由 Rust 侧回退到默认音色。 */
+  speaker?: string
+  rate?: number
+  onStart?: () => void
+}
+
 // Stop just this segment's audible output. Other clients can share the native synthesis queue.
-export async function playReply(text: string, signal: AbortSignal): Promise<void> {
+export async function playReply(text: string, signal: AbortSignal, options?: PlayReplyOptions): Promise<void> {
   const id = Date.now() * 1024 + crypto.getRandomValues(new Uint16Array(1))[0] % 1024
   const context = new AudioContext()
   let remove: (() => void) | undefined
@@ -38,15 +45,18 @@ export async function playReply(text: string, signal: AbortSignal): Promise<void
         const value = bytes.charCodeAt(i * 2) | (bytes.charCodeAt(i * 2 + 1) << 8)
         samples[i] = (value << 16 >> 16) / 32768
       }
+      if (!received) options?.onStart?.()
       received = true
       const source = context.createBufferSource()
       source.buffer = buffer
+      const rate = options?.rate ?? 1
+      source.playbackRate.value = rate
       source.connect(context.destination)
       end = Math.max(context.currentTime, end)
       pending++
       source.onended = () => { pending--; if (final && !pending) done() }
       source.start(end)
-      end += buffer.duration
+      end += buffer.duration / rate
     })
     signal.throwIfAborted()
     abort = () => { void context.suspend().catch(() => {}); fail(new Error('已取消')) }
@@ -54,7 +64,9 @@ export async function playReply(text: string, signal: AbortSignal): Promise<void
     timeout = setTimeout(() => fail(new Error('本地 TTS 响应超时')), 180000)
     await invoke('tts_queue_start')
     signal.throwIfAborted()
-    await invoke('tts_queue_push', { segment: { id, text, voice: '' } })
+    await invoke('tts_queue_push', {
+      segment: { id, text, voice: '', ...(options?.speaker ? { speaker: options.speaker } : {}) },
+    })
     await playback
   } finally {
     remove?.()

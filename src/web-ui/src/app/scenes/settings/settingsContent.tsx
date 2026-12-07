@@ -12,6 +12,7 @@ import UiSettingsConfig from '../../../infrastructure/config/components/UiSettin
 import SystemSettingsConfig from '../../../infrastructure/config/components/SystemSettingsConfig';
 import VoiceModelsConfig from '../../../infrastructure/config/components/VoiceModelsConfig';
 import VoiceSettingsConfig from '../../../infrastructure/config/components/VoiceSettingsConfig';
+import { IslandAssistantPage, IslandDiagnosticsPage } from '../../../infrastructure/config/components/IslandAssistantConfig';
 import AccountConfig from '../../../infrastructure/config/components/AccountConfig';
 import AboutConfig from '../../../infrastructure/config/components/AboutConfig';
 import GestureSettings from './gesture/GestureSettings';
@@ -42,6 +43,8 @@ const SETTINGS_TAB_CONTENT: Partial<Record<ConfigTab, ComponentType>> = {
   'click-effect': ClickEffectSettings,
   'smart-desktop': SmartDesktopConfig,
   plugins: PluginsConfig,
+  'island-assistant': IslandAssistantPage,
+  'island-diagnostics': IslandDiagnosticsPage,
   account: AccountConfig,
   about: AboutConfig,
 };

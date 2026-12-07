@@ -106,7 +106,6 @@ type LlamaModelNEmbdfn = unsafe extern "C" fn(LlamaModelPtr) -> c_int;
 type LlamaModelNHeadFn = unsafe extern "C" fn(LlamaModelPtr) -> c_int;
 type LlamaModelNLayerFn = unsafe extern "C" fn(LlamaModelPtr) -> c_int;
 type LlamaModelNCtxFn = unsafe extern "C" fn() -> c_int;
-type LlamaModelNVocabFn = unsafe extern "C" fn() -> c_int;
 type LlamaVocabNTokensFn = unsafe extern "C" fn(LlamaVocabPtr) -> c_int;
 type LlamaVocabEosFn = unsafe extern "C" fn(LlamaVocabPtr) -> LlamaToken;
 type LlamaContextDefaultParamsFn = unsafe extern "C" fn() -> llama_context_params;
@@ -118,6 +117,7 @@ type LlamaBatchFreeFn = unsafe extern "C" fn(llama_batch);
 type LlamaBatchGetOneFn = unsafe extern "C" fn(*const LlamaToken, c_int) -> llama_batch;
 type LlamaDecodeFn = unsafe extern "C" fn(LlamaContextPtr, llama_batch) -> c_int;
 type LlamaGetEmbeddingsFn = unsafe extern "C" fn(LlamaContextPtr) -> *mut c_float;
+type LlamaGetEmbeddingsIthFn = unsafe extern "C" fn(LlamaContextPtr, c_int) -> *mut c_float;
 type LlamaGetLogitsFn = unsafe extern "C" fn(LlamaContextPtr) -> *mut c_float;
 type LlamaGetMemoryFn = unsafe extern "C" fn(LlamaContextPtr) -> *mut c_void;
 type LlamaMemoryClearFn = unsafe extern "C" fn(*mut c_void, bool);
@@ -151,7 +151,6 @@ pub struct LlamaFFI {
     pub llama_model_n_head: LlamaModelNHeadFn,
     pub llama_model_n_layer: LlamaModelNLayerFn,
     pub llama_model_n_ctx: LlamaModelNCtxFn,
-    pub llama_model_n_vocab: LlamaModelNVocabFn,
     pub llama_vocab_n_tokens: LlamaVocabNTokensFn,
     pub llama_vocab_eos: LlamaVocabEosFn,
     pub llama_context_default_params: LlamaContextDefaultParamsFn,
@@ -162,6 +161,7 @@ pub struct LlamaFFI {
     pub llama_batch_get_one: LlamaBatchGetOneFn,
     pub llama_decode: LlamaDecodeFn,
     pub llama_get_embeddings: LlamaGetEmbeddingsFn,
+    pub llama_get_embeddings_ith: LlamaGetEmbeddingsIthFn,
     pub llama_get_logits: LlamaGetLogitsFn,
     pub llama_get_memory: LlamaGetMemoryFn,
     pub llama_memory_clear: LlamaMemoryClearFn,
@@ -357,7 +357,6 @@ pub fn get_ffi() -> Result<&'static LlamaFFI, String> {
             llama_model_n_head: resolve!(lib, b"llama_model_n_head"),
             llama_model_n_layer: resolve!(lib, b"llama_model_n_layer"),
             llama_model_n_ctx: resolve!(lib, b"llama_n_ctx"),
-            llama_model_n_vocab: resolve!(lib, b"llama_n_vocab"),
             llama_vocab_n_tokens: resolve!(lib, b"llama_vocab_n_tokens"),
             llama_vocab_eos: resolve!(lib, b"llama_vocab_eos"),
             llama_context_default_params: resolve!(lib, b"llama_context_default_params"),
@@ -368,6 +367,7 @@ pub fn get_ffi() -> Result<&'static LlamaFFI, String> {
             llama_batch_get_one: resolve!(lib, b"llama_batch_get_one"),
             llama_decode: resolve!(lib, b"llama_decode"),
             llama_get_embeddings: resolve!(lib, b"llama_get_embeddings"),
+            llama_get_embeddings_ith: resolve!(lib, b"llama_get_embeddings_ith"),
             llama_get_logits: resolve!(lib, b"llama_get_logits"),
             llama_get_memory: resolve!(lib, b"llama_get_memory"),
             llama_memory_clear: resolve!(lib, b"llama_memory_clear"),
@@ -648,6 +648,20 @@ impl LlamaContext {
         embeddings: i32,
         n_threads: i32,
     ) -> Result<Self, String> {
+        Self::new_with_offload(model, n_ctx, n_batch, embeddings, n_threads, true)
+    }
+
+    /// `offload` false keeps both KV cache and graph ops on the CPU. Used by
+    /// the Jev CPU validation path so a zero GPU-layer load never reserves a
+    /// CUDA compute buffer.
+    pub fn new_with_offload(
+        model: &Arc<LlamaModel>,
+        n_ctx: u32,
+        n_batch: u32,
+        embeddings: i32,
+        n_threads: i32,
+        offload: bool,
+    ) -> Result<Self, String> {
         let ffi = get_ffi().expect("FFI not initialized");
         unsafe {
             let mut params = (ffi.llama_context_default_params)();
@@ -657,7 +671,8 @@ impl LlamaContext {
             params.n_seq_max = 1;
             params.embeddings = embeddings != 0;
             params.flash_attn_type = 1;
-            params.offload_kqv = true;
+            params.offload_kqv = offload;
+            params.op_offload = offload;
             params.no_perf = true;
             params.n_threads = n_threads;
             params.n_threads_batch = n_threads;
@@ -755,6 +770,19 @@ impl LlamaContext {
         }
     }
 
+    /// Last output embedding. With `embeddings=true`, llama.cpp marks every
+    /// token of the last decode as an output; -1 selects the final token.
+    pub fn get_last_embedding(&self) -> &[f32] {
+        let ffi = get_ffi().expect("FFI not initialized");
+        unsafe {
+            let ptr = (ffi.llama_get_embeddings_ith)(self.ptr, -1);
+            if ptr.is_null() {
+                return &[];
+            }
+            std::slice::from_raw_parts(ptr, self.model.n_embd)
+        }
+    }
+
     pub fn get_embedding_at(&self, batch_index: usize) -> &[f32] {
         let ffi = get_ffi().expect("FFI not initialized");
         unsafe {
@@ -782,6 +810,20 @@ impl LlamaContext {
         unsafe {
             let mem = (ffi.llama_get_memory)(self.ptr);
             (ffi.llama_memory_seq_rm)(mem, -1, 0, -1)
+        }
+    }
+
+    /// Clear every sequence. `seq_rm(-1, ...)` is rejected by newer llama.cpp
+    /// builds once n_seq_max is set, so full resets must use this entry.
+    pub fn clear_all_memory(&self) -> bool {
+        let ffi = get_ffi().expect("FFI not initialized");
+        unsafe {
+            let mem = (ffi.llama_get_memory)(self.ptr);
+            if mem.is_null() {
+                return false;
+            }
+            (ffi.llama_memory_clear)(mem, true);
+            true
         }
     }
 

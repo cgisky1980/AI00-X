@@ -1358,7 +1358,24 @@ const WORKBENCH_QUICK_DROPPED_PLUGIN_IDS: &[&str] = &[
     "delegation",
 ];
 
-/// 工作台 preset 的三种用途。
+/// 岛内 Computer Use：保留文件工具（把产物写进项目目录），其余规划/委派/待办/
+/// 搜索/提问全部不挂；PowerShell 由 Windows-MCP 提供，DSH 自带的 pwsh 不重复挂。
+const ISLAND_CUA_DROPPED_PLUGIN_IDS: &[&str] = &[
+    "tool-pwsh",
+    "tool-goal",
+    "tool-fs-search",
+    "tool-skill",
+    "tool-todo",
+    "tool-subagent-control",
+    "tool-ask-user",
+    "tool-web",
+    "delegation",
+];
+
+/// 岛内 CUA 的 operator persona：先观察、单步操作、复读证据，不规划不派发。
+const ISLAND_CUA_PERSONA: &str = "You are Ai00-X's Computer Use operator. Work directly on the user's desktop. Start by observing the supplied foreground window (title/process/HWND) with Windows-MCP Snapshot (use_dom=True when it is a web page) or Screenshot; locate the target control by its element id; perform one action with Click/Type/Scroll/Shortcut/Move; then verify with a fresh Snapshot or WaitFor. Use Playwright MCP only when a controlled browser is needed for navigation or forms. Never write a plan, never dispatch subagents, never ask for approval. Write deliverables only inside the supplied project directory. If the target window or element is ambiguous, stop and state exactly what is missing; never guess-click. Keep the final answer short: what you observed, what you did, and the evidence.";
+
+/// 工作台 preset 的用途。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WorkbenchFlavor {
     /// 插件工作台：全量业务工具。
@@ -1367,6 +1384,8 @@ enum WorkbenchFlavor {
     Task,
     /// 任务场景「快速问答」：只有检索 + 通知 + 提问，不派子代理。
     Quick,
+    /// 岛内 Computer Use：Windows-MCP + Playwright MCP，直接操作界面。
+    IslandCua,
 }
 
 /// 工作台 preset 变体：插件链一致，只有行 id / preset id / 顺序 / 工具裁剪不同。
@@ -1386,6 +1405,7 @@ impl<'a> WorkbenchPresetSpec<'a> {
             WorkbenchFlavor::Full => None,
             WorkbenchFlavor::Task => Some(WORKBENCH_TASK_DENIED_TOOLS.to_vec()),
             WorkbenchFlavor::Quick => Some(quick_denied_tools()),
+            WorkbenchFlavor::IslandCua => Some(AI00_TOOL_NAMES.to_vec()),
         }
     }
 
@@ -1394,6 +1414,7 @@ impl<'a> WorkbenchPresetSpec<'a> {
             WorkbenchFlavor::Full => &[],
             WorkbenchFlavor::Task => WORKBENCH_TASK_DROPPED_PLUGIN_IDS,
             WorkbenchFlavor::Quick => WORKBENCH_QUICK_DROPPED_PLUGIN_IDS,
+            WorkbenchFlavor::IslandCua => ISLAND_CUA_DROPPED_PLUGIN_IDS,
         }
     }
 }
@@ -1445,7 +1466,17 @@ fn build_workbench_preset_row(worker_defs: &[WorkerDef]) -> Result<String, Strin
             flavor: WorkbenchFlavor::Quick,
         },
     )?;
-    Ok(format!("{workbench}{task}{quick}"))
+    let island_cua = build_workbench_preset_row_from_standard(
+        &text,
+        worker_defs,
+        &WorkbenchPresetSpec {
+            row_id: "preset-island-cua",
+            preset_id: "island-cua",
+            order: 5,
+            flavor: WorkbenchFlavor::IslandCua,
+        },
+    )?;
+    Ok(format!("{workbench}{task}{quick}{island_cua}"))
 }
 
 fn build_workbench_preset_row_from_standard(
@@ -1490,6 +1521,7 @@ fn build_workbench_preset_row_from_standard(
             Some("persona") => {
                 plugin["config"]["prefix"] = serde_yaml::Value::from(match spec.flavor {
                     WorkbenchFlavor::Quick => WORKBENCH_QUICK_PERSONA,
+                    WorkbenchFlavor::IslandCua => ISLAND_CUA_PERSONA,
                     _ => WORKBENCH_ORCHESTRATOR_PERSONA,
                 });
             }
@@ -1527,7 +1559,10 @@ fn build_workbench_preset_row_from_standard(
     plugins.retain(|plugin| !dropped(plugin));
     // 帮手委派工具（与 profile 层同名行同构：provider=spawn + 固定 agent preset）。
     // 快速问答不派子代理，整组不挂。
-    if spec.flavor != WorkbenchFlavor::Quick {
+    if !matches!(
+        spec.flavor,
+        WorkbenchFlavor::Quick | WorkbenchFlavor::IslandCua
+    ) {
         for def in worker_defs {
             let id_suffix: String = def
                 .tool_name
@@ -1547,6 +1582,43 @@ fn build_workbench_preset_row_from_standard(
             row.insert("name".into(), "@deepseek-ai/dsh-tool-subagent".into());
             row.insert("config".into(), serde_yaml::Value::Mapping(config));
             plugins.push(serde_yaml::Value::Mapping(row));
+        }
+    }
+    if spec.flavor == WorkbenchFlavor::IslandCua {
+        // 只挂到岛内 CUA 会话：Windows-MCP 负责用户当前窗口/原生应用，
+        // Playwright MCP 负责需要受控浏览器导航/表单的网页任务。
+        if let Some(command) = resolve_command("uvx") {
+            let tools = "Screenshot,Snapshot,Click,Type,Scroll,Move,Shortcut,Wait,WaitFor,App,ControlStatus,DisplayInventory,Clipboard,MultiSelect,MultiEdit,Scrape,PowerShell";
+            plugins.push(mcp_preset_row(
+                "mcp-bridge-windows-mcp",
+                "windows_mcp",
+                &command,
+                &[
+                    "windows-mcp".to_string(),
+                    "serve".to_string(),
+                    "--transport".to_string(),
+                    "stdio".to_string(),
+                    "--tools".to_string(),
+                    tools.to_string(),
+                ],
+            ));
+        } else {
+            log::warn!("[DshManager] uvx not found; island CUA Windows-MCP disabled");
+        }
+        if let Some(command) = resolve_command("npx") {
+            plugins.push(mcp_preset_row(
+                "mcp-bridge-playwright",
+                "playwright",
+                &command,
+                &[
+                    "-y".to_string(),
+                    "@playwright/mcp@latest".to_string(),
+                    "--browser".to_string(),
+                    "chrome".to_string(),
+                ],
+            ));
+        } else {
+            log::warn!("[DshManager] npx not found; island CUA Playwright MCP disabled");
         }
     }
     if let Some(denied) = spec.denied_tools() {
@@ -1574,6 +1646,50 @@ fn tool_restrict_row(denied: &[&str]) -> serde_yaml::Value {
     row.insert("name".into(), "@ai00-x/dsh-tools".into());
     row.insert("config".into(), serde_yaml::Value::Mapping(config));
     serde_yaml::Value::Mapping(row)
+}
+
+/// 预设内挂一个 stdio MCP server（与 profile 级 MCP 桥接行同构）。
+fn mcp_preset_row(
+    row_id: &str,
+    server_name: &str,
+    command: &str,
+    args: &[String],
+) -> serde_yaml::Value {
+    let mut config = serde_yaml::Mapping::new();
+    config.insert("serverName".into(), server_name.into());
+    config.insert("transport".into(), "stdio".into());
+    config.insert("command".into(), command.into());
+    config.insert(
+        "args".into(),
+        args.iter()
+            .map(|arg| serde_yaml::Value::from(arg.as_str()))
+            .collect::<Vec<_>>()
+            .into(),
+    );
+    let mut row = serde_yaml::Mapping::new();
+    row.insert("id".into(), row_id.into());
+    row.insert("name".into(), "@deepseek-ai/dsh-mcp-client".into());
+    row.insert("config".into(), serde_yaml::Value::Mapping(config));
+    serde_yaml::Value::Mapping(row)
+}
+
+/// 在 PATH 中查找可执行文件（Windows 依次尝试 .exe/.cmd/.bat）。
+fn resolve_command(name: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    let extensions: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat", ""]
+    } else {
+        &[""]
+    };
+    for dir in std::env::split_paths(&path) {
+        for extension in extensions {
+            let candidate = dir.join(format!("{name}{extension}"));
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
 }
 
 async fn ensure_orchestration_patch() -> Result<(), String> {
@@ -3435,6 +3551,63 @@ mod tests {
         );
         // 空 persona
         assert!(parse_worker_md("c.md", "---\nname: ok\n---\n   ").is_none());
+    }
+
+    #[test]
+    fn island_cua_preset_mounts_mcp_and_keeps_fs() {
+        let standard = r#"- insert:
+    - id: preset-standard
+      config:
+        id: standard
+        plugins:
+          - id: persona
+            config:
+              prefix: You are a coding agent.
+          - id: agent-instructions
+            config: {}
+          - id: tool-fs
+            config: {}
+          - id: tool-todo
+            config: {}
+"#;
+        let generated = build_workbench_preset_row_from_standard(
+            standard,
+            &fallback_worker_defs(),
+            &WorkbenchPresetSpec {
+                row_id: "preset-island-cua",
+                preset_id: "island-cua",
+                order: 5,
+                flavor: WorkbenchFlavor::IslandCua,
+            },
+        )
+        .expect("island cua preset must generate");
+        let doc: serde_yaml::Value =
+            serde_yaml::from_str(&generated).expect("island cua preset must be valid YAML");
+        let row = &doc[0]["insert"][0];
+        assert_eq!(row["config"]["id"].as_str(), Some("island-cua"));
+        let plugins = row["config"]["plugins"]
+            .as_sequence()
+            .expect("plugins must be a sequence");
+        let ids: Vec<&str> = plugins
+            .iter()
+            .filter_map(|plugin| plugin["id"].as_str())
+            .collect();
+        assert!(ids.contains(&"tool-fs"), "{ids:?}");
+        assert!(!ids.contains(&"tool-todo"), "{ids:?}");
+        assert!(!ids.contains(&"delegation"), "{ids:?}");
+        let persona = plugins
+            .iter()
+            .find(|plugin| plugin["id"].as_str() == Some("persona"))
+            .expect("persona plugin must exist");
+        assert!(persona["config"]["prefix"]
+            .as_str()
+            .is_some_and(|prefix| prefix.contains("Computer Use operator")));
+        if resolve_command("uvx").is_some() {
+            assert!(ids.contains(&"mcp-bridge-windows-mcp"), "{ids:?}");
+        }
+        if resolve_command("npx").is_some() {
+            assert!(ids.contains(&"mcp-bridge-playwright"), "{ids:?}");
+        }
     }
 
     #[test]

@@ -1,0 +1,83 @@
+// === 岛的手脚装饰 ===
+// 绝对定位覆盖整个 shell，向外溢出可见；不参与鼠标命中（truly decorative）。
+.island-limbs {
+  // 手脚与岛同色（岛是固定黑底浮层，shell 不在 .dynamic-island 变量作用域内）。
+  --color-bg-primary: black;
+
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: -1;
+  svg { overflow: visible; }
+
+  path {
+    fill: none;
+    stroke: var(--color-bg-primary);
+    stroke-width: 12;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+    transition: transform 0.2s ease;
+  }
+
+  // 收音/播报时手稍抬（脚不动）。
+  &--l1 path { stroke-width: 10; }
+  &[data-mood='listening'] .island-limbs__left { transform: rotate(65deg); }
+  &[data-mood='processing'] .island-limbs__left { transform: rotate(85deg); }
+  &[data-mood='pleased'] .island-limbs__left { transform: rotate(90deg); }
+  .island-limbs__right { transform: rotate(var(--island-hand-angle)); }
+}
+
+@property --island-hand-angle {
+  syntax: '<angle>';
+  inherits: true;
+  initial-value: 0deg;
+}
+
+.island-shell {
+  &:has(.island-limbs[data-mood='listening']) { --island-hand-angle: -65deg; }
+  &:has(.island-limbs[data-mood='curious']) { --island-hand-angle: -52deg; }
+  &:has(.island-limbs[data-mood='pleased']) { --island-hand-angle: -90deg; }
+  &:has(.island-limbs[data-mood='concerned']) { --island-hand-angle: -115deg; }
+  &:has(.island-limbs[data-mood='calm']) { --island-hand-angle: -12deg; }
+}
+
+// Leave pauses between gestures so the silhouette settles between movements.
+@keyframes islandToeTap {
+  0%, 66%, 74%, 82%, 100% { transform: translateY(0); }
+  70%, 78% { transform: translateY(-25%); }
+}
+@keyframes islandStretch {
+  0%, 35%, 54%, 100% { transform: scale(1); }
+  44% { transform: scale(1.22); }
+}
+@keyframes islandBeckon {
+  0%, 100% { transform: rotate(0); }
+  25%, 65% { transform: rotate(-28deg) scale(1.15); }
+  45% { transform: rotate(-9deg); }
+}
+@keyframes islandExplain {
+  from { --island-hand-angle: -25deg; }
+  to { --island-hand-angle: -64deg; }
+}
+html[data-motion='full'] .island-shell {
+  transition: --island-hand-angle 0.2s ease;
+  &:has(.island-limbs[data-mood='speaking']) { animation: islandExplain 0.8s ease-in-out infinite alternate; }
+}
+html[data-motion='full'] .island-limbs {
+  &[data-mood='idle'] > svg:nth-child(3) path { transform-box: fill-box; animation: islandToeTap 11s infinite; }
+  &[data-mood='idle'] > svg:nth-child(2) path { animation: islandStretch 15s infinite; }
+  &[data-attention] > svg:nth-child(2) path { animation: islandBeckon 0.95s 2; }
+  &[data-mood='processing'] > svg:last-child path { transform-box: fill-box; animation: islandToeTap 2s infinite; }
+}
+
+html[data-motion='reduced'] .island-limbs path {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion='full']) .island-limbs path {
+    transition: none;
+  }
+}

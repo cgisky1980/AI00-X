@@ -41,6 +41,8 @@ import {
 import { failureGuidance, summarizeFailure } from '../utils/failureHint';
 import { mergedNoticeKey, notificationTitle, titleCounts } from '../utils/noticeTitle';
 import { invoke } from '@tauri-apps/api/core';
+import { getIslandEnabled, useIslandEnabled } from '@/tools/island/store/islandSettings';
+import { askKeyOf, useIslandAskStore } from '@/tools/island/store/islandAskStore';
 
 /**
  * 「继续执行」动作：不动窗口，直接给会话补一条按计划续跑的消息（与计划卡同一份话术）。
@@ -187,6 +189,7 @@ export const TodoOverlay: React.FC = () => {
   const failureToastRef = useRef(new Map<string, string>());
   /** 会话 → 提问通知 id：问一次只留一条，答完即收（同一时刻允许覆盖）。 */
   const questionToastRef = useRef(new Map<string, string>());
+  const islandEnabled = useIslandEnabled();
   /** `${sessionId}:${approvalId}` → 审批通知 id：解答后收起（删卡时由轮询兜底收）。 */
   const approvalToastRef = useRef(new Map<string, string>());
   /** 本次运行里见过在跑的会话（父会话含「有子代理在跑」）：只在它们身上判「停住」。 */
@@ -437,9 +440,12 @@ export const TodoOverlay: React.FC = () => {
           recoveriesRef.current.delete(frame.sessionId);
           judgeDelayRef.current.delete(frame.sessionId);
         }
+      } else if (frame.type === 'session/inbox') {
+        activityRef.current.set(frame.sessionId, Date.now());
+        store.setAgentQueue(frame.sessionId, frame.items.length);
       } else if (frame.type === 'question/requested') {
         activityRef.current.set(frame.sessionId, Date.now());
-        store.upsertAgentQuestion(frame.sessionId, { rpcId, questions: frame.questions });
+        store.upsertAgentQuestion(frame.sessionId, { rpcId, questions: frame.questions, receivedAt: Date.now() });
         // 提问会卡住整轮：人不在工作台时也该被叫回来（列表里的「需要你」在别的窗口看不见）。
         // 常驻不自动消失——8 秒就蒸发的提示对面是一轮永不继续的执行；同一会话反复提问
         // 先收旧条（agent 往往一问接一问），答完由 question/resolved 收尾。
@@ -450,9 +456,13 @@ export const TodoOverlay: React.FC = () => {
             !t.completedAt &&
             inTaskScope(t),
         );
-        if (task) {
-          const previous = questionToastRef.current.get(frame.sessionId);
-          if (previous) dismissTaskNotification(previous);
+        const previous = questionToastRef.current.get(frame.sessionId);
+        if (previous) {
+          questionToastRef.current.delete(frame.sessionId);
+          dismissTaskNotification(previous);
+        }
+        // 岛开启时由岛内 L2 单行待办承接提醒，不再弹左下角「提问 · 需要你」。
+        if (task && !getIslandEnabled()) {
           const first = frame.questions[0]?.question?.trim() ?? '';
           const toastId = notifyTask(
             '提问 · 需要你',
@@ -468,6 +478,8 @@ export const TodoOverlay: React.FC = () => {
       } else if (frame.type === 'question/resolved') {
         activityRef.current.set(frame.sessionId, Date.now());
         store.removeAgentQuestion(frame.sessionId, frame.questionRpcId);
+        // 任一入口完成回答或撤回都记为已解决：岛内不再重复叫人。
+        useIslandAskStore.getState().markResolved(askKeyOf(frame.sessionId, frame.questionRpcId));
         // 本轮问题全部答完（工作台答或取消都算）→ 收起提示，别留一条点不动的旧通知
         if ((useTodoStore.getState().agentQuestions[frame.sessionId]?.length ?? 0) === 0) {
           const toastId = questionToastRef.current.get(frame.sessionId);
@@ -519,6 +531,42 @@ export const TodoOverlay: React.FC = () => {
     });
     return () => conn.close();
   }, []);
+
+  // 岛开关切换：开启时由岛承接提问提醒（收掉左下角旧条）；关闭时把仍在等待的
+  // 提问接回左下角，避免「刚关岛就没人叫人」。
+  useEffect(() => {
+    if (islandEnabled) {
+      for (const toastId of questionToastRef.current.values()) dismissTaskNotification(toastId);
+      questionToastRef.current.clear();
+      return;
+    }
+    const store = useTodoStore.getState();
+    for (const [sessionId, batches] of Object.entries(store.agentQuestions)) {
+      const batch = batches[0];
+      if (!batch?.questions.length || questionToastRef.current.has(sessionId)) continue;
+      // 「看过 / 稍后」过的问题切换入口时不再重新叫人；只有真正没看过的才接回通知。
+      if (useIslandAskStore.getState().statusOf(askKeyOf(sessionId, batch.rpcId)) !== 'new') continue;
+      const task = store.data.tasks.find(
+        (t) =>
+          t.agentSessionId === sessionId &&
+          !t.archivedAt &&
+          !t.completedAt &&
+          inTaskScope(t),
+      );
+      if (!task) continue;
+      const first = batch.questions[0]?.question?.trim() ?? '';
+      const toastId = notifyTask(
+        '提问 · 需要你',
+        first
+          ? `「${task.title}」在等你回答：${first.slice(0, 40)}`
+          : `「${task.title}」有 ${batch.questions.length} 个问题等你回答`,
+        'warning',
+        [goToTask(task.id, '去回答')],
+        { duration: 0 },
+      );
+      questionToastRef.current.set(sessionId, toastId);
+    }
+  }, [islandEnabled]);
 
   // agent 会话运行态轮询（30s，非持久化；引擎未起时静默）
   useEffect(() => {

@@ -1,16 +1,11 @@
 import React, { useState } from 'react'
 import {
-  AppWindow,
   LayoutGrid,
   MessageCircle,
   MonitorSmartphone,
 } from 'lucide-react'
 import { invoke } from '@tauri-apps/api/core'
 import { WindowAPI } from '@/infrastructure/windows/WindowAPI'
-import {
-  WORKBENCH_SETTINGS_SCENE_ID,
-  requestWorkbenchScene,
-} from '@/infrastructure/plugins/workbenchSession'
 import { useHorizontalScroll } from '../../hooks/useHorizontalScroll'
 import './ToolsActivity.scss'
 
@@ -46,17 +41,6 @@ export const ToolsActivity: React.FC = () => {
       label: '聊天',
       onClick: () => {
         WindowAPI.open('community').catch(() => {})
-      },
-    },
-    {
-      key: 'settings',
-      icon: AppWindow,
-      label: '设置',
-      onClick: () => {
-        // 设置已并入工作台窗口（原独立 settings 窗口入口废弃）：先落意图再开窗，
-        // 工作台无论是否已开都会切到设置页。双时序由 windowBus 保证。
-        requestWorkbenchScene(WORKBENCH_SETTINGS_SCENE_ID);
-        WindowAPI.open('workbench').catch(() => {})
       },
     },
     {

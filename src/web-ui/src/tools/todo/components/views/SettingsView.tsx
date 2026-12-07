@@ -9,12 +9,14 @@
 import React, { useState } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import {
+  Activity,
   Bot,
   Cpu,
   Hand,
   Info,
   Layers,
   Mic,
+  Sparkles,
   Settings2,
   Terminal,
   User,
@@ -82,6 +84,14 @@ const SETTINGS_GROUPS: SecondaryNavGroup[] = [
       { tab: 'models', labelKey: 'configCenter.tabs.taskModels', Icon: Cpu },
       { tab: 'voice', labelKey: 'configCenter.tabs.voiceModels', Icon: Mic },
       { tab: 'dsh-plugins', labelKey: 'configCenter.tabs.dshPlugins', Icon: Bot },
+  {
+    id: 'island',
+    nameKey: 'configCenter.categories.island',
+    items: [
+      { tab: 'island-assistant', labelKey: 'configCenter.tabs.islandAssistant', Icon: Sparkles },
+      { tab: 'island-diagnostics', labelKey: 'configCenter.tabs.islandDiagnostics', Icon: Activity },
+    ],
+  },
     ],
   },
   {

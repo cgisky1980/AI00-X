@@ -14,7 +14,6 @@ import { TodoOverlay } from '../tools/todo';
 import { startAudioCommandBridge } from '@/tools/vrm/services/AudioCommandBridge';
 import { AgentTheaterWidget } from './components/AgentTheater/AgentTheaterWidget';
 import { SessionChatPanels } from './components/AgentTheater/SessionChatPanels';
-import { TranslatePopup } from './components/Translate/TranslatePopup';
 import { UpdatePromptBar } from './components/UpdatePromptBar/UpdatePromptBar';
 
 function App() {
@@ -179,7 +178,6 @@ function App() {
           <LyricsOverlay />
           <AgentTheaterWidget />
           <SessionChatPanels />
-          <TranslatePopup />
           <UpdatePromptBar />
           <ContextMenuRenderer />
           <NotificationContainer />

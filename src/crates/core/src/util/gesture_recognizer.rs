@@ -94,16 +94,14 @@ pub fn douglas_peucker(points: &[(f64, f64)], epsilon: f64) -> Vec<(f64, f64)> {
     let end = points[points.len() - 1];
     let line_len = ((end.0 - start.0).powi(2) + (end.1 - start.1).powi(2)).sqrt();
 
-    if line_len < 0.001 {
-        let mut result = vec![points[0]];
-        if points.len() > 1 {
-            result.push(points[points.len() - 1]);
-        }
-        return result;
-    }
-
     for (i, point) in points.iter().enumerate().skip(1).take(points.len() - 2) {
-        let dist = perpendicular_distance(*point, start, end, line_len);
+        // A closed loop has a point as its baseline. Split at the farthest
+        // sample before simplifying the two arcs.
+        let dist = if line_len < 0.001 {
+            (point.0 - start.0).hypot(point.1 - start.1)
+        } else {
+            perpendicular_distance(*point, start, end, line_len)
+        };
         if dist > max_dist {
             max_dist = dist;
             max_idx = i;

@@ -1,0 +1,246 @@
+.island-history {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-2);
+  min-height: 0;
+  padding: var(--size-gap-4);
+  overflow: hidden;
+  background: var(--color-bg-primary);
+  border-radius: var(--size-radius-lg);
+  color: var(--color-text-primary);
+}
+
+.island-history__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-gap-2);
+  flex: none;
+}
+
+.island-history__back,
+.island-history__close,
+.island-history__expand {
+  padding: var(--size-gap-1) var(--size-gap-2);
+  border: 0;
+  border-radius: var(--size-radius-sm);
+  background: transparent;
+  color: var(--island-accent);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+
+  &:hover { background: color-mix(in oklab, var(--island-accent) 12%, transparent); }
+  &:focus-visible { outline: var(--style-stroke-width, 1px) solid var(--island-accent); }
+}
+
+.island-history__close {
+  color: var(--color-text-secondary);
+}
+
+.island-history__search {
+  flex: none;
+  min-width: 0;
+  padding: var(--size-gap-2);
+  border: var(--style-stroke-width, 1px) solid color-mix(in oklab, var(--color-text-primary) 16%, transparent);
+  border-radius: var(--size-radius-base);
+  background: color-mix(in oklab, var(--color-text-primary) 6%, transparent);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-sm);
+
+  &:focus-visible {
+    outline: var(--style-stroke-width, 1px) solid var(--island-accent);
+    outline-offset: var(--size-gap-1);
+  }
+}
+
+.island-history__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-2);
+}
+
+.island-history__empty {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.island-history__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-1);
+}
+
+.island-history__group-title {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+}
+
+.island-history__topics {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-1);
+}
+
+.island-history__topic {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-1);
+  padding: var(--size-gap-2);
+  border: 0;
+  border-radius: var(--size-radius-base);
+  background: color-mix(in oklab, var(--color-text-primary) 6%, transparent);
+  color: var(--color-text-primary);
+  text-align: start;
+  cursor: pointer;
+
+  &:hover { background: color-mix(in oklab, var(--island-accent) 14%, transparent); }
+  &:focus-visible { outline: var(--style-stroke-width, 1px) solid var(--island-accent); }
+}
+
+.island-history__topic-top {
+  display: flex;
+  align-items: center;
+  gap: var(--size-gap-2);
+  min-width: 0;
+}
+
+.island-history__topic-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+}
+
+.island-history__topic-time {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.island-history__pending {
+  flex: none;
+  padding: 0 var(--size-gap-1);
+  border-radius: var(--size-radius-full);
+  background: color-mix(in oklab, var(--island-accent) 22%, transparent);
+  color: var(--island-accent);
+  font-size: var(--font-size-xs);
+}
+
+.island-history__topic-last {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.island-history__messages {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-2);
+}
+
+.island-history__msg {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-1);
+  padding: var(--size-gap-2);
+  border-radius: var(--size-radius-base);
+  background: color-mix(in oklab, var(--color-text-primary) 6%, transparent);
+
+  &--user {
+    border-inline-start: 2px solid color-mix(in oklab, var(--island-accent) 45%, transparent);
+  }
+
+  &--system {
+    background: transparent;
+    border: var(--style-stroke-width, 1px) solid color-mix(in oklab, var(--color-text-primary) 12%, transparent);
+  }
+}
+
+.island-history__msg-head {
+  display: flex;
+  align-items: center;
+  gap: var(--size-gap-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+
+  time { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+}
+
+.island-history__msg-text {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+
+  &.is-collapsed {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+}
+
+.island-history__compact {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--size-gap-2);
+  padding: var(--size-gap-1) var(--size-gap-2);
+  border: 0;
+  border-radius: var(--size-radius-base);
+  background: color-mix(in oklab, var(--color-text-primary) 6%, transparent);
+  color: var(--color-text-secondary);
+  text-align: start;
+  cursor: pointer;
+
+  &:hover { background: color-mix(in oklab, var(--island-accent) 14%, transparent); }
+  &:focus-visible { outline: var(--style-stroke-width, 1px) solid var(--island-accent); }
+}
+
+.island-history__badge {
+  flex: none;
+  padding: 0 var(--size-gap-1);
+  border-radius: var(--size-radius-full);
+  background: color-mix(in oklab, var(--island-accent) 18%, transparent);
+  color: var(--island-accent);
+  font-size: var(--font-size-xs);
+}
+
+.island-history__compact-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-sm);
+}
+
+.island-history__compact .island-history__expand {
+  flex: none;
+  padding: 0;
+  font-size: var(--font-size-xs);
+}

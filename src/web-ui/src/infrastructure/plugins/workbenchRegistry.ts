@@ -149,3 +149,6 @@ export function useWorkbench(workbenchId: string | null): WorkbenchEntry | undef
 export function getWorkbenchById(workbenchId: string): WorkbenchEntry | undefined {
   return entries.find((w) => w.id === workbenchId);
 }
+export function listWorkbenchEntries(): readonly WorkbenchEntry[] {
+  return entries;
+}

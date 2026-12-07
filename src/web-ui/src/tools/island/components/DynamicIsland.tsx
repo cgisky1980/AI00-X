@@ -1,31 +1,64 @@
 import React, { useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { emit } from '@tauri-apps/api/event'
+import { emit, listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { useIslandStore } from '../store/islandStore'
 import { useAudioPlaybackStore } from '../../vrm/store/audioPlaybackStore'
 import { MusicActivity } from './activities/MusicActivity'
 import { NetworkRadio, RadioIslandRow, useRadioState } from '../../music-window/NetworkRadio'
 import { useI18n } from '@/infrastructure/i18n'
 import { ToolsActivity } from './activities/ToolsActivity'
-import { AudioLines, Volume2, VolumeX } from 'lucide-react'
+import { AudioLines, Minus, Settings, Volume2, VolumeX } from 'lucide-react'
+import { requestWorkbenchScene, WORKBENCH_SETTINGS_SCENE_ID } from '@/infrastructure/plugins/workbenchSession'
 import { useHorizontalScroll } from '../hooks/useHorizontalScroll'
 import { SoundIcon, soundIdFromPath } from '../../music-window/SoundIcon'
 import { SfxSection } from '../../music-window/SfxSection'
 import { WindowAPI } from '@/infrastructure/windows/WindowAPI'
 import { refreshRegions } from '../../../infrastructure/overlay'
 import { IslandEyes } from './activities/IslandEyes'
-import { IslandChat } from './IslandChat'
-import { attention } from '../store/concierge'
-import { useConcierge } from '../store/conciergeStore'
+import { IslandChat, type IslandVoiceMode } from './IslandChat'
+import type { IslandEmotion } from '../store/islandEmotion'
+import { IslandAskBubble } from './IslandAskBubble'
+import { IslandLimbs } from './IslandLimbs'
+import { useIslandQuestions, type IslandAsk } from './IslandQuestion'
+import { askKeyOf, useIslandAskStore } from '../store/islandAskStore'
+import { useIslandEnabled } from '../store/islandSettings'
+import { useIslandTopicStore } from '../store/islandTopicStore'
+import { migrateIslandTopicsOnce } from '../store/islandMigration'
+import { summonMaterial, useIslandMaterials, type IslandSummon } from '../store/islandMaterials'
 import './DynamicIsland.scss'
+
+function truncate(text: string, max: number) {
+  const chars = Array.from(text.trim())
+  return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('')
+}
 
 export const DynamicIsland: React.FC = () => {
   const { t } = useI18n('vrm')
+  const enabled = useIslandEnabled()
   const radio = useRadioState()
-  const tickets = useConcierge(s => s.desk.tickets)
-  const pending = tickets.filter(attention)
+  const asks = useIslandQuestions()
+  const currentAsk = asks[0]
+  const reply = useIslandTopicStore(s => s.topics.find(topic => topic.id === s.currentTopicId)?.messages.at(-1))
+  const [reaction, setReaction] = React.useState<'pleased' | 'concerned'>()
+  useEffect(() => {
+    if (reply?.role !== 'assistant' || Date.now() - reply.at > 2500) { setReaction(undefined); return }
+    setReaction(/失败|无法|没能|未找到/.test(reply.text) ? 'concerned' : 'pleased')
+    const timeout = setTimeout(() => setReaction(undefined), 1800)
+    return () => clearTimeout(timeout)
+  }, [reply])
   const [target, select] = React.useState<string>()
+  const [showAskList, setShowAskList] = React.useState(false)
+  const [voiceMode, setVoiceMode] = React.useState<IslandVoiceMode>('idle')
+  const [voiceEmotion, setVoiceEmotion] = React.useState<IslandEmotion>('neutral')
+  const updateVoice = useCallback((mode: IslandVoiceMode, emotion: IslandEmotion) => {
+    setVoiceMode(mode)
+    setVoiceEmotion(emotion)
+  }, [])
+  const [statusSlot, setStatusSlot] = React.useState<HTMLDivElement | null>(null)
+  const openAskKey = useIslandAskStore(s => s.openKey)
   const eyes = useRef<HTMLButtonElement>(null)
+  const pendingRow = useRef<HTMLButtonElement>(null)
   const hasOtherBgm = useAudioPlaybackStore((s) => s.channels.some((channel) => channel.kind === 'Bgm' && channel.state !== 'Stopped' && channel.duration_secs > 0))
   const channels = useAudioPlaybackStore((s) => s.channels)
   const scroll = useHorizontalScroll()
@@ -45,18 +78,25 @@ export const DynamicIsland: React.FC = () => {
 
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const expansionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const shellRef = useRef<HTMLDivElement>(null)
   const islandRef = useRef<HTMLDivElement>(null)
   const centerRef = useRef(0.5)
-  const dragRef = useRef<{ id: number; startX: number; center: number; moved: boolean } | null>(null)
+  const floating = useRef<{ x: number; y: number } | null>(null)
+  const flight = useRef(0)
+  const dragRef = useRef<{ id: number; startX: number; startY: number; top: number; center: number; moved: boolean } | null>(null)
   const suppressClick = useRef(false)
 
   useEffect(() => {
     const island = islandRef.current
-    if (!island) return
+    const shell = shellRef.current
+    if (!island || !shell) return
+    // shell 负责屏幕定位与居中；岛本体只负责形态与内容。
     const position = () => {
       const half = island.offsetWidth / 2
-      const left = Math.max(half, Math.min(window.innerWidth - half, centerRef.current * window.innerWidth))
-      island.style.left = `${left}px`
+      const point = floating.current
+      const left = Math.max(half, Math.min(window.innerWidth - half, point?.x ?? centerRef.current * window.innerWidth))
+      shell.style.left = `${left}px`
+      shell.style.top = point ? Math.max(8, Math.min(innerHeight - island.offsetHeight - 20, point.y)) + 'px' : ''
       refreshRegions()
     }
     const observer = new ResizeObserver(position)
@@ -66,7 +106,48 @@ export const DynamicIsland: React.FC = () => {
       observer.disconnect()
       window.removeEventListener('resize', position)
     }
-  }, [])
+  }, [enabled])
+
+  useEffect(() => {
+    if (!enabled) return
+    let disposed = false
+    let sequence = 0
+    const subscription = listen<IslandSummon>('island_summon', async ({ payload }) => {
+      const generation = ++sequence
+      const win = getCurrentWindow()
+      const origin = await win.innerPosition()
+      const scale = window.devicePixelRatio || await win.scaleFactor()
+      const island = islandRef.current
+      const shell = shellRef.current
+      if (disposed || generation !== sequence || !shell || !island) return
+      useIslandMaterials.getState().stage(summonMaterial(payload) ?? { id: crypto.randomUUID(), label: '桌面' })
+      clearTimeout(hoverTimerRef.current ?? undefined)
+      clearTimeout(expansionTimerRef.current ?? undefined)
+      cancelAnimationFrame(flight.current)
+      const rect = shell.getBoundingClientRect()
+      const start = { x: rect.left + rect.width / 2, y: rect.top }
+      const x = (payload.x - origin.x) / scale
+      const y = (payload.y - origin.y) / scale
+      const began = performance.now()
+      const reduced = document.documentElement.dataset.motion === 'reduced' || (document.documentElement.dataset.motion !== 'full' && matchMedia('(prefers-reduced-motion: reduce)').matches)
+      setState('voice')
+      const move = (now: number) => {
+        const t = reduced ? 1 : Math.min(1, (now - began) / 480)
+        const ease = 1 - (1 - t) ** 3
+        const half = island.offsetWidth / 2
+        const endX = Math.max(half, Math.min(innerWidth - half, x))
+        const endY = Math.max(8, Math.min(innerHeight - island.offsetHeight - 20, y - island.offsetHeight / 2))
+        const point = { x: start.x + (endX - start.x) * ease, y: Math.max(8, start.y + (endY - start.y) * ease - Math.sin(Math.PI * t) * 22) }
+        floating.current = t < 1 ? point : { x, y: endY }
+        shell.style.left = point.x + 'px'
+        shell.style.top = point.y + 'px'
+        refreshRegions()
+        if (t < 1) flight.current = requestAnimationFrame(move)
+      }
+      flight.current = requestAnimationFrame(move)
+    })
+    return () => { disposed = true; cancelAnimationFrame(flight.current); void subscription.then(stop => stop()).catch(() => {}) }
+  }, [enabled, setState])
 
   function startDrag(event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || !event.isPrimary || !islandRef.current) return
@@ -74,22 +155,29 @@ export const DynamicIsland: React.FC = () => {
     if (expansionTimerRef.current) clearTimeout(expansionTimerRef.current)
     suppressClick.current = false
     const rect = islandRef.current.getBoundingClientRect()
-    dragRef.current = { id: event.pointerId, startX: event.clientX, center: rect.left + rect.width / 2, moved: false }
+    cancelAnimationFrame(flight.current)
+    dragRef.current = { id: event.pointerId, startX: event.clientX, startY: event.clientY, top: rect.top, center: rect.left + rect.width / 2, moved: false }
     if (event.target instanceof Element) event.target.setPointerCapture(event.pointerId)
   }
 
   function moveDrag(event: React.PointerEvent<HTMLDivElement>) {
     const drag = dragRef.current
     const island = islandRef.current
-    if (!drag || drag.id !== event.pointerId || !island) return
+    const shell = shellRef.current
+    if (!drag || drag.id !== event.pointerId || !island || !shell) return
     const dx = event.clientX - drag.startX
-    if (!drag.moved && Math.abs(dx) < 6) return
+    const dy = state === 'voice' ? event.clientY - drag.startY : 0
+    if (!drag.moved && Math.hypot(dx, dy) < 6) return
     drag.moved = true
     suppressClick.current = true
     const half = island.offsetWidth / 2
     const center = Math.max(half, Math.min(window.innerWidth - half, drag.center + dx))
-    centerRef.current = center / window.innerWidth
-    island.style.left = `${center}px`
+    if (state === 'voice') {
+      const y = Math.max(8, Math.min(innerHeight - island.offsetHeight - 20, drag.top + dy))
+      floating.current = { x: center, y }
+      shell.style.top = y + 'px'
+    } else centerRef.current = center / window.innerWidth
+    shell.style.left = `${center}px`
     refreshRegions()
   }
 
@@ -113,6 +201,15 @@ export const DynamicIsland: React.FC = () => {
     if (expansionTimerRef.current) clearTimeout(expansionTimerRef.current)
   }, [])
 
+  // 旧演示数据 → 话题历史的一次性幂等迁移（有标记/已有话题则跳过）。
+  useEffect(() => {
+    migrateIslandTopicsOnce()
+  }, [])
+
+  useEffect(() => {
+    if (state !== 'expanded') setShowAskList(false)
+  }, [state])
+
   const onMouseEnter = () => {
     if (dragRef.current) return
     if (expansionTimerRef.current) clearTimeout(expansionTimerRef.current)
@@ -122,9 +219,13 @@ export const DynamicIsland: React.FC = () => {
   const onMouseLeave = (event: React.MouseEvent<HTMLDivElement>) => {
     if (dragRef.current) return
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
+    if (state !== 'expanded') return
+    if (useIslandAskStore.getState().openKey || useIslandAskStore.getState().hover) return
     const island = event.currentTarget
-    if (state === 'expanded') expansionTimerRef.current = setTimeout(() => {
-      if (island.dataset.panel === 'chat') return
+    expansionTimerRef.current = setTimeout(() => {
+      // 气泡打开或指针进入气泡时，跨过岛与气泡的间隙也不收起。
+      if (useIslandAskStore.getState().openKey || useIslandAskStore.getState().hover) return
+      if (island.dataset.panel) return
       if (island.querySelector('.network-radio__search-form :is(input, select):focus')) return
       setState('compact')
     }, 300)
@@ -137,7 +238,8 @@ export const DynamicIsland: React.FC = () => {
       console.error('[DynamicIsland] open music window failed:', e),
     )
   }, [])
-  const [panel, setPanel] = React.useState<'sounds' | 'radio' | 'tools' | 'chat' | null>(null)
+  const [panel, setPanel] = React.useState<'sounds' | 'radio' | 'tools' | null>(null)
+  const [soundsTouched, setSoundsTouched] = React.useState(false)
   const overview = state === 'expanded' && !panel
   const soundsOpen = panel === 'sounds'
   function openPanel(next: NonNullable<typeof panel>) {
@@ -147,90 +249,218 @@ export const DynamicIsland: React.FC = () => {
     setSoundsTouched(true)
     setPanel(next)
   }
-  const [soundsTouched, setSoundsTouched] = React.useState(false)
   useEffect(() => {
     if (state !== 'expanded') { setPanel(null); setSoundsTouched(false) }
     const timer = setTimeout(refreshRegions, 500)
     return () => clearTimeout(timer)
   }, [state, panel])
 
+  function openAsk(ask: IslandAsk) {
+    const key = askKeyOf(ask.sessionId, ask.rpcId)
+    useIslandAskStore.getState().setOpen(key)
+    useIslandAskStore.getState().setFocus(key)
+    setShowAskList(false)
+    // L2 点「回答」进入 L3，气泡贴着语音主界面。
+    setState('voice')
+  }
+
+  function restoreEntryFocus() {
+    requestAnimationFrame(() => (pendingRow.current ?? eyes.current)?.focus())
+  }
+
+  function handleEscape() {
+    const askStore = useIslandAskStore.getState()
+    if (askStore.openKey) {
+      askStore.setOpen(undefined)
+      askStore.setFocus(undefined)
+      restoreEntryFocus()
+      return
+    }
+    if (state === 'voice') {
+      dock()
+      return
+    }
+    if (state === 'expanded') {
+      if (panel) {
+        setPanel(null)
+        return
+      }
+      setState('compact')
+      requestAnimationFrame(() => eyes.current?.focus())
+    }
+  }
+
+  function dock() {
+    cancelAnimationFrame(flight.current)
+    useIslandAskStore.getState().setOpen(undefined)
+    useIslandAskStore.getState().setFocus(undefined)
+    floating.current = null
+    if (shellRef.current) {
+      shellRef.current.style.left = centerRef.current * 100 + '%'
+      shellRef.current.style.top = ''
+    }
+    setState('compact')
+  }
+
+  const level: 1 | 2 | 3 = state === 'compact' ? 1 : state === 'voice' || panel ? 3 : 2
   const stateClass = `dynamic-island--${state}`
   const playingClass = isPlaying ? ' dynamic-island--playing' : ''
+  const attentionClass = asks.length > 0 ? ' dynamic-island--attention' : ''
+
+  if (!enabled) return null
 
   return createPortal(
     <>
-      <div
-        ref={islandRef}
-        className={`dynamic-island no-penetrate ${stateClass}${playingClass}`}
-        data-sounds-open={state === 'expanded' && panel !== null}
-        data-sounds-touched={soundsTouched}
-        onMouseEnter={onMouseEnter}
-        onMouseLeave={onMouseLeave}
-        data-level={state === 'compact' ? 1 : panel ? 3 : 2}
-        data-panel={panel}
-        onKeyDown={e => { if (e.key === 'Escape') { if (panel) { setPanel(null); requestAnimationFrame(() => eyes.current?.focus()) } else setState('compact') } }}
-      >
-        {/* Single-page three-row layout: music / sfx / tools dock all
-            rendered at once in the expanded panel. The Tools row hosts
-            the plugin extension slot #ai00-island-slot, which stays in
-            the DOM permanently — the plugin runtime discovers it once
-            at startup and must not lose it. */}
-        <div className="dynamic-island__content">
-          <div className="dynamic-island__rows">
-            <div className="island-level-head" onPointerDown={startDrag} onPointerMove={moveDrag}
-              onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}
-              onClickCapture={event => {
-                if (event.detail && suppressClick.current) {
-                  suppressClick.current = false
-                  event.stopPropagation()
-                }
-              }}>
-              {panel === 'chat' ? <><IslandEyes playing={isPlaying}/><button className="island-chat-exit" type="button"
-                onPointerDown={e => e.stopPropagation()} onClick={() => { setPanel(null); requestAnimationFrame(() => eyes.current?.focus()) }}>退出</button></> :
-              <button ref={eyes} type="button" className="island-eyes-action" aria-label={panel ? '返回功能组' : '开启总管家'}
-                onFocus={() => { if (state === 'compact' && !dragRef.current) setState('expanded') }}
-                onClick={() => panel ? setPanel(null) : openPanel('chat')}><IslandEyes playing={isPlaying} /></button>}
-              {panel && panel !== 'chat' && <strong>{{radio:'音乐电台', sounds:'环境音效', tools:'工具'}[panel]}</strong>}
-              {!panel && pending.length > 0 && <button className="island-alert" onClick={() => { select(pending[0].id); openPanel('chat') }}>需要你 · {pending.length}</button>}
-            </div>
-            {(overview || panel === 'radio') && <div className="dynamic-island__row dynamic-island__row--music">
-              {hasOtherBgm && radio.status === 'idle' ? <MusicActivity onOpenWindow={openMusicWindow} /> : <RadioIslandRow onBrowse={overview ? () => openPanel('radio') : undefined} />}
-            </div>}
-            {state === 'expanded' && panel === 'radio' && <section id="island-radio-cards" className="island-sound-panel" aria-label={t('networkRadio.title')} onClick={event => event.stopPropagation()}>
-              <NetworkRadio island />
-            </section>}
-            <div hidden={!overview && !soundsOpen} className="dynamic-island__row dynamic-island__row--sfx">
-              {state === 'expanded' && <div className="dynamic-island__shortcuts" onClick={(event) => event.stopPropagation()}>
-                <button type="button" className="dynamic-island__sounds-button" aria-label={t('networkRadio.effects')} aria-expanded={soundsOpen} onClick={() => soundsOpen ? setPanel(null) : openPanel('sounds')}><AudioLines size={20} aria-hidden="true" /></button>
-                <div className="dynamic-island__playing-sounds" ref={scroll.ref} onMouseDown={scroll.onMouseDown}
-                  onMouseMove={scroll.onMouseMove} onMouseUp={scroll.onMouseUp} onMouseLeave={scroll.onMouseLeave}
-                  onWheel={scroll.onWheel}>{playingSounds.length === 0 && <small className="dynamic-island__sounds-empty">{t('networkRadio.noAmbient')}</small>}{playingSounds.map((channel) => (
-                  <button key={channel.id} type="button" title={t('audio.list.stop') + ' · ' + soundIdFromPath(channel.source_path)} aria-label={t('audio.list.stop') + ' · ' + soundIdFromPath(channel.source_path)}
-                    onClick={(event) => { if (!event.detail || !scroll.didDrag.current) void stopSound(channel.id) }}>
-                    <SoundIcon soundId={soundIdFromPath(channel.source_path)} size={20} />
-                  </button>
-                ))}</div>
-                <div className="dynamic-island__sound-level">
-                  <button type="button" onClick={toggleSfxMute} aria-pressed={sfxVolume === 0} aria-label={t(sfxVolume > 0 ? 'audio.nowPlaying.mute' : 'audio.nowPlaying.unmute')}>
-                    {sfxVolume > 0 ? <Volume2 size={16} /> : <VolumeX size={16} />}
-                  </button>
-                  <input type="range" min={0} max={1} step={0.01} value={sfxVolume}
-                    aria-label={t('networkRadio.effects') + ' · ' + t('audio.list.volume')}
-                    onChange={(event) => void setSfxVolume(event.currentTarget.valueAsNumber)} />
-                </div>
+      <div ref={shellRef} className="island-shell" data-level={level}>
+        <div
+          ref={islandRef}
+          className={`dynamic-island no-penetrate ${stateClass}${playingClass}${attentionClass}`}
+          data-sounds-open={state === 'expanded' && panel !== null}
+          data-sounds-touched={soundsTouched}
+          onMouseEnter={onMouseEnter}
+          onMouseLeave={onMouseLeave}
+          onFocus={() => { if (state === 'compact') setState('expanded') }}
+          data-level={level}
+          onPointerDown={e => {
+            if (state === 'voice' && !dragRef.current && e.target instanceof Element
+              && !e.target.closest('button, input, textarea, select, a, form, [role="dialog"]')) startDrag(e)
+          }}
+          onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag}
+          data-panel={panel ?? undefined}
+          onKeyDown={e => { if (e.key === 'Escape') { e.preventDefault(); handleEscape() } }}
+        >
+          {/* Single-page layout: L2 keeps music / sfx / tools rows; L3 only the
+              voice panel. The Tools row hosts the plugin extension slot
+              #ai00-island-slot, which stays in the DOM permanently — the plugin
+              runtime discovers it once at startup and must not lose it. */}
+          <div className="dynamic-island__content">
+            <div className="dynamic-island__rows">
+              <div className="island-level-head" onPointerDown={startDrag} onPointerMove={moveDrag}
+                onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}
+                onClickCapture={event => {
+                  if (event.detail && suppressClick.current) {
+                    suppressClick.current = false
+                    event.stopPropagation()
+                  }
+                }}>
+                {state === 'voice' ? (
+                  <div className="island-l3-head">
+                    <div className="island-l3-eyes">
+                      <IslandEyes playing={isPlaying} expression={reaction === 'concerned' ? 'worried' : reaction === 'pleased' ? 'happy' : voiceMode === 'processing' ? 'thinking' : openAskKey ? 'curious' : undefined} />
+                    </div>
+                    <div ref={setStatusSlot} className="island-l3-status" />
+                    <div className="island-l3-controls" onPointerDown={e => e.stopPropagation()}>
+                      <button type="button" title="最小化" aria-label="最小化" onClick={dock}><Minus size={16} aria-hidden="true" /></button>
+                      <button type="button" title="灵动岛设置" aria-label="灵动岛设置" onClick={() => {
+                        requestWorkbenchScene(WORKBENCH_SETTINGS_SCENE_ID, 'island-assistant')
+                        void WindowAPI.open('workbench').catch(error => console.error('[DynamicIsland] 打开设置失败', error))
+                      }}><Settings size={16} aria-hidden="true" /></button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <button ref={eyes} type="button" className="island-eyes-action"
+                      aria-label={panel ? '返回功能组' : state === 'compact' ? '展开灵动岛' : '开启语音对话'}
+                      aria-expanded={state !== 'compact'}
+                      onPointerDown={e => e.stopPropagation()}
+                      onClick={() => panel ? setPanel(null) : setState('voice')}><IslandEyes playing={isPlaying} /></button>
+                    {panel && <strong>{{ radio: '音乐电台', sounds: '环境音效', tools: '工具' }[panel]}</strong>}
+                  </>
+                )}
+              </div>
 
+              {overview && currentAsk && (
+                <div className="dynamic-island__pending">
+                  <button ref={pendingRow} type="button" className="island-pending-row"
+                    aria-label={`回答${currentAsk.title}的问题：${currentAsk.questions[0]?.question ?? ''}`}
+                    onClick={() => openAsk(currentAsk)}>
+                    <span className="island-pending-row__task">{currentAsk.title}</span>
+                    <span className="island-pending-row__sep" aria-hidden="true">·</span>
+                    <span className="island-pending-row__question">{truncate(currentAsk.questions[0]?.question ?? '', 26)}</span>
+                    <span className="island-pending-row__action">回答 ›</span>
+                  </button>
+                  {asks.length > 1 && <button type="button" className="island-pending-more"
+                    aria-expanded={showAskList} onClick={() => setShowAskList(v => !v)}>
+                    还有 {asks.length - 1} 项
+                  </button>}
+                  {showAskList && (
+                    <ul className="island-pending-list" aria-label="待回答列表">
+                      {asks.slice(1).map(ask => (
+                        <li key={askKeyOf(ask.sessionId, ask.rpcId)}>
+                          <button type="button" onClick={() => openAsk(ask)}>
+                            <strong>{ask.title}</strong>
+                            <small>{truncate(ask.questions[0]?.question ?? '', 40)}</small>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              <IslandChat
+                visible={state === 'voice'}
+                target={target}
+                select={select}
+                asks={asks}
+                onOpenAsk={openAsk}
+                onVoiceMode={updateVoice}
+                statusSlot={statusSlot}
+              />
+
+              {state !== 'voice' && (overview || panel === 'radio') && <div className="dynamic-island__row dynamic-island__row--music">
+                {hasOtherBgm && radio.status === 'idle' ? <MusicActivity onOpenWindow={openMusicWindow} /> : <RadioIslandRow onBrowse={overview ? () => openPanel('radio') : undefined} />}
               </div>}
-            </div>
-            {state === 'expanded' && soundsOpen && <section id="island-sound-cards" className="island-sound-panel" aria-label={t('networkRadio.effects')} onClick={(event) => event.stopPropagation()}>
-              <SfxSection />
-            </section>}
-            <IslandChat visible={panel === 'chat'} target={target} select={select} />
-            <div hidden={!overview && panel !== 'tools'} className="dynamic-island__row dynamic-island__row--tools">
-              <ToolsActivity />
+              {state !== 'voice' && state === 'expanded' && panel === 'radio' && <section id="island-radio-cards" className="island-sound-panel" aria-label={t('networkRadio.title')} onClick={event => event.stopPropagation()}>
+                <NetworkRadio island />
+              </section>}
+              {state !== 'voice' && <div hidden={!overview && !soundsOpen} className="dynamic-island__row dynamic-island__row--sfx">
+                {state === 'expanded' && <div className="dynamic-island__shortcuts" onClick={(event) => event.stopPropagation()}>
+                  <button type="button" className="dynamic-island__sounds-button" aria-label={t('networkRadio.effects')} aria-expanded={soundsOpen} onClick={() => soundsOpen ? setPanel(null) : openPanel('sounds')}><AudioLines size={20} aria-hidden="true" /></button>
+                  <div className="dynamic-island__playing-sounds" ref={scroll.ref} onMouseDown={scroll.onMouseDown}
+                    onMouseMove={scroll.onMouseMove} onMouseUp={scroll.onMouseUp} onMouseLeave={scroll.onMouseLeave}
+                    onWheel={scroll.onWheel}>{playingSounds.length === 0 && <small className="dynamic-island__sounds-empty">{t('networkRadio.noAmbient')}</small>}{playingSounds.map((channel) => (
+                    <button key={channel.id} type="button" title={t('audio.list.stop') + ' · ' + soundIdFromPath(channel.source_path)} aria-label={t('audio.list.stop') + ' · ' + soundIdFromPath(channel.source_path)}
+                      onClick={(event) => { if (!event.detail || !scroll.didDrag.current) void stopSound(channel.id) }}>
+                      <SoundIcon soundId={soundIdFromPath(channel.source_path)} size={20} />
+                    </button>
+                  ))}</div>
+                  <div className="dynamic-island__sound-level">
+                    <button type="button" onClick={toggleSfxMute} aria-pressed={sfxVolume === 0} aria-label={t(sfxVolume > 0 ? 'audio.nowPlaying.mute' : 'audio.nowPlaying.unmute')}>
+                      {sfxVolume > 0 ? <Volume2 size={16} /> : <VolumeX size={16} />}
+                    </button>
+                    <input type="range" min={0} max={1} step={0.01} value={sfxVolume}
+                      aria-label={t('networkRadio.effects') + ' · ' + t('audio.list.volume')}
+                      onChange={(event) => void setSfxVolume(event.currentTarget.valueAsNumber)} />
+                  </div>
+
+                </div>}
+              </div>}
+              {state !== 'voice' && state === 'expanded' && soundsOpen && <section id="island-sound-cards" className="island-sound-panel" aria-label={t('networkRadio.effects')} onClick={(event) => event.stopPropagation()}>
+                <SfxSection />
+              </section>}
+              <div hidden={state === 'voice' || (!overview && panel !== 'tools')} className="dynamic-island__row dynamic-island__row--tools">
+                <ToolsActivity />
+              </div>
             </div>
           </div>
         </div>
+        <IslandLimbs
+          key={currentAsk ? askKeyOf(currentAsk.sessionId, currentAsk.rpcId) : 'idle'}
+          level={level}
+          attention={asks.length > 0}
+          mood={level !== 3 ? 'idle' : voiceMode === 'idle' ? reaction ?? (openAskKey ? 'curious' : 'idle')
+            : voiceMode === 'speaking' && voiceEmotion === 'happy' ? 'pleased'
+            : voiceMode === 'speaking' && (voiceEmotion === 'concerned' || voiceEmotion === 'curious' || voiceEmotion === 'calm') ? voiceEmotion
+            : voiceMode}
+        />
       </div>
+      {openAskKey && (
+        <IslandAskBubble
+          anchor={islandRef.current}
+          onClosed={restoreEntryFocus}
+        />
+      )}
     </>,
     document.body
   )

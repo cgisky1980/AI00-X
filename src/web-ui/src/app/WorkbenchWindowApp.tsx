@@ -25,6 +25,7 @@ import {
   type WorkbenchFocusTaskIntent,
   type WorkbenchOpenSceneIntent,
   type WorkbenchOpenSessionIntent,
+  subscribeWorkbenchSceneRequest,
 } from '@/infrastructure/plugins/workbenchSession';
 import {
   subscribeWindowMessage,
@@ -45,6 +46,8 @@ import './WorkbenchWindowApp.scss';
 
 /** 窄窗口断点：低于它 AI 区以浮层形式出现（与样式表保持一致）。 */
 const NARROW_QUERY = '(max-width: 980px)';
+import { normalizeSettingsTab } from './scenes/settings/settingsConfig';
+import { useSettingsStore } from './scenes/settings/settingsStore';
 
 const CHAT_KEY = 'workbench.chatVisible';
 
@@ -150,25 +153,35 @@ const WorkbenchWindowApp: React.FC = () => {
   }, []);
 
   /**
-   * 外部「打开工作台某场景」意图（灵动岛设置 / 托盘双击 → 设置页）。
-   * 与 open-session 同款双时序：pending 覆盖冷启动，广播覆盖已开窗口。
+   * 外部「打开工作台某场景」意图（灵动岛设置 / 托盘双击 → 设置页；
+   * 模型选择器「管理自定义 API」→ 设置·AI 模型页）。
+   * 三种时序收敛到同一个 apply：
+   * - 本窗口内调用（本地事件；总线会抑制自身回声）；
+   * - 窗口已开（总线广播）；
+   * - 窗口未开（冷启动从 pending 取回，TTL 120s）。
    * 只接受白名单内置场景 id，避免外部字符串把 stage 引到未知分支。
    */
   useEffect(() => {
-    const applyScene = (sceneId: string | undefined): void => {
-      if (sceneId !== WORKBENCH_SETTINGS_SCENE_ID) return;
-      setExternalSession(null);
-      setTaskFocus(null);
-      setProjectFocus(null);
-      setActiveId(sceneId);
-    };
     const pending = takePendingIntents<WorkbenchOpenSceneIntent>(WORKBENCH_OPEN_SCENE);
-    if (pending[0]) applyScene(pending[0].sceneId);
-    return subscribeWindowMessage((message) => {
+    if (pending[0]) applySceneIntent(pending[0]);
+    const offLocal = subscribeWorkbenchSceneRequest(applySceneIntent);
+    const offBus = subscribeWindowMessage((message) => {
       if (message.type !== WORKBENCH_OPEN_SCENE) return;
-      applyScene((message.payload as WorkbenchOpenSceneIntent | undefined)?.sceneId);
+      applySceneIntent(message.payload as WorkbenchOpenSceneIntent | undefined);
       takePendingIntents<WorkbenchOpenSceneIntent>(WORKBENCH_OPEN_SCENE);
     });
+  }, []);
+
+  const applySceneIntent = useCallback((intent: WorkbenchOpenSceneIntent | undefined): void => {
+    if (!intent || intent.sceneId !== WORKBENCH_SETTINGS_SCENE_ID) return;
+    setExternalSession(null);
+    setTaskFocus(null);
+    setProjectFocus(null);
+    // 设置场景读同一个 settingsStore：先落 tab，再切场景（顺序反了会先闪默认页）
+    if (intent.tab) {
+      useSettingsStore.getState().setActiveTab(normalizeSettingsTab(intent.tab));
+    }
+    setActiveId(intent.sceneId);
   }, []);
 
   // 工作台窗口持有工作台任务（看板/任务场景）：订阅策的跨窗口数据广播，
@@ -181,7 +194,11 @@ const WorkbenchWindowApp: React.FC = () => {
     void import('@/infrastructure/config/services/ai00sTier')
       .then(({ fetchAi00sModels }) => fetchAi00sModels())
       .catch(() => undefined);
-  }, []);
+    return () => {
+      offLocal();
+      offBus();
+    };
+  }, [applySceneIntent]);
 
   const activeEntry = activeId ? workbenches.find(w => w.id === activeId) : undefined;
 

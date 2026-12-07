@@ -118,21 +118,6 @@ impl PatternTracker {
         }
     }
 
-    /// Activate tracker from a circle gesture (same as middle click but always activates).
-    pub fn on_circle_activate(&mut self, x: i32, y: i32) -> (f64, Option<PatternActivatedEvent>) {
-        self.state = TrackerState::Active;
-        self.center = Some((x, y));
-        let spacing = self.grid_config.grid_spacing;
-        (
-            spacing,
-            Some(PatternActivatedEvent {
-                center_x: x,
-                center_y: y,
-                grid_size: GRID_SIZE,
-                grid_spacing: spacing,
-            }),
-        )
-    }
 
     pub fn is_active(&self) -> bool {
         self.state == TrackerState::Active
@@ -280,19 +265,6 @@ pub fn start_gesture_listener(app: tauri::AppHandle, running: Arc<AtomicBool>) {
                             );
                         }
                         RightDragGesture::Circle => {
-                            log::info!("[Gesture] Recognized: closed circle (PatternGrid)");
-                            suppress_context_menu();
-                            // Calculate circle center as centroid of trail
-                            let (cx, cy) = centroid_of_points(&trail_points);
-                            let (_grid_spacing, activate_evt) = {
-                                let state = app.state::<GestureState>();
-                                let mut t = state.tracker.lock().unwrap();
-                                // Set tracker to active so left-click outside can cancel it
-                                t.on_circle_activate(cx, cy)
-                            };
-                            if let Some(evt) = activate_evt {
-                                let _ = app.emit("pattern_activated", &evt);
-                            }
                             let _ = app.emit(
                                 "gesture_trail",
                                 &GestureTrailEvent {
@@ -507,16 +479,6 @@ fn contains_direction_sequence(code: &str, first: char, second: char) -> bool {
     false
 }
 
-/// Calculate the centroid of a set of points.
-fn centroid_of_points(points: &[(i32, i32)]) -> (i32, i32) {
-    if points.is_empty() {
-        return (0, 0);
-    }
-    let sum_x: i64 = points.iter().map(|p| p.0 as i64).sum();
-    let sum_y: i64 = points.iter().map(|p| p.1 as i64).sum();
-    let n = points.len() as i64;
-    ((sum_x / n) as i32, (sum_y / n) as i32)
-}
 
 fn sync_tracker_config(app: &tauri::AppHandle, config: &GestureConfig) {
     if let Some(gesture_state) = app.try_state::<GestureState>() {

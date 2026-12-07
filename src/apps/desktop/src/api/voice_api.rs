@@ -29,12 +29,27 @@ struct IslandVoiceEvent {
     request: u32,
     text: Option<String>,
     error: Option<String>,
+    intent: Option<crate::jev::IntentGuess>,
+    intent_error: Option<String>,
 }
 
-fn finish_island_voice(app: &tauri::AppHandle, request: u32, result: Result<String, String>) {
-    let (text, error) = match result {
-        Ok(text) => (Some(text), None),
-        Err(error) => (None, Some(error)),
+/// 转写先到、JEV 后到：让本地启动路由不必等 JEV。
+#[derive(Clone, Serialize)]
+struct IslandVoiceTranscriptEvent {
+    request: u32,
+    text: String,
+}
+
+type IslandVoiceOutcome = (String, Option<crate::jev::IntentGuess>, Option<String>);
+
+fn finish_island_voice(
+    app: &tauri::AppHandle,
+    request: u32,
+    result: Result<IslandVoiceOutcome, String>,
+) {
+    let (text, error, intent, intent_error) = match result {
+        Ok((text, intent, intent_error)) => (Some(text), None, intent, intent_error),
+        Err(error) => (None, Some(error), None, None),
     };
     let _ = app.emit(
         "island_voice_result",
@@ -42,8 +57,60 @@ fn finish_island_voice(app: &tauri::AppHandle, request: u32, result: Result<Stri
             request,
             text,
             error,
+            intent,
+            intent_error,
         },
     );
+}
+
+/// ASR and Jev intent both consume the same 16 kHz PCM. Jev is optional:
+/// when it is not configured or fails, the transcript alone is returned.
+///
+/// `on_transcript` 在 ASR 完成、JEV 尚未 join 时立即回调；前端可先用它跑
+/// 本地启动路由，迟到的 JEV 结果只用于非启动句子。
+fn recognize_island_speech(
+    samples: Vec<f32>,
+    shadow: impl FnOnce(Vec<f32>, String) + Send + 'static,
+    on_transcript: impl FnOnce(&str),
+) -> Result<IslandVoiceOutcome, String> {
+    if samples.len() <= 1600 {
+        return Err("录音太短，请按住后再讲话".to_string());
+    }
+    let intent_handle = if crate::jev::configured() {
+        let samples = samples.clone();
+        Some(std::thread::spawn(move || {
+            let guess = crate::jev::classify(&samples)?;
+            if matches!(guess.label.as_str(), "桌面操作" | "新建委托") {
+                shadow(samples, guess.label.clone());
+            }
+            Ok::<_, String>(guess)
+        }))
+    } else {
+        None
+    };
+
+    let transcript = transcribe_pcm_samples(samples).and_then(|text| {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            Err("没有识别到文字".to_string())
+        } else {
+            Ok(text)
+        }
+    });
+    if let Ok(text) = &transcript {
+        on_transcript(text);
+    }
+
+    let (intent, intent_error) = match intent_handle {
+        Some(handle) => match handle.join() {
+            Ok(Ok(intent)) => (Some(intent), None),
+            Ok(Err(error)) => (None, Some(error)),
+            Err(_) => (None, Some("语音意图线程异常".to_string())),
+        },
+        None => (None, None),
+    };
+
+    transcript.map(|text| (text, intent, intent_error))
 }
 static VOICE_TRIGGER_DURATION: AtomicI32 = AtomicI32::new(DEFAULT_TRIGGER_BITS);
 static VOICE_CHARGE_DELAY: AtomicI32 = AtomicI32::new(DEFAULT_CHARGE_DELAY_BITS);
@@ -290,15 +357,27 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
                 let samples = session.stop_and_take_samples();
                 if island_request != 0 {
                     let result = samples.and_then(|samples| {
-                        if samples.len() <= 1600 {
-                            return Err("录音太短，请按住后再讲话".into());
-                        }
-                        let text = transcribe_pcm_samples(samples)?.trim().to_string();
-                        if text.is_empty() {
-                            Err("没有识别到文字".into())
-                        } else {
-                            Ok(text)
-                        }
+                        let shadow_app = app.clone();
+                        recognize_island_speech(samples, move |samples, label| {
+                            std::thread::spawn(move || {
+                                let choices: &[&str] = match label.as_str() {
+                                    "桌面操作" => &["打开应用", "访问网页", "读取画面", "操作界面", "其他"],
+                                    "新建委托" => &["小说", "演示文稿", "通用交付", "其他"],
+                                    _ => return,
+                                };
+                                if let Ok(guess) = crate::jev::classify_with("整句话最接近哪一种需求？", choices, &samples) {
+                                    let _ = shadow_app.emit("island_jev_shadow", guess);
+                                }
+                            });
+                        }, |text| {
+                            let _ = app.emit(
+                                "island_voice_transcript",
+                                IslandVoiceTranscriptEvent {
+                                    request: island_request,
+                                    text: text.to_string(),
+                                },
+                            );
+                        })
                     });
                     finish_island_voice(&app, island_request, result);
                 } else {

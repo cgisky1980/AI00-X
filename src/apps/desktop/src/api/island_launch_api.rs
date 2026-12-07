@@ -1,0 +1,314 @@
+//! 灵动岛桌面启动路由 Tauri 命令。
+
+use std::time::Instant;
+
+use serde::Deserialize;
+use tauri::{AppHandle, Manager};
+
+use crate::island_cua::{self, WindowBrief, WindowContext};
+use crate::island_launch::aliases::{self, AliasEntry};
+use crate::island_launch::catalog::{self, Resolution};
+use crate::island_launch::launch;
+use crate::island_launch::learning::{self, LearningEvent};
+use crate::island_launch::rules::{self, ActionDecision};
+use crate::island_launch::{
+    target_available, IslandRoute, LaunchReceipt, LaunchRequest, LaunchTarget,
+};
+use crate::usage_stats::storage::UsageStatsStore;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandRouteInput {
+    pub text: String,
+    #[serde(default)]
+    pub intent_label: Option<String>,
+    #[serde(default)]
+    pub intent_confidence: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAliasRequest {
+    pub phrase: String,
+    pub target: LaunchTarget,
+}
+
+fn usage_store(app: &AppHandle) -> Option<UsageStatsStore> {
+    app.try_state::<UsageStatsStore>()
+        .map(|state| state.inner().clone())
+}
+
+fn new_request_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn route_blocking(app: &AppHandle, input: IslandRouteInput) -> Result<IslandRoute, String> {
+    let started = Instant::now();
+    let decision = rules::classify_action(&input.text, input.intent_label.as_deref());
+    log::debug!(
+        "island_launch: route text_len={} jev={:?} confidence={:?} decision={}",
+        input.text.chars().count(),
+        input.intent_label,
+        input.intent_confidence,
+        rules::decision_label(&decision)
+    );
+    let usage = usage_store(app);
+    match decision {
+        ActionDecision::None => Ok(IslandRoute::None),
+        ActionDecision::NoLaunch { reason } => Ok(IslandRoute::NotLaunch {
+            reason: reason.as_str().to_string(),
+            message: reason.message().to_string(),
+        }),
+        ActionDecision::Alias {
+            phrase,
+            target_query,
+        } => {
+            let request_id = new_request_id();
+            match catalog::resolve_alias_target(&target_query, usage.as_ref()) {
+                Resolution::One(target) => {
+                    let entry = aliases::upsert(&phrase, target.clone())?;
+                    let _ = learning::record(
+                        "correction",
+                        &entry.phrase,
+                        Some(&entry.target.label),
+                        Vec::new(),
+                        None,
+                    );
+                    let message = format!(
+                        "记住了：以后「{}」=「{}」。",
+                        entry.phrase, entry.target.label
+                    );
+                    Ok(IslandRoute::AliasSaved {
+                        phrase: entry.phrase,
+                        target,
+                        message,
+                    })
+                }
+                Resolution::Many(candidates) => {
+                    let _ = learning::record(
+                        "ambiguous",
+                        &target_query,
+                        None,
+                        candidates
+                            .iter()
+                            .map(|target| target.label.clone())
+                            .collect(),
+                        None,
+                    );
+                    Ok(IslandRoute::Ambiguous {
+                        request_id,
+                        query: target_query,
+                        candidates,
+                        latency_ms: started.elapsed().as_millis() as u64,
+                    })
+                }
+                Resolution::None => {
+                    let _ = learning::record("notFound", &target_query, None, Vec::new(), None);
+                    Ok(IslandRoute::NotFound {
+                        request_id,
+                        query: target_query.clone(),
+                        message: format!("没有找到「{target_query}」，这句话还没有保存。"),
+                    })
+                }
+            }
+        }
+        ActionDecision::UiTask { launch_query } => {
+            let launch =
+                launch_query.and_then(|query| match catalog::resolve(&query, usage.as_ref()) {
+                    Resolution::One(mut target) => {
+                        catalog::enrich_shortcut(&mut target);
+                        Some(target)
+                    }
+                    _ => None,
+                });
+            let message = match &launch {
+                Some(target) => format!("会先打开「{}」，再把界面操作交给工作台。", target.label),
+                None => "这句需要观察当前界面，已交给工作台界面代理。".to_string(),
+            };
+            Ok(IslandRoute::UiTask {
+                request_id: new_request_id(),
+                text: input.text.clone(),
+                message,
+                launch,
+            })
+        }
+        ActionDecision::UiStop => Ok(IslandRoute::UiStop {
+            message: "当前没有正在执行的界面操作；工作台任务没有停。".to_string(),
+        }),
+        ActionDecision::Launch { query, .. } => {
+            let request_id = new_request_id();
+            if let Some(entry) = aliases::lookup(&query)? {
+                if target_available(&entry.target) {
+                    return Ok(IslandRoute::Launch {
+                        request_id,
+                        target: entry.target.clone(),
+                        candidates: Vec::new(),
+                        decision: "alias".to_string(),
+                        latency_ms: started.elapsed().as_millis() as u64,
+                    });
+                }
+                let _ = learning::record(
+                    "notFound",
+                    &query,
+                    Some(&entry.target.label),
+                    Vec::new(),
+                    Some("别名目标不可用"),
+                );
+                return Ok(IslandRoute::NotFound {
+                    request_id,
+                    query: query.clone(),
+                    message: format!(
+                        "「{}」记的是「{}」，但程序已不可用。可以重新安装，或在岛内撤销这个叫法。",
+                        entry.phrase, entry.target.label
+                    ),
+                });
+            }
+            match catalog::resolve(&query, usage.as_ref()) {
+                Resolution::One(target) => Ok(IslandRoute::Launch {
+                    request_id,
+                    target,
+                    candidates: Vec::new(),
+                    decision: "rule".to_string(),
+                    latency_ms: started.elapsed().as_millis() as u64,
+                }),
+                Resolution::Many(candidates) => {
+                    let _ = learning::record(
+                        "ambiguous",
+                        &query,
+                        None,
+                        candidates
+                            .iter()
+                            .map(|target| target.label.clone())
+                            .collect(),
+                        None,
+                    );
+                    Ok(IslandRoute::Ambiguous {
+                        request_id,
+                        query,
+                        candidates,
+                        latency_ms: started.elapsed().as_millis() as u64,
+                    })
+                }
+                Resolution::None => {
+                    let _ = learning::record("notFound", &query, None, Vec::new(), None);
+                    Ok(IslandRoute::NotFound {
+                        request_id,
+                        query: query.clone(),
+                        message: format!("没有找到「{query}」。可以换个叫法，或先安装这个程序。"),
+                    })
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn island_route_input(
+    app: AppHandle,
+    request: IslandRouteInput,
+) -> Result<IslandRoute, String> {
+    tokio::task::spawn_blocking(move || route_blocking(&app, request))
+        .await
+        .map_err(|error| format!("island route task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn island_launch_target(request: LaunchRequest) -> Result<LaunchReceipt, String> {
+    let query = request.target.label.clone();
+    let target_label = request.target.label.clone();
+    let receipt = tokio::task::spawn_blocking(move || launch::launch(&request))
+        .await
+        .map_err(|error| format!("island launch task failed: {error}"))?;
+    if receipt.status == "failed" || receipt.status == "unavailable" {
+        let _ = learning::record(
+            "launchFailed",
+            &query,
+            Some(&target_label),
+            Vec::new(),
+            Some(&receipt.message),
+        );
+    }
+    Ok(receipt)
+}
+
+#[tauri::command]
+pub async fn island_capture_context() -> Result<WindowContext, String> {
+    tokio::task::spawn_blocking(island_cua::capture_foreground)
+        .await
+        .map_err(|error| format!("island capture task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn island_list_windows() -> Result<Vec<WindowBrief>, String> {
+    tokio::task::spawn_blocking(island_cua::list_windows)
+        .await
+        .map_err(|error| format!("island window list task failed: {error}"))
+}
+
+#[tauri::command]
+pub async fn island_capture_window(window_id: String) -> Result<WindowContext, String> {
+    tokio::task::spawn_blocking(move || island_cua::capture_window(&window_id))
+        .await
+        .map_err(|error| format!("island capture task failed: {error}"))?
+}
+
+/// 瞄准模式：采集鼠标指针下（根窗口）的上下文。
+#[tauri::command]
+pub async fn island_capture_window_at_cursor() -> Result<WindowContext, String> {
+    tokio::task::spawn_blocking(island_cua::capture_at_cursor)
+        .await
+        .map_err(|error| format!("island cursor capture task failed: {error}"))?
+}
+
+/// 给没有绑定项目的岛内 CUA 会话准备一个独立工作目录。
+#[tauri::command]
+pub async fn island_cua_workspace(request_id: String) -> Result<String, String> {
+    let safe: String = request_id
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+        .take(64)
+        .collect();
+    let name = if safe.is_empty() {
+        "default".to_string()
+    } else {
+        safe
+    };
+    let dir = ai00_x_core::infrastructure::get_path_manager_arc()
+        .user_data_dir()
+        .join("island_cua")
+        .join("workspace")
+        .join(name);
+    std::fs::create_dir_all(&dir).map_err(|error| format!("创建岛内 CUA 工作目录失败：{error}"))?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn island_list_aliases() -> Result<Vec<AliasEntry>, String> {
+    aliases::list()
+}
+
+#[tauri::command]
+pub async fn island_set_alias(request: SetAliasRequest) -> Result<AliasEntry, String> {
+    if !target_available(&request.target) {
+        return Err(format!(
+            "「{}」不可用：程序可能已卸载或被移动。",
+            request.target.label
+        ));
+    }
+    aliases::upsert(&request.phrase, request.target)
+}
+
+#[tauri::command]
+pub async fn island_delete_alias(phrase: String) -> Result<bool, String> {
+    aliases::delete(&phrase)
+}
+
+#[tauri::command]
+pub async fn island_list_learning_events() -> Result<Vec<LearningEvent>, String> {
+    learning::list()
+}
+
+#[tauri::command]
+pub async fn island_clear_learning_events() -> Result<(), String> {
+    learning::clear()
+}

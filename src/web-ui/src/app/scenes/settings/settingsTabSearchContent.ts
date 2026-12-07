@@ -161,4 +161,23 @@ export const SETTINGS_TAB_SEARCH_CONTENT: Record<ConfigTab, readonly SettingsTab
     { ns: 'settings/about', key: 'checkUpdate' },
     { ns: 'settings/about', key: 'license' },
   ],
+  'island-assistant': [
+    { ns: 'settings', key: 'configCenter.tabs.islandAssistant' },
+    { ns: 'settings', key: 'configCenter.tabDescriptions.islandAssistant' },
+    { ns: 'settings', key: 'islandAssistant.title' },
+    { ns: 'settings', key: 'islandAssistant.subtitle' },
+    { ns: 'settings', key: 'islandAssistant.persona.title' },
+    { ns: 'settings', key: 'islandAssistant.speech.title' },
+    { ns: 'settings', key: 'islandAssistant.memory.title' },
+  ],
+
+  'island-diagnostics': [
+    { ns: 'settings', key: 'configCenter.tabs.islandDiagnostics' },
+    { ns: 'settings', key: 'configCenter.tabDescriptions.islandDiagnostics' },
+    { ns: 'settings', key: 'islandDiagnostics.title' },
+    { ns: 'settings', key: 'islandDiagnostics.subtitle' },
+    { ns: 'settings', key: 'islandDiagnostics.jev.title' },
+    { ns: 'settings', key: 'islandDiagnostics.intents.title' },
+  ],
+
 };

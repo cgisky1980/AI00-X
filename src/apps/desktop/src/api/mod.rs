@@ -18,6 +18,8 @@ pub mod gesture_api;
 pub mod gesture_templates;
 pub mod git_api;
 pub mod i18n_api;
+pub mod island_launch_api;
+pub mod jev_api;
 pub mod lsp_api;
 pub mod lsp_workspace_api;
 pub mod mcp_api;
