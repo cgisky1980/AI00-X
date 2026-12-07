@@ -331,12 +331,11 @@
   min-width: 0;
 }
 .island-task-strip {
-  --tab-paper: color-mix(in srgb, var(--color-text-primary) 16%, var(--color-bg-primary));
+  --tab-paper: var(--color-bg-primary);
   --tab-inactive: color-mix(in srgb, var(--color-text-primary) 30%, var(--color-bg-primary));
   --tab-ink: var(--color-text-primary);
   --tab-curve: var(--size-gap-2);
   box-sizing: border-box;
-  padding: var(--size-gap-1) 0 0;
   color: var(--tab-ink);
   border-radius: var(--size-radius-lg) var(--size-radius-lg) 0 0;
   max-width: 100%;
@@ -400,6 +399,10 @@
     min-width: 0;
     border-radius: inherit;
     span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  }
+  .island-task-tab__title:hover {
+    color: var(--island-accent);
+    background: none;
   }
   .island-task-tab__close {
     position: absolute; inset-inline-end: 0; inset-block-start: 0; padding: 0;
@@ -820,6 +823,8 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
     border: var(--style-stroke-width) solid color-mix(in oklab, var(--color-text-primary) 18%, transparent);
     border-radius: var(--size-radius-lg);
     &:has(> .island-history) {
+      inset-block-end: 0;
+      max-height: none;
       padding: 0;
       overflow: visible;
       background: none;
@@ -840,11 +845,12 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   p { margin: 0; color: var(--color-text-secondary); }
   button { display: flex; align-items: center; gap: var(--size-gap-2); padding: var(--size-gap-2); }
   > .island-history {
-    display: flex; gap: 0; height: min(15rem, 22vh);
+    display: flex; gap: 0;
     [role=log] {
       padding: var(--size-gap-2);
       background: var(--color-bg-primary);
       border: var(--style-stroke-width) solid color-mix(in srgb, var(--color-text-primary) 18%, transparent);
+      border-block-start: 0;
       border-radius: var(--size-radius-lg);
       border-start-start-radius: 0;
     }
