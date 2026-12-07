@@ -110,10 +110,23 @@ html[data-motion='full'] .island-limbs {
   }
   &__inside { --gesture-ink: color-mix(in srgb, var(--gesture-rim) 32%, var(--color-bg-primary)); }
   &__prop {
-    color: var(--color-accent);
-    fill: var(--color-bg-primary);
-    stroke: var(--color-accent);
-    paint-order: stroke;
+    color: var(--skin-info);
+    fill: color-mix(in srgb, currentColor 42%, var(--color-text-primary));
+    stroke: currentColor;
+    &[data-prop='star'], &[data-prop='flower'], &[data-prop='heart'], &[data-prop='bouquet'],
+    &[data-prop='gift'], &[data-prop='flag'], &[data-prop='drum'], &[data-prop='cake'] {
+      color: var(--skin-error);
+      fill: currentColor;
+      stroke: color-mix(in srgb, currentColor 72%, var(--color-bg-primary));
+    }
+    &[data-prop='flower'] {
+      circle { fill: var(--skin-warning); }
+      path:nth-child(n+3) { fill: var(--skin-success); stroke: var(--skin-success); }
+    }
+    &[data-prop='sprout'], &[data-prop='check'] { color: var(--skin-success); }
+    &[data-prop='moon'], &[data-prop='lantern'], &[data-prop='confetti'],
+    &[data-prop='note'], &[data-prop='cup'], &[data-prop='guitar'], &[data-prop='box'] { color: var(--skin-warning); }
+    &[data-prop='bubble'], &[data-prop='lens'] { fill: color-mix(in srgb, currentColor 24%, transparent); }
   }
 }
 

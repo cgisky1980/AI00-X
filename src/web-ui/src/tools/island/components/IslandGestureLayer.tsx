@@ -127,7 +127,7 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
       <use href={'#' + id + '-limbs'} />
       <use href={'#' + id + '-limbs'} className="island-gesture__inside" clipPath={`url(#${id})`} />
       {Icon && <g opacity={propOpacity} transform={`translate(${clamp(mix(from.x, to.x, ease), 15 - x, innerWidth - x - 15)} ${clamp(mix(from.y, to.y, ease), 15 - y, innerHeight - y - 15)}) scale(${.65 + .35 * propOpacity})`}>
-        <Icon className="island-gesture__prop" x={-14} y={-14} size={28} />
+        <Icon data-prop={prop} className="island-gesture__prop" x={-14} y={-14} size={28} />
       </g>}
       </g>
     </svg>
