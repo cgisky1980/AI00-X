@@ -727,9 +727,30 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
   }
   let sessionId: string | undefined
   let createError: unknown
+  // Project directories can be shared. Only a ticket-owned cwd identifies this creation.
+  const sessionDir = entry.projectId || entry.dirPicked
+    ? await invoke<string>('island_cua_workspace', { requestId: ticketId })
+    : projectDir
+  const pathKey = (dir: string) => dir.replaceAll('\\', '/').replace(/\/$/, '').toLowerCase()
+  let alreadyDispatched = false
+  async function recoverCreate(error: unknown) {
+    if (!/timeout|timed out/i.test(String(error))) throw error
+    for (let lookup = 0; lookup < 3; lookup++) {
+      const { items } = await dshSession.list()
+      const matches = items.filter(s => s.cwd && pathKey(s.cwd) === pathKey(sessionDir) && !s.parentSessionId)
+      if (matches.length > 1) throw Error('同一请求关联了多个会话，无法确认执行进度。')
+      if (matches.length === 1) {
+        const session = matches[0]
+        alreadyDispatched = session.running || !session.blank
+        return { sessionId: session.sessionId }
+      }
+      if (lookup < 2) await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+    throw Error('等待代理启动超时，未找到本次请求的会话。')
+  }
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      sessionId = await createWorkbenchPresetSession(projectDir, 'island-cua', islandModel('computer'))
+      sessionId = await createWorkbenchPresetSession(sessionDir, 'island-cua', islandModel('computer'), recoverCreate)
       break
     } catch (error) {
       createError = error
@@ -790,10 +811,15 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
 
   // 让 mux 的初始 follow 先订阅到新会话，避免漏掉首轮事件。
   await new Promise(resolve => setTimeout(resolve, 400))
-  if (!watched.has(sessionId)) return
+  if (!watched.has(sessionId) || alreadyDispatched) return
   try {
-    await dshSession.prompt(sessionId, brief)
+    await dshSession.prompt(sessionId, brief, { requestId: ticketId })
   } catch (error) {
+    if (!watched.has(sessionId)) return
+    if (/timeout|timed out/i.test(String(error))) {
+      updateTicket(ticketId, t => ({ ...t, waiting: '已提交操作，正在等待执行器回执…' }))
+      return
+    }
     watched.delete(sessionId)
     clearTimeout(traces.get(sessionId)?.timer)
     traces.delete(sessionId)

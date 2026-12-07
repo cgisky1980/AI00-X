@@ -207,10 +207,12 @@ export async function createWorkbenchPresetSession(
   cwd: string,
   agentPreset = 'workbench',
   modelOverride?: string,
+  recoverCreate?: (error: unknown) => Promise<{ sessionId: string }>,
 ): Promise<string> {
   // workbench preset：指令根发现止于工程自身（AGENTS.local.md 作 rootMarker），
   // 不向上递归收集宿主仓库的 AGENTS.md
-  const { sessionId } = await dshSession.create({ cwd, agentPreset });
+  const creating = dshSession.create({ cwd, agentPreset });
+  const { sessionId } = await (recoverCreate ? creating.catch(recoverCreate) : creating);
   if (modelOverride && modelOverride !== 'primary') {
     await dshSession.selectModel(sessionId, 'ai00-x', modelOverride);
     return sessionId;

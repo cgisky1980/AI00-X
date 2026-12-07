@@ -5,6 +5,12 @@ import { listen } from '@tauri-apps/api/event'
 
 interface Chunk { segment_id: number; data: string; sample_rate: number; is_last: boolean }
 
+let preparing: Promise<void> | undefined
+export function prepareIslandVoice(): Promise<void> {
+  preparing ??= invoke<void>('tts_queue_start').finally(() => { preparing = undefined })
+  return preparing
+}
+
 export interface PlayReplyOptions {
   /** 音色 id；缺省时由 Rust 侧回退到默认音色。 */
   speaker?: string
@@ -62,7 +68,7 @@ export async function playReply(text: string, signal: AbortSignal, options?: Pla
     abort = () => { void context.suspend().catch(() => {}); fail(new Error('已取消')) }
     signal.addEventListener('abort', abort, { once: true })
     timeout = setTimeout(() => fail(new Error('本地 TTS 响应超时')), 180000)
-    await invoke('tts_queue_start')
+    await prepareIslandVoice()
     signal.throwIfAborted()
     await invoke('tts_queue_push', {
       segment: { id, text, voice: '', ...(options?.speaker ? { speaker: options.speaker } : {}) },

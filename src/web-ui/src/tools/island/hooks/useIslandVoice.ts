@@ -2,7 +2,7 @@ import { recordIslandIntent } from '../store/islandDiagnostics'
 import { useEffect, useRef, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { useAudioPlaybackStore } from '../../vrm/store/audioPlaybackStore'
-import { playReply } from './localVoice'
+import { playReply, prepareIslandVoice } from './localVoice'
 import { emotionRates, speechLines, type IslandEmotion } from '../store/islandEmotion'
 import { getIslandPersona } from '../store/islandPersona'
 import { listen as listenEvent } from '@tauri-apps/api/event'
@@ -50,7 +50,13 @@ export function useIslandVoice(
     setMode('idle')
     setEmotion('neutral')
   }
-  useEffect(() => { if (!visible) cancel(); return cancel }, [visible])
+  useEffect(() => {
+    if (!visible) cancel()
+    else if (isTauri() && getIslandPersona().speak) {
+      void prepareIslandVoice().catch(error => console.warn('灵动岛语音预热失败', error))
+    }
+    return cancel
+  }, [visible])
   const duck = mode !== 'idle'
   async function playLines(text: string, signal: AbortSignal, speaker: string) {
     for (const line of speechLines(text)) {

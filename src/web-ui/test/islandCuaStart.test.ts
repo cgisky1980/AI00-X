@@ -3,14 +3,14 @@ import type { Ticket } from '../src/tools/island/store/concierge'
 import type { DshMuxFrame } from '../src/infrastructure/api/service-api/DshAPI'
 
 const mocks = vi.hoisted(() => ({
-  invoke: vi.fn(), prompt: vi.fn(), create: vi.fn(), verify: vi.fn(), ticket: {} as Ticket,
+  invoke: vi.fn(), prompt: vi.fn(), create: vi.fn(), list: vi.fn(), verify: vi.fn(), ticket: {} as Ticket,
   frame: undefined as unknown as (frame: DshMuxFrame, rpc: string) => Promise<void>,
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 vi.mock('@/infrastructure/api/service-api/AIApi', () => ({ aiApi: { completeOnce: mocks.verify } }))
 vi.mock('@/infrastructure/api/service-api/DshAPI', () => ({
   connectMux: (handler: typeof mocks.frame) => { mocks.frame = handler; return {} },
-  dshSession: { prompt: mocks.prompt, cancel: vi.fn().mockResolvedValue(undefined) }, dshApproval: {},
+  dshSession: { prompt: mocks.prompt, list: mocks.list, cancel: vi.fn().mockResolvedValue(undefined) }, dshApproval: {},
 }))
 vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({ getWorkbenchById: vi.fn() }))
 vi.mock('@/infrastructure/plugins/workbenchSession', () => ({ createWorkbenchPresetSession: mocks.create }))
@@ -35,7 +35,7 @@ beforeEach(() => {
 it('当前窗口已知时直接把原话交给执行器', async () => {
   const text = '打开当前页的第二篇文章'
   expect(await startIslandCua('t', text)).toBe('started')
-  expect(mocks.prompt).toHaveBeenCalledWith('session', expect.stringContaining(text))
+  expect(mocks.prompt).toHaveBeenCalledWith('session', expect.stringContaining(text), { requestId: 't' })
   expect(mocks.ticket.cua?.scope).toBeUndefined()
 })
 it.each(['点击另一个窗口的按钮', '把这页保存到当前项目'])('具体目标未确定时等待补充：%s', async text => {
@@ -52,7 +52,20 @@ it('口头补充窗口后接回原指令，只启动一次', async () => {
     : { windowId: '2', title: '记事本', rect: { left: 0, top: 0, width: 800, height: 600 } })
   expect(await answerIslandCua(mocks.ticket, '就用记事本。')).toBe('开始操作。')
   expect(mocks.prompt).toHaveBeenCalledTimes(1)
-  expect(mocks.prompt).toHaveBeenCalledWith('session', expect.stringContaining(original))
+  expect(mocks.prompt).toHaveBeenCalledWith('session', expect.stringContaining(original), { requestId: 't' })
+})
+
+it.each([true, false])('建会话超时后按请求目录恢复，空会话=%s', async blank => {
+  mocks.create.mockImplementationOnce(async (_dir, _preset, _model, recover) =>
+    (await recover(Error('signal timed out'))).sessionId)
+  mocks.list.mockResolvedValue({ items: [
+    { cwd: 'C:/other', sessionId: 'unrelated', blank: true },
+    { cwd: 'C:\\island', sessionId: 'recovered', blank, running: !blank },
+  ] })
+  expect(await startIslandCua('t', '查看当前窗口')).toBe('started')
+  expect(mocks.ticket.agentSessionId).toBe('recovered')
+  expect(mocks.create).toHaveBeenCalledTimes(1)
+  expect(mocks.prompt).toHaveBeenCalledTimes(blank ? 1 : 0)
 })
 
 async function event(type: string, data: unknown) {
