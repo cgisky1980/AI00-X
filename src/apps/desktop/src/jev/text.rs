@@ -17,6 +17,7 @@ pub const ISLAND_LABELS: &[&str] = &[
     "qa", "vision", "desktop", "navigate", "delegate", "followup", "projects", "tasks", "clarify",
 ];
 const ISLAND_PREFIX: &str = "<|im_start|>system\nClassify the user's request for the desktop assistant. Use any supplied context.<|im_end|>\n<|im_start|>user\n";
+const ISLAND_PAIRED_PREFIX: &str = "<|im_start|>system\n按请求和上下文分类。只打开明确网址→navigate；打开后点击→desktop。问现有任务进度→tasks；继续该任务→followup；要求产出新文件→delegate。问项目而非任务→projects；已有图片且问图→vision；需要的图片缺失或多个候选无法区分→clarify；解释概念→qa。<|im_end|>\n<|im_start|>user\n";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -46,6 +47,7 @@ impl Classifier {
 
 pub struct LinearHead {
     classifier: Classifier,
+    prefix: &'static str,
     tensors: audio::IntentHead,
 }
 
@@ -61,7 +63,19 @@ impl LinearHead {
         let stored: Vec<String> =
             serde_json::from_str(metadata.get("labels").ok_or("Missing Jev labels")?)
                 .map_err(|e| e.to_string())?;
-        if stored != labels || metadata.get("prompt_prefix").map(String::as_str) != Some(prefix) {
+        let stored_prefix = metadata.get("prompt_prefix").map(String::as_str);
+        let prefix =
+            if classifier == Classifier::Island && stored_prefix == Some(ISLAND_PAIRED_PREFIX) {
+                ISLAND_PAIRED_PREFIX
+            } else {
+                prefix
+            };
+        if stored != labels
+            || stored_prefix != Some(prefix)
+            || metadata
+                .get("prompt_suffix")
+                .is_some_and(|suffix| !suffix.is_empty())
+        {
             return Err("Jev head labels or prompt do not match classifier".into());
         }
         let data = SafeTensors::deserialize(&bytes).map_err(|e| e.to_string())?;
@@ -72,6 +86,7 @@ impl LinearHead {
         }
         Ok(Self {
             classifier,
+            prefix,
             tensors: audio::IntentHead { weight, bias },
         })
     }
@@ -80,7 +95,8 @@ impl LinearHead {
 static CONTEXT: Mutex<Option<LlamaContext>> = Mutex::new(None);
 
 pub fn predict(head: &LinearHead, json: &str) -> Result<IntentGuess, String> {
-    let (_, labels, prefix) = head.classifier.spec();
+    let (_, labels, _) = head.classifier.spec();
+    let prefix = head.prefix;
     let payload: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let text = payload
         .get("text")

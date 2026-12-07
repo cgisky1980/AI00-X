@@ -40,4 +40,19 @@ The Chinese prompt had the highest total accuracy in this comparison. The Englis
 
 The binary experiment uses one shared hidden state. It learns the probability of clarification separately, and distributes the remaining probability across the eight other intents. Run the same command with `--compare-factored` to compare it with the single head. On the new set, the separate heads detected 6/9 clarification cases and the single head detected 8/9. The new set was used to compare candidates. A fresh set is needed to confirm the selected prompt independently, and desktop Q8_0 latency and accuracy remain to be measured for it.
 
+## 4,704-row Island candidate
+
+The third training source adds 2,280 template-authored records across Chinese, English, and Japanese. It pairs requests that differ only by required evidence, and contrasts task lookup with continuation and navigation with UI interaction. The expanded run weights the seed, v2 templates, and v3 templates equally in aggregate. The training data contains no normalized exact text matches with the 477 evaluation records.
+
+| Paired-examples head | HF | Desktop Q8_0 | Q8_0 clarify | Q8_0 warm P95 | Q8_0 correct / accepted at ≥0.9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2,424 rows | 432/477 | 430/477 | 42/53 | 30.6 ms | 328/339 |
+| 4,704 rows | 436/477 | 433/477 | 47/53 | 30.0 ms | 327/337 |
+
+The expanded head scored 74/81 on the latest subset in both HF and Q8_0. The CUDA timing measures the native probe after the first request and exceeds the 25 ms target.
+
+For desktop shadow testing, copy `scripts/jev/models/island-text-head.safetensors` to `<models>/jev/island-text-head.safetensors`, install `jev-tiny-heads-Q8_0.gguf` there or configure `AI00_X_JEV_TEXT_MODEL`, and start the desktop app with `AI00_X_JEV_ISLAND=1`. The diagnostics record local predictions next to the cloud router's results when both return. The existing router supplies the executed decision.
+
+Candidate SHA-256: `a4009ae7c905b4c194004313b4c9d05e7e30afcff8533d1f2e2571d29a55dce6`. Refit using `--compare-prompts --more-prompts --holdout test/island-intent-prompt-holdout-v1.jsonl --extra-training scripts/jev/data/island-intent-train-v3-boundaries.jsonl`.
+
 Use `train_island_intent_head.py --compare-architectures` for the HF comparison, `train_extension_heads.py` for the six prototypes, and `cargo build --release -p ai00-x-desktop --example jev_text_probe` for desktop replay. The replay reads JSONL from stdin with `id`, `expected`, and a compact JSON string in `payload`. Use the desktop runtime path through `AI00X_RUNTIME_DIR` when running the probe from the examples directory.

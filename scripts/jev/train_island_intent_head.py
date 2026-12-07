@@ -168,6 +168,7 @@ def main():
     parser.add_argument("--more-prompts", action="store_true")
     parser.add_argument("--compare-factored", action="store_true")
     parser.add_argument("--holdout", type=Path)
+    parser.add_argument("--extra-training", type=Path)
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
@@ -183,6 +184,8 @@ def main():
         parser.error("--more-prompts and --holdout require --compare-prompts")
     if args.compare_factored and not args.more_prompts:
         parser.error("--compare-factored requires --more-prompts")
+    if args.extra_training and (not args.more_prompts or args.compare_factored):
+        parser.error("--extra-training requires --more-prompts without --compare-factored")
     torch.set_num_threads(4)
     args.output.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(args.jev_root / "src"))
@@ -204,7 +207,8 @@ def main():
         external = read_jsonl(client / "test" / "island-intent-eval-en-ja-v1.jsonl")
         compare_prompts(args.output, checkpoint.name, model, tokenizer, device, args.batch_size,
                         seed, train, test, external, args.more_prompts,
-                        read_jsonl(args.holdout) if args.holdout else [], args.compare_factored)
+                        read_jsonl(args.holdout) if args.holdout else [], args.compare_factored,
+                        read_jsonl(args.extra_training) if args.extra_training else [])
         return
     external = read_jsonl(client / "test" / "island-intent-eval-en-ja-v1.jsonl") if args.compare_architectures else []
     features = extract(train + test + external, model, tokenizer, device, args.batch_size)
@@ -293,7 +297,7 @@ def compare_architectures(output, x, y, original, original_labels, external, row
 
 
 def compare_prompts(output, checkpoint, model, tokenizer, device, batch_size, seed, train, test, external,
-                    more=False, holdout=(), factored=False):
+                    more=False, holdout=(), factored=False, extra=()):
     labels = torch.tensor([LABELS.index(row["label"]) for row in train])
     evaluation = test + external + list(holdout)
     expected = torch.tensor([LABELS.index(row["kind"]) for row in evaluation])
@@ -319,12 +323,25 @@ def compare_prompts(output, checkpoint, model, tokenizer, device, batch_size, se
         })
     if factored:
         formats = {"contrast-examples": formats["contrast-examples"]}
+    if extra:
+        formats = {"contrast-examples": formats["contrast-examples"]}
     for name, (prefix, suffix) in formats.items():
         print(f"Prompt: {name}", flush=True)
-        features = extract(train + evaluation, model, tokenizer, device, batch_size, prefix, suffix)
-        head = fit(features[:len(train)], labels, weights)
-        logits = features[len(train):] @ head["weight"].T + head["bias"]
+        features = extract(train + list(extra) + evaluation, model, tokenizer, device, batch_size, prefix, suffix)
+        fit_x, test_x = features[:len(train) + len(extra)], features[len(train) + len(extra):]
+        head = fit(fit_x[:len(train)], labels, weights)
+        logits = test_x @ head["weight"].T + head["bias"]
         report[name] = {key: evaluate(logits[indices], expected[indices]) for key, indices in by_set.items()}
+        if extra:
+            expanded_labels = torch.cat((labels, torch.tensor([LABELS.index(row["label"]) for row in extra])))
+            expanded_weights = torch.cat((weights, torch.full((len(extra),), len(seed) / len(extra))))
+            expanded = fit(fit_x, expanded_labels, expanded_weights)
+            expanded_logits = test_x @ expanded["weight"].T + expanded["bias"]
+            report["expanded"] = {key: evaluate(expanded_logits[ix], expected[ix]) for key, ix in by_set.items()}
+            save_file(expanded, str(output / "island-expanded.safetensors"), metadata={
+                "labels": json.dumps(LABELS), "checkpoint": checkpoint, "prompt_prefix": prefix,
+                "prompt_suffix": suffix,
+            })
         if factored:
             fit_x, test_x = features[:len(train)], features[len(train):]
             clarify = labels == LABELS.index("clarify")
