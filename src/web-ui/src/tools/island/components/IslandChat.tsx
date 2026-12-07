@@ -7,6 +7,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { createPortal } from 'react-dom'
 import { useI18n } from '@/infrastructure/i18n'
 import { Tooltip } from '@/component-library'
+import { Popover, PopoverContent, PopoverTrigger } from '@ai00-x/design-system/react'
 import { refreshRegions } from '../../../infrastructure/overlay'
 import { useIslandMaterials, type IslandMaterial, type IslandScreenRect } from '../store/islandMaterials'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
@@ -152,6 +153,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const [candidates, setCandidates] = useState<CandidateAnswer>()
   const [keyboard, setKeyboard] = useState(false)
   const [attachmentsOpen, setAttachmentsOpen] = useState(false)
+  const attachmentCloseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const keepAttachmentsOpen = () => clearTimeout(attachmentCloseTimer.current)
+  const leaveAttachments = () => {
+    keepAttachmentsOpen()
+    attachmentCloseTimer.current = setTimeout(() => setAttachmentsOpen(false), 350)
+  }
+  useEffect(() => () => clearTimeout(attachmentCloseTimer.current), [])
   const sendingTyped = useRef(false)
   const [pendingPreference, setPendingPreference] = useState<{ text: string; source: '文字' | '语音'; topicId: string }>()
   const voiceStop = useRef<() => void>(() => {})
@@ -849,7 +857,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       </p>) : <p>暂无对话记录</p>}
     </div>
   </div>
-  return <section ref={setAnchor} className="island-chat island-chat--voice" aria-label="灵动岛语音对话">
+  const attachments = [...(pendingMaterial?.window || pendingMaterial?.image ? [pendingMaterial] : []), ...(currentTopic ? materialEntries[currentTopic.id] ?? [] : [])]
+  return <Popover open={attachmentsOpen && !region && !capturing} onOpenChange={setAttachmentsOpen}><section ref={setAnchor} className="island-chat island-chat--voice" aria-label="灵动岛语音对话">
 
     <div className="island-chat__current">
       <div className="island-chat__wave" data-active={listening || speaking ? 'true' : 'false'} aria-hidden="true">
@@ -900,8 +909,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     {anchor && !region && !capturing && <IslandBasket anchor={anchor} onToggle={setHistoryOpen}>
       {history}
     </IslandBasket>}
-    <div className="island-chat__attachments">
-      {[...(pendingMaterial?.window || pendingMaterial?.image ? [pendingMaterial] : []), ...(currentTopic ? materialEntries[currentTopic.id] ?? [] : [])].map(item => (
+    <PopoverContent className="island-chat__attachments no-penetrate" aria-label="本次对话附件"
+      side="left" align="end" collisionPadding={8} onOpenAutoFocus={event => event.preventDefault()}
+      onCloseAutoFocus={event => event.preventDefault()} onPointerEnter={keepAttachmentsOpen}
+      onPointerLeave={leaveAttachments} onFocus={keepAttachmentsOpen}>
+      <div className="island-attachment-list">
+      {!attachments.length && <span>暂无附件</span>}
+      {attachments.map(item => (
         <div className="island-material-row" key={item.id}>
           {item.image ? <img src={item.image} alt="截图附件" /> : <FileText size={16} aria-hidden="true" />}
           <span title={[item.label, ...(item.files ?? []), item.folder, item.selection].filter(Boolean).join('\n')}>
@@ -914,8 +928,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           }}><X size={16} aria-hidden="true"/></button>
         </div>
       ))}
-      {attachmentsOpen && <div className="island-material-capture" role="group" aria-label="添加附件方式"
-        onClick={event => { if ((event.target as Element).closest('button')) setAttachmentsOpen(false) }}>
+      </div>
+      <div className="island-material-capture" role="group" aria-label="添加附件方式">
         <button type="button" title="框选截图（Ctrl+Shift+S）" aria-label="框选截图" aria-keyshortcuts="Control+Shift+S" onClick={() => setRegion(true)}><Crop size={16} aria-hidden="true"/></button>
         {(pendingMaterial?.window || (currentTopic && materialEntries[currentTopic.id]?.some(item => item.window))) && <button type="button" disabled={capturing} onClick={() => {
           const win = pendingMaterial?.window ?? (currentTopic && materialEntries[currentTopic.id]?.filter(item => item.window).at(-1)?.window)
@@ -923,8 +937,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         }} title="截此窗口" aria-label="截此窗口"><Monitor size={16} aria-hidden="true"/></button>}
         <button type="button" title="添加文件" aria-label="添加文件" onClick={() => void pickAttachments()}><FilePlus size={16} aria-hidden="true"/></button>
         <button type="button" title="粘贴剪贴板文字" aria-label="粘贴剪贴板文字" onClick={() => void pasteAttachment()}><Clipboard size={16} aria-hidden="true"/></button>
-      </div>}
-    </div>
+      </div>
+    </PopoverContent>
     {region && createPortal(<div className="island-region-picker no-penetrate" role="dialog" aria-label="框选截图" tabIndex={0}
       ref={node => node?.focus()}
       onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); closeRegion() } }}
@@ -958,10 +972,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>, document.body)}
 
     <div className="island-chat__actions">
-      <button type="button" className="island-chat__attach" aria-label="添加附件" title="添加附件"
-        aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(open => !open)}>
+      <PopoverTrigger asChild><button type="button" className="island-chat__attach" aria-label={`管理附件，当前 ${attachments.length} 个`}
+        onPointerEnter={event => { if (event.pointerType === 'mouse') { keepAttachmentsOpen(); setAttachmentsOpen(true) } }}
+        onPointerLeave={leaveAttachments}>
         <Paperclip size={18} aria-hidden="true" />
-      </button>
+        {attachments.length > 0 && <span className="island-attachment-count" aria-hidden="true">{attachments.length}</span>}
+      </button></PopoverTrigger>
       {statusSlot && createPortal(<button type="button" className="island-chat__new"
         onPointerDown={e => e.stopPropagation()} title={t('islandTasks.new')} aria-label={t('islandTasks.new')} onClick={newConversation}>＋</button>, statusSlot)}
       {keyboard ? <form className="island-chat__form" onSubmit={e => {
@@ -988,5 +1004,5 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         {keyboard ? <Mic size={18} aria-hidden="true"/> : <Keyboard size={18} aria-hidden="true"/>}
       </button>
     </div>
-  </section>
+  </section></Popover>
 }
