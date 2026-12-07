@@ -353,7 +353,6 @@
     &:hover { background: color-mix(in srgb, var(--tab-ink) 9%, transparent); }
     &:focus-visible { outline: var(--style-stroke-width) solid currentColor; outline-offset: calc(-1 * var(--style-stroke-width)); }
   }
-  > button { flex: none; width: var(--size-gap-6); }
   svg { flex: none; width: var(--size-gap-3); height: var(--size-gap-3); }
 }
 .island-task-strip__tabs { flex: 1; overflow-x: auto; scrollbar-width: none; padding-inline: var(--tab-curve); }
@@ -391,6 +390,11 @@
     min-width: 0;
     gap: var(--size-gap-1);
     span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  }
+  .island-task-tab__close { flex: none; opacity: 0; pointer-events: none; }
+  &:hover .island-task-tab__close, .island-task-tab__close:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 .island-feedback {

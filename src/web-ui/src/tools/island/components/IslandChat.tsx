@@ -719,6 +719,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   function actOnTask(item: Ticket) {
     if (unfinished(item)) { void stopTask(item); return }
     updateTicket(item.id, value => ({ ...value, dismissed: true }))
+    if (recipient !== item.id) return
     const remaining = tasks.filter(value => value.id !== item.id)
     const next = remaining.find(unfinished) ?? remaining[0]
     if (next) switchTask(next)
@@ -731,18 +732,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             title={[item.request || item.title, labels[item.phase]].join('\n')} onClick={() => { switchTask(item); openChat() }}>
             <FileText aria-hidden="true" /><span>{item.title}</span>
           </button>
-          {item.id === recipient && <button type="button" disabled={item.phase === 'stopping'}
+          <button type="button" className="island-task-tab__close" disabled={item.phase === 'stopping'}
             title={t(unfinished(item) ? 'islandTasks.stop' : 'islandTasks.clear')}
             aria-label={t(unfinished(item) ? 'islandTasks.stop' : 'islandTasks.clear')} onClick={() => actOnTask(item)}>
             <X aria-hidden="true" />
-          </button>}
+          </button>
         </div>)}
       </div>
-        <button type="button" title={t('islandTasks.new')} aria-label={t('islandTasks.new')} aria-pressed={!recipient && !openAskKey} onClick={() => {
-          useIslandAskStore.getState().setOpen(undefined)
-          setRecipient(undefined)
-          openChat()
-        }}><span aria-hidden="true">＋</span></button>
     </div>, taskSlot)
   if (!visible) return taskTabs || null
 
@@ -883,6 +879,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>, document.body)}
 
     <div className="island-chat__actions">
+      {(recipient || openAskKey) && <button type="button" className="island-chat__keyboard"
+        title={t('islandTasks.new')} aria-label={t('islandTasks.new')} onClick={() => {
+          useIslandAskStore.getState().setOpen(undefined)
+          setRecipient(undefined)
+          input.current?.focus()
+        }}>＋</button>}
       {keyboard ? <form className="island-chat__form" onSubmit={e => {
         e.preventDefault()
         if (draft.trim()) void sendTyped(draft)
