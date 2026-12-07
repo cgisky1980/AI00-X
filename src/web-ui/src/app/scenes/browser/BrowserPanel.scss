@@ -140,6 +140,34 @@
   display: flex;
   flex-direction: column;
   > section { flex: 1; min-height: 0; }
-  nav { display: flex; gap: var(--size-gap-2); overflow: auto; }
-  button[aria-pressed=true] { color: var(--color-accent-500); }
+  --tab-surface: var(--color-bg-primary);
+  .browser-panel__toolbar { background: var(--tab-surface); }
+  &__tabs {
+    display: flex; align-items: end; flex: none; overflow-x: auto; scrollbar-width: thin;
+    padding: var(--size-gap-2) var(--size-gap-3) 0;
+    background: color-mix(in srgb, var(--color-accent-500) 17%, var(--tab-surface));
+  }
+  &__tab {
+    position: relative; display: flex; align-items: center; flex: 0 1 12rem; min-width: 5rem;
+    height: var(--size-gap-9, 2.25rem); padding-inline: var(--size-gap-2); border-radius: var(--size-radius-lg) var(--size-radius-lg) 0 0;
+    button { display: inline-flex; align-items: center; border: 0; background: transparent; color: var(--color-text-primary); cursor: pointer; font: inherit; }
+    &[data-active=true] { background: var(--tab-surface); z-index: var(--z-base, 1); }
+    &[data-active=true]::before, &[data-active=true]::after {
+      content: ''; position: absolute; bottom: 0; width: var(--size-gap-2); height: var(--size-gap-2); pointer-events: none;
+    }
+    &[data-active=true]::before { right: 100%; background: radial-gradient(circle at top left, transparent 69%, var(--tab-surface) 72%); }
+    &[data-active=true]::after { left: 100%; background: radial-gradient(circle at top right, transparent 69%, var(--tab-surface) 72%); }
+    &[data-active=false] + &[data-active=false]::before { content: ''; position: absolute; left: 0; height: 50%; border-left: var(--style-stroke-width) solid var(--border-subtle); }
+  }
+  &__select {
+    min-width: 0; flex: 1; height: 100%; gap: var(--size-gap-2); padding: 0 var(--size-gap-1);
+    svg { flex: none; width: var(--size-gap-4); color: var(--color-accent-500); }
+    span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); }
+  }
+  &__close {
+    opacity: 0; padding: var(--size-gap-1); border-radius: var(--size-radius-full);
+    svg { width: var(--size-gap-3); height: var(--size-gap-3); }
+    &:hover { background: var(--element-bg-soft); }
+  }
+  &__tab:is(:hover,:focus-within,[data-active=true]) &__close { opacity: 1; }
 }

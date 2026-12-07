@@ -326,9 +326,9 @@
   min-width: 0;
 }
 .island-task-strip {
-  --tab-paper: var(--color-text-primary);
-  --tab-ink: color-mix(in srgb, var(--color-bg-primary) 80%, var(--island-accent));
-  --tab-rail: color-mix(in srgb, var(--island-accent) 58%, var(--tab-paper));
+  --tab-paper: color-mix(in srgb, var(--color-text-primary) 16%, var(--color-bg-primary));
+  --tab-ink: var(--color-text-primary);
+  --tab-rail: var(--color-bg-primary);
   --tab-curve: var(--size-gap-2);
   box-sizing: border-box;
   padding: var(--size-gap-1) var(--size-gap-1) 0;
