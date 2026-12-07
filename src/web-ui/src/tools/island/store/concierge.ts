@@ -153,7 +153,7 @@ export const question = (t: Ticket) => {
   if (t.cua?.scope) {
     return t.cua.scope.windowPending
       ? '界面操作还没开始：请先指定目标窗口。'
-      : '界面操作还没开始：请确认目标窗口与工作目录。'
+      : '请选择这次操作要使用的目录。'
   }
   if (t.waiting === PLAN_APPROVAL_WAITING) {
     return '工作台的计划已经写好，等你批准后开工；请在工作台计划卡批准。'
@@ -338,7 +338,7 @@ export function submit(desk: Desk, input: string, source: Message['source'], opt
       ].join('\n\n')
       // 即时操作走 quick：不写计划、不派子代理，避免「点第二篇」也要先批计划。
       const ticket = newTicket(local.text, request, options.project, 'quick')
-      const outcome = reply('已进入岛内界面操作，先确认目标窗口与目录。', [ticket, ...desk.tickets])
+      const outcome = reply('正在准备界面操作。', [ticket, ...desk.tickets])
       return {
         ...outcome,
         replyId: outcome.desk.messages.at(-1)?.id,

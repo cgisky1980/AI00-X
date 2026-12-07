@@ -282,18 +282,13 @@ function abort(ticketId: string, waiting: string | undefined, note: string, phas
   }, phase))
 }
 
-/**
- * 目标门禁：采集窗口与目录，把口语指代落成具体范围，等用户确认。
- *
- * 无论指令是否含指代，第一次进入都先停在确认卡；只有
- * `confirmIslandCuaScope` 才会创建 `island-cua` 会话。
- */
+/** 有目标窗口和工作目录时直接执行。 */
 export async function startIslandCua(
   ticketId: string,
   text: string,
   projectId?: string,
   windowId?: string,
-): Promise<'confirm' | 'failed'> {
+): Promise<'started' | 'confirm' | 'failed'> {
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   if (!ticket) return 'failed'
   // 换窗口重发：先停掉旧会话，避免两个界面代理同时操作桌面。
@@ -346,9 +341,9 @@ export async function startIslandCua(
         missing: ticket.cua.scope.missing,
       }
     : await analyzeCuaScope(text)
-  const windowPending = !context
-  const projectBlocked = refs.projectRef && !project
-  prepared.set(ticketId, {
+  const windowPending = !context || (refs.windowRef === 'other' && !windowId)
+  const projectBlocked = refs.projectRef && !project && !ticket.cua?.dirPicked
+  const entry: PreparedCua = {
     instruction: text,
     projectId,
     projectDir,
@@ -358,10 +353,13 @@ export async function startIslandCua(
     refs,
     windowPending,
     projectBlocked,
-  })
+  }
+  const needsTarget = windowPending || projectBlocked
+  if (needsTarget) prepared.set(ticketId, entry)
+  else prepared.delete(ticketId)
   updateTicket(ticketId, t => transition({
     ...t,
-    waiting: windowPending ? '待确认：请先指定目标窗口' : '待确认：目标窗口与目录',
+    waiting: windowPending ? '要操作哪个窗口？' : projectBlocked ? '要使用哪个项目目录？' : '正在启动界面操作…',
     notes: refs.reasons.length
       ? [...t.notes, `口语指代：${refs.reasons.map(item => `「${item}」`).join('、')}`].slice(-20)
       : t.notes,
@@ -377,7 +375,7 @@ export async function startIslandCua(
       ...(projectDir ? { projectDir } : {}),
       ...(t.cua?.targetFile ? { targetFile: t.cua.targetFile } : {}),
       ...(t.cua?.dirPicked ? { dirPicked: true } : {}),
-      scope: {
+      scope: needsTarget ? {
         reasons: refs.reasons,
         windowRef: refs.windowRef,
         projectRef: refs.projectRef,
@@ -385,10 +383,12 @@ export async function startIslandCua(
         missing: refs.missing ?? [],
         windowPending,
         projectBlocked,
-      },
+      } : undefined,
     },
-  }, 'question'))
-  return 'confirm'
+  }, needsTarget ? 'question' : 'working'))
+  if (needsTarget) return 'confirm'
+  await runIslandCua(ticketId, entry)
+  return 'started'
 }
 
 /** 用户确认范围后，才真正创建界面代理会话。 */
@@ -430,8 +430,8 @@ export async function confirmIslandCuaScope(ticketId: string): Promise<void> {
     }
     prepared.set(ticketId, entry)
   }
-  if (!entry.context) {
-    updateTicket(ticketId, t => transition({ ...t, waiting: '待确认：请先指定目标窗口' }, 'question'))
+  if (scope.projectBlocked || scope.windowPending || !entry.context) {
+    updateTicket(ticketId, t => transition({ ...t, waiting: scope.windowPending || !entry?.context ? '要操作哪个窗口？' : '要使用哪个项目目录？' }, 'question'))
     return
   }
   // 确认那一刻重新采集：既刷新截图，也验证窗口仍然存在。
@@ -469,7 +469,7 @@ export async function pickIslandCuaDir(ticketId: string): Promise<void> {
       ...t,
       projectId: undefined,
       projectName: name,
-      waiting: '待确认：目标窗口与目录',
+      waiting: cua.scope.windowPending ? '要操作哪个窗口？' : undefined,
       cua: {
         ...cua,
         projectId: undefined,
@@ -483,6 +483,7 @@ export async function pickIslandCuaDir(ticketId: string): Promise<void> {
       },
     }
   })
+  await confirmIslandCuaScope(ticketId)
 }
 
 /** 确认卡里直接选文件：把「这个文件」变成用户手选的真实路径。 */
@@ -539,6 +540,7 @@ export async function aimIslandCuaWindow(ticketId: string): Promise<WindowContex
       },
     }
   })
+  await confirmIslandCuaScope(ticketId)
   return context
 }
 

@@ -256,7 +256,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       try {
         const receipt = await launchLocalTarget(outcome.target)
         const message = outcome.execution === 'uiTask'
-          ? `${receipt.message}已进入岛内界面操作，请先确认操作范围。`
+          ? `${receipt.message}正在准备界面操作。`
           : receipt.message
         update(d => ({
           ...d,
@@ -736,25 +736,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
 
     {ticket?.cua && <div className="island-chat__cua">
       {ticket.cua.scope ? <>
-        <p><strong>先确认操作范围</strong>（确认后才会启动界面代理）</p>
-        {ticket.cua.scope.windowPending
-          ? <p>还没有确定目标窗口，请先瞄准或从列表选择。</p>
-          : <p>窗口：{ticket.cua.windowTitle}（{ticket.cua.processName} · {ticket.cua.windowId}）</p>}
-        {ticket.cua.projectDir && <p>目录：{ticket.cua.projectDir}{ticket.cua.projectId || ticket.cua.dirPicked ? '' : '（岛内工作区）'}</p>}
-        {ticket.cua.targetFile && <p>文件：{ticket.cua.targetFile}</p>}
-        {ticket.cua.scope.reasons.length > 0 && <p>
-          你说到：{ticket.cua.scope.reasons.map(item => `「${item}」`).join('、')}；我按上面的窗口和目录理解。
-        </p>}
-        {(ticket.cua.scope.missing?.length ?? 0) > 0 && <p>还缺：{ticket.cua.scope.missing?.join('、')}</p>}
-        {ticket.cua.scope.projectBlocked && <p>「当前项目」没有绑定真实项目；确认后产物写入岛内工作区。</p>}
+        <p>{ticket.cua.scope.windowPending ? '要操作哪个窗口？' : ticket.cua.scope.projectBlocked ? '要使用哪个项目目录？' : '可以继续这项操作。'}</p>
         {aiming && <p>瞄准模式：只移动鼠标到目标窗口上（不要点击），按回车确认；按 Esc 取消。</p>}
         <p>
-          <button type="button" disabled={ticket.cua.scope.windowPending} onClick={() => {
+          {!ticket.cua.scope.windowPending && !ticket.cua.scope.projectBlocked && <button type="button" onClick={() => {
             setAiming(false)
             void confirmIslandCuaScope(ticket.id)
           }}>
-            {ticket.cua.scope.projectBlocked ? '用岛内工作区开始' : '对，开始'}
-          </button>
+            继续之前的操作
+          </button>}
           <button type="button" onClick={() => {
             setError('')
             input.current?.blur()
