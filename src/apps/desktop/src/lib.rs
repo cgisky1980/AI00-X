@@ -70,7 +70,6 @@ use ai00_x_core::service::workspace::get_global_workspace_service;
 use ai00_x_transport::TauriTransportAdapter;
 use serde::Deserialize;
 use std::sync::Arc;
-#[cfg(target_os = "macos")]
 use tauri::Emitter;
 use tauri::Manager;
 
