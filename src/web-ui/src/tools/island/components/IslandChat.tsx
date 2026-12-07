@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Clipboard, Crop, FilePlus, FileText, Keyboard, Mic, Monitor, X } from 'lucide-react'
+import { Clipboard, Crop, FilePlus, FileText, Keyboard, Mic, Monitor, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react'
 import { IslandBasket, IslandCaption, IslandSidecar } from './IslandSidecar'
 import { emotionPrompt, speechLines, type IslandEmotion } from '../store/islandEmotion'
 import { invoke, isTauri } from '@tauri-apps/api/core'
@@ -89,6 +89,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const ticket = tasks.find(item => item.id === recipient)
   const stopPending = useRef(new Set<string>())
   const [tabPage, setTabPage] = useState(0)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const historyLog = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const log = historyLog.current
+    if (log) log.scrollTop = log.scrollHeight
+  }, [historyOpen, visible, currentTopic?.id, currentTopic?.messages.length])
   const pageSize = 5
   const lastPage = Math.max(0, Math.ceil(tasks.length / pageSize) - 1)
   const page = Math.min(tabPage, lastPage)
@@ -750,7 +756,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (recipient !== item.id) return
     newConversation()
   }
-  const taskTabs = taskSlot && tasks.length > 0 && createPortal(<div className="island-task-strip">
+  const taskTabs = taskSlot && createPortal(<div className="island-task-strip">
+      <button type="button" aria-label={historyOpen ? '收起对话记录' : '显示对话记录'} aria-expanded={historyOpen && visible}
+        onClick={() => { setHistoryOpen(!(visible && historyOpen)); openChat() }}>
+        {historyOpen && visible ? <PanelLeftClose /> : <PanelLeftOpen />}
+      </button>
       <div className="island-task-strip__tabs">
         {tasks.slice(page * pageSize, (page + 1) * pageSize).map((item, index) => <div key={item.id} className="island-task-tab" data-selected={item.id === recipient}>
           <button type="button" className="island-task-tab__title" aria-pressed={item.id === recipient}
@@ -784,13 +794,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           ? '等你回答'
           : '待命'
   const messages = currentTopic?.messages ?? []
-  let assistantLine = ''
-  let userLine = ''
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i]
-    if (message.role === 'user') { userLine = message.text; break }
-    if (!assistantLine && message.role === 'assistant') assistantLine = message.text
-  }
   const recipientTask = tasks.find(item => item.id === recipient)
   const destination = openAskKey ? t('islandTasks.answer') : inputDestination ? t('islandTasks.to', { title: recipientTask?.title ?? currentTopic?.title }) : t('islandTasks.new')
   const talkLabel = listening ? '松开发送' : '按住说话'
@@ -806,13 +809,22 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       <div className="island-chat__wave" data-active={listening || speaking ? 'true' : 'false'} aria-hidden="true">
         {Array.from({ length: 23 }, (_, index) => <span key={index} />)}
       </div>
-      <IslandCaption className="island-chat__sentence" text={pendingMaterial ? greeting : currentTopic && !messages.length ? currentTopic.title : assistantLine === progress ? '' : assistantLine} />
-      <IslandCaption className="island-chat__caption" text={userLine ? '你 · ' + userLine : ''} />
-      {progress && <div className="island-chat__cua" role="status" title={progress}>{progress}</div>}
+      <IslandCaption className={speaking ? 'island-chat__sentence' : 'island-chat__caption'}
+        text={voice.mode === 'idle' ? (draft || '等待输入') : voice.caption} />
+      {ticket && unfinished(ticket) && progress && <div className="island-chat__cua" role="status" title={progress}>{progress}</div>}
       <IslandTaskFeedback key={ticket?.id} ticket={ticket} tickets={desk.tickets} anchor={anchor} />
     </div>
 
     {taskTabs}
+    {historyOpen && anchor && <IslandSidecar anchor={anchor}>
+      <div className="island-history">
+        <header><strong>{currentTopic?.title || '对话记录'}</strong>
+          <button type="button" aria-label="关闭对话记录" onClick={() => setHistoryOpen(false)}><X size={16} /></button></header>
+        <div ref={historyLog} role="log" aria-label="对话记录">
+          {messages.length ? messages.map(message => <p key={message.id} data-role={message.role}>{message.text}</p>) : <p>暂无对话记录</p>}
+        </div>
+      </div>
+    </IslandSidecar>}
     {statusSlot && createPortal(<span role="status" title={error || voice.error || askNotice || statusText}>
       {error || voice.error || askNotice || (micUnavailable && !keyboard ? '麦克风不可用' : voice.mode !== 'idle' ? (listening ? '正在听' : statusText) : '')}
     </span>, statusSlot)}

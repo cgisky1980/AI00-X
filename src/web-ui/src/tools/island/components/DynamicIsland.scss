@@ -309,17 +309,22 @@
   gap: var(--size-gap-1);
 }
 .island-task-slot {
-  position: absolute;
-  bottom: 100%;
-  left: 50%;
-  transform: translateX(-50%);
+  position: relative;
+  align-self: flex-start;
+  margin-inline-start: var(--size-gap-3);
   width: max-content;
   max-width: 100vw;
   min-width: 0;
   pointer-events: auto;
   &:empty { display: none; }
 }
-.island-shell:has(.island-task-strip) { margin-top: var(--size-gap-8); }
+.island-sidecar:has(.island-history) { width: min(21rem, 90vw); height: min(20rem, 75vh); }
+.island-history { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.island-history header { display: flex; align-items: center; justify-content: space-between; gap: var(--size-gap-2); }
+.island-history header strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.island-history [role=log] { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--size-gap-2); }
+.island-history p { align-self: flex-start; padding: var(--size-gap-2); margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.island-history p[data-role=user] { align-self: flex-end; color: var(--island-accent); background: color-mix(in srgb, var(--island-accent) 12%, transparent); border-radius: var(--size-radius-base); }
 .island-task-strip, .island-task-strip__tabs {
   display: flex;
   align-items: center;
@@ -680,7 +685,7 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
 .island-chat__caption {
   margin: 0;
   max-width: 100%;
-  color: var(--color-text-muted);
+  color: var(--island-accent);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

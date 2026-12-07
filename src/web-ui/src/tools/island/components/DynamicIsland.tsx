@@ -314,7 +314,6 @@ export const DynamicIsland: React.FC = () => {
   return createPortal(
     <>
       <div ref={shellRef} className="island-shell" data-level={level}>
-        <div ref={setTaskSlot} className="island-task-slot no-penetrate" />
         <div
           ref={islandRef}
           className={`dynamic-island no-penetrate ${stateClass}${playingClass}${attentionClass}`}
@@ -337,6 +336,7 @@ export const DynamicIsland: React.FC = () => {
               #ai00-island-slot, which stays in the DOM permanently — the plugin
               runtime discovers it once at startup and must not lose it. */}
           <div className="dynamic-island__content">
+            {state !== 'compact' && <div ref={setTaskSlot} className="island-task-slot no-penetrate" />}
             <div className="dynamic-island__rows">
               <div className="island-level-head" onPointerDown={startDrag} onPointerMove={moveDrag}
                 onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}

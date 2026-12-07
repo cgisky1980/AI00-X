@@ -63,7 +63,10 @@ export function useIslandVoice(
   async function playLines(text: string, signal: AbortSignal, speaker: string) {
     for (const line of speechLines(text)) {
       signal.throwIfAborted()
-      await playReply(line.text, signal, { speaker, rate: emotionRates[line.emotion], onStart: () => setEmotion(line.emotion) })
+      await playReply(line.text, signal, { speaker, rate: emotionRates[line.emotion], onStart: () => {
+        setEmotion(line.emotion)
+        setCaption(line.text)
+      } })
     }
   }
   async function speak(text: string) {
