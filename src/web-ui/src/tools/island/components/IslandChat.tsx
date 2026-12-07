@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Clipboard, Crop, FilePlus, FileText, Keyboard, Mic, Monitor, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react'
+import { Clipboard, Crop, FilePlus, FileText, Keyboard, Lightbulb, LightbulbOff, Mic, Monitor, X } from 'lucide-react'
 import { IslandBasket, IslandCaption, IslandSidecar } from './IslandSidecar'
 import { emotionPrompt, speechLines, type IslandEmotion } from '../store/islandEmotion'
 import { invoke, isTauri } from '@tauri-apps/api/core'
@@ -779,12 +779,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (recipient !== item.id) return
     newConversation()
   }
-  const taskTabs = taskSlot && createPortal(<div className="island-task-strip">
+  const taskTabs = taskSlot && createPortal(
       <button type="button" aria-label={historyOpen ? '收起对话记录' : '显示对话记录'} aria-expanded={historyOpen && visible}
         onClick={() => { setHistoryOpen(!(visible && historyOpen)); openChat() }}>
-        {historyOpen && visible ? <PanelLeftClose /> : <PanelLeftOpen />}
-      </button>
-    </div>, taskSlot)
+        {historyOpen && visible ? <Lightbulb size={16} aria-hidden="true" /> : <LightbulbOff size={16} aria-hidden="true" />}
+      </button>, taskSlot)
   const historyTabs = <nav className="island-task-strip" aria-label="对话编号">
       <div className="island-task-strip__tabs">
         {tabs.slice(page * pageSize, (page + 1) * pageSize).map((item, index) => <div key={item.id} className="island-task-tab" data-selected={item.id === activeTab}>
