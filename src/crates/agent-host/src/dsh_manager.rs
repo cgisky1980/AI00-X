@@ -3305,6 +3305,12 @@ pub async fn dsh_status() -> Result<DshStatus, String> {
 /// 确保引擎可用（安装 + 启动，幂等）。UI 打开 dsh 场景时调用。
 #[tauri::command]
 pub async fn dsh_ensure_ready() -> Result<DshStatus, String> {
+    // 必须与 dsh_restart / 装卸重启共用 restart_lock：否则启动序列后台 bootstrap
+    // 与本命令并发时各 spawn 一个 sidecar 抢同一个 3210 端口，两个都拿不到 launch
+    // token，180s 健康检查双双超时。2026-12-07 实测：bootstrap 16:57:25 起一个、
+    // 岛内 CUA 16:58:29 又起一个，引擎始终没起来，界面卡在「正在准备界面操作。」。
+    // 持锁后 start() 复查 Running 直接幂等返回，后到者排队而不是重开一个。
+    let _guard = get().restart_lock.lock().await;
     start().await?;
     dsh_status().await
 }
@@ -3493,6 +3499,9 @@ pub async fn dsh_hooks_config_set(content: String) -> Result<(), String> {
 /// 启动序列入口：后台静默安装并启动（不阻塞主窗口）。
 pub fn spawn_bootstrap() {
     tokio::spawn(async {
+        // 与 dsh_ensure_ready / dsh_restart 共用 restart_lock：两边并发会各 spawn 一个
+        // sidecar 抢同一个端口，2026-12-07 实测两个都拿不到 launch token。
+        let _guard = get().restart_lock.lock().await;
         if let Err(e) = start().await {
             log::error!("[DshManager] bootstrap failed: {e}");
             // headless 消费方（mkt-agent）只靠轮询 phase 感知结果，
