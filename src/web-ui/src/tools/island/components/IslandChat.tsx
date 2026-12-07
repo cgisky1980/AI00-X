@@ -32,8 +32,8 @@ import { readIslandDraft, submitIslandAnswer } from '../store/islandAskApi'
 import { matchIslandAsk } from '../store/islandAskMatcher'
 import { getIslandAskQueue, type IslandAsk } from './IslandQuestion'
 import {
-  aimIslandCuaWindow, confirmIslandCuaScope, listIslandWindows, pickIslandCuaDir, pickIslandCuaFile,
-  respondCuaApproval, startIslandCua, stopIslandCua, type WindowBrief,
+  answerIslandCua,
+  startIslandCua, stopIslandCua,
 } from '../store/islandCua'
 
 
@@ -87,14 +87,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const [keyboard, setKeyboard] = useState(false)
   const sendingTyped = useRef(false)
   const [pendingPreference, setPendingPreference] = useState<{ text: string; source: '文字' | '语音' }>()
-  const [cuaWindows, setCuaWindows] = useState<WindowBrief[] | null>(null)
-  const [aiming, setAiming] = useState(false)
   const voiceStop = useRef<() => void>(() => {})
   const input = useRef<HTMLInputElement>(null)
 
-  useEffect(() => {
-    setAiming(false)
-  }, [target])
 
   useEffect(() => {
     if (!visible) {
@@ -102,24 +97,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
   }, [visible])
 
-  // 瞄准模式：焦点留在岛上，鼠标移到目标窗口后按回车，采集指针下的窗口。
-  useEffect(() => {
-    if (!aiming) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setAiming(false)
-        return
-      }
-      if (event.key !== 'Enter') return
-      event.preventDefault()
-      setAiming(false)
-      if (!target) return
-      void aimIslandCuaWindow(target).catch(error => setError(String(error)))
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [aiming, target])
 
   function appendButler(text: string, source: '文字' | '语音') {
     update(d => ({
@@ -416,6 +393,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
     }
     // 转写先到来时，播报停止与批准/验收指路不必等 JEV；批准与验收仍只在计划卡。
+    const liveCua = baseDesk.tickets.filter(t => t.cua && active(t) && t.phase !== 'failed')
+    const conversation = liveCua.find(t => t.id === dest) ?? (liveCua.length === 1 ? liveCua[0] : undefined)
+    if (conversation && !singleControl) {
+      const result = await answerIslandCua(conversation, text)
+      if (result) return clarify(result, beginTurn().topicId)
+    }
     if (singleControl || isApprovalRequest(text) || isAcceptanceRequest(text)) {
       const turn = beginTurn()
       if (turn.blocked) return clarify(turn.blocked, turn.topicId)
@@ -479,9 +462,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         if (created) {
           select(created.id)
           const windowId = useIslandMaterials.getState().entries[turn.topicId ?? '']?.filter(item => item.window).at(-1)?.window?.windowId
-          void startIslandCua(created.id, [text, ...(decision?.steps ?? [])].join('\n'), project?.id, windowId).then(status => {
-            if (status === 'confirm') select(created.id)
-          })
+          const status = await startIslandCua(created.id, [text, ...(decision?.steps ?? [])].join('\n'), project?.id, windowId)
+          if (status === 'confirm') {
+            const current = useConcierge.getState().desk.tickets.find(t => t.id === created.id)
+            return clarify(current?.waiting || '你想操作哪个窗口？', turn.topicId)
+          }
         }
       }
       if (route.kind === 'uiStop') {
@@ -531,25 +516,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     await commitAsk(ask, answers, '文字', useIslandTopicStore.getState().currentTopicId)
   }
 
-  async function toggleCuaWindows() {
-    if (cuaWindows) {
-      setCuaWindows(null)
-      return
-    }
-    try {
-      setCuaWindows(await listIslandWindows())
-    } catch (error) {
-      setError(String(error))
-    }
-  }
-
-  async function pickCuaWindow(item: Ticket, window: WindowBrief) {
-    const cua = item.cua
-    if (!cua) return
-    setCuaWindows(null)
-    await startIslandCua(item.id, cua.instruction, cua.projectId, window.windowId)
-  }
-
   async function chooseDesktop(candidate: LaunchTarget) {
     const pending = useConcierge.getState().desk.pendingDesktop
     if (!pending) return
@@ -577,6 +543,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     send(text, '语音', target, intent, options?.localOnly, options?.requestId))
   const speak = useRef(voice.speak)
   speak.current = voice.speak
+  const lastCuaNotice = useRef('')
+  useEffect(() => {
+    if (!visible || !ticket?.cua) return
+    const notice = ticket.cua.approval ? '下一步需要运行 PowerShell。你可以说允许或拒绝。'
+      : ticket.phase === 'done' ? ticket.result?.split('已核验：').at(-1)?.trim()
+      : ticket.phase === 'failed' ? ticket.notes.at(-1) : undefined
+    if (!notice || lastCuaNotice.current === ticket.id + notice) return
+    lastCuaNotice.current = ticket.id + notice
+    const topic = useIslandTopicStore.getState().currentTopicId
+    appendTopic(topic, { role: 'assistant', source: '系统', kind: 'action', text: notice })
+    if (getIslandPersona().speak) void speak.current(notice)
+  }, [visible, ticket])
   const greeting = pendingMaterial?.files?.length
     ? `选中了 ${pendingMaterial.files.length} 个文件。你想怎么处理？`
     : pendingMaterial?.selection ? '这段选中的内容，你想让我怎么处理？'
@@ -711,7 +689,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     {statusSlot && createPortal(<span role="status" title={error || voice.error || askNotice || statusText}>
       {error || voice.error || askNotice || (micUnavailable && !keyboard ? '麦克风不可用' : voice.mode !== 'idle' ? (listening ? '正在听' : statusText) : '')}
     </span>, statusSlot)}
-    {anchor && !region && !capturing && (candidates || pendingPreference || asks.length > 0 && !openAskKey || ticket?.cua || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
+    {anchor && !region && !capturing && (candidates || pendingPreference || asks.length > 0 && !openAskKey || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
     {candidates && <div className="island-chat__candidates" role="group" aria-label="请选择要回答的选项">
       <small>你说：{candidates.text}</small>
       <div>
@@ -733,53 +711,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     {!openAskKey && asks.length > 0 && <button className="island-chat__notice" type="button" onClick={() => onOpenAsk(asks[0])}>
       等你回答 · {asks[0].title} 回答 ›
     </button>}
-
-    {ticket?.cua && <div className="island-chat__cua">
-      {ticket.cua.scope ? <>
-        <p>{ticket.cua.scope.windowPending ? '要操作哪个窗口？' : ticket.cua.scope.projectBlocked ? '要使用哪个项目目录？' : '可以继续这项操作。'}</p>
-        {aiming && <p>瞄准模式：只移动鼠标到目标窗口上（不要点击），按回车确认；按 Esc 取消。</p>}
-        <p>
-          {!ticket.cua.scope.windowPending && !ticket.cua.scope.projectBlocked && <button type="button" onClick={() => {
-            setAiming(false)
-            void confirmIslandCuaScope(ticket.id)
-          }}>
-            继续之前的操作
-          </button>}
-          <button type="button" onClick={() => {
-            setError('')
-            input.current?.blur()
-            setAiming(true)
-          }}>瞄准窗口</button>
-          <button type="button" onClick={() => void pickIslandCuaDir(ticket.id).catch(e => setError(String(e)))}>选目录</button>
-          <button type="button" onClick={() => void pickIslandCuaFile(ticket.id).catch(e => setError(String(e)))}>选文件</button>
-          <button type="button" onClick={() => void toggleCuaWindows()}>窗口列表</button>
-          <button type="button" onClick={() => {
-            setAiming(false)
-            void stopIslandCua(ticket.id)
-          }}>取消</button>
-        </p>
-      </> : <>
-        <p>窗口：{ticket.cua.windowTitle}（{ticket.cua.processName} · {ticket.cua.windowId}）</p>
-        {ticket.cua.projectDir && <p>目录：{ticket.cua.projectDir}</p>}
-        {ticket.cua.screenshotPath && <p>截图：{ticket.cua.screenshotPath}</p>}
-        {ticket.cua.liveText && <p>{ticket.cua.liveText.slice(-500)}</p>}
-        {ticket.cua.approval && <p>
-          <button type="button" onClick={() => void respondCuaApproval(ticket.id, true)}>允许</button>
-          <button type="button" onClick={() => void respondCuaApproval(ticket.id, false)}>拒绝</button>
-        </p>}
-        <p>
-          <button type="button" onClick={() => void toggleCuaWindows()}>换窗口</button>
-          {active(ticket) && !['done', 'failed', 'stopped'].includes(ticket.phase)
-            && <button type="button" onClick={() => void stopIslandCua(ticket.id)}>停止界面代理</button>}
-        </p>
-      </>}
-      {cuaWindows && <p>
-        {cuaWindows.length === 0 && <span>没有找到可操作窗口。</span>}
-        {cuaWindows.map(window => <button key={window.windowId} type="button" onClick={() => void pickCuaWindow(ticket, window)}>
-          {window.title} · {window.processName} · {window.windowId}
-        </button>)}
-      </p>}
-    </div>}
 
     {desk.pendingDesktop && <div className="island-chat__pending">
       <small>选择要打开的程序</small>

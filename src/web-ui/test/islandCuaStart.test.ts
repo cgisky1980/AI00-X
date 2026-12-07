@@ -16,12 +16,12 @@ vi.mock('../src/tools/island/store/conciergeStore', () => ({
   useConcierge: { getState: () => ({ desk: { tickets: [mocks.ticket] } }) },
   updateTicket: (_id: string, change: (ticket: Ticket) => Ticket) => { mocks.ticket = change(mocks.ticket) },
 }))
-import { startIslandCua } from '../src/tools/island/store/islandCua'
+import { answerIslandCua, startIslandCua } from '../src/tools/island/store/islandCua'
 
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.ticket = { id: 't', notes: [] } as unknown as Ticket
-  mocks.invoke.mockImplementation(async command => command === 'island_cua_workspace' ? 'C:/island' :
+  mocks.invoke.mockImplementation(async command => command === 'island_list_windows' ? [] : command === 'island_cua_workspace' ? 'C:/island' :
     { windowId: '1', title: '浏览器', rect: { left: 0, top: 0, width: 800, height: 600 } })
   mocks.create.mockResolvedValue('session')
 })
@@ -36,4 +36,15 @@ it.each(['点击另一个窗口的按钮', '把这页保存到当前项目'])('�
   expect(await startIslandCua('t', text)).toBe('confirm')
   expect(mocks.create).not.toHaveBeenCalled()
   expect(mocks.ticket.waiting).toMatch(/哪个窗口|哪个项目目录/)
+})
+it('口头补充窗口后接回原指令，只启动一次', async () => {
+  const original = '点击另一个窗口的按钮'
+  expect(await startIslandCua('t', original)).toBe('confirm')
+  mocks.invoke.mockImplementation(async command => command === 'island_list_windows'
+    ? [{ windowId: '2', title: '记事本', processName: 'notepad.exe' }]
+    : command === 'island_cua_workspace' ? 'C:/island'
+    : { windowId: '2', title: '记事本', rect: { left: 0, top: 0, width: 800, height: 600 } })
+  expect(await answerIslandCua(mocks.ticket, '就用记事本。')).toBe('开始操作。')
+  expect(mocks.prompt).toHaveBeenCalledTimes(1)
+  expect(mocks.prompt).toHaveBeenCalledWith('session', expect.stringContaining(original))
 })
