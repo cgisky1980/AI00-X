@@ -5,6 +5,7 @@
 //! the decision head packed into GGUF `output.weight` rows 0..75.
 
 pub mod audio;
+pub mod text;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -66,6 +67,7 @@ struct Engine {
 }
 
 static ENGINE: OnceLock<Mutex<Option<Engine>>> = OnceLock::new();
+static BACKBONE: Mutex<Option<std::sync::Arc<LlamaModel>>> = Mutex::new(None);
 static LOADED: AtomicBool = AtomicBool::new(false);
 static WARMUP_STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -107,6 +109,20 @@ fn gpu_layers() -> i32 {
         .ok()
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or(0)
+}
+
+fn backbone() -> Result<std::sync::Arc<LlamaModel>, String> {
+    let mut slot = BACKBONE.lock().map_err(|_| "Jev backbone lock poisoned")?;
+    if let Some(model) = &*slot {
+        return Ok(model.clone());
+    }
+    let path = text_model_path().ok_or("Jev text model is unavailable")?;
+    let model = std::sync::Arc::new(LlamaModel::load(&path, gpu_layers())?);
+    if model.n_embd != audio::TEXT_DIM {
+        return Err(format!("Unexpected Jev embedding dimension: {}", model.n_embd));
+    }
+    *slot = Some(model.clone());
+    Ok(model)
 }
 
 pub fn configured() -> bool {
@@ -161,18 +177,11 @@ fn ensure_engine(slot: &mut Option<Engine>) -> Result<&mut Engine, String> {
         let audio_path =
             audio_model_path().ok_or_else(|| "未配置 AI00_X_JEV_AUDIO_MODEL".to_string())?;
         let started = Instant::now();
-        let model = std::sync::Arc::new(LlamaModel::load(&text, gpu_layers())?);
+        let model = backbone()?;
         let threads = std::thread::available_parallelism()
             .map(|value| value.get())
             .unwrap_or(4)
             .clamp(1, 8) as i32;
-        if model.n_embd != audio::TEXT_DIM {
-            return Err(format!(
-                "Jev text model embedding is {}, expected {}",
-                model.n_embd,
-                audio::TEXT_DIM
-            ));
-        }
         let offload = gpu_layers() > 0;
         let head = intent_head_path()
             .map(|path| audio::load_intent_head(&path))

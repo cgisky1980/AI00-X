@@ -16,6 +16,25 @@ PREFIX = (
     "<|im_start|>system\nClassify the user's request for the desktop assistant. "
     "Use any supplied context.<|im_end|>\n<|im_start|>user\n"
 )
+PROMPT_EXPERIMENTS = {
+    "label-definitions": (
+        "Choose the request's route: qa for answering, vision for interpreting attached images, "
+        "desktop for operating an app or page, navigate for visiting a known URL only, "
+        "delegate for a new deliverable, followup for continuing an identified assignment, "
+        "projects for project queries, tasks for task queries, clarify for missing information."
+    ),
+    "context-check": (
+        "Classify the user's request for the desktop assistant. Read evidence in the text, "
+        "history, attachments, and task or project candidates. An absent image, unknown URL, "
+        "or ambiguous target calls for clarification. A visit followed by UI actions is desktop "
+        "operation. A status lookup differs from continuing work on an existing task."
+    ),
+    "zh-context": (
+        "判断桌面助手的请求类型。结合原文、附件、历史和候选项目任务。"
+        "区分普通问答、识图、桌面操作、只访问网址、新委托、继续已有委托、"
+        "查询项目、查询任务、需要澄清。缺附件、网址或目标不明确时应澄清。"
+    ),
+}
 
 
 def read_jsonl(path):
@@ -116,6 +135,8 @@ def main():
                         help="Give the seed and template samples equal total weight")
     parser.add_argument("--compare-architectures", action="store_true",
                         help="Benchmark frozen-feature MLP and nearest-neighbor alternatives")
+    parser.add_argument("--compare-prompts", action="store_true",
+                        help="Refit the balanced linear head for each alternative prompt")
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
@@ -125,6 +146,8 @@ def main():
         parser.error("--balance-augmentation requires training")
     if args.compare_architectures and args.head:
         parser.error("--compare-architectures requires training")
+    if args.compare_prompts and (args.head or args.balance_augmentation or args.compare_architectures):
+        parser.error("--compare-prompts is a standalone training experiment")
     torch.set_num_threads(4)
     args.output.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(args.jev_root / "src"))
@@ -142,6 +165,11 @@ def main():
     model = JevForAudioDecision.from_pretrained(
         checkpoint, dtype=torch.float32, device_map={"": device}, local_files_only=True
     )
+    if args.compare_prompts:
+        external = read_jsonl(client / "test" / "island-intent-eval-en-ja-v1.jsonl")
+        compare_prompts(args.output, checkpoint.name, model, tokenizer, device, args.batch_size,
+                        seed, train, test, external)
+        return
     external = read_jsonl(client / "test" / "island-intent-eval-en-ja-v1.jsonl") if args.compare_architectures else []
     features = extract(train + test + external, model, tokenizer, device, args.batch_size)
     x_train, x_test, x_external = features.split((len(train), len(test), len(external)))
@@ -226,6 +254,34 @@ def compare_architectures(output, x, y, original, original_labels, external, row
         results[name] = slices
         print(name, {key: value["correct"] for key, value in slices.items()}, flush=True)
     (output / "architecture-comparison.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+
+
+def compare_prompts(output, checkpoint, model, tokenizer, device, batch_size, seed, train, test, external):
+    labels = torch.tensor([LABELS.index(row["label"]) for row in train])
+    evaluation = test + external
+    expected = torch.tensor([LABELS.index(row["kind"]) for row in evaluation])
+    by_set = {"original": torch.arange(len(test))}
+    for locale in sorted({row["locale"] for row in external}):
+        by_set[locale] = torch.tensor([len(test) + i for i, row in enumerate(external) if row["locale"] == locale])
+    weights = torch.ones(len(train))
+    weights[len(seed):] = len(seed) / (len(train) - len(seed))
+    variants = {"baseline": PREFIX}
+    variants.update({
+        name: f"<|im_start|>system\n{instruction}<|im_end|>\n<|im_start|>user\n"
+        for name, instruction in PROMPT_EXPERIMENTS.items()
+    })
+    report = {}
+    for name, prefix in variants.items():
+        print(f"Prompt: {name}", flush=True)
+        features = extract(train + evaluation, model, tokenizer, device, batch_size, prefix)
+        head = fit(features[:len(train)], labels, weights)
+        logits = features[len(train):] @ head["weight"].T + head["bias"]
+        report[name] = {key: evaluate(logits[indices], expected[indices]) for key, indices in by_set.items()}
+        save_file(head, str(output / f"island-prompt-{name}.safetensors"), metadata={
+            "labels": json.dumps(LABELS), "checkpoint": checkpoint, "prompt_prefix": prefix,
+        })
+        (output / "prompt-comparison.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(name, {key: value["correct"] for key, value in report[name].items()}, flush=True)
 
 
 if __name__ == "__main__":

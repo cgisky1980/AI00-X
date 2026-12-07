@@ -508,7 +508,7 @@ fn rope_tables(max_pos: usize, theta: f32) -> (Array2<f32>, Array2<f32>) {
     (cos, sin)
 }
 
-fn load_matrix(
+pub(super) fn load_matrix(
     tensors: &SafeTensors<'_>,
     name: &str,
     shape: (usize, usize),
@@ -556,7 +556,7 @@ fn load_matrix_flat(
         .map_err(|e| format!("Jev audio tensor '{}' reshape: {}", name, e))
 }
 
-fn load_vector(tensors: &SafeTensors<'_>, name: &str, len: usize) -> Result<Array1<f32>, String> {
+pub(super) fn load_vector(tensors: &SafeTensors<'_>, name: &str, len: usize) -> Result<Array1<f32>, String> {
     let view = tensors
         .tensor(name)
         .map_err(|e| format!("Jev audio tensor '{}': {}", name, e))?;
