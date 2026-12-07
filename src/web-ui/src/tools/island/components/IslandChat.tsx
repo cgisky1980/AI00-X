@@ -24,6 +24,7 @@ import { recordIslandIntent } from '../store/islandDiagnostics'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
 import { decideIslandRequest, runIslandTurn, islandModel, fullLaunch, type Decision } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
+import { systemAPI } from '@/infrastructure/api/service-api/SystemAPI'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
 import { launchLocalTarget, localIntent, routeIslandInput, type LaunchTarget } from '../store/desktop'
 import { useIslandVoice } from '../hooks/useIslandVoice'
@@ -424,6 +425,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         message: decision.steps.join('；'),
       } : undefined
     }
+    if (decision?.kind === 'navigate' && decision.url) {
+      let message: string
+      try {
+        await systemAPI.openExternal(decision.url)
+        message = '已将 ' + decision.url + ' 交给默认浏览器打开。'
+      } catch {
+        message = '默认浏览器未能打开 ' + decision.url + '。'
+      }
+      update(d => ({ ...d, messages: [...d.messages, { id: requestId, role: '你', source, text }] }))
+      return clarify(message, turn.topicId)
+    }
     const data = useTodoStore.getState().data
     const project = decision?.projectId ? data.projects.find(p => p.id === decision.projectId) : undefined
     if (decision?.kind === 'clarify') return clarify(decision.question!, turn.topicId)
@@ -462,7 +474,16 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         if (created) {
           select(created.id)
           const windowId = useIslandMaterials.getState().entries[turn.topicId ?? '']?.filter(item => item.window).at(-1)?.window?.windowId
-          const status = await startIslandCua(created.id, [text, ...(decision?.steps ?? [])].join('\n'), project?.id, windowId)
+          let status
+          try {
+            status = await startIslandCua(created.id, [text, ...(decision?.steps ?? [])].join('\n'), project?.id, windowId)
+          } catch {
+            return clarify('界面操作启动失败，请重试。', turn.topicId)
+          }
+          if (status === 'failed') {
+            const current = useConcierge.getState().desk.tickets.find(t => t.id === created.id)
+            return clarify(current?.waiting || current?.notes.at(-1) || '界面操作启动失败。', turn.topicId)
+          }
           if (status === 'confirm') {
             const current = useConcierge.getState().desk.tickets.find(t => t.id === created.id)
             return clarify(current?.waiting || '你想操作哪个窗口？', turn.topicId)
