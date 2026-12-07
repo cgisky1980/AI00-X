@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { AudioLines, Check, BookOpen, Box, Cake, Clipboard, CloudMoon, Coffee, Circle, Drum, Flower, Flower2, Flag, Gift, Guitar, Heart, Lamp, Mic, Search, Shirt, Snowflake, Sparkles, Sprout, Square, Star, Umbrella, WandSparkles } from 'lucide-react'
+import type { EyeExpression } from './activities/IslandEyes'
 import type { IslandGesture, Limb, Pose, Prop } from '../store/islandGestures'
 
 const props = {
@@ -115,8 +116,23 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
   const prop = ease < .5 ? before.prop ?? after.prop : after.prop ?? before.prop
   const Icon = prop && props[prop]
   const propOpacity = before.prop && after.prop ? 1 : before.prop ? 1 - ease : after.prop ? ease : 0
+  const phase = reduced ? peak + 1 : position
+  let expression: EyeExpression = action.eyes
+  const sleepy = action.eyes === 'sleep' || action.eyes === 'sleepy'
+  if (phase < 1.5) expression = sleepy ? 'sleepy' : highest !== -Infinity ? 'focused' : 'curious'
+  else if (phase > storyboard.length - 2.5) {
+    if (sleepy) expression = 'sleepy'
+    else if (['happy', 'love', 'joy', 'excited'].includes(action.eyes)) expression = 'happy'
+    else if (['worried', 'guilty', 'sad'].includes(action.eyes)) expression = 'sad'
+    else expression = 'content'
+  } else if (action.id === '051' && prop) expression = phase <= peak + 1 ? 'surprised' : 'love'
+  const pose = ease < .5 ? before : after
+  const lead = pose.limbs[0]?.[0]
+  const focus = prop ? { x: mix(from.x, to.x, ease), y: mix(from.y, to.y, ease) } : lead ? segments[lead] : { x: width / 2, y: height / 2 }
   return (
-    <svg ref={svg} className="island-gesture" data-gesture={action.id} data-level={level} aria-hidden="true">
+    <svg ref={svg} className="island-gesture" data-eye-expression={expression}
+      data-gaze-x={clamp((focus.x - width / 2) / (width / 2), -1, 1)}
+      data-gaze-y={clamp((focus.y - height / 2) / (height / 2), -.65, .65)} data-gesture={action.id} data-level={level} aria-hidden="true">
       <defs>
         <clipPath id={id + '-face'}><path clipRule="evenodd" d={`M-256 -256H${width + 256}V${height + 256}H-256Z ${geometry.eyeCutout}`} /></clipPath>
         <clipPath id={id}><rect x={8} y={8} width={Math.max(0, width - 16)} height={Math.max(0, height - 16)} rx={Math.max(0, Math.min(radius, height / 2) - 8)} /></clipPath>

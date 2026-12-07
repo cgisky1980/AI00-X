@@ -196,6 +196,8 @@ export const IslandEyes: React.FC<IslandEyesProps> = ({ expression, playing = fa
   useEffect(() => {
     const svg = svgRef.current
     if (!svg) return
+    const character = svg.closest('.island-character, .island-gesture-preview__stage')
+    let previousBeat: EyeExpression | undefined
     const eyes = Array.from(svg.querySelectorAll<SVGGElement>('.eye'))
     const lids = eyes.map((g) => ({
       top: g.querySelector<SVGRectElement>('.eye__lidTop'),
@@ -221,6 +223,15 @@ export const IslandEyes: React.FC<IslandEyesProps> = ({ expression, playing = fa
       last = now
       const full = motionRef.current
 
+      const gesture = character?.querySelector<SVGSVGElement>('.island-gesture[data-eye-expression]')
+      const beat = gesture?.dataset.eyeExpression as EyeExpression | undefined
+      if (previousBeat !== beat) {
+        const emotion = beat ?? forcedExpr.current ?? autoExpr.current
+        const target = EXPRESSIONS[emotion]
+        SHAPE_KEYS.forEach(k => { shape.current[k].to = target[k] ?? idle[k] })
+        loveRef.current = emotion === 'love'
+        previousBeat = beat
+      }
       // 弹簧：表情形状 + 注视
       for (const k of SHAPE_KEYS) advance(shape.current[k], full ? dt : 0)
       const gx = gaze.current.x, gy = gaze.current.y
@@ -228,7 +239,10 @@ export const IslandEyes: React.FC<IslandEyesProps> = ({ expression, playing = fa
       // 注视目标：鼠标跟随（安静 2.2s 后回落游走）
       if (full) {
         const idleGaze = { x: shape.current.gazeX.x, y: shape.current.gazeY.x }
-        if (pointer.current.has && now - pointer.current.t < 2200) {
+        if (gesture) {
+          gx.to = Number(gesture.dataset.gazeX)
+          gy.to = Number(gesture.dataset.gazeY)
+        } else if (pointer.current.has && now - pointer.current.t < 2200) {
           const box = svg.getBoundingClientRect()
           const cx = box.left + box.width / 2, cy = box.top + box.height / 2
           const dx = pointer.current.x - cx, dy = pointer.current.y - cy
