@@ -467,6 +467,30 @@ pub fn environment_ready() -> bool {
 // 自动安装链
 // ---------------------------------------------------------------------------
 
+/// 单步外部命令 / 下载的硬上限。
+///
+/// npm / pnpm / node 镜像在网络不可达时会无限重试，`cmd.output().await` 永不返回，
+/// 于是 `dsh_ensure_ready` 没有任何总超时，调用方（岛内 CUA、工作台、任务）会永远
+/// 挂在同一句等待文案上。2026-12-07 实测：岛内截图与工作目录都建好了，引擎 startup
+/// 日志却停在 4 小时前，界面一直显示「正在准备界面操作。」。
+/// 取 10 分钟：正常安装远小于此，离线时快速失败并走既有 registry/mirror 降级链。
+const INSTALL_STEP_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// 给外部命令输出加硬上限；超时按失败返回，由调用方既有分支处理。
+async fn output_within(
+    cmd: &mut tokio::process::Command,
+    what: &str,
+) -> Result<std::process::Output, String> {
+    match tokio::time::timeout(INSTALL_STEP_TIMEOUT, cmd.output()).await {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(e)) => Err(format!("{what} spawn failed: {e}")),
+        Err(_) => Err(format!(
+            "{what} 超过 {} 秒没有响应（网络不可达？）",
+            INSTALL_STEP_TIMEOUT.as_secs()
+        )),
+    }
+}
+
 /// 确保环境就绪（幂等）：缺失则安装，已完成则直接返回。
 /// 由启动序列后台调用；UI 打开 dsh 场景时也可显式触发。
 pub async fn ensure_environment() -> Result<(), String> {
@@ -644,19 +668,27 @@ async fn install_node() -> Result<(), String> {
     for mirror in NODE_DIST_MIRRORS {
         let mut installer = ai00_run::node::installer::NodeInstaller::new(Some(node_root()));
         installer.set_mirror_url((*mirror).to_string());
-        match installer.install(NODE_VERSION).await {
-            Ok(p) => {
+        match tokio::time::timeout(INSTALL_STEP_TIMEOUT, installer.install(NODE_VERSION)).await {
+            Ok(Ok(p)) => {
                 log::info!(
                     "[DshManager] node installed at {} (mirror: {mirror})",
                     p.display()
                 );
                 return Ok(());
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 log::warn!(
                     "[DshManager] node install failed via {mirror}: {e}; trying next mirror"
                 );
                 errors.push(format!("{mirror}: {e}"));
+            }
+            Err(_) => {
+                let message = format!(
+                    "node install via {mirror} 超过 {} 秒没有响应",
+                    INSTALL_STEP_TIMEOUT.as_secs()
+                );
+                log::warn!("[DshManager] {message}; trying next mirror");
+                errors.push(message);
             }
         }
     }
@@ -786,7 +818,7 @@ async fn ensure_profile_plugin_packages() -> Result<(), String> {
             .arg(format!("--registry={NPM_REGISTRY}"))
             .env("DSH_HOME", dsh_home())
             .env("PATH", prepend_path(node_dir()));
-        match cmd.output().await {
+        match output_within(&mut cmd, &format!("profile plugin install ({pkg})")).await {
             Ok(output) if output.status.success() => {
                 log::info!("[DshManager] profile plugins installed ({pkg})");
             }
@@ -794,7 +826,7 @@ async fn ensure_profile_plugin_packages() -> Result<(), String> {
                 "[DshManager] profile plugin install failed ({pkg}): {}",
                 String::from_utf8_lossy(&output.stderr)
             ),
-            Err(e) => log::warn!("[DshManager] profile plugin install spawn failed ({pkg}): {e}"),
+            Err(e) => log::warn!("[DshManager] profile plugin install failed ({pkg}): {e}"),
         }
     }
     Ok(())
@@ -807,7 +839,7 @@ async fn mgr_install_global(npm: &PathBuf, spec: &str) -> Result<(), String> {
         let mut cmd = process_manager::create_tokio_command(npm);
         cmd.args(["install", "-g", spec, &format!("--registry={registry}")])
             .current_dir(node_dir());
-        match cmd.output().await {
+        match output_within(&mut cmd, &format!("install {spec}")).await {
             Ok(output) if output.status.success() => {
                 log::info!("[DshManager] installed {spec} (registry: {registry})");
                 return Ok(());
@@ -840,11 +872,11 @@ async fn install_dsh() -> Result<(), String> {
             &format!("--registry={registry}"),
         ])
         .current_dir(node_dir());
-        let output = match cmd.output().await {
+        let output = match output_within(&mut cmd, &format!("npm install {DSH_NPM_SPEC}")).await {
             Ok(o) => o,
             Err(e) => {
                 log::warn!(
-                    "[DshManager] npm spawn failed via {registry}: {e}; trying next registry"
+                    "[DshManager] npm install failed via {registry}: {e}; trying next registry"
                 );
                 errors.push(format!("{registry}: {e}"));
                 continue;
@@ -996,10 +1028,9 @@ async fn ensure_profile() -> Result<(), String> {
                 .args(["add", &plugin_dir.to_string_lossy()])
                 .env("DSH_HOME", dsh_home())
                 .env("PATH", prepend_path(node_dir()));
-            let output = cmd
-                .output()
+            let output = output_within(&mut cmd, &format!("dsh plugin add ({pkg_name})"))
                 .await
-                .map_err(|e| format!("dsh spawn failed: {e}"))?;
+                .map_err(|e| format!("dsh plugin add ({pkg_name}) failed: {e}"))?;
             if !output.status.success() {
                 return Err(format!(
                     "dsh plugin add ({pkg_name}) failed: {}",
@@ -1050,7 +1081,7 @@ async fn ensure_profile() -> Result<(), String> {
                 .arg(format!("--registry={NPM_REGISTRY}"))
                 .env("DSH_HOME", dsh_home())
                 .env("PATH", prepend_path(node_dir()));
-            match cmd.output().await {
+            match output_within(&mut cmd, "profile deps sync").await {
                 Ok(out) if out.status.success() => log::info!(
                     "[DshManager] profile deps synced to {version} ({})",
                     outdated.join(", ")

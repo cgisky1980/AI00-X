@@ -13,7 +13,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import {
-  broadcastHostFrame, connectMux, dshApproval, dshSession,
+  broadcastHostFrame, connectMux, dshApproval, dshEngine, dshSession,
   type DshMuxConnection, type DshMuxFrame,
 } from '@/infrastructure/api/service-api/DshAPI'
 import { createWorkbenchPresetSession } from '@/infrastructure/plugins/workbenchSession'
@@ -820,6 +820,37 @@ function abort(ticketId: string, waiting: string | undefined, note: string, phas
   }, phase))
 }
 
+/** 硬上限超时：与业务错误区分开，超时的分支要认领会话而不是重试。 */
+class DeadlineError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'DeadlineError'
+  }
+}
+
+/**
+ * 给可能永不返回的 await 加硬上限。
+ *
+ * 宿主命令 `dsh_ensure_ready` 没有总超时（环境自检/安装 + spawn + 180s 健康等待），
+ * 引擎起不来时岛内票据会永远停在同一句 waiting 上——2026-12-07 实测：截图与工作
+ * 目录都建好了，引擎 startup 日志却停在 4 小时前，界面一直显示「正在准备界面操作。」。
+ * 竞速失败后原 promise 的迟到错误挂一个空 catch，避免冒成 unhandledrejection。
+ */
+async function withDeadline<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  work.catch(() => undefined)
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new DeadlineError(message)), ms)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
 /** 宿主采集错误是类型化对象（P2.4）：`{kind, reason}`。 */
 function captureErrorKind(error: unknown): string | undefined {
   const value = error as { kind?: unknown } | null
@@ -1209,11 +1240,40 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     } : t.cua,
   }, 'working'))
 
-  // 引擎刚重启时代理 cookie 可能还没换好，session/create 会短暂 401；重试几次。
+  // 引擎就绪等待必须有时限：宿主 dsh_ensure_ready = 环境自检/安装 + spawn + 180s
+  // 健康等待，三段都没有总超时。引擎起不来时票据会永远停在「正在启动界面代理…」，
+  // 岛上一条「正在准备界面操作。」就此冻结（2026-12-07 实测复现）。
+  // 预算取 240s：盖住宿主自己的 180s 健康等待，又不至于让用户无限等。
+  const engineStarted = performance.now()
+  const stopPhase = await dshEngine
+    .onPhase(phase => {
+      if (phase.phase !== 'installing') return
+      updateTicket(ticketId, t => (t.phase === 'working' && t.waiting === '正在启动界面代理…'
+        ? { ...t, waiting: '正在准备界面代理引擎（首次启动较慢）…' }
+        : t))
+    })
+    .catch(() => undefined)
+  let engineError: unknown
   try {
-    await invoke('dsh_ensure_ready')
-  } catch {
-    // 引擎已在启动中；由下面的重试兜底。
+    await withDeadline(
+      invoke('dsh_ensure_ready'),
+      240_000,
+      '界面代理引擎在 4 分钟内没有就绪。',
+    )
+  } catch (error) {
+    // 非超时的错误（引擎已在启动中 / 环境安装失败）继续往下，由建会话的重试兜底。
+    engineError = error
+  } finally {
+    stopPhase?.()
+  }
+  const engineReadyMs = Math.round(performance.now() - engineStarted)
+  log.info(`cua run ${ticketId} engine ready wait ${engineReadyMs}ms error=${engineError ? String(engineError) : 'none'}`)
+  if (engineError instanceof DeadlineError) {
+    reportAbortTelemetry(ticketId, 'engine-not-ready', String(engineError), {
+      intent_ms: takeDecisionLatency(), capture_ms: entry.spans?.capture_ms, scope_ms: entry.spans?.scope_ms,
+    })
+    abort(ticketId, '界面代理引擎没有启动，请稍后重试。', `界面操作未启动：${String(engineError)}`, 'failed')
+    return
   }
   let sessionId: string | undefined
   let createError: unknown
@@ -1241,10 +1301,24 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
   const createStarted = performance.now()
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      sessionId = await createWorkbenchPresetSession(sessionDir, 'island-cua', islandModel('computer'), recoverCreate)
+      // createWorkbenchPresetSession 内部还会 await dshEngine.ensureReady()（同样无总
+      // 超时），外层再压一道上限；超时按目录认领已建会话，不留孤儿也不丢进度。
+      sessionId = await withDeadline(
+        createWorkbenchPresetSession(sessionDir, 'island-cua', islandModel('computer'), recoverCreate),
+        240_000,
+        'timeout: 创建界面代理会话超时。',
+      )
       break
     } catch (error) {
       createError = error
+      if (error instanceof DeadlineError) {
+        try {
+          sessionId = (await recoverCreate(`timeout: ${String(error)}`)).sessionId
+        } catch (adoptError) {
+          createError = adoptError
+        }
+        break
+      }
       if (!/401|unauthorized/i.test(String(error))) break
       await new Promise(resolve => setTimeout(resolve, 1200))
     }
