@@ -1,0 +1,81 @@
+{"id":"prompt-holdout-qa-1-zh-CN","locale":"zh-CN","kind":"qa","text":"给我讲讲丘陵和台地怎么区分"}
+{"id":"prompt-holdout-qa-1-en-US","locale":"en-US","kind":"qa","text":"Why does a paper straw go soft in soda?"}
+{"id":"prompt-holdout-qa-1-ja-JP","locale":"ja-JP","kind":"qa","text":"源泉徴収と住民税の違いを説明して。"}
+{"id":"prompt-holdout-qa-2-zh-CN","locale":"zh-CN","kind":"qa","text":"把“暂时排不上”说得礼貌一点"}
+{"id":"prompt-holdout-qa-2-en-US","locale":"en-US","kind":"qa","text":"What does 'rolled over' mean in a budget meeting?"}
+{"id":"prompt-holdout-qa-2-ja-JP","locale":"ja-JP","kind":"qa","text":"「予約不要」をやわらかい言い方にして。"}
+{"id":"prompt-holdout-qa-3-zh-CN","locale":"zh-CN","kind":"qa","text":"合同是 45 天后到期，通常怎么计算起始日？"}
+{"id":"prompt-holdout-qa-3-en-US","locale":"en-US","kind":"qa","text":"How much is left after taking a quarter off 72?"}
+{"id":"prompt-holdout-qa-3-ja-JP","locale":"ja-JP","kind":"qa","text":"休館日が祝日と重なったら、一般にどう扱うの？"}
+{"id":"prompt-holdout-vision-1-zh-CN","locale":"zh-CN","kind":"vision","text":"图上虚线连的是哪个房间？","materials":["photo.jpg"]}
+{"id":"prompt-holdout-vision-1-en-US","locale":"en-US","kind":"vision","text":"Can you make out the expiry date on this package?","materials":["photo.jpg"]}
+{"id":"prompt-holdout-vision-1-ja-JP","locale":"ja-JP","kind":"vision","text":"この図でバス乗り場を示すマークはどれ？","materials":["photo.jpg"]}
+{"id":"prompt-holdout-vision-2-zh-CN","locale":"zh-CN","kind":"vision","text":"右边那张上的号码是多少？","materials":["one.png","two.png"]}
+{"id":"prompt-holdout-vision-2-en-US","locale":"en-US","kind":"vision","text":"Which of these two badges has the newer logo?","materials":["one.png","two.png"]}
+{"id":"prompt-holdout-vision-2-ja-JP","locale":"ja-JP","kind":"vision","text":"2枚目の画像で受付番号は何番？","materials":["one.png","two.png"]}
+{"id":"prompt-holdout-vision-3-zh-CN","locale":"zh-CN","kind":"vision","text":"发来的照片里哪根线没接好？","materials":["photo.jpg"]}
+{"id":"prompt-holdout-vision-3-en-US","locale":"en-US","kind":"vision","text":"What does the small sticker under the meter say?","materials":["photo.jpg"]}
+{"id":"prompt-holdout-vision-3-ja-JP","locale":"ja-JP","kind":"vision","text":"写真に写っているボトルの容量は？","materials":["photo.jpg"]}
+{"id":"prompt-holdout-desktop-1-zh-CN","locale":"zh-CN","kind":"desktop","text":"浏览器打开 https://example.org/events，把人数改成三"}
+{"id":"prompt-holdout-desktop-1-en-US","locale":"en-US","kind":"desktop","text":"Go to https://example.net/visit and open the admissions tab."}
+{"id":"prompt-holdout-desktop-1-ja-JP","locale":"ja-JP","kind":"desktop","text":"https://example.com/calendar を出して、表示を週単位に切り替えて。"}
+{"id":"prompt-holdout-desktop-2-zh-CN","locale":"zh-CN","kind":"desktop","text":"设置里选中外接麦克风，录音输入切过去"}
+{"id":"prompt-holdout-desktop-2-en-US","locale":"en-US","kind":"desktop","text":"Switch the floor plan to full screen, then move one page forward."}
+{"id":"prompt-holdout-desktop-2-ja-JP","locale":"ja-JP","kind":"desktop","text":"この表を開いて、品名の列だけ幅を広げて。"}
+{"id":"prompt-holdout-desktop-3-zh-CN","locale":"zh-CN","kind":"desktop","text":"在文件管理器里把当前目录按类型分组"}
+{"id":"prompt-holdout-desktop-3-en-US","locale":"en-US","kind":"desktop","text":"Turn off the notification sound in the active window."}
+{"id":"prompt-holdout-desktop-3-ja-JP","locale":"ja-JP","kind":"desktop","text":"ブラウザーの今のページで文字を一段階小さくして。"}
+{"id":"prompt-holdout-navigate-1-zh-CN","locale":"zh-CN","kind":"navigate","text":"浏览器打开 https://example.org/events"}
+{"id":"prompt-holdout-navigate-1-en-US","locale":"en-US","kind":"navigate","text":"Go to https://example.net/visit."}
+{"id":"prompt-holdout-navigate-1-ja-JP","locale":"ja-JP","kind":"navigate","text":"https://example.com/calendar を出して。"}
+{"id":"prompt-holdout-navigate-2-zh-CN","locale":"zh-CN","kind":"navigate","text":"跳到 https://example.com/info?tab=hours"}
+{"id":"prompt-holdout-navigate-2-en-US","locale":"en-US","kind":"navigate","text":"Show me https://www.loc.gov/ in a browser."}
+{"id":"prompt-holdout-navigate-2-ja-JP","locale":"ja-JP","kind":"navigate","text":"既定のブラウザーで https://www.jaxa.jp/ に移動して。"}
+{"id":"prompt-holdout-navigate-3-zh-CN","locale":"zh-CN","kind":"navigate","text":"直接打开这个链接 https://example.org/passes#daily"}
+{"id":"prompt-holdout-navigate-3-en-US","locale":"en-US","kind":"navigate","text":"Visit the official Blender website."}
+{"id":"prompt-holdout-navigate-3-ja-JP","locale":"ja-JP","kind":"navigate","text":"https://example.net/facilities/map を表示して。"}
+{"id":"prompt-holdout-delegate-1-zh-CN","locale":"zh-CN","kind":"delegate","text":"用附件里六条记录写一份可直接分发的事故回顾","materials":["records.csv"]}
+{"id":"prompt-holdout-delegate-1-en-US","locale":"en-US","kind":"delegate","text":"Put together an editable brochure for the weekend workshops."}
+{"id":"prompt-holdout-delegate-1-ja-JP","locale":"ja-JP","kind":"delegate","text":"新しい依頼で、保護者に配る校外学習の案内を作成して。"}
+{"id":"prompt-holdout-delegate-2-zh-CN","locale":"zh-CN","kind":"delegate","text":"新开一项，交付一页预算风险说明"}
+{"id":"prompt-holdout-delegate-2-en-US","locale":"en-US","kind":"delegate","text":"I need a finished invitation letter for the neighborhood book swap."}
+{"id":"prompt-holdout-delegate-2-ja-JP","locale":"ja-JP","kind":"delegate","text":"来館者向けに、そのまま印刷できる避難経路の案内を作って。"}
+{"id":"prompt-holdout-delegate-3-zh-CN","locale":"zh-CN","kind":"delegate","text":"单独起草一份供应商对账说明，给我文档文件"}
+{"id":"prompt-holdout-delegate-3-en-US","locale":"en-US","kind":"delegate","text":"Create a new assignment to produce a completed staff rota spreadsheet."}
+{"id":"prompt-holdout-delegate-3-ja-JP","locale":"ja-JP","kind":"delegate","text":"新たに、備品返却時の確認シートを編集可能な形で納品して。"}
+{"id":"prompt-holdout-followup-1-zh-CN","locale":"zh-CN","kind":"followup","text":"继续那份巡回展借展清单，把保险条款补上","tasks":[{"id":"t1","title":"巡回展借展清单"}]}
+{"id":"prompt-holdout-followup-1-en-US","locale":"en-US","kind":"followup","text":"Continue the ongoing café survey and include accessibility questions.","tasks":[{"id":"t1","title":"ongoing café survey"}]}
+{"id":"prompt-holdout-followup-1-ja-JP","locale":"ja-JP","kind":"followup","text":"途中のバス路線調査を続けて、土日の運行状況を追加して。","tasks":[{"id":"t1","title":"バス路線調査"}]}
+{"id":"prompt-holdout-followup-2-zh-CN","locale":"zh-CN","kind":"followup","text":"上个委托继续做，范围按之前说的","tasks":[{"id":"t1","title":"入场审核说明"}],"linkedTaskIds":["t1"]}
+{"id":"prompt-holdout-followup-2-en-US","locale":"en-US","kind":"followup","text":"Pick that assignment up again where we stopped.","tasks":[{"id":"t1","title":"Stage inventory"}],"linkedTaskIds":["t1"]}
+{"id":"prompt-holdout-followup-2-ja-JP","locale":"ja-JP","kind":"followup","text":"途中で止めた依頼、続けて。","tasks":[{"id":"t1","title":"会場備品リスト"}],"linkedTaskIds":["t1"]}
+{"id":"prompt-holdout-followup-3-zh-CN","locale":"zh-CN","kind":"followup","text":"沿用展馆换灯那项，先更新采购数量","tasks":[{"id":"t1","title":"展馆换灯"}]}
+{"id":"prompt-holdout-followup-3-en-US","locale":"en-US","kind":"followup","text":"Keep the same archive indexing task and update the delivery date.","tasks":[{"id":"t1","title":"archive indexing"}]}
+{"id":"prompt-holdout-followup-3-ja-JP","locale":"ja-JP","kind":"followup","text":"既存の会場予約表の依頼で、キャンセルの欄を手直しして。","tasks":[{"id":"t1","title":"会場予約表"}]}
+{"id":"prompt-holdout-projects-1-zh-CN","locale":"zh-CN","kind":"projects","text":"查一下门厅翻新项目有没有负责小组","projects":[{"id":"p1","name":"门厅翻新"}]}
+{"id":"prompt-holdout-projects-1-en-US","locale":"en-US","kind":"projects","text":"Is the Weekend Reading project archived?","projects":[{"id":"p1","name":"Weekend Reading"}]}
+{"id":"prompt-holdout-projects-1-ja-JP","locale":"ja-JP","kind":"projects","text":"「海岸清掃」プロジェクトの責任者は誰？","projects":[{"id":"p1","name":"海岸清掃"}]}
+{"id":"prompt-holdout-projects-2-zh-CN","locale":"zh-CN","kind":"projects","text":"这两个项目里哪个启动更早？","projects":[{"id":"p1","name":"门厅翻新"},{"id":"p2","name":"临时展览"}],"history":[["assistant","已选择两个项目"]]}
+{"id":"prompt-holdout-projects-2-en-US","locale":"en-US","kind":"projects","text":"Which project was just added?","projects":[{"id":"p1","name":"Weekend Reading"},{"id":"p2","name":"Summer Fair"}],"history":[["assistant","The newly added project is Weekend Reading."]]}
+{"id":"prompt-holdout-projects-2-ja-JP","locale":"ja-JP","kind":"projects","text":"選択中のプロジェクトについて概要を表示して。","projects":[{"id":"p1","name":"海岸清掃"},{"id":"p2","name":"夏の展示"}],"history":[["assistant","選択中は海岸清掃です。"]]}
+{"id":"prompt-holdout-projects-3-zh-CN","locale":"zh-CN","kind":"projects","text":"项目名称里带摄影的都有哪些？"}
+{"id":"prompt-holdout-projects-3-en-US","locale":"en-US","kind":"projects","text":"Show the projects led by the transport team."}
+{"id":"prompt-holdout-projects-3-ja-JP","locale":"ja-JP","kind":"projects","text":"自分が参加しているプロジェクトを部署ごとに表示して。"}
+{"id":"prompt-holdout-tasks-1-zh-CN","locale":"zh-CN","kind":"tasks","text":"巡回展借展清单这项还等着谁审核？","tasks":[{"id":"t1","title":"巡回展借展清单"}]}
+{"id":"prompt-holdout-tasks-1-en-US","locale":"en-US","kind":"tasks","text":"Has the ongoing café survey been sent for approval?","tasks":[{"id":"t1","title":"ongoing café survey"}]}
+{"id":"prompt-holdout-tasks-1-ja-JP","locale":"ja-JP","kind":"tasks","text":"バス路線調査のタスクは提出済み？","tasks":[{"id":"t1","title":"バス路線調査"}]}
+{"id":"prompt-holdout-tasks-2-zh-CN","locale":"zh-CN","kind":"tasks","text":"查查上月关闭了多少个委托"}
+{"id":"prompt-holdout-tasks-2-en-US","locale":"en-US","kind":"tasks","text":"Which tasks are due before the morning shift?"}
+{"id":"prompt-holdout-tasks-2-ja-JP","locale":"ja-JP","kind":"tasks","text":"今週のタスクで担当者未定のものを出して。"}
+{"id":"prompt-holdout-tasks-3-zh-CN","locale":"zh-CN","kind":"tasks","text":"门厅翻新这个项目还有哪些任务卡在验收？","projects":[{"id":"p1","name":"门厅翻新"}]}
+{"id":"prompt-holdout-tasks-3-en-US","locale":"en-US","kind":"tasks","text":"How many open assignments does Weekend Reading have?","projects":[{"id":"p1","name":"Weekend Reading"}]}
+{"id":"prompt-holdout-tasks-3-ja-JP","locale":"ja-JP","kind":"tasks","text":"海岸清掃プロジェクトの未完了タスクを一覧にして。","projects":[{"id":"p1","name":"海岸清掃"}]}
+{"id":"prompt-holdout-clarify-1-zh-CN","locale":"zh-CN","kind":"clarify","text":"图上虚线连的是哪个房间？"}
+{"id":"prompt-holdout-clarify-1-en-US","locale":"en-US","kind":"clarify","text":"Can you make out the expiry date on this package?"}
+{"id":"prompt-holdout-clarify-1-ja-JP","locale":"ja-JP","kind":"clarify","text":"この図でバス乗り場を示すマークはどれ？"}
+{"id":"prompt-holdout-clarify-2-zh-CN","locale":"zh-CN","kind":"clarify","text":"上个委托继续做，范围按之前说的","tasks":[{"id":"t1","title":"入场审核说明"},{"id":"t2","title":"展馆换灯"}]}
+{"id":"prompt-holdout-clarify-2-en-US","locale":"en-US","kind":"clarify","text":"Pick that assignment up again where we stopped.","tasks":[{"id":"t1","title":"Stage inventory"},{"id":"t2","title":"archive indexing"}]}
+{"id":"prompt-holdout-clarify-2-ja-JP","locale":"ja-JP","kind":"clarify","text":"途中で止めた依頼、続けて。","tasks":[{"id":"t1","title":"会場備品リスト"},{"id":"t2","title":"会場予約表"}]}
+{"id":"prompt-holdout-clarify-3-zh-CN","locale":"zh-CN","kind":"clarify","text":"帮我进刚才的供应商内网"}
+{"id":"prompt-holdout-clarify-3-en-US","locale":"en-US","kind":"clarify","text":"Open the address we talked about at lunch."}
+{"id":"prompt-holdout-clarify-3-ja-JP","locale":"ja-JP","kind":"clarify","text":"例の社内ポータルを出して。"}

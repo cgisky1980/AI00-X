@@ -41,13 +41,41 @@ def read_jsonl(path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def extract(rows, model, tokenizer, device, batch_size, prefix=PREFIX):
+MORE_PROMPTS = {
+    "grouped": (
+        "分三组判断：获取信息（问答、识图、查项目、查任务）；执行（桌面操作、"
+        "只打开网址、新建交付、继续已有委托）；缺少必需信息时澄清。"
+        "根据请求和已有证据判断具体类别。", ""
+    ),
+    "contrast-examples": (
+        "按请求和上下文分类。只打开明确网址→navigate；打开后点击→desktop。"
+        "问现有任务进度→tasks；继续该任务→followup；要求产出新文件→delegate。"
+        "问项目而非任务→projects；已有图片且问图→vision；"
+        "需要的图片缺失或多个候选无法区分→clarify；解释概念→qa。", ""
+    ),
+    "post-checklist": (
+        "Classify the user's request for the desktop assistant. Use any supplied context.",
+        "<|im_end|>\n<|im_start|>assistant\n"
+        "Check the target, required attachment, and requested action. "
+        "Separate lookup from continuation, single-site navigation from UI operation, "
+        "and a new deliverable from work on an existing assignment. Decision: "
+    ),
+    "structured-policy": (
+        '判断请求路由。规则：{"read":["qa","vision","projects","tasks"],'
+        '"act":["navigate","desktop","delegate","followup"],"ask":["clarify"]}。'
+        "读图需要附件；导航需要明确网站且只访问；继续需要可定位的任务；"
+        "问状态走读取；目标不明确且影响选择时走澄清。", ""
+    ),
+}
+
+
+def extract(rows, model, tokenizer, device, batch_size, prefix=PREFIX, suffix=""):
     decision_id = tokenizer.convert_tokens_to_ids("<decide>")
     prompts = []
     for row in rows:
         context = row.get("context", {key: row[key] for key in CONTEXT_KEYS if key in row})
         payload = json.dumps({"text": row["text"], **context}, ensure_ascii=False, separators=(",", ":"))
-        prompts.append(prefix + payload + "<decide>")
+        prompts.append(prefix + payload + suffix + "<decide>")
 
     tokenizer.padding_side = "right"
     states = []
@@ -137,6 +165,9 @@ def main():
                         help="Benchmark frozen-feature MLP and nearest-neighbor alternatives")
     parser.add_argument("--compare-prompts", action="store_true",
                         help="Refit the balanced linear head for each alternative prompt")
+    parser.add_argument("--more-prompts", action="store_true")
+    parser.add_argument("--compare-factored", action="store_true")
+    parser.add_argument("--holdout", type=Path)
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
@@ -148,6 +179,10 @@ def main():
         parser.error("--compare-architectures requires training")
     if args.compare_prompts and (args.head or args.balance_augmentation or args.compare_architectures):
         parser.error("--compare-prompts is a standalone training experiment")
+    if (args.more_prompts or args.holdout) and not args.compare_prompts:
+        parser.error("--more-prompts and --holdout require --compare-prompts")
+    if args.compare_factored and not args.more_prompts:
+        parser.error("--compare-factored requires --more-prompts")
     torch.set_num_threads(4)
     args.output.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(args.jev_root / "src"))
@@ -168,7 +203,8 @@ def main():
     if args.compare_prompts:
         external = read_jsonl(client / "test" / "island-intent-eval-en-ja-v1.jsonl")
         compare_prompts(args.output, checkpoint.name, model, tokenizer, device, args.batch_size,
-                        seed, train, test, external)
+                        seed, train, test, external, args.more_prompts,
+                        read_jsonl(args.holdout) if args.holdout else [], args.compare_factored)
         return
     external = read_jsonl(client / "test" / "island-intent-eval-en-ja-v1.jsonl") if args.compare_architectures else []
     features = extract(train + test + external, model, tokenizer, device, args.batch_size)
@@ -256,13 +292,16 @@ def compare_architectures(output, x, y, original, original_labels, external, row
     (output / "architecture-comparison.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
 
 
-def compare_prompts(output, checkpoint, model, tokenizer, device, batch_size, seed, train, test, external):
+def compare_prompts(output, checkpoint, model, tokenizer, device, batch_size, seed, train, test, external,
+                    more=False, holdout=(), factored=False):
     labels = torch.tensor([LABELS.index(row["label"]) for row in train])
-    evaluation = test + external
+    evaluation = test + external + list(holdout)
     expected = torch.tensor([LABELS.index(row["kind"]) for row in evaluation])
     by_set = {"original": torch.arange(len(test))}
     for locale in sorted({row["locale"] for row in external}):
         by_set[locale] = torch.tensor([len(test) + i for i, row in enumerate(external) if row["locale"] == locale])
+    if holdout:
+        by_set["holdout"] = torch.arange(len(test) + len(external), len(evaluation))
     weights = torch.ones(len(train))
     weights[len(seed):] = len(seed) / (len(train) - len(seed))
     variants = {"baseline": PREFIX}
@@ -271,14 +310,42 @@ def compare_prompts(output, checkpoint, model, tokenizer, device, batch_size, se
         for name, instruction in PROMPT_EXPERIMENTS.items()
     })
     report = {}
-    for name, prefix in variants.items():
+    formats = {name: (prefix, "") for name, prefix in variants.items()}
+    if more:
+        formats = {"zh-context": formats["zh-context"]}
+        formats.update({
+            name: (f"<|im_start|>system\n{instruction}<|im_end|>\n<|im_start|>user\n", suffix)
+            for name, (instruction, suffix) in MORE_PROMPTS.items()
+        })
+    if factored:
+        formats = {"contrast-examples": formats["contrast-examples"]}
+    for name, (prefix, suffix) in formats.items():
         print(f"Prompt: {name}", flush=True)
-        features = extract(train + evaluation, model, tokenizer, device, batch_size, prefix)
+        features = extract(train + evaluation, model, tokenizer, device, batch_size, prefix, suffix)
         head = fit(features[:len(train)], labels, weights)
         logits = features[len(train):] @ head["weight"].T + head["bias"]
         report[name] = {key: evaluate(logits[indices], expected[indices]) for key, indices in by_set.items()}
+        if factored:
+            fit_x, test_x = features[:len(train)], features[len(train):]
+            clarify = labels == LABELS.index("clarify")
+            gate = fit(fit_x, clarify.long(), weights, class_count=2)
+            choice = fit(fit_x[~clarify], labels[~clarify], weights[~clarify], class_count=len(LABELS) - 1)
+            gate_logits = (test_x @ gate["weight"].T + gate["bias"]).log_softmax(1)
+            choice_logits = (test_x @ choice["weight"].T + choice["bias"]).log_softmax(1)
+            combined = torch.cat((choice_logits + gate_logits[:, :1], gate_logits[:, 1:]), dim=1)
+            report["binary-then-choice"] = {
+                key: evaluate(combined[indices], expected[indices]) for key, indices in by_set.items()
+            }
+            save_file({
+                "gate.weight": gate["weight"], "gate.bias": gate["bias"],
+                "choice.weight": choice["weight"], "choice.bias": choice["bias"],
+            }, str(output / "island-binary-then-choice.safetensors"), metadata={
+                "labels": json.dumps(LABELS), "checkpoint": checkpoint, "prompt_prefix": prefix,
+                "prompt_suffix": suffix, "architecture": "binary-then-choice",
+            })
         save_file(head, str(output / f"island-prompt-{name}.safetensors"), metadata={
             "labels": json.dumps(LABELS), "checkpoint": checkpoint, "prompt_prefix": prefix,
+            "prompt_suffix": suffix,
         })
         (output / "prompt-comparison.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(name, {key: value["correct"] for key, value in report[name].items()}, flush=True)

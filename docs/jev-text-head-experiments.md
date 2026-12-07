@@ -25,4 +25,19 @@ The `--compare-prompts` run fits a fresh source-balanced linear head for each pr
 
 The Chinese prompt had the highest total accuracy in this comparison. The English route definitions correctly accepted the most examples at the fixed 0.9 threshold, with nine errors among 272 accepted examples. The short instruction had four errors among 230 accepted examples. Use a separate calibration set for threshold selection. Desktop Q8_0 figures above apply to the short instruction, and each head must be used with the prompt stored in its metadata.
 
+## Prompt formats and separate decision heads
+
+`--compare-prompts --more-prompts --holdout test/island-intent-prompt-holdout-v1.jsonl` compares four new prompt formats with the previous Chinese prompt on the same HF backbone. The new set contains 81 authored questions across Chinese, English, and Japanese.
+
+| Prompt or architecture | Original | English | Japanese | New set | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous Chinese prompt | 241/270 | 60/63 | 54/63 | 72/81 | 427/477 |
+| Intent groups | 243/270 | 57/63 | 54/63 | 73/81 | 427/477 |
+| Paired examples | 244/270 | 58/63 | 54/63 | 76/81 | 432/477 |
+| Checklist after request | 236/270 | 55/63 | 54/63 | 74/81 | 419/477 |
+| Structured policy | 246/270 | 58/63 | 52/63 | 72/81 | 428/477 |
+| Paired examples, binary clarification and conditional choice | 240/270 | 58/63 | 54/63 | 73/81 | 425/477 |
+
+The binary experiment uses one shared hidden state. It learns the probability of clarification separately, and distributes the remaining probability across the eight other intents. Run the same command with `--compare-factored` to compare it with the single head. On the new set, the separate heads detected 6/9 clarification cases and the single head detected 8/9. The new set was used to compare candidates. A fresh set is needed to confirm the selected prompt independently, and desktop Q8_0 latency and accuracy remain to be measured for it.
+
 Use `train_island_intent_head.py --compare-architectures` for the HF comparison, `train_extension_heads.py` for the six prototypes, and `cargo build --release -p ai00-x-desktop --example jev_text_probe` for desktop replay. The replay reads JSONL from stdin with `id`, `expected`, and a compact JSON string in `payload`. Use the desktop runtime path through `AI00X_RUNTIME_DIR` when running the probe from the examples directory.
