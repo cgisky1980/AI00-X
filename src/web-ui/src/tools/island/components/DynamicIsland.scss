@@ -319,6 +319,13 @@
   &:empty { display: none; }
 }
 .island-sidecar:has(.island-history) { width: min(21rem, 90vw); height: min(20rem, 75vh); }
+.island-shell > .island-history-panel {
+  position: absolute; right: calc(100% + var(--size-gap-3)); top: 0;
+  box-sizing: border-box; width: 100%; height: 100%; max-width: none; pointer-events: auto;
+}
+.island-history [role=log] { flex: 1; overscroll-behavior: contain; touch-action: pan-y; user-select: none; cursor: grab; }
+.island-history [role=log]:active { cursor: grabbing; }
+.island-history p[data-kind=progress] { color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .island-history { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .island-history header { display: flex; align-items: center; justify-content: space-between; gap: var(--size-gap-2); }
 .island-history header strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

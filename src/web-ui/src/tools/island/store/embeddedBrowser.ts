@@ -27,7 +27,7 @@ function showBrowser() {
   return opening
 }
 
-export async function runEmbeddedBrowser(id: string, url: string, goal: string, reuse = false) {
+export async function runEmbeddedBrowser(id: string, url: string, goal: string, reuse = false, onActivity?: (text: string) => void) {
   const label = 'embedded-browser-task-' + id + '-0'
   function checkActive() {
     const task = useConcierge.getState().desk.tickets.find(item => item.id === id)
@@ -60,6 +60,7 @@ export async function runEmbeddedBrowser(id: string, url: string, goal: string, 
     catch (e) { lastError = e; await new Promise(resolve => setTimeout(resolve, 250)) }
   }
   if (!page) throw Error('无法连接任务页面：' + String(lastError))
+  onActivity?.('已读取网页：' + (page.title || page.url))
   const expected = new URL(url)
   const actual = new URL(page.url)
   const query = expected.searchParams.get('wd')
@@ -93,6 +94,7 @@ export async function runEmbeddedBrowser(id: string, url: string, goal: string, 
     if (!result?.applied) throw Error(result?.error || '操作未确认')
     const summary = (next.kind === 'fill' ? '已填写 ' : '已点击 ') + control.name
     actions.push(summary)
+    onActivity?.(summary)
     updateTicket(id, item => item.phase === 'working' ? { ...item, waiting: summary, notes: [...item.notes, summary] } : item)
     await new Promise(resolve => setTimeout(resolve, 300))
     page = await observe()

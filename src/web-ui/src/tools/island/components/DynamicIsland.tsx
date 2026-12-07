@@ -336,7 +336,7 @@ export const DynamicIsland: React.FC = () => {
               #ai00-island-slot, which stays in the DOM permanently — the plugin
               runtime discovers it once at startup and must not lose it. */}
           <div className="dynamic-island__content">
-            {state !== 'compact' && <div ref={setTaskSlot} className="island-task-slot no-penetrate" />}
+            {state === 'voice' && <div ref={setTaskSlot} className="island-task-slot no-penetrate" />}
             <div className="dynamic-island__rows">
               <div className="island-level-head" onPointerDown={startDrag} onPointerMove={moveDrag}
                 onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}

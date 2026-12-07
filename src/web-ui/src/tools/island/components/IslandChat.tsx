@@ -90,10 +90,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const stopPending = useRef(new Set<string>())
   const [tabPage, setTabPage] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
+  useEffect(() => { if (!visible) setHistoryOpen(false) }, [visible])
   const historyLog = useRef<HTMLDivElement>(null)
+  const historyDrag = useRef<{ y: number; top: number } | null>(null)
+  const stickToEnd = useRef(true)
+  useEffect(() => { stickToEnd.current = true }, [currentTopic?.id, historyOpen])
+  useEffect(() => {
+    const frame = requestAnimationFrame(refreshRegions)
+    return () => { cancelAnimationFrame(frame); requestAnimationFrame(refreshRegions) }
+  }, [historyOpen, visible])
   useEffect(() => {
     const log = historyLog.current
-    if (log) log.scrollTop = log.scrollHeight
+    if (log && stickToEnd.current) log.scrollTop = log.scrollHeight
   }, [historyOpen, visible, currentTopic?.id, currentTopic?.messages.length])
   const pageSize = 5
   const topics = useIslandTopicStore(s => s.topics)
@@ -513,6 +521,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     let decision: Decision | undefined
     if (!fullLaunch(text, route) && route?.kind !== 'aliasSaved' && route?.kind !== 'uiStop') {
       try {
+        appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: '正在判断如何处理请求' })
         decision = await decideIslandRequest(text, topic, [intent?.label, turn.blocked].filter(Boolean).join('；'),
           materials.map(m => m.selection?.trim() || m.label), islandModel())
       } catch (error) {
@@ -531,10 +540,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       item.goal = { request: text, criteria: decision.steps, topicId: turn.topicId }
       update(d => ({ ...d, tickets: [item, ...d.tickets.filter(other => other.id !== item.id)] }))
       select(item.id)
-      void runEmbeddedBrowser(item.id, decision.url, text, !!selected).then(result => {
+      const activity = (message: string) => appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: message })
+      void runEmbeddedBrowser(item.id, decision.url, text, !!selected, activity).then(result => {
+        if (useConcierge.getState().desk.tickets.find(t => t.id === item.id)?.phase !== 'working') return
+        activity('网页已核验：' + result)
         updateTicket(item.id, current => current.phase === 'working'
           ? transition({ ...current, result, waiting: undefined }, 'done') : current)
       }).catch(error => {
+        if (useConcierge.getState().desk.tickets.find(t => t.id === item.id)?.phase !== 'working') return
+        activity(String(error))
         updateTicket(item.id, current => current.phase === 'working'
           ? transition({ ...current, waiting: String(error), notes: [...current.notes, String(error)] }, 'failed') : current)
       })
@@ -770,6 +784,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         onClick={() => { setHistoryOpen(!(visible && historyOpen)); openChat() }}>
         {historyOpen && visible ? <PanelLeftClose /> : <PanelLeftOpen />}
       </button>
+    </div>, taskSlot)
+  const historyTabs = <nav className="island-task-strip" aria-label="对话编号">
       <div className="island-task-strip__tabs">
         {tabs.slice(page * pageSize, (page + 1) * pageSize).map((item, index) => <div key={item.id} className="island-task-tab" data-selected={item.id === activeTab}>
           <button type="button" className="island-task-tab__title" aria-pressed={item.id === activeTab}
@@ -793,8 +809,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       </div>
       {lastPage > 0 && <button type="button" title={t('islandTasks.nextTabs', { page: page + 1, total: lastPage + 1 })}
         onClick={() => setTabPage(page === lastPage ? 0 : page + 1)}>›</button>}
-    </div>, taskSlot)
-  if (!visible) return taskTabs || null
+    </nav>
+  if (!visible) return null
 
   const listening = voice.mode === 'listening'
   const speaking = voice.mode === 'speaking'
@@ -833,15 +849,23 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>
 
     {taskTabs}
-    {historyOpen && anchor && <IslandSidecar anchor={anchor}>
-      <div className="island-history">
+    {historyOpen && taskSlot?.parentElement?.closest('.island-shell') && createPortal(
+      <aside className="island-sidecar island-history-panel no-penetrate" aria-label="对话记录"><div className="island-history">
+        {historyTabs}
         <header><strong>{currentTopic?.title || '对话记录'}</strong>
           <button type="button" aria-label="关闭对话记录" onClick={() => setHistoryOpen(false)}><X size={16} /></button></header>
-        <div ref={historyLog} role="log" aria-label="对话记录">
-          {messages.length ? messages.map(message => <p key={message.id} data-role={message.role}>{message.text}</p>) : <p>暂无对话记录</p>}
+        <div ref={historyLog} role="log" aria-label="对话记录"
+          onScroll={e => { const log = e.currentTarget; stickToEnd.current = log.scrollHeight - log.clientHeight - log.scrollTop < 8 }}
+          onPointerDown={e => {
+            if (e.pointerType !== 'mouse' || e.button !== 0) return
+            historyDrag.current = { y: e.clientY, top: e.currentTarget.scrollTop }
+            e.currentTarget.setPointerCapture(e.pointerId)
+          }}
+          onPointerMove={e => { if (historyDrag.current) e.currentTarget.scrollTop = historyDrag.current.top + historyDrag.current.y - e.clientY }}
+          onLostPointerCapture={() => { historyDrag.current = null }}>
+          {messages.length ? messages.map(message => <p key={message.id} data-kind={message.kind} data-role={message.role}>{message.text}</p>) : <p>暂无对话记录</p>}
         </div>
-      </div>
-    </IslandSidecar>}
+      </div></aside>, taskSlot.closest('.island-shell')!)}
     {statusSlot && createPortal(<span role="status" title={error || voice.error || askNotice || statusText}>
       {error || voice.error || askNotice || (micUnavailable && !keyboard ? '麦克风不可用' : voice.mode !== 'idle' ? (listening ? '正在听' : statusText) : '')}
     </span>, statusSlot)}
