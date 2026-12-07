@@ -785,16 +785,20 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
 }
 .island-basket {
   position: absolute;
-  // Apply the same rotation to the SVG hand endpoint (12, 13).
-  left: calc(100% + var(--size-gap-3) * cos(var(--island-hand-angle)) - (var(--size-gap-3) + var(--style-stroke-width, 1px)) * sin(var(--island-hand-angle)));
-  top: calc(48% + var(--size-gap-3) * sin(var(--island-hand-angle)) + (var(--size-gap-3) + var(--style-stroke-width, 1px)) * cos(var(--island-hand-angle)));
-  transform: translate(-50%, calc(-1 * var(--size-gap-1)));
+  inset: 0;
   pointer-events: none;
-  summary { display: flex; pointer-events: auto; }
+  summary {
+    position: absolute;
+    left: calc(100% + var(--size-gap-3) * cos(var(--island-hand-angle)) - (var(--size-gap-3) + var(--style-stroke-width, 1px)) * sin(var(--island-hand-angle)));
+    top: calc(48% + var(--size-gap-3) * sin(var(--island-hand-angle)) + (var(--size-gap-3) + var(--style-stroke-width, 1px)) * cos(var(--island-hand-angle)));
+    transform: translate(-50%, calc(-1 * var(--size-gap-1)));
+    display: flex;
+    pointer-events: auto;
+  }
   .island-materials-panel {
     position: absolute;
     inset-block-start: 0;
-    inset-inline-start: calc(100% + var(--size-gap-2));
+    inset-inline-start: calc(100% + var(--size-gap-12));
     box-sizing: border-box;
     padding: var(--size-gap-3);
     max-height: 40dvh;
@@ -813,7 +817,7 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   display: grid;
   gap: var(--size-gap-2);
   min-width: 0;
-  width: min(15rem, calc(100vw - var(--size-gap-16)));
+  width: min(21rem, calc(100vw - var(--size-gap-16)));
   > strong { font-weight: 600; }
   > div { display: grid; gap: var(--size-gap-1); min-width: 0; }
   p { margin: 0; color: var(--color-text-secondary); }
