@@ -332,8 +332,8 @@
 }
 .island-task-strip {
   --tab-paper: color-mix(in srgb, var(--color-text-primary) 16%, var(--color-bg-primary));
+  --tab-inactive: color-mix(in srgb, var(--color-text-primary) 30%, var(--color-bg-primary));
   --tab-ink: var(--color-text-primary);
-  --tab-rail: var(--color-bg-primary);
   --tab-curve: var(--size-gap-2);
   box-sizing: border-box;
   padding: var(--size-gap-1) 0 0;
@@ -359,7 +359,7 @@
   }
   svg { flex: none; width: var(--size-gap-3); height: var(--size-gap-3); }
 }
-.island-task-strip__tabs { flex: 1; overflow-x: auto; scrollbar-width: none; padding-inline: var(--tab-curve); }
+.island-task-strip__tabs { flex: 1; gap: var(--tab-curve); overflow-x: auto; scrollbar-width: none; padding-inline: var(--tab-curve); }
 .island-task-tab {
   position: relative;
   display: flex;
@@ -371,6 +371,7 @@
   min-width: 0;
   height: var(--size-gap-8);
   border-radius: var(--tab-curve) var(--tab-curve) 0 0;
+  background: var(--tab-inactive);
   &[data-selected='true'] {
     background: var(--tab-paper);
     &::before, &::after {
@@ -383,13 +384,6 @@
     }
     &::before { right: 100%; background: radial-gradient(circle at top left, transparent 69%, var(--tab-paper) 72%); }
     &::after { left: 100%; background: radial-gradient(circle at top right, transparent 69%, var(--tab-paper) 72%); }
-  }
-  &[data-selected='false'] + &[data-selected='false']::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    height: 50%;
-    border-left: var(--style-stroke-width) solid color-mix(in srgb, var(--tab-ink) 24%, transparent);
   }
   .island-task-tab__title {
     width: 100%;
@@ -838,7 +832,7 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   p { margin: 0; color: var(--color-text-secondary); }
   button { display: flex; align-items: center; gap: var(--size-gap-2); padding: var(--size-gap-2); }
   > .island-history {
-    display: flex; height: min(15rem, 22vh);
+    display: flex; gap: 0; height: min(15rem, 22vh);
     [role=log] {
       padding: var(--size-gap-2);
       background: var(--color-bg-primary);
