@@ -56,7 +56,6 @@ export const DynamicIsland: React.FC = () => {
     setVoiceEmotion(emotion)
   }, [])
   const [statusSlot, setStatusSlot] = React.useState<HTMLDivElement | null>(null)
-  const [taskSlot, setTaskSlot] = React.useState<HTMLDivElement | null>(null)
   const openAskKey = useIslandAskStore(s => s.openKey)
   const eyes = useRef<HTMLButtonElement>(null)
   const pendingRow = useRef<HTMLButtonElement>(null)
@@ -352,7 +351,6 @@ export const DynamicIsland: React.FC = () => {
                     </div>
                     <div ref={setStatusSlot} className="island-l3-status" />
                     <div className="island-l3-controls" onPointerDown={e => e.stopPropagation()}>
-                      <div ref={setTaskSlot} className="island-task-slot" />
                       <button type="button" title="最小化" aria-label="最小化" onClick={dock}><Minus size={16} aria-hidden="true" /></button>
                       <button type="button" title="灵动岛设置" aria-label="灵动岛设置" onClick={() => {
                         requestWorkbenchScene(WORKBENCH_SETTINGS_SCENE_ID, 'island-assistant')
@@ -409,7 +407,6 @@ export const DynamicIsland: React.FC = () => {
                 onOpenAsk={openAsk}
                 onVoiceMode={updateVoice}
                 statusSlot={statusSlot}
-                taskSlot={taskSlot}
                 openChat={() => setState('voice')}
               />
 

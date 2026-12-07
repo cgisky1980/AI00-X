@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Clipboard, Crop, FilePlus, FileText, Keyboard, Lightbulb, LightbulbOff, Mic, Monitor, X } from 'lucide-react'
+import { Clipboard, Crop, FilePlus, FileText, Keyboard, Mic, Monitor, X } from 'lucide-react'
 import { IslandBasket, IslandCaption, IslandSidecar } from './IslandSidecar'
 import { emotionPrompt, speechLines, type IslandEmotion } from '../store/islandEmotion'
 import { invoke, isTauri } from '@tauri-apps/api/core'
@@ -65,7 +65,7 @@ export type IslandVoiceMode = 'idle' | 'listening' | 'processing' | 'speaking'
 
 const unfinished = (item: Ticket) => active(item) && item.phase !== 'failed'
 
-export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMode, statusSlot, taskSlot, openChat }: {
+export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMode, statusSlot, openChat }: {
   openChat: () => void
   visible: boolean
   target?: string
@@ -74,7 +74,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   onOpenAsk: (ask: IslandAsk) => void
   onVoiceMode?: (mode: IslandVoiceMode, emotion: IslandEmotion) => void
   statusSlot: HTMLElement | null
-  taskSlot: HTMLElement | null
 }) {
   const { t } = useI18n('vrm')
   const { desk, update } = useConcierge()
@@ -153,7 +152,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const [candidates, setCandidates] = useState<CandidateAnswer>()
   const [keyboard, setKeyboard] = useState(false)
   const sendingTyped = useRef(false)
-  const [pendingPreference, setPendingPreference] = useState<{ text: string; source: '文字' | '语音' }>()
+  const [pendingPreference, setPendingPreference] = useState<{ text: string; source: '文字' | '语音'; topicId: string }>()
   const voiceStop = useRef<() => void>(() => {})
   const input = useRef<HTMLInputElement>(null)
 
@@ -196,7 +195,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
 
   /** 写入长期偏好（来源 tags 含 island），回执只说明结果，不新建话题。 */
-  async function rememberPreference(text: string, source: '文字' | '语音') {
+  async function rememberPreference(text: string, source: '文字' | '语音', topicId: string) {
     let receipt: string
     try {
       await addMemory({
@@ -211,9 +210,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       receipt = '没能写入长期记忆'
     }
     appendButler(receipt, source)
-    let topicId = useIslandTopicStore.getState().currentTopicId
-    if (!topicId) topicId = useIslandTopicStore.getState().createTopic('长期偏好')
-    appendTopic(topicId, { role: 'user', source, text: text.trim(), kind: 'chat' })
     appendTopic(topicId, { role: 'assistant', source, text: receipt, kind: 'action' })
     queueSummary(topicId)
     return receipt
@@ -223,7 +219,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const pending = pendingPreference
     if (!pending) return
     setPendingPreference(undefined)
-    await rememberPreference(pending.text, pending.source)
+    await rememberPreference(pending.text, pending.source, pending.topicId)
   }
 
   /** 为岛上新建的委托落一张真实工作台任务卡（失败不阻断岛上流程）。 */
@@ -292,6 +288,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     topicId?: string,
     forceKind?: IslandMessageKind,
     vision = false,
+    materials: IslandMaterial[] = [],
   ) {
     update(current => {
       if (current === base) return outcome.desk
@@ -350,7 +347,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         await buildLongTermMemoryPrompt(topicId),
         buildPersonaPrompt(getIslandPersona(), 'chat'),
       ].filter(Boolean).join('\n\n')
-      const materials = topicId ? useIslandMaterials.getState().entries[topicId] ?? [] : []
       const requestText = history.at(-1)?.text ?? ''
       const page = isPageSummary(requestText)
       const window = materials.filter(item => item.window?.processId).at(-1)?.window
@@ -403,14 +399,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const singleControl = /^(?:停止播报|别念了|别读了|闭嘴|停止朗读)[。！!\s]*$/.test(text.trim())
     // 长期偏好最先处理：显式指令直接写；只提「以后」先确认；「这次」类不落长期记忆。
     const preference = /[，,；;。].*(?:再|并且|然后|接着)/.test(text) ? 'none' : preferenceKind(text)
-    if (preference === 'explicit') {
-      const receipt = await rememberPreference(text, source)
-      return { text: receipt, speak: true, handled: true }
-    }
-    if (preference === 'confirm') {
-      setPendingPreference({ text: text.trim(), source })
-      return { text: '', speak: false, handled: true }
-    }
 
     const baseDesk = useConcierge.getState().desk
     const selected = dest ? baseDesk.tickets.find(item => item.id === dest && !item.dismissed) : undefined
@@ -419,7 +407,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (dest && !askDest && !selected && !(topicDest && useIslandTopicStore.getState().getTopic(topicDest))) return { text: t('islandTasks.closed'), speak: true, handled: true }
 
     /** 归属话题并写入用户消息；真正要处理时才调用（早到转写未处理不记）。 */
-    function beginTurn(): { topicId?: string; blocked?: string } {
+    function beginTurn(): { topicId: string; blocked?: string; materials: IslandMaterial[] } {
       const material = useIslandMaterials.getState().pending
       const topics = useIslandTopicStore.getState()
       const linked = selected?.goal?.topicId ?? (selected?.taskId && topics.topics.find(topic => topic.linkedTaskIds.includes(selected.taskId!))?.id)
@@ -430,14 +418,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         useIslandMaterials.getState().add(topicId, material)
         useIslandMaterials.getState().stage(undefined)
       }
+      const store = useIslandMaterials.getState()
+      const materials = store.entries[topicId] ?? []
       appendTopic(topicId, {
         role: 'user',
         source,
         text,
         kind: 'chat',
+        attachments: materials.flatMap(item => item.files?.length ? item.files : [item.selection || item.folder || item.label]),
         ...(intent ? { intent: intent.kind } : {}),
       })
-      return { topicId }
+      for (const item of materials) store.remove(topicId, item.id)
+      return { topicId, materials }
     }
 
     /** 归属不清时先澄清，不自动切话题、不继续分发。 */
@@ -448,6 +440,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return { text: blocked, speak: true, handled: true }
     }
 
+    if (preference !== 'none') {
+      const { topicId } = beginTurn()
+      if (preference === 'explicit') {
+        const receipt = await rememberPreference(text, source, topicId)
+        return { text: receipt, speak: true, handled: true }
+      }
+      setPendingPreference({ text: text.trim(), source, topicId })
+      return { text: '', speak: false, handled: true }
+    }
     // 语音作答最先尝试：命中选项才提交，同时命中两个只给候选、不猜。
     const queue = getIslandAskQueue().filter(ask => askDest ? askKeyOf(ask.sessionId, ask.rpcId) === askDest
       : selected && (ask.taskId === selected.taskId || ask.sessionId === selected.agentSessionId))
@@ -493,10 +494,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     const browserTask = selected && (selected.browserUrl || (selected.goal && !selected.taskId && !selected.cua && !selected.agentSessionId))
     if (selected && !browserTask) {
-      const { topicId } = beginTurn()
+      const { topicId, materials } = beginTurn()
       if (selected.cua?.approval || selected.cua?.scope) return clarify(selected.waiting || labels.question, topicId)
+      const prompt = [text, ...materials.map(item => JSON.stringify({ 附件: item.label, 路径: item.files, 选区: item.selection, 文件夹: item.folder }))].join('\n')
       if (selected.agentSessionId) {
-        await dshSession.prompt(selected.agentSessionId, text, { requestId })
+        await dshSession.prompt(selected.agentSessionId, prompt, { requestId })
         return clarify(t('islandTasks.sent', { title: selected.title }), topicId)
       }
       if (selected.taskId) {
@@ -504,7 +506,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         if (!store.loaded) await store.load()
         const task = useTodoStore.getState().data.tasks.find(item => item.id === selected.taskId)
         if (task?.agentSessionId) {
-          await dshSession.prompt(task.agentSessionId, text, { requestId })
+          await dshSession.prompt(task.agentSessionId, prompt, { requestId })
           return clarify(t('islandTasks.sent', { title: selected.title }), topicId)
         }
         if (task) store.updateTask(task.id, { notes: [task.notes, text].filter(Boolean).join('\n') })
@@ -513,11 +515,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return clarify(t('islandTasks.saved', { title: selected.title }), topicId)
     }
     // 本地启动路由先于一切 LLM 判别：启动、否定、问句、引用都不消耗意图调用。
-    let route = await routeIslandInput(text, intent)
     const turn = beginTurn()
+    let route = await routeIslandInput(text, intent)
     if (!selected && !topicDest) select(undefined)
     const topic = useIslandTopicStore.getState().getTopic(turn.topicId)
-    const materials = useIslandMaterials.getState().entries[turn.topicId ?? ''] ?? []
+    const materials = turn.materials
     let decision: Decision | undefined
     if (!fullLaunch(text, route) && route?.kind !== 'aliasSaved' && route?.kind !== 'uiStop') {
       try {
@@ -591,7 +593,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     await materialize(created)
     for (const item of created) if (turn.topicId && item.taskId) useIslandTopicStore.getState().linkTask(turn.topicId, item.taskId)
-    const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, decision?.kind === 'vision')
+    const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, decision?.kind === 'vision', materials)
     if (created.length) select(created[0].id)
     return { ...reply, handled: false }
   }
@@ -779,11 +781,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (recipient !== item.id) return
     newConversation()
   }
-  const taskTabs = taskSlot && createPortal(
-      <button type="button" aria-label={historyOpen ? '收起对话记录' : '显示对话记录'} aria-expanded={historyOpen && visible}
-        onClick={() => { setHistoryOpen(!(visible && historyOpen)); openChat() }}>
-        {historyOpen && visible ? <Lightbulb size={16} aria-hidden="true" /> : <LightbulbOff size={16} aria-hidden="true" />}
-      </button>, taskSlot)
   const historyTabs = <nav className="island-task-strip" aria-label="对话编号">
       <div className="island-task-strip__tabs">
         {tabs.slice(page * pageSize, (page + 1) * pageSize).map((item, index) => <div key={item.id} className="island-task-tab" data-selected={item.id === activeTab}>
@@ -835,6 +832,22 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (listening || speaking) voice.cancel()
   }
 
+  const history = <div className="island-history">
+    {historyTabs}
+    <div ref={historyLog} role="log" aria-label="对话记录"
+      onScroll={e => { const log = e.currentTarget; stickToEnd.current = log.scrollHeight - log.clientHeight - log.scrollTop < 8 }}
+      onPointerDown={e => {
+        if (e.pointerType !== 'mouse' || e.button !== 0) return
+        historyDrag.current = { y: e.clientY, top: e.currentTarget.scrollTop }
+        e.currentTarget.setPointerCapture(e.pointerId)
+      }}
+      onPointerMove={e => { if (historyDrag.current) e.currentTarget.scrollTop = historyDrag.current.top + historyDrag.current.y - e.clientY }}
+      onLostPointerCapture={() => { historyDrag.current = null }}>
+      {messages.length ? messages.map(message => <p key={message.id} data-kind={message.kind} data-role={message.role}>{message.text}
+        {message.attachments?.map((label, index) => <small key={index}>📎 {label}</small>)}
+      </p>) : <p>暂无对话记录</p>}
+    </div>
+  </div>
   return <section ref={setAnchor} className="island-chat island-chat--voice" aria-label="灵动岛语音对话">
 
     <div className="island-chat__current">
@@ -847,22 +860,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       <IslandTaskFeedback key={ticket?.id} ticket={ticket} tickets={desk.tickets} anchor={anchor} />
     </div>
 
-    {taskTabs}
-    {historyOpen && taskSlot?.parentElement?.closest('.island-shell') && createPortal(
-      <aside className="island-sidecar island-history-panel no-penetrate" aria-label="对话记录"><div className="island-history">
-        {historyTabs}
-        <div ref={historyLog} role="log" aria-label="对话记录"
-          onScroll={e => { const log = e.currentTarget; stickToEnd.current = log.scrollHeight - log.clientHeight - log.scrollTop < 8 }}
-          onPointerDown={e => {
-            if (e.pointerType !== 'mouse' || e.button !== 0) return
-            historyDrag.current = { y: e.clientY, top: e.currentTarget.scrollTop }
-            e.currentTarget.setPointerCapture(e.pointerId)
-          }}
-          onPointerMove={e => { if (historyDrag.current) e.currentTarget.scrollTop = historyDrag.current.top + historyDrag.current.y - e.clientY }}
-          onLostPointerCapture={() => { historyDrag.current = null }}>
-          {messages.length ? messages.map(message => <p key={message.id} data-kind={message.kind} data-role={message.role}>{message.text}</p>) : <p>暂无对话记录</p>}
-        </div>
-      </div></aside>, taskSlot.closest('.island-shell')!)}
     {statusSlot && createPortal(<span role="status" title={error || voice.error || askNotice || statusText}>
       {error || voice.error || askNotice || (micUnavailable && !keyboard ? '麦克风不可用' : voice.mode !== 'idle' ? (listening ? '正在听' : statusText) : '')}
     </span>, statusSlot)}
@@ -899,7 +896,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>}
 
     </IslandSidecar>}
-    {anchor && !region && !capturing && <IslandBasket anchor={anchor}>
+    {anchor && !region && !capturing && <IslandBasket anchor={anchor} onToggle={setHistoryOpen}>
+      {history}
       {[...(pendingMaterial?.window || pendingMaterial?.image ? [pendingMaterial] : []), ...(currentTopic ? materialEntries[currentTopic.id] ?? [] : [])].map(item => (
         <div className="island-material-row" key={item.id}>
           {item.image ? <img src={item.image} alt="截图附件" /> : <FileText size={16} aria-hidden="true" />}

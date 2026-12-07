@@ -818,6 +818,8 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   > div { display: grid; gap: var(--size-gap-1); min-width: 0; }
   p { margin: 0; color: var(--color-text-secondary); }
   button { display: flex; align-items: center; gap: var(--size-gap-2); padding: var(--size-gap-2); }
+  > .island-history { display: flex; height: min(15rem, 22vh); }
+  .island-history small { display: block; overflow-wrap: anywhere; }
   > .island-material-row { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; }
   .island-material-capture {
     display: flex;

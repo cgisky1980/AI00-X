@@ -10,6 +10,7 @@ export type IslandMessageSource = '文字' | '语音' | '系统'
 export type IslandMessageKind = 'chat' | 'action' | 'answer' | 'progress'
 
 export interface IslandTopicMessage {
+  attachments?: string[]
   id: string
   role: IslandMessageRole
   source: IslandMessageSource

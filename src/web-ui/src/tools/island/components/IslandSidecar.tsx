@@ -57,7 +57,7 @@ export function IslandCaption({ text, className }: { text: string; className: st
   </p>
 }
 
-export function IslandBasket({ anchor, children }: { anchor: HTMLElement; children: ReactNode }) {
+export function IslandBasket({ anchor, children, onToggle }: { anchor: HTMLElement; children: ReactNode; onToggle: (open: boolean) => void }) {
   const ref = useRef<HTMLDetailsElement>(null)
   const shell = anchor.closest('.island-shell')
   useEffect(() => {
@@ -71,8 +71,8 @@ export function IslandBasket({ anchor, children }: { anchor: HTMLElement; childr
     return () => { basket.removeEventListener('toggle', refreshRegions); observer.disconnect(); requestAnimationFrame(refreshRegions) }
   }, [shell])
 
-  return shell && createPortal(<details ref={ref} className="island-basket island-chat__materials">
-    <summary className="no-penetrate" aria-label="附加材料" title="附加材料">
+  return shell && createPortal(<details ref={ref} className="island-basket island-chat__materials" onToggle={e => onToggle(e.currentTarget.open)}>
+    <summary className="no-penetrate" aria-label="对话与附件" title="对话与附件">
       <svg viewBox="0 0 48 46" aria-hidden="true">
         <path className="island-basket__handle" d="M15 16V10Q15 5 20 5H28Q33 5 33 10V16H27V11H21V16Z"/>
         <rect className="island-basket__body" x="4" y="15" width="40" height="27" rx="5"/>
@@ -80,6 +80,6 @@ export function IslandBasket({ anchor, children }: { anchor: HTMLElement; childr
         <rect className="island-basket__body" x="21" y="26" width="6" height="6" rx="1"/>
       </svg>
     </summary>
-    <div className="island-materials-panel no-penetrate" aria-label="已附加材料">{children}</div>
+    <div className="island-materials-panel no-penetrate" aria-label="对话与附件">{children}</div>
   </details>, shell)
 }
