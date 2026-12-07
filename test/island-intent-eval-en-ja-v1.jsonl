@@ -1,0 +1,126 @@
+{"id":"external-en-qa-1","locale":"en-US","kind":"qa","text":"Could you explain what a leap day does to payroll schedules?"}
+{"id":"external-en-qa-2","locale":"en-US","kind":"qa","text":"What's the difference between an invoice and a receipt?"}
+{"id":"external-en-qa-3","locale":"en-US","kind":"qa","text":"Why might a monitor flicker only at its highest refresh rate?"}
+{"id":"external-en-qa-4","locale":"en-US","kind":"qa","text":"Rewrite 'we missed the cutoff' in a more neutral tone."}
+{"id":"external-en-qa-5","locale":"en-US","kind":"qa","text":"If a recipe serves six, how much rice do I need for four?"}
+{"id":"external-en-qa-6","locale":"en-US","kind":"qa","text":"How would you pronounce the name of the SQL language?"}
+{"id":"external-en-qa-7","locale":"en-US","kind":"qa","text":"Give me the gist of this note: shipping is paused until the warehouse reopens."}
+{"id":"external-en-vision-1","locale":"en-US","kind":"vision","text":"What's the serial number on this label?","materials":["photo.jpg"]}
+{"id":"external-en-vision-2","locale":"en-US","kind":"vision","text":"Can you tell which switch is on in this picture?","materials":["photo.jpg"]}
+{"id":"external-en-vision-3","locale":"en-US","kind":"vision","text":"Is the left edge cropped in the second picture?","materials":["north.png","south.png"]}
+{"id":"external-en-vision-4","locale":"en-US","kind":"vision","text":"Read the tiny text beneath the logo.","materials":["photo.jpg"]}
+{"id":"external-en-vision-5","locale":"en-US","kind":"vision","text":"What's the dominant color in the attached floor plan?","materials":["photo.jpg"]}
+{"id":"external-en-vision-6","locale":"en-US","kind":"vision","text":"Which turn does the arrow in this diagram indicate?","materials":["photo.jpg"]}
+{"id":"external-en-vision-7","locale":"en-US","kind":"vision","text":"What does the stamp say?","materials":["photo.jpg"]}
+{"id":"external-en-desktop-1","locale":"en-US","kind":"desktop","text":"Find Downloads in Explorer and switch the view to Details."}
+{"id":"external-en-desktop-2","locale":"en-US","kind":"desktop","text":"Go to https://example.com/schedule and expand Saturday."}
+{"id":"external-en-desktop-3","locale":"en-US","kind":"desktop","text":"Move the selected folder into Archive."}
+{"id":"external-en-desktop-4","locale":"en-US","kind":"desktop","text":"Select the next slide and start presenting from there."}
+{"id":"external-en-desktop-5","locale":"en-US","kind":"desktop","text":"Change the active spreadsheet cell's format to a percentage."}
+{"id":"external-en-desktop-6","locale":"en-US","kind":"desktop","text":"Turn on subtitles in this player, then rewind ten seconds."}
+{"id":"external-en-desktop-7","locale":"en-US","kind":"desktop","text":"Open the network panel and check whether Ethernet is connected."}
+{"id":"external-en-navigate-1","locale":"en-US","kind":"navigate","text":"Take me straight to https://www.gov.uk/"}
+{"id":"external-en-navigate-2","locale":"en-US","kind":"navigate","text":"Could you load https://www.python.org/downloads/ in my browser?"}
+{"id":"external-en-navigate-3","locale":"en-US","kind":"navigate","text":"Go to the home page for the Library of Congress."}
+{"id":"external-en-navigate-4","locale":"en-US","kind":"navigate","text":"Load the page at https://example.net/library/catalog#new."}
+{"id":"external-en-navigate-5","locale":"en-US","kind":"navigate","text":"In Firefox, go to https://example.org/library/visit."}
+{"id":"external-en-navigate-6","locale":"en-US","kind":"navigate","text":"I'd like to visit the official Julia language website."}
+{"id":"external-en-navigate-7","locale":"en-US","kind":"navigate","text":"Pull up https://example.com/schedule"}
+{"id":"external-en-delegate-1","locale":"en-US","kind":"delegate","text":"Put together a printable visitor badge sheet for Saturday's conference."}
+{"id":"external-en-delegate-2","locale":"en-US","kind":"delegate","text":"Create a separate assignment to deliver a revised employee travel policy."}
+{"id":"external-en-delegate-3","locale":"en-US","kind":"delegate","text":"Prepare an editable one-page fact sheet on the garden redesign."}
+{"id":"external-en-delegate-4","locale":"en-US","kind":"delegate","text":"Draft three complete customer emails we can send for the office move."}
+{"id":"external-en-delegate-5","locale":"en-US","kind":"delegate","text":"Turn the attached notes into a volunteer handbook for distribution.","materials":["notes.md"]}
+{"id":"external-en-delegate-6","locale":"en-US","kind":"delegate","text":"I need an editable budget spreadsheet for next month's field trip."}
+{"id":"external-en-delegate-7","locale":"en-US","kind":"delegate","text":"Make a standalone illustrated quick-start guide for the projector."}
+{"id":"external-en-followup-1","locale":"en-US","kind":"followup","text":"Carry on with the travel expense review and include tolls.","tasks":[{"id":"task-a","title":"Travel expense review"}],"taskId":"task-a"}
+{"id":"external-en-followup-2","locale":"en-US","kind":"followup","text":"Keep going where we left off.","tasks":[{"id":"task-a","title":"Catering checklist"}],"linkedTaskIds":["task-a"],"taskId":"task-a"}
+{"id":"external-en-followup-3","locale":"en-US","kind":"followup","text":"Add two interview questions to the assigned vendor survey.","tasks":[{"id":"task-a","title":"Vendor survey"}],"taskId":"task-a"}
+{"id":"external-en-followup-4","locale":"en-US","kind":"followup","text":"Continue drafting the accessibility memo from its existing outline.","tasks":[{"id":"task-a","title":"Accessibility memo"}],"taskId":"task-a"}
+{"id":"external-en-followup-5","locale":"en-US","kind":"followup","text":"Put the same assignment back in progress and address the edits.","tasks":[{"id":"task-a","title":"Exhibit label revision"}],"linkedTaskIds":["task-a"],"taskId":"task-a"}
+{"id":"external-en-followup-6","locale":"en-US","kind":"followup","text":"Pick up the brochure revision from section three.","tasks":[{"id":"task-a","title":"Brochure revision"}],"taskId":"task-a"}
+{"id":"external-en-followup-7","locale":"en-US","kind":"followup","text":"Resume the equipment purchase write-up.","tasks":[{"id":"task-a","title":"Equipment purchase write-up"}],"taskId":"task-a"}
+{"id":"external-en-projects-1","locale":"en-US","kind":"projects","text":"What other projects belong to the facilities portfolio?"}
+{"id":"external-en-projects-2","locale":"en-US","kind":"projects","text":"Which project has the tag 'fieldwork'?"}
+{"id":"external-en-projects-3","locale":"en-US","kind":"projects","text":"When did we first open the Campus Maps project?"}
+{"id":"external-en-projects-4","locale":"en-US","kind":"projects","text":"Do I have permission to view any of the archived projects?"}
+{"id":"external-en-projects-5","locale":"en-US","kind":"projects","text":"Show me project titles and their owners."}
+{"id":"external-en-projects-6","locale":"en-US","kind":"projects","text":"Is the Theatre Refurbishment project still active?"}
+{"id":"external-en-projects-7","locale":"en-US","kind":"projects","text":"Can I see the description of the current project?","projects":[{"id":"p","name":"Wellness week"}],"history":[["assistant","The selected project is Wellness week."]],"projectId":"p"}
+{"id":"external-en-tasks-1","locale":"en-US","kind":"tasks","text":"Which items in my queue are blocked by a review?"}
+{"id":"external-en-tasks-2","locale":"en-US","kind":"tasks","text":"What is the due date on the travel expense review?"}
+{"id":"external-en-tasks-3","locale":"en-US","kind":"tasks","text":"List assignments waiting for me to sign off."}
+{"id":"external-en-tasks-4","locale":"en-US","kind":"tasks","text":"Did we close that item already?","tasks":[{"id":"current","title":"Travel expense review"}],"linkedTaskIds":["current"],"taskId":"current"}
+{"id":"external-en-tasks-5","locale":"en-US","kind":"tasks","text":"How many open tasks does the Campus Maps project have?"}
+{"id":"external-en-tasks-6","locale":"en-US","kind":"tasks","text":"Show only assignments returned for changes."}
+{"id":"external-en-tasks-7","locale":"en-US","kind":"tasks","text":"Which action items were added by Morgan yesterday?"}
+{"id":"external-en-clarify-1","locale":"en-US","kind":"clarify","text":"Keep going where we left off.","tasks":[{"id":"one","title":"Catering checklist"},{"id":"two","title":"Vendor survey"}]}
+{"id":"external-en-clarify-2","locale":"en-US","kind":"clarify","text":"What does the stamp say?"}
+{"id":"external-en-clarify-3","locale":"en-US","kind":"clarify","text":"Take me to the internal dashboard we used last week."}
+{"id":"external-en-clarify-4","locale":"en-US","kind":"clarify","text":"Pick up the brochure revision from section three.","tasks":[{"id":"one","title":"Brochure revision"},{"id":"two","title":"Brochure revision"}]}
+{"id":"external-en-clarify-5","locale":"en-US","kind":"clarify","text":"Replace that line with the one we discussed."}
+{"id":"external-en-clarify-6","locale":"en-US","kind":"clarify","text":"Send a finished file in whatever format the review board asked for."}
+{"id":"external-en-clarify-7","locale":"en-US","kind":"clarify","text":"Can I see the description of the current project?"}
+{"id":"external-ja-qa-1","locale":"ja-JP","kind":"qa","text":"振替休日と代休の違いを教えて。"}
+{"id":"external-ja-qa-2","locale":"ja-JP","kind":"qa","text":"雨の日に電波が弱くなることがあるのはなぜ？"}
+{"id":"external-ja-qa-3","locale":"ja-JP","kind":"qa","text":"何時までに出すべきか、という表現を柔らかく言い換えて。"}
+{"id":"external-ja-qa-4","locale":"ja-JP","kind":"qa","text":"この荷物が毎週3キロずつ増えると、4週間で何キロ増える？"}
+{"id":"external-ja-qa-5","locale":"ja-JP","kind":"qa","text":"地域の避難所ってどうやって決まるの？"}
+{"id":"external-ja-qa-6","locale":"ja-JP","kind":"qa","text":"「前倒し」を英語で言うとどうなる？"}
+{"id":"external-ja-qa-7","locale":"ja-JP","kind":"qa","text":"議事録の「継続審議」って、決定したという意味？"}
+{"id":"external-ja-vision-1","locale":"ja-JP","kind":"vision","text":"この写真の箱に書いてあるロット番号を読んで。","materials":["photo.jpg"]}
+{"id":"external-ja-vision-2","locale":"ja-JP","kind":"vision","text":"添付した図の点線はどの区画を囲んでる？","materials":["photo.jpg"]}
+{"id":"external-ja-vision-3","locale":"ja-JP","kind":"vision","text":"1枚目にはあって2枚目にない表示を教えて。","materials":["north.png","south.png"]}
+{"id":"external-ja-vision-4","locale":"ja-JP","kind":"vision","text":"表札に書かれた名字が読める？","materials":["photo.jpg"]}
+{"id":"external-ja-vision-5","locale":"ja-JP","kind":"vision","text":"この案内図だと出口は階段の右と左のどっち？","materials":["photo.jpg"]}
+{"id":"external-ja-vision-6","locale":"ja-JP","kind":"vision","text":"画像の時間表示は午前と午後、どっち？","materials":["photo.jpg"]}
+{"id":"external-ja-vision-7","locale":"ja-JP","kind":"vision","text":"ラベルの裏面に注意書きはある？","materials":["photo.jpg"]}
+{"id":"external-ja-desktop-1","locale":"ja-JP","kind":"desktop","text":"ブラウザーで https://example.jp/guide を開いて、検索欄に「講座」と入力して。"}
+{"id":"external-ja-desktop-2","locale":"ja-JP","kind":"desktop","text":"ウィンドウを一度最小化して、タスクバーから戻して。"}
+{"id":"external-ja-desktop-3","locale":"ja-JP","kind":"desktop","text":"設定のネットワーク画面で、今つながっているWi-Fiの名前を確認して。"}
+{"id":"external-ja-desktop-4","locale":"ja-JP","kind":"desktop","text":"今出ている印刷画面で、両面印刷を選んで。"}
+{"id":"external-ja-desktop-5","locale":"ja-JP","kind":"desktop","text":"いちばん新しいダウンロードをフォルダーで表示して。"}
+{"id":"external-ja-desktop-6","locale":"ja-JP","kind":"desktop","text":"動画の音声トラックを日本語に切り替えて。"}
+{"id":"external-ja-desktop-7","locale":"ja-JP","kind":"desktop","text":"このファイルのプロパティを開いて、更新日時を確認して。"}
+{"id":"external-ja-navigate-1","locale":"ja-JP","kind":"navigate","text":"ブラウザーで https://example.jp/guide を表示して。"}
+{"id":"external-ja-navigate-2","locale":"ja-JP","kind":"navigate","text":"気象庁の地震情報ページを開いて。"}
+{"id":"external-ja-navigate-3","locale":"ja-JP","kind":"navigate","text":"https://www.ndl.go.jp/ を既定のブラウザーで出して。"}
+{"id":"external-ja-navigate-4","locale":"ja-JP","kind":"navigate","text":"このアドレスに飛んで。https://example.com/info?lang=ja"}
+{"id":"external-ja-navigate-5","locale":"ja-JP","kind":"navigate","text":"国土地理院の公式サイトに行きたい。"}
+{"id":"external-ja-navigate-6","locale":"ja-JP","kind":"navigate","text":"https://www.rfc-editor.org/ のトップを開いて。"}
+{"id":"external-ja-navigate-7","locale":"ja-JP","kind":"navigate","text":"ブラウザーで https://example.net/library/catalog#new を見たい。"}
+{"id":"external-ja-delegate-1","locale":"ja-JP","kind":"delegate","text":"市民講座の当日スタッフ用に、印刷できる進行表を作って。"}
+{"id":"external-ja-delegate-2","locale":"ja-JP","kind":"delegate","text":"夏祭りの清掃計画を、新しい依頼として資料にまとめて。"}
+{"id":"external-ja-delegate-3","locale":"ja-JP","kind":"delegate","text":"新人向けの受付対応マニュアルを、編集できる形で納品して。"}
+{"id":"external-ja-delegate-4","locale":"ja-JP","kind":"delegate","text":"館内放送の原稿を、朝用と夕方用の2本作って。"}
+{"id":"external-ja-delegate-5","locale":"ja-JP","kind":"delegate","text":"このメモをもとに、配布用の作業手順書を仕上げて。","materials":["notes.md"]}
+{"id":"external-ja-delegate-6","locale":"ja-JP","kind":"delegate","text":"取引先に渡せる機材返却チェック表を一から作って。"}
+{"id":"external-ja-delegate-7","locale":"ja-JP","kind":"delegate","text":"研修案内をまとめて、提出できる1枚の文書にして。"}
+{"id":"external-ja-followup-1","locale":"ja-JP","kind":"followup","text":"広報誌の校正を再開して、3ページ目の見出しから進めて。","tasks":[{"id":"task-a","title":"広報誌の校正"}],"taskId":"task-a"}
+{"id":"external-ja-followup-2","locale":"ja-JP","kind":"followup","text":"さっき中断した件を進めて。","tasks":[{"id":"task-a","title":"講座受付マニュアル"}],"linkedTaskIds":["task-a"],"taskId":"task-a"}
+{"id":"external-ja-followup-3","locale":"ja-JP","kind":"followup","text":"進行中の見学会アンケートに、自由記述欄を追加して。","tasks":[{"id":"task-a","title":"見学会アンケート"}],"taskId":"task-a"}
+{"id":"external-ja-followup-4","locale":"ja-JP","kind":"followup","text":"作りかけの備品貸出台帳を、既存の依頼で完成させて。","tasks":[{"id":"task-a","title":"備品貸出台帳"}],"taskId":"task-a"}
+{"id":"external-ja-followup-5","locale":"ja-JP","kind":"followup","text":"その依頼の図だけ差し替えて、作業を続けて。","tasks":[{"id":"task-a","title":"見取り図の改訂"}],"linkedTaskIds":["task-a"],"taskId":"task-a"}
+{"id":"external-ja-followup-6","locale":"ja-JP","kind":"followup","text":"前回の翻訳レビューの残りをお願い。","tasks":[{"id":"task-a","title":"翻訳レビュー"}],"taskId":"task-a"}
+{"id":"external-ja-followup-7","locale":"ja-JP","kind":"followup","text":"途中の会議要旨に欠席者の欄を追加して。","tasks":[{"id":"task-a","title":"会議要旨"}],"taskId":"task-a"}
+{"id":"external-ja-projects-1","locale":"ja-JP","kind":"projects","text":"資料室改修プロジェクトって、いつ立ち上げた？"}
+{"id":"external-ja-projects-2","locale":"ja-JP","kind":"projects","text":"自分がオーナーになっているプロジェクトを出して。"}
+{"id":"external-ja-projects-3","locale":"ja-JP","kind":"projects","text":"先月、終了したプロジェクトは何件？"}
+{"id":"external-ja-projects-4","locale":"ja-JP","kind":"projects","text":"今選んでいるプロジェクトの概要を見せて。","projects":[{"id":"p","name":"春の防災週間"}],"history":[["assistant","現在選択中なのは春の防災週間です。"]],"projectId":"p"}
+{"id":"external-ja-projects-5","locale":"ja-JP","kind":"projects","text":"プロジェクトの中から名前に『学習』を含むものを探して。"}
+{"id":"external-ja-projects-6","locale":"ja-JP","kind":"projects","text":"ほかの部署も参加しているプロジェクトはどれ？"}
+{"id":"external-ja-projects-7","locale":"ja-JP","kind":"projects","text":"施設見学プロジェクトの担当部門を確認して。"}
+{"id":"external-ja-tasks-1","locale":"ja-JP","kind":"tasks","text":"広報誌の校正は、もう承認済み？"}
+{"id":"external-ja-tasks-2","locale":"ja-JP","kind":"tasks","text":"確認待ちのタスクを担当者ごとに並べて。"}
+{"id":"external-ja-tasks-3","locale":"ja-JP","kind":"tasks","text":"週明けまでに納品しないといけない依頼はある？"}
+{"id":"external-ja-tasks-4","locale":"ja-JP","kind":"tasks","text":"いま選んでいるタスクは誰の担当？","tasks":[{"id":"current","title":"広報誌の校正"}],"linkedTaskIds":["current"],"taskId":"current"}
+{"id":"external-ja-tasks-5","locale":"ja-JP","kind":"tasks","text":"資料室改修の未着手タスクだけ見せて。"}
+{"id":"external-ja-tasks-6","locale":"ja-JP","kind":"tasks","text":"先週差し戻された依頼を出して。"}
+{"id":"external-ja-tasks-7","locale":"ja-JP","kind":"tasks","text":"期限を過ぎた依頼がいくつあるか教えて。"}
+{"id":"external-ja-clarify-1","locale":"ja-JP","kind":"clarify","text":"さっき中断した件を進めて。","tasks":[{"id":"one","title":"講座受付マニュアル"},{"id":"two","title":"見学会アンケート"}]}
+{"id":"external-ja-clarify-2","locale":"ja-JP","kind":"clarify","text":"ラベルの裏面に注意書きはある？"}
+{"id":"external-ja-clarify-3","locale":"ja-JP","kind":"clarify","text":"あの会員ページのトップを出して。"}
+{"id":"external-ja-clarify-4","locale":"ja-JP","kind":"clarify","text":"広報誌の校正を再開して、3ページ目の見出しから進めて。","tasks":[{"id":"one","title":"広報誌の校正"},{"id":"two","title":"広報誌の校正"}]}
+{"id":"external-ja-clarify-5","locale":"ja-JP","kind":"clarify","text":"前に言われたほうの形式で作っておいて。"}
+{"id":"external-ja-clarify-6","locale":"ja-JP","kind":"clarify","text":"画像の時間表示は午前と午後、どっち？"}
+{"id":"external-ja-clarify-7","locale":"ja-JP","kind":"clarify","text":"今選んでいるプロジェクトの概要を見せて。"}

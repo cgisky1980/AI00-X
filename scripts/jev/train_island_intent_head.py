@@ -57,7 +57,7 @@ def extract(rows, model, tokenizer, device, batch_size):
     return result
 
 
-def fit(features, labels):
+def fit(features, labels, sample_weights=None):
     torch.manual_seed(42)
     mean = features.mean(0)
     scale = features.std(0, correction=0).clamp_min(1e-5)
@@ -67,7 +67,9 @@ def fit(features, labels):
 
     def loss():
         optimizer.zero_grad()
-        value = torch.nn.functional.cross_entropy(head(normalized), labels) + 0.01 * head.weight.square().sum()
+        errors = torch.nn.functional.cross_entropy(head(normalized), labels, reduction="none")
+        data_loss = errors.mean() if sample_weights is None else (errors * sample_weights).sum() / sample_weights.sum()
+        value = data_loss + 0.01 * head.weight.square().sum()
         value.backward()
         return value
 
@@ -108,9 +110,17 @@ def main():
     parser.add_argument("--jev-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=12)
+    parser.add_argument("--dataset", type=Path, help="Evaluate existing heads on a separate JSONL dataset")
+    parser.add_argument("--head", type=Path, action="append", default=[])
+    parser.add_argument("--balance-augmentation", action="store_true",
+                        help="Give the seed and template samples equal total weight")
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
+    if bool(args.dataset) != bool(args.head):
+        parser.error("--dataset and --head must be supplied together")
+    if args.head and args.balance_augmentation:
+        parser.error("--balance-augmentation requires training")
     torch.set_num_threads(4)
     args.output.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(args.jev_root / "src"))
@@ -118,9 +128,10 @@ def main():
 
     client = Path(__file__).resolve().parents[2]
     data = client / "scripts" / "jev" / "data"
-    seed = read_jsonl(data / "island-intent-train-v1.jsonl")
-    train = seed + read_jsonl(data / "island-intent-train-v2-augmentation.jsonl")
-    test = read_jsonl(client / "test" / "island-intent-eval-v1.jsonl")
+    seed = [] if args.head else read_jsonl(data / "island-intent-train-v1.jsonl")
+    train = [] if args.head else seed + read_jsonl(data / "island-intent-train-v2-augmentation.jsonl")
+    test_path = args.dataset or client / "test" / "island-intent-eval-v1.jsonl"
+    test = read_jsonl(test_path)
     checkpoint = args.jev_root / "checkpoints" / "Qwen-Audio-3.1-Jev-Tiny"
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True)
@@ -132,15 +143,37 @@ def main():
     y_train = torch.tensor([LABELS.index(row["label"]) for row in train])
     y_test = torch.tensor([LABELS.index(row["kind"]) for row in test])
     report = {"device": device, "checkpoint": checkpoint.name, "labels": LABELS, "runs": {}}
-    for count in (len(seed), len(train)):
-        tensors = fit(x_train[:count], y_train[:count])
-        output = args.output / f"island-intent-head-{count}.safetensors"
+    if args.head:
+        locales = sorted({row["locale"] for row in test})
+        for path in args.head:
+            tensors = load_file(str(path))
+            logits = x_test @ tensors["weight"].T + tensors["bias"]
+            report["runs"][path.stem] = {"overall": evaluate(logits, y_test), "by_locale": {}}
+            for locale in locales:
+                mask = torch.tensor([row["locale"] == locale for row in test])
+                report["runs"][path.stem]["by_locale"][locale] = evaluate(logits[mask], y_test[mask])
+            probabilities = logits.softmax(1)
+            report["runs"][path.stem]["predictions"] = [
+                {"id": row["id"], "locale": row["locale"], "expected": row["kind"],
+                 "predicted": LABELS[int(probs.argmax())], "confidence": float(probs.max())}
+                for row, probs in zip(test, probabilities)
+            ]
+        (args.output / "external-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        return
+    variants = [(str(len(seed)), len(seed), None), (str(len(train)), len(train), None)]
+    if args.balance_augmentation:
+        weights = torch.ones(len(train))
+        weights[len(seed):] = len(seed) / (len(train) - len(seed))
+        variants = [(f"{len(train)}-balanced", len(train), weights)]
+    for name, count, weights in variants:
+        tensors = fit(x_train[:count], y_train[:count], weights)
+        output = args.output / f"island-intent-head-{name}.safetensors"
         metadata = {"labels": json.dumps(LABELS), "checkpoint": checkpoint.name, "prompt_prefix": PREFIX}
         save_file(tensors, str(output), metadata=metadata)
         loaded = load_file(str(output))
         logits = x_test @ loaded["weight"].T + loaded["bias"]
-        report["runs"][str(count)] = evaluate(logits, y_test)
-        print(f"Trained on {count}: {report['runs'][str(count)]['correct']}/{len(test)} correct", flush=True)
+        report["runs"][name] = evaluate(logits, y_test)
+        print(f"Trained {name}: {report['runs'][name]['correct']}/{len(test)} correct", flush=True)
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
