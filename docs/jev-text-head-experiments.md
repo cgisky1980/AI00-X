@@ -51,7 +51,7 @@ The third training source adds 2,280 template-authored records across Chinese, E
 
 The expanded head scored 74/81 on the latest subset in both HF and Q8_0. The CUDA timing measures the native probe after the first request and exceeds the 25 ms target.
 
-For desktop shadow testing, copy `scripts/jev/models/island-text-head.safetensors` to `<models>/jev/island-text-head.safetensors`, install `jev-tiny-heads-Q8_0.gguf` there or configure `AI00_X_JEV_TEXT_MODEL`, and start the desktop app with `AI00_X_JEV_ISLAND=1`. The diagnostics record local predictions next to the cloud router's results when both return. The existing router supplies the executed decision.
+To enable text classification on desktop, install `scripts/jev/models/island-text-head.safetensors` and `jev-tiny-heads-Q8_0.gguf` under `<models>/jev/`. `AI00_X_JEV_TEXT_MODEL` can override the GGUF path, and `AI00_X_JEV_ISLAND=0` disables the text head. Typing and voice transcripts share the router. Text JEV scores of 0.9 or higher can request semantic dispatch, which resolves task references and operation details. Explicit requests and attached materials can also enter dispatch when the local classifier is unavailable. Ordinary conversation goes directly to the reply model with recent user and assistant messages.
 
 Candidate SHA-256: `a4009ae7c905b4c194004313b4c9d05e7e30afcff8533d1f2e2571d29a55dce6`. Refit using `--compare-prompts --more-prompts --holdout test/island-intent-prompt-holdout-v1.jsonl --extra-training scripts/jev/data/island-intent-train-v3-boundaries.jsonl`.
 

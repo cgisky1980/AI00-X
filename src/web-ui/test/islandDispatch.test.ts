@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/infrastructure/api/service-api/AIApi', () => ({ aiApi: {} }))
 vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({}))
+vi.mock('@/agent/orchestrator/delegation', () => ({}))
+vi.mock('@/infrastructure/api/aiMemoryApi', () => ({}))
+vi.mock('../src/tools/island/store/islandTopicStore', () => ({}))
 vi.mock('../src/tools/todo/store/todoStore', () => ({}))
-import { baiduNavigation, fullLaunch, navigationUrl, runIslandTurn } from '../src/tools/island/store/islandDispatch'
+import { addressesIslandTask, baiduNavigation, fullLaunch, navigationUrl, runIslandTurn, shouldDispatchIslandRequest } from '../src/tools/island/store/islandDispatch'
 import type { IslandRoute } from '../src/tools/island/store/desktop'
+import { buildConversationHistory } from '../src/tools/island/store/islandTopicContext'
+import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
 
 const launch = (label: string): IslandRoute => ({
   kind: 'launch', target: { label, id: label, kind: 'exe', source: 'catalog' },
@@ -11,6 +16,40 @@ const launch = (label: string): IslandRoute => ({
 })
 
 describe('灵动岛对话回放', () => {
+  const prediction = (label: string, confidence: number) => ({ label, probabilities: { [label]: confidence }, latency_ms: 20 })
+
+  it('默认接话，能接续短追问，且不会因任务选中而把闲聊发送给工作台', () => {
+    expect(shouldDispatchIslandRequest('今天有点累，陪我聊会儿', false, prediction('delegate', 0.99))).toBe(false)
+    expect(shouldDispatchIslandRequest('你刚才那个建议能展开吗', false)).toBe(false)
+    expect(addressesIslandTask('先不聊这个，陪我聊会儿')).toBe(false)
+    expect(addressesIslandTask('帮我继续这个任务')).toBe(true)
+  })
+
+  it('JEV 可分流隐式操作，但明确的委派、附件和操作不依赖 JEV', () => {
+    expect(shouldDispatchIslandRequest('桌面上那个软件', false, prediction('desktop', 0.93))).toBe(true)
+    expect(shouldDispatchIslandRequest('桌面上那个软件', false, prediction('desktop', 0.6))).toBe(false)
+    expect(shouldDispatchIslandRequest('桌面上那个软件', false, prediction('qa', 0.99))).toBe(false)
+    expect(shouldDispatchIslandRequest('把这段整理成周报，交给工作台', false, prediction('qa', 0.99))).toBe(true)
+    expect(shouldDispatchIslandRequest('打开浏览器，浏览百度', false)).toBe(true)
+    expect(shouldDispatchIslandRequest('这个是什么', true)).toBe(true)
+  })
+
+  it('接续历史保留角色和原话，过滤调度进度与失败提示', () => {
+    const topic: IslandTopic = {
+      id: 'chat', title: '近况', createdAt: 1, updatedAt: 4, summary: '',
+      decisions: [], linkedTaskIds: [], linkedSessionIds: [],
+      messages: [
+        { id: '1', at: 1, role: 'user', kind: 'chat', source: '语音', text: '今天有点累。' },
+        { id: '2', at: 2, role: 'assistant', kind: 'progress', source: '系统', text: '正在判断如何处理请求' },
+        { id: '3', at: 3, role: 'assistant', kind: 'chat', source: '文字', text: '要不要先休息一会儿？' },
+        { id: '4', at: 4, role: 'assistant', kind: 'chat', source: '系统', text: '模型回答失败' },
+      ],
+    }
+    expect(buildConversationHistory(topic)).toEqual([
+      { role: 'user', content: '今天有点累。' },
+      { role: 'assistant', content: '要不要先休息一会儿？' },
+    ])
+  })
   it('百度导航允许路由省略地址或协议，未知地址则要求澄清', () => {
     expect(baiduNavigation('打开浏览器，然后访问百度搜索“RWKV”。')?.url).toBe('https://www.baidu.com/s?wd=RWKV')
     expect(baiduNavigation('打开浏览器，浏览百度。')?.url).toBe('https://www.baidu.com/')

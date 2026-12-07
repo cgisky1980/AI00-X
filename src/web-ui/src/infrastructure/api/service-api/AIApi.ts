@@ -27,6 +27,7 @@ export interface ConnectionTestResult {
 export interface AiCompleteOnceRequest {
   userPrompt: string;
   systemPrompt?: string;
+  history?: { role: 'user' | 'assistant'; content: string }[];
   /** Supports "fast"/"primary" aliases; "fast" falls back to primary */
   modelId?: string;
   /** Whole-call timeout in seconds (Rust-side enforced) */

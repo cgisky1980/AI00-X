@@ -22,6 +22,51 @@ export function fullLaunch(text: string, route?: IslandRoute) {
 
 const kinds = ['qa', 'vision', 'desktop', 'navigate', 'delegate', 'followup', 'projects', 'tasks', 'clarify'] as const
 type Kind = typeof kinds[number]
+
+interface TextIntent {
+  label: string
+  probabilities: Record<string, number>
+  latency_ms: number
+}
+
+const conversationRequest = /(?:^|[，。！？,.!?；;]\s*)(?:(?:我(?:(?:就|只|只是)?想|就|只是)|可以|能不能|请)\s*)?(?:陪我聊|跟我聊|和我聊|聊聊|聊会儿|闲聊|随便聊|瞎聊)/u
+const actionRequest = /(?:^|[，。！？,.!?；;]\s*)(?:那就|先|然后|接着|再|请|帮我|替我|给我|能不能|可以|把|将|用|在|去|\s)*(?:打开|访问|浏览|启动|运行|点击|点开|关闭|搜索|搜一下|填写|提交|截图|查看|列出|查询|继续(?:这个|那个|当前|刚才|上个)?(?:任务|委托)|生成|制作|创建|导出|保存|写(?:一|份|个|报告|代码|周报)|整理成|总结(?:当前|这个|网页)|open\b|launch\b|visit\b|search\b|create\b|generate\b|export\b)/iu
+const taskReference = /(?:交给|交到|发给|派给|委托给).{0,24}(?:工作台|助手|任务)|(?:任务|项目|委托).{0,16}(?:进度|状态|完成|做到哪)|(?:有哪些|列一下|还有什么).{0,8}(?:任务|项目|委托)/u
+
+export function shouldDispatchIslandRequest(text: string, hasMaterials: boolean, intent?: TextIntent): boolean {
+  if (hasMaterials || actionRequest.test(text) || taskReference.test(text)) return true
+  if (conversationRequest.test(text)) return false
+  const confidence = intent?.probabilities[intent.label] ?? 0
+  return !!intent && confidence >= 0.9 && kinds.some(kind => kind === intent.label && kind !== 'qa')
+}
+
+export function addressesIslandTask(text: string): boolean {
+  return !conversationRequest.test(text) && /(?:^|[，。]\s*)(?:请|帮我|先|接着|再)*(?:继续|补充|更新|修改|改一下).{0,20}(?:任务|委托)|(?:这个|当前|上个|刚才的)(?:任务|委托).{0,20}(?:继续|补充|更新|修改)|(?:发给|补充到|更新到)(?:当前|这个)(?:任务|委托)/u.test(text)
+}
+
+export async function classifyIslandText(text: string, topic: IslandTopic | undefined, materials: string[]): Promise<TextIntent | undefined> {
+  if (!isTauri()) return
+  const history = topic?.messages.filter(message => message.kind === 'chat').slice(-8).map(message => [message.role, message.text.slice(0, 400)])
+  const data = useTodoStore.getState().data
+  const projects = data.projects.slice(0, 20).map(({ id, name }) => ({ id, name }))
+  const tasks = data.tasks.filter(task => task.origin === 'workbench' && !task.archivedAt && !task.completedAt)
+    .slice(0, 20).map(({ id, title, projectId, workbenchId }) => ({ id, title, projectId, workbenchId }))
+  try {
+    const guess = await invoke<TextIntent | null>('jev_classify_island', {
+      request: { payload: JSON.stringify({
+        text, ...(materials.length ? { materials } : {}), ...(history?.length ? { history } : {}),
+        ...(topic?.linkedTaskIds.length ? { linkedTaskIds: topic.linkedTaskIds } : {}),
+        ...(projects.length ? { projects } : {}), ...(tasks.length ? { tasks } : {}),
+      }) },
+    })
+    if (guess) {
+      recordIslandIntent({ source: 'jev-text', label: guess.label, confidence: guess.probabilities[guess.label] ?? 0, latencyMs: guess.latency_ms })
+      return guess
+    }
+  } catch {
+    // Missing or unavailable local models fall back to the request text.
+  }
+}
 export interface Decision {
   kind: Kind
   url?: string
@@ -53,10 +98,6 @@ export function baiduNavigation(text: string): Decision | undefined {
 const decisionCache = new Map<string, { decision: Decision; expiresAt: number }>()
 const DECISION_TTL_MS = 300_000
 const DECISION_CACHE_LIMIT = 100
-
-function decisionKey(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[]): string {
-  return [text.trim().toLowerCase(), topic?.id ?? 'none', hint ?? '', materials.join(',')].join('|')
-}
 
 /** 结构与引用校验：模型新返回与缓存命中共用同一套规则。 */
 export function navigationUrl(raw: unknown, request: string): string | undefined {
@@ -110,7 +151,7 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
   const workbenches = listWorkbenchEntries().map(({ id, title, description, agentTools, starterPrompts }) => ({ id, title, description, agentTools, starterPrompts }))
   const candidates = tasks.filter(t => t.origin === 'workbench' && !t.archivedAt && !t.completedAt)
   const started = performance.now()
-  const key = decisionKey(text, topic, hint, materials)
+  const key = JSON.stringify([text.trim(), topic?.id, topic?.messages.slice(-8).map(message => message.id), hint, materials])
   const cached = decisionCache.get(key)
   if (cached && Date.now() < cached.expiresAt) {
     try {
@@ -126,14 +167,6 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
   const history = topic?.messages.slice(-8).map(m => [m.role, m.text])
   const projectRefs = projects.map(p => ({ id: p.id, name: p.name }))
   const taskRefs = candidates.map(t => ({ id: t.id, title: t.title, projectId: t.projectId, workbenchId: t.workbenchId }))
-  const local = isTauri() ? invoke<{ label: string; probabilities: Record<string, number>; latency_ms: number } | null>('jev_classify_island', {
-    request: { payload: JSON.stringify({
-      text, ...(materials.length ? { materials } : {}), ...(history?.length ? { history } : {}),
-      ...(topic?.linkedTaskIds?.length ? { linkedTaskIds: topic.linkedTaskIds } : {}),
-      ...(projectRefs.length ? { projects: projectRefs } : {}),
-      ...(taskRefs.length ? { tasks: taskRefs } : {}),
-    }) },
-  }).catch(() => null) : Promise.resolve(null)
   try {
     const response = await aiApi.completeOnce({
       modelId: model, timeoutSecs: 30,
@@ -147,11 +180,6 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
       decisionCache.delete(oldest[0])
     }
     recordIslandIntent({ source:model, label:d.kind, confidence:1, latencyMs: Math.round(performance.now()-started) })
-    void local.then(guess => {
-      if (!guess) return
-      recordIslandIntent({ source: 'jev-shadow', label: `${guess.label} → ${d.kind}`,
-        confidence: guess.probabilities[guess.label] ?? 0, latencyMs: guess.latency_ms })
-    })
     lastDecisionLatencyMs = Math.round(performance.now() - started)
     return d
   } catch (error) {

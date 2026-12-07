@@ -21,10 +21,25 @@ fn default_timeout_secs() -> u64 {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ConversationRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ConversationMessage {
+    role: ConversationRole,
+    content: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiCompleteOnceRequest {
     pub user_prompt: String,
     pub system_prompt: Option<String>,
+    #[serde(default)]
+    history: Vec<ConversationMessage>,
     /// Model alias or explicit model id, resolved per-call from the user's
     /// current config (rwkv-local / gguf-local / remote APIs all supported).
     /// Defaults to "fast" (mid-tier); falls back to primary when unset.
@@ -65,6 +80,15 @@ pub async fn ai_complete_once(
     if let Some(system_prompt) = system_prompt {
         messages.push(AIMessage::system(system_prompt.to_string()));
     }
+    messages.extend(
+        request
+            .history
+            .into_iter()
+            .map(|message| match message.role {
+                ConversationRole::User => AIMessage::user(message.content),
+                ConversationRole::Assistant => AIMessage::assistant(message.content),
+            }),
+    );
     messages.push(AIMessage::user(request.user_prompt));
 
     let call = client.send_message(messages, None);

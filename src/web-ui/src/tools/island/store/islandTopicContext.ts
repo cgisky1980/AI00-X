@@ -1,4 +1,4 @@
-import { aiApi } from '@/infrastructure/api/service-api/AIApi'
+import { aiApi, type AiCompleteOnceRequest } from '@/infrastructure/api/service-api/AIApi'
 import { getAllMemories } from '@/infrastructure/api/aiMemoryApi'
 import { selectRelevantMemories } from '@/agent/orchestrator/delegation'
 import { useTodoStore } from '../../todo/store/todoStore'
@@ -25,7 +25,14 @@ function linkedTaskTitles(topic: IslandTopic) {
     .filter((title): title is string => !!title)
 }
 
-/** 普通回答 / 继续聊天用的 systemPrompt：当前摘要 + 决策 + 近 12 条 + 关联任务。 */
+export function buildConversationHistory(topic?: IslandTopic): NonNullable<AiCompleteOnceRequest['history']> {
+  return (topic?.messages ?? [])
+    .filter(message => message.kind === 'chat' && message.source !== '系统' && message.text.trim())
+    .flatMap(({ role, text }) => role === 'system' ? [] : [{ role, content: truncate(text, 2000) }])
+    .slice(-RECENT_MESSAGES)
+}
+
+/** 普通回答的背景资料。会话消息通过独立的 role 字段传给模型。 */
 export function buildTopicPrompt(topicId?: string): string | undefined {
   const topic = useIslandTopicStore.getState().getTopic(topicId)
   if (!topic) return undefined
@@ -34,12 +41,6 @@ export function buildTopicPrompt(topicId?: string): string | undefined {
   if (topic.summary) lines.push(`话题摘要：${topic.summary}`)
   if (topic.decisions.length) lines.push(`已决定：${topic.decisions.join('；')}`)
   if (tasks.length) lines.push(`关联任务：${tasks.join('；')}`)
-  if (topic.messages.length) {
-    lines.push('近期对话：')
-    for (const message of topic.messages.slice(-RECENT_MESSAGES)) {
-      lines.push(`${roleLabel(message.role)}：${truncate(message.text)}`)
-    }
-  }
   return lines.join('\n')
 }
 

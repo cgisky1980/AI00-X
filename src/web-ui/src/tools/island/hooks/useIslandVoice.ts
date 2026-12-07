@@ -9,7 +9,7 @@ import { listen as listenEvent } from '@tauri-apps/api/event'
 import { intentFromVoice, type IntentGuess, type VoiceIntentPayload } from '../store/concierge'
 
 export type VoiceReply = string | { text: string; speak?: boolean; handled?: boolean }
-export interface VoiceOptions { localOnly?: boolean; requestId: string }
+export interface VoiceOptions { requestId: string }
 
 interface IslandVoiceResult {
   text: string | null
@@ -37,7 +37,6 @@ export function useIslandVoice(
   const session = useRef<AbortController | null>(null)
   const request = useRef(0)
   const timeout = useRef<number | undefined>(undefined)
-  const early = useRef(new Map<number, Promise<boolean>>())
   const callback = useRef(onText)
   callback.current = onText
   function cancel() {
@@ -45,7 +44,6 @@ export function useIslandVoice(
     if (request.current) void invoke('set_island_voice_target', { request: request.current, clear: true }).catch(() => {})
     request.current = 0
     window.clearTimeout(timeout.current)
-    early.current.clear()
     session.current?.abort()
     session.current = null
     setCaption('')
@@ -104,57 +102,15 @@ export function useIslandVoice(
       if (!closed) recordIslandIntent({ source: 'JEV 二级观察', label: payload.label,
         confidence: payload.probabilities[payload.label] ?? 0, latencyMs: payload.latency_ms })
     })
-    const transcript = listenEvent<IslandVoiceTranscript>('island_voice_transcript', ({ payload }) => {
-      if (closed || !request.current || payload.request !== request.current) return
-      const controller = session.current
-      if (!controller) return
-      // 只显示识别器真实返回的转写，不伪造中间文字。
-      setCaption(payload.text)
-      setMode(current => current === 'speaking' ? current : 'processing')
-      const task = (async () => {
-        try {
-          const reply = await callback.current(payload.text, undefined, { localOnly: true, requestId: 'voice-' + payload.request })
-          const text = typeof reply === 'string' ? reply : reply.text
-          const handled = typeof reply !== 'string' && reply.handled === true
-          const speak = typeof reply === 'string' || reply.speak !== false
-          const persona = getIslandPersona()
-          if (handled && text && speak && persona.speak && !controller.signal.aborted) {
-            setMode('speaking')
-            await playLines(text, controller.signal, persona.speaker)
-          }
-          if (handled && !controller.signal.aborted && session.current === controller) {
-            request.current = 0
-            session.current = null
-            setCaption('')
-            setMode('idle')
-          }
-          return handled
-        } catch (e) {
-          if (!controller.signal.aborted) setError(String(e))
-          return false
-        }
-      })()
-      early.current.set(payload.request, task)
-    })
-    const stop = listenEvent<IslandVoiceResult>('island_voice_result', async ({ payload }) => {
-      if (closed || !request.current || payload.request !== request.current) return
-      const earlyTask = early.current.get(payload.request)
-      if (earlyTask) {
-        const handled = await earlyTask
-        early.current.delete(payload.request)
-        // 本地启动/守卫已经处理并播报；迟到的 JEV 结果不再分发。
-        if (handled) return
-      }
-      if (closed || !request.current || payload.request !== request.current) return
+    async function acceptTranscript(id: number, transcript: string, intent?: IntentGuess) {
       request.current = 0
       window.clearTimeout(timeout.current)
-      if (payload.intent_error) setIntentError(payload.intent_error)
-      if (payload.error || !payload.text) { cancel(); setError(payload.error ?? '没有识别到文字'); return }
       const controller = session.current
       if (!controller) return
-      setCaption(payload.text)
+      setCaption(transcript)
+      setMode('processing')
       try {
-        const reply = await callback.current(payload.text, intentFromVoice(payload.intent), { requestId: 'voice-' + payload.request })
+        const reply = await callback.current(transcript, intent, { requestId: 'voice-' + id })
         const text = typeof reply === 'string' ? reply : reply.text
         const speak = typeof reply === 'string' || reply.speak !== false
         const persona = getIslandPersona()
@@ -165,6 +121,19 @@ export function useIslandVoice(
       } catch (e) {
         if (!controller.signal.aborted) setError(String(e))
       } finally { if (session.current === controller) cancel() }
+    }
+    const transcript = listenEvent<IslandVoiceTranscript>('island_voice_transcript', ({ payload }) => {
+      if (closed || !request.current || payload.request !== request.current) return
+      void acceptTranscript(payload.request, payload.text)
+    })
+    const stop = listenEvent<IslandVoiceResult>('island_voice_result', ({ payload }) => {
+      if (closed) return
+      const intent = intentFromVoice(payload.intent)
+      if (intent) recordIslandIntent({ source: intent.source, label: intent.label, confidence: intent.confidence, latencyMs: intent.latencyMs })
+      if (!request.current || payload.request !== request.current) return
+      if (payload.intent_error) setIntentError(payload.intent_error)
+      if (payload.error || !payload.text) { cancel(); setError(payload.error ?? '没有识别到文字'); return }
+      void acceptTranscript(payload.request, payload.text, intent)
     })
     const started = listenEvent<number>('island_voice_started', ({ payload }) => {
       if (!closed && payload === request.current) setCaption('正在听')

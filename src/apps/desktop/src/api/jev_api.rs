@@ -37,7 +37,7 @@ pub struct JevIslandRequest {
 pub async fn jev_classify_island(
     request: JevIslandRequest,
 ) -> Result<Option<jev::IntentGuess>, String> {
-    if std::env::var("AI00_X_JEV_ISLAND").as_deref() != Ok("1") {
+    if std::env::var("AI00_X_JEV_ISLAND").as_deref() == Ok("0") {
         return Ok(None);
     }
     tauri::async_runtime::spawn_blocking(move || {
