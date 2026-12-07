@@ -803,8 +803,8 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   pointer-events: none;
   summary {
     position: absolute;
-    left: calc(100% + var(--size-gap-3) * cos(var(--island-hand-angle)) - (var(--size-gap-3) + var(--style-stroke-width, 1px)) * sin(var(--island-hand-angle)));
-    top: calc(48% + var(--size-gap-3) * sin(var(--island-hand-angle)) + (var(--size-gap-3) + var(--style-stroke-width, 1px)) * cos(var(--island-hand-angle)));
+    left: calc(100% + var(--size-gap-3));
+    top: calc(48% + var(--size-gap-2) + var(--island-briefcase-lift));
     transform: translate(-50%, calc(-1 * var(--size-gap-1)));
     display: flex;
     pointer-events: auto;

@@ -44,6 +44,29 @@
   &:has(.island-limbs[data-mood='calm']) { --island-hand-angle: -12deg; }
 }
 
+@property --island-briefcase-lift {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+@keyframes islandBriefcaseBob {
+  0%, 100% { --island-briefcase-lift: 0px; }
+  40% { --island-briefcase-lift: calc(-1 * var(--size-gap-1)); }
+  70% { --island-briefcase-lift: var(--style-stroke-width); }
+}
+
+.island-shell[data-carrying-briefcase] {
+  .island-limbs__right { transform: none; }
+  &:has(.island-gesture[data-briefcase-motion]) {
+    animation: islandBriefcaseBob var(--motion-slow) ease-in-out both;
+  }
+  .island-gesture__briefcase-arm {
+    stroke-width: 12;
+    transform: scaleY(calc((13px + var(--island-briefcase-lift)) / 13px));
+  }
+}
+
 // Leave pauses between gestures so the silhouette settles between movements.
 @keyframes islandToeTap {
   0%, 66%, 74%, 82%, 100% { transform: translateY(0); }
