@@ -26,12 +26,19 @@ const p = (...limbs: Reach[]): Pose => ({ limbs })
 const withProp = (prop: Prop, hand: 'left' | 'right', lift: number, ...limbs: Reach[]): Pose => ({ limbs, prop, hand, lift })
 const pair = (x: number, y: number, hand?: Hand) => [l(x, y, hand), r(-x, y, hand)] as const
 const beat = (a: Pose, b: Pose) => [a, b, a, b]
-const gesture = (id: string, name: string, eyes: EyeExpression, duration: number, ...frames: Pose[]): IslandGesture =>
-  ({ id, name, eyes, duration, frames })
+function gesture(id: string, name: string, eyes: EyeExpression, motionTime: number, ...frames: Pose[]): IslandGesture {
+  const hasProp = frames.some(frame => frame.prop)
+  const holdTime = hasProp ? 800 : 400
+  const duration = Math.max(motionTime, (frames.length + 1) * 240) + holdTime
+  return { id, name, eyes, duration, frames }
+}
 
 // Coordinates are offsets from each limb root, in CSS pixels. Positive x is screen-right.
 export const islandGestures = [
-  gesture('001', '挥手', 'happy', 1200, ...beat(p(l(-18, -24, 'palm', -8)), p(l(-31, -21, 'palm', -3)))),
+  gesture('001', '挥手', 'happy', 1550,
+    p(l(-8, 6, 'fist'), rf(5, 7)),
+    p(l(-17, -27, 'palm', -9), rf(9, 3)), p(l(-36, -20, 'palm', -4), lf(-8, 16)),
+    p(l(-15, -30, 'palm', -10)), p(l(-29, -21, 'palm', -4)), p(l(-12, -9))),
   gesture('002', '低位招呼', 'content', 900, ...beat(p(r(17, 8)), p(r(30, 5)))),
   gesture('003', '双手打招呼', 'excited', 1200, p(l(-21, -25)), p(...pair(-22, -24)), p(r(21, -26))),
   gesture('004', '邀请靠近', 'curious', 1000, ...beat(p(l(-32, -7, 'palm', 9)), p(l(-15, -14, 'point', -7)))),
@@ -81,7 +88,12 @@ export const islandGestures = [
   gesture('048', '单脚平衡', 'focused', 1250, p(lf(-6, 23), rf(20, 3), ...pair(-33, -4)), p(lf(-3, 22), rf(24, 5), ...pair(-28, -6))),
   gesture('049', '踢腿', 'sly', 850, p(rf(1, 8)), p(rf(30, 5), l(-19, -5)), p(rf(13, 12))),
   gesture('050', '弯腰捡东西', 'focused', 1350, p(lf(-13, 11), rf(13, 11), l(-13, 37, 'pinch', 12)), p(l(-21, -5, 'pinch'))),
-  gesture('051', '手中变出一朵花', 'love', 2100, p(l(13, -10, 'palm', 15)), withProp('flower', 'left', 3, l(13, -10, 'palm', 15)), withProp('flower', 'left', 16, l(-40, -13, 'palm', 12)), withProp('flower', 'left', 16, l(-40, -13, 'palm', 12)), withProp('flower', 'left', 6, l(-14, 7, 'fist'))),
+  gesture('051', '手中变出一朵花', 'love', 2250,
+    p(l(9, 10, 'fist', 12), lf(-3, 5)), p(l(16, 4, 'pinch', 10)),
+    withProp('flower', 'left', 5, l(12, -7, 'pinch', 12)),
+    withProp('flower', 'left', 19, l(-43, -17, 'palm', 16), lf(-11, 18), rf(7, 6)),
+    withProp('flower', 'left', 15, l(-32, -13, 'palm', 10)),
+    withProp('flower', 'left', 6, l(-11, 4, 'pinch')), p(l(5, 8, 'fist'))),
   gesture('052', '献花束', 'happy', 1900, p(...pair(25, 3)), withProp('bouquet', 'left', 16, ...pair(44, -10)), withProp('bouquet', 'left', 23, ...pair(46, -22))),
   gesture('053', '捧出小爱心', 'love', 1850, p(...pair(46, -6, 'fist')), withProp('heart', 'left', 16, ...pair(40, -10)), withProp('heart', 'left', 22, ...pair(40, -13)), p(...pair(46, -6, 'fist'))),
   gesture('054', '抛接星星', 'excited', 2150, withProp('star', 'left', 10, l(28, 0)), withProp('star', 'left', 48, l(45, -9), r(-38, -3)), withProp('star', 'right', 35, l(18, -12), r(-45, -10)), withProp('star', 'right', 7, r(-34, -2, 'fist'))),
@@ -139,13 +151,17 @@ export const compactGestures = [
   gesture('L1-03', '挂边探头', 'curious', 1150, p(r(-9, -4, 'fist', -11)), p(r(-22, -8, 'fist', -10), l(-22, 6)), p(l(-12, 2))),
   gesture('L1-04', '打瞌睡', 'sleepy', 1200, p(l(-4, 15), r(4, 15)), p(l(-4, 18), r(4, 18)), p(...pair(-11, 0))),
   gesture('L1-05', '脚够地板', 'curious', 1050, p(lf(-5, 15)), p(lf(-8, 28)), p(lf(-5, 18))),
-  gesture('L1-06', '接住一颗星', 'excited', 1600, withProp('star', 'left', 20, l(-14, 5)), withProp('star', 'left', 8, l(-29, 9)), withProp('star', 'left', 5, l(-12, 6, 'fist'))),
+  gesture('L1-06', '接住一颗星', 'excited', 1850,
+    p(l(-12, -4), rf(7, 6)), withProp('star', 'left', 22, l(-20, 8)),
+    withProp('star', 'left', 6, l(-34, 17), rf(11, 4)),
+    withProp('star', 'left', 9, l(-26, 8, 'pinch'), lf(-9, 16)),
+    p(l(3, 6, 'fist'))),
   gesture('L1-07', '藏一朵花', 'shy', 1650, p(l(12, 9)), withProp('flower', 'left', 11, l(23, 10)), p(l(-6, 6, 'fist'))),
   gesture('L1-08', '两只手碰拳', 'happy', 1150, p(l(29, 17, 'fist'), r(-29, 17, 'fist')), p(l(43, 20, 'fist'), r(-43, 20, 'fist')), p(...pair(22, 16, 'fist'))),
   gesture('L1-09', '小高跷换脚', 'joy', 1200, p(lf(-9, 24), rf(12, 4)), p(lf(-12, 4), rf(9, 25)), p(lf(-6, 10), rf(6, 10))),
   gesture('L1-10', '整理袖口', 'focused', 1150, p(l(31, 10, 'fist'), r(-38, 9, 'pinch')), p(l(19, 8, 'fist'), r(-24, 7, 'pinch'))),
   gesture('L1-11', '脚尖拨泡泡', 'happy', 1600, withProp('bubble', 'right', 1, r(13, 12), rf(10, 7)), withProp('bubble', 'right', -5, r(20, 13), rf(25, 15)), p(rf(9, 12))),
-  gesture('L1-12', '悄悄挥手', 'content', 850, p(r(16, -2)), p(r(25, 4)), p(r(15, 2))),
+  gesture('L1-12', '悄悄挥手', 'sly', 1150, p(r(6, 6, 'fist')), p(r(19, -5)), p(r(28, 3), lf(-7, 5)), p(r(16, -3)), p(r(6, 5, 'fist'))),
 ]
 
 export const gestureById = new Map([...islandGestures, ...compactGestures].map(action => [action.id, action]))

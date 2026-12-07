@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { compactGestures, gestureById, islandGestureRequest, type IslandGesture } from '../store/islandGestures'
+import { compactGestures, gestureById, islandGestureRequest, islandGestures, type IslandGesture } from '../store/islandGestures'
 import { useConcierge } from '../store/conciergeStore'
 import type { IslandVoiceMode } from '../components/IslandChat'
 
@@ -28,7 +28,7 @@ export function useIslandGesture(level: number, enabled: boolean, attention: boo
   const [hidden, setHidden] = useState(document.hidden)
   const blocked = !enabled || hidden || dragging
   const listening = voice === 'listening' || voice === 'processing'
-  const idleEligible = !blocked && level === 1 && !hovered && !attention && voice === 'idle' && !reduced
+  const idleEligible = !blocked && (level !== 1 || !hovered) && !attention && voice === 'idle' && !reduced
   const active = blocked || (playback?.source === 'idle' && !idleEligible) ? undefined : playback
   const recent = useRef<string[]>([])
   const sequence = useRef(0)
@@ -66,20 +66,21 @@ export function useIslandGesture(level: number, enabled: boolean, attention: boo
     function schedule(delay: number) {
       timer = setTimeout(() => {
         const now = performance.now()
-        const candidates = compactGestures.filter(action => !recent.current.includes(action.id)
-          && (now - lastProp.current >= 180_000 || !action.frames.some(frame => frame.prop)))
+        const pool = level === 1 ? compactGestures : islandGestures.filter(action => action.id >= '071' && action.id <= '080')
+        const candidates = pool.filter(action => !recent.current.includes(action.id)
+          && (now - lastProp.current >= 60_000 || !action.frames.some(frame => frame.prop)))
         const action = candidates[Math.floor(Math.random() * candidates.length)]
         if (action) {
           recent.current = [...recent.current.slice(-1), action.id]
           if (action.frames.some(frame => frame.prop)) lastProp.current = now
           play(action.id, 'idle')
         }
-        schedule(40_000 + Math.random() * 60_000)
+        schedule(18_000 + Math.random() * 18_000)
       }, delay)
     }
-    schedule(30_000)
+    schedule(level === 1 ? 3_500 : 7_000)
     return () => clearTimeout(timer)
-  }, [idleEligible, play])
+  }, [idleEligible, level, play])
 
   useEffect(() => {
     if (blocked || level !== 3) return

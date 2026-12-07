@@ -22,7 +22,7 @@
     transform 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-.dynamic-island, .island-sidecar, .island-basket, .island-task-slot, .island-chat__attachments, .island-gesture, .island-gesture-preview__body {
+.island-character, .island-gesture-preview__stage, .dynamic-island, .island-sidecar, .island-basket, .island-task-slot, .island-chat__attachments, .island-gesture, .island-gesture-preview__body {
   // 灵动岛使用固定黑底与配套前景，覆盖其子组件读取的主题颜色。
   --color-bg-primary: black;
   --color-text-primary: #f4f7fa;
@@ -41,6 +41,16 @@
 }
 
 // === Shell ===
+.island-character, .island-gesture-preview__stage {
+  position: relative;
+  isolation: isolate;
+  filter: drop-shadow(0 0 var(--style-stroke-width) var(--island-accent))
+    drop-shadow(0 0 var(--size-gap-2) color-mix(in srgb, var(--island-accent) 48%, transparent));
+}
+.island-character > .dynamic-island {
+  border-color: transparent;
+  box-shadow: none;
+}
 // 外层负责屏幕定位与手脚装饰；岛本体保持实体表面与命中区。
 // 手脚 SVG 是 pointer-events:none 的装饰，不参与鼠标命中。
 .island-shell {

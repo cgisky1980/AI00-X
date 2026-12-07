@@ -324,6 +324,7 @@ export const DynamicIsland: React.FC = () => {
   return createPortal(
     <>
       <div ref={shellRef} className="island-shell" data-level={level} data-carrying-briefcase={state === 'voice' || undefined}>
+        <div className="island-character">
         <div
           ref={islandRef}
           className={`dynamic-island no-penetrate ${stateClass}${playingClass}${attentionClass}`}
@@ -467,6 +468,7 @@ export const DynamicIsland: React.FC = () => {
             : voiceMode === 'speaking' && (voiceEmotion === 'concerned' || voiceEmotion === 'curious' || voiceEmotion === 'calm') ? voiceEmotion
             : voiceMode}
         />}
+        </div>
       </div>
       {openAskKey && (
         <IslandAskBubble
