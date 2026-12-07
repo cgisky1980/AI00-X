@@ -79,13 +79,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const { desk, update } = useConcierge()
   useFailedTaskReviews(desk.tickets)
   const tasks = desk.tickets.filter(item => !item.dismissed)
-  const [recipient, setRecipient] = useState<string>()
+  const currentTopic = useIslandTopicStore(s => s.topics.find(item => item.id === s.currentTopicId))
+  const [newInput, setNewInput] = useState(false)
+  const currentTaskId = target ?? (currentTopic && tasks.find(item => item.goal?.topicId === currentTopic.id)?.id)
+  const recipient = newInput ? undefined : currentTaskId
+  const inputDestination = recipient ?? (!newInput && currentTopic ? 'topic:' + currentTopic.id : undefined)
   const recordingRecipient = useRef<string | undefined>(undefined)
   const ticket = tasks.find(item => item.id === target) ?? tasks.find(unfinished) ?? tasks.at(-1)
   const stopPending = useRef(new Set<string>())
   function switchTask(item: Ticket) {
     useIslandAskStore.getState().setOpen(undefined)
-    setRecipient(item.id)
+    setNewInput(false)
     select(item.id)
     const topics = useIslandTopicStore.getState()
     const topicId = item.goal?.topicId ?? topics.topics.find(topic =>
@@ -104,7 +108,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     } catch (e) { setError(String(e)) }
     finally { stopPending.current.delete(item.id) }
   }
-  const currentTopic = useIslandTopicStore(s => s.topics.find(item => item.id === s.currentTopicId))
   const pendingMaterial = useIslandMaterials(s => s.pending)
   const materialEntries = useIslandMaterials(s => s.entries)
   const [region, setRegion] = useState(false)
@@ -381,14 +384,16 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const baseDesk = useConcierge.getState().desk
     const selected = dest ? baseDesk.tickets.find(item => item.id === dest && !item.dismissed) : undefined
     const askDest = dest?.startsWith('ask:') ? dest.slice(4) : undefined
-    if (dest && !askDest && (!selected || !unfinished(selected))) return { text: t('islandTasks.closed'), speak: true, handled: true }
+    const topicDest = dest?.startsWith('topic:') ? dest.slice(6) : undefined
+    if (dest && !askDest && !selected && !(topicDest && useIslandTopicStore.getState().getTopic(topicDest))) return { text: t('islandTasks.closed'), speak: true, handled: true }
 
     /** 归属话题并写入用户消息；真正要处理时才调用（早到转写未处理不记）。 */
     function beginTurn(): { topicId?: string; blocked?: string } {
       const material = useIslandMaterials.getState().pending
       const topics = useIslandTopicStore.getState()
       const linked = selected?.goal?.topicId ?? (selected?.taskId && topics.topics.find(topic => topic.linkedTaskIds.includes(selected.taskId!))?.id)
-      const topicId = linked || topics.createTopic(selected?.title || text, { taskId: selected?.taskId, sessionId: selected?.agentSessionId })
+      const topicId = linked || topicDest || topics.createTopic(selected?.title || text, { taskId: selected?.taskId, sessionId: selected?.agentSessionId })
+      setNewInput(false)
       if (selected && !linked) updateTicket(selected.id, item => ({ ...item, goal: { request: item.request || item.title, criteria: [], ...item.goal, topicId } }))
       if (material) {
         useIslandMaterials.getState().add(topicId, material)
@@ -455,7 +460,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const reply = await finish(baseDesk, outcome, source, turn.topicId)
       return { ...reply, handled: true }
     }
-    if (selected) {
+    const browserTask = selected && (selected.browserUrl || (selected.goal && !selected.taskId && !selected.cua && !selected.agentSessionId))
+    if (selected && !browserTask) {
       const { topicId } = beginTurn()
       if (selected.cua?.approval || selected.cua?.scope) return clarify(selected.waiting || labels.question, topicId)
       if (selected.agentSessionId) {
@@ -478,6 +484,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 本地启动路由先于一切 LLM 判别：启动、否定、问句、引用都不消耗意图调用。
     let route = await routeIslandInput(text, intent)
     const turn = beginTurn()
+    if (!selected && !topicDest) select(undefined)
     const topic = useIslandTopicStore.getState().getTopic(turn.topicId)
     const materials = useIslandMaterials.getState().entries[turn.topicId ?? ''] ?? []
     let decision: Decision | undefined
@@ -494,11 +501,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       } : undefined
     }
     if (decision?.kind === 'navigate' && decision.url) {
-      const item = transition(newTicket(text, text), 'working')
+      if (selected?.phase === 'working') return clarify('当前网页操作仍在执行，请在完成后继续。', turn.topicId)
+      const item = transition(selected ? { ...selected, notes: [...selected.notes, text], waiting: undefined, result: undefined } : newTicket(text, text), 'working')
+      item.browserUrl = decision.url
       item.goal = { request: text, criteria: decision.steps, topicId: turn.topicId }
-      update(d => ({ ...d, tickets: [item, ...d.tickets] }))
+      update(d => ({ ...d, tickets: [item, ...d.tickets.filter(other => other.id !== item.id)] }))
       select(item.id)
-      void runEmbeddedBrowser(item.id, decision.url, text).then(result => {
+      void runEmbeddedBrowser(item.id, decision.url, text, !!selected).then(result => {
         updateTicket(item.id, current => current.phase === 'working'
           ? transition({ ...current, result, waiting: undefined }, 'done') : current)
       }).catch(error => {
@@ -553,7 +562,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (sendingTyped.current) return
     sendingTyped.current = true
     try {
-      const receipt = await send(text, '文字', openAskKey ? 'ask:' + openAskKey : recipient)
+      const receipt = await send(text, '文字', openAskKey ? 'ask:' + openAskKey : inputDestination)
       if ('retry' in receipt && receipt.retry) return
       setDraft(value => value === text ? '' : value)
     } catch (e) { setError(String(e)) }
@@ -602,7 +611,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const voice = useIslandVoice(visible, async (text, intent, options) =>
     send(text, '语音', recordingRecipient.current, intent, options?.localOnly, options?.requestId))
   function startRecording() {
-    recordingRecipient.current = openAskKey ? 'ask:' + openAskKey : recipient
+    recordingRecipient.current = openAskKey ? 'ask:' + openAskKey : inputDestination
     void voice.listen()
   }
   const speak = useRef(voice.speak)
@@ -723,7 +732,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const remaining = tasks.filter(value => value.id !== item.id)
     const next = remaining.find(unfinished) ?? remaining[0]
     if (next) switchTask(next)
-    else { select(undefined); setRecipient(undefined) }
+    else { select(undefined); setNewInput(true) }
   }
   const taskTabs = taskSlot && ticket && createPortal(<div className="island-task-strip">
       <div className="island-task-strip__tabs">
@@ -765,8 +774,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (!assistantLine && message.role === 'assistant') assistantLine = message.text
   }
   const recipientTask = tasks.find(item => item.id === recipient)
-  const destination = openAskKey ? t('islandTasks.answer') : recipientTask ? t('islandTasks.to', { title: recipientTask.title }) : t('islandTasks.new')
-  const talkLabel = listening ? '松开发送' : destination
+  const destination = openAskKey ? t('islandTasks.answer') : inputDestination ? t('islandTasks.to', { title: recipientTask?.title ?? currentTopic?.title }) : t('islandTasks.new')
+  const talkLabel = listening ? '松开发送' : '按住说话'
 
   function openKeyboard() {
     setKeyboard(true)
@@ -879,12 +888,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>, document.body)}
 
     <div className="island-chat__actions">
-      {(recipient || openAskKey) && <button type="button" className="island-chat__keyboard"
+      <button type="button" className="island-chat__keyboard"
         title={t('islandTasks.new')} aria-label={t('islandTasks.new')} onClick={() => {
           useIslandAskStore.getState().setOpen(undefined)
-          setRecipient(undefined)
+          select(undefined)
+          setNewInput(true)
+          setDraft('')
           input.current?.focus()
-        }}>＋</button>}
+        }}>＋</button>
       {keyboard ? <form className="island-chat__form" onSubmit={e => {
         e.preventDefault()
         if (draft.trim()) void sendTyped(draft)
@@ -893,14 +904,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           onChange={e => setDraft(e.target.value)} onKeyDown={e => {
             if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) e.preventDefault()
           }} />
-      </form> : <button className="island-chat__talk" type="button" aria-pressed={listening} aria-label={talkLabel}
+      </form> : <button className="island-chat__talk" type="button" aria-pressed={listening} aria-label={talkLabel} title={talkLabel}
         onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (!e.repeat) startRecording() } }}
         onKeyUp={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); voice.release() } }}
         onContextMenu={e => e.preventDefault()}
         onPointerDown={e => { if (e.isPrimary && e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); startRecording() } }}
         onPointerUp={e => { if (e.isPrimary) voice.release() }} onPointerCancel={voice.cancel}
         onBlur={() => { if (voice.mode === 'listening') voice.cancel() }}>
-        <Mic aria-hidden="true" />{talkLabel}
+        <span className="island-chat__halo" aria-hidden="true" style={{ transform: `scale(${1 + (listening ? voice.level * .48 : 0)})` }} />
+        <Mic aria-hidden="true" />
       </button>}
       <button type="button" className="island-chat__keyboard" aria-pressed={keyboard}
         title={keyboard ? '返回按住说话' : '键盘输入'} aria-label={keyboard ? '返回按住说话' : '键盘输入'}

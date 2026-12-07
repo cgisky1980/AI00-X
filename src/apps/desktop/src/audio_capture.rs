@@ -24,6 +24,13 @@ pub struct AudioCaptureSession {
 }
 
 impl AudioCaptureSession {
+    pub fn recent_level(&self) -> f32 {
+        let Ok(samples) = self.samples.try_lock() else { return 0.0 };
+        let window = &samples[samples.len().saturating_sub(self.sample_rate as usize / 20)..];
+        let power = window.iter().map(|x| x * x).sum::<f32>() / window.len().max(1) as f32;
+        (power.sqrt() * 8.0).clamp(0.0, 1.0)
+    }
+
     pub fn start_default_input() -> Result<Self, String> {
         let host = cpal::default_host();
         let device = host

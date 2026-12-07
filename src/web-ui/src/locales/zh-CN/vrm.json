@@ -1,10 +1,10 @@
 {
   "islandTasks": { "active": "进行中 {{count}}", "stop": "停止", "clear": "擦除",
-    "new": "＋ 新任务",
+    "new": "新对话",
     "answer": "回答当前问题",
     "answerHint": "请在问题气泡中选择或填写答案。",
-    "to": "对「{{title}}」说",
-    "closed": "任务已结束，请选择新任务。",
+    "to": "追加到「{{title}}」",
+    "closed": "这张页签已关闭，请选择对话。",
     "pick": "请点选要跟进的任务标签。",
     "sent": "已发给「{{title}}」。",
     "saved": "补充已记在「{{title}}」中。",

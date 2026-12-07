@@ -846,6 +846,7 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
 }
 .island-shell--capturing, body:has(.island-shell--capturing) .island-ask-bubble { visibility: hidden; }
 .island-chat .island-chat__actions {
+  justify-content: center;
   position: sticky;
   bottom: 0;
   flex: none;
@@ -857,13 +858,33 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   background: var(--color-bg-primary);
 }
 .island-chat .island-chat__actions .island-chat__talk {
+  position: relative;
+  box-sizing: border-box;
+  width: var(--size-gap-12);
+  height: var(--size-gap-12);
   border-radius: var(--size-radius-full);
-  flex: 1;
+  flex: none;
   min-width: 0;
   padding: var(--size-gap-2);
   color: var(--color-text-primary);
-  background: color-mix(in oklab, var(--island-accent) 16%, transparent);
-  &[aria-pressed='true'] { color: var(--color-bg-primary); background: var(--island-accent); }
+  border: var(--style-stroke-width) solid var(--island-accent);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--island-accent) 53%, var(--color-bg-primary)), color-mix(in srgb, var(--island-accent) 16%, var(--color-bg-primary)));
+  svg { position: relative; }
+  &[aria-pressed='true'], &:active {
+    box-shadow: 0 0 var(--size-gap-3) color-mix(in srgb, var(--island-accent) 62%, transparent);
+    .island-chat__halo { opacity: 1; }
+  }
+}
+.island-chat__halo {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  border-radius: inherit;
+  background: radial-gradient(circle, transparent 45%, color-mix(in srgb, var(--island-accent) 32%, transparent) 65%, transparent 72%);
+  transition: transform 80ms ease-out, opacity 100ms;
+  @media (prefers-reduced-motion: reduce) { transform: none !important; transition: none; }
+  [data-motion='reduced'] & { transform: none !important; transition: none; }
 }
 .island-chat .island-chat__actions button.island-chat__keyboard {
   display: grid;

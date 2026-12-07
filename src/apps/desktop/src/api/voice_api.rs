@@ -253,6 +253,7 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
     let mut capture_session: Option<AudioCaptureSession> = None;
     let mut recording_started_at: Option<Instant> = None;
     let mut island_request = 0;
+    let mut last_level = Instant::now();
 
     let record_trigger_secs: f32 = i32_bits_to_f32(VOICE_TRIGGER_DURATION.load(Ordering::SeqCst));
     let charge_show_delay_secs: f32 = i32_bits_to_f32(VOICE_CHARGE_DELAY.load(Ordering::SeqCst));
@@ -264,6 +265,12 @@ fn run_global_voice_input_loop(app: tauri::AppHandle) {
         let (x, y) = mouse.coords;
 
         if left_pressed {
+            if island_request != 0 && last_level.elapsed() >= Duration::from_millis(50) {
+                if let Some(session) = &capture_session {
+                    let _ = app.emit_to("overlay", "island_voice_level", (island_request, session.recent_level()));
+                    last_level = Instant::now();
+                }
+            }
             let global_feedback =
                 island_request == 0 && ISLAND_VOICE_TARGET.load(Ordering::SeqCst) == 0;
             if press_started_at.is_none() {

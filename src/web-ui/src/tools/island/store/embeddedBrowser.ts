@@ -27,7 +27,7 @@ function showBrowser() {
   return opening
 }
 
-export async function runEmbeddedBrowser(id: string, url: string, goal: string) {
+export async function runEmbeddedBrowser(id: string, url: string, goal: string, reuse = false) {
   const label = 'embedded-browser-task-' + id + '-0'
   function checkActive() {
     const task = useConcierge.getState().desk.tickets.find(item => item.id === id)
@@ -40,6 +40,13 @@ export async function runEmbeddedBrowser(id: string, url: string, goal: string) 
   queueWindowIntent('browser:open:' + id, { id, url }, 60000)
   publishWindowMessage('browser:open', { id, url })
   await showBrowser()
+  if (reuse && /^https?:\/\//i.test(url)) {
+    const currentUrl = await invoke<string>('browser_get_url', { request: { label } }).catch(() => undefined)
+    if (currentUrl && currentUrl !== url) {
+      checkActive()
+      await invoke('browser_webview_eval', { request: { label, script: 'location.assign(' + JSON.stringify(url) + ')' } })
+    }
+  }
   let page: Observation | undefined
   let lastError: unknown
   async function observe() {

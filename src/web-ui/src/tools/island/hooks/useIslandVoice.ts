@@ -29,6 +29,7 @@ export function useIslandVoice(
   onText: (text: string, intent?: IntentGuess, options?: VoiceOptions) => Promise<VoiceReply>,
 ) {
   const [caption, setCaption] = useState('')
+  const [level, setLevel] = useState(0)
   const [error, setError] = useState('')
   const [intentError, setIntentError] = useState('')
   const [mode, setMode] = useState<'idle' | 'listening' | 'processing' | 'speaking'>('idle')
@@ -40,6 +41,7 @@ export function useIslandVoice(
   const callback = useRef(onText)
   callback.current = onText
   function cancel() {
+    setLevel(0)
     if (request.current) void invoke('set_island_voice_target', { request: request.current, clear: true }).catch(() => {})
     request.current = 0
     window.clearTimeout(timeout.current)
@@ -92,6 +94,9 @@ export function useIslandVoice(
   useEffect(() => {
     if (!visible || !isTauri()) return
     let closed = false
+    const meter = listenEvent<[number, number]>('island_voice_level', ({ payload: [id, value] }) => {
+      if (!closed && request.current === id) setLevel(value)
+    })
     const shadow = listenEvent<VoiceIntentPayload>('island_jev_shadow', ({ payload }) => {
       if (!closed) recordIslandIntent({ source: 'JEV 二级观察', label: payload.label,
         confidence: payload.probabilities[payload.label] ?? 0, latencyMs: payload.latency_ms })
@@ -166,7 +171,7 @@ export function useIslandVoice(
     }
     return () => {
       closed = true
-      for (const subscription of [transcript, stop, started, shadow]) void subscription.then(unlisten => unlisten()).catch(() => {})
+      for (const subscription of [transcript, stop, started, shadow, meter]) void subscription.then(unlisten => unlisten()).catch(() => {})
     }
   }, [visible])
   async function listen() {
@@ -199,5 +204,5 @@ export function useIslandVoice(
   function stopSpeaking() {
     cancel()
   }
-  return { mode, emotion, error, intentError, caption, listen, release, cancel, stopSpeaking, speak }
+  return { mode, level, emotion, error, intentError, caption, listen, release, cancel, stopSpeaking, speak }
 }

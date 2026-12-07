@@ -66,6 +66,7 @@ export function candidateSummary(t: Ticket): CandidateSummary {
 }
 
 export interface Ticket {
+  browserUrl?: string
   feedback?: {
     id: string
     at: number
