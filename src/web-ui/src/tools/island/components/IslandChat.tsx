@@ -809,6 +809,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       </div>
       {lastPage > 0 && <button type="button" title={t('islandTasks.nextTabs', { page: page + 1, total: lastPage + 1 })}
         onClick={() => setTabPage(page === lastPage ? 0 : page + 1)}>›</button>}
+      <button type="button" aria-label="关闭对话记录" title="关闭对话记录" onClick={() => setHistoryOpen(false)}><X size={16} /></button>
     </nav>
   if (!visible) return null
 
@@ -852,8 +853,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     {historyOpen && taskSlot?.parentElement?.closest('.island-shell') && createPortal(
       <aside className="island-sidecar island-history-panel no-penetrate" aria-label="对话记录"><div className="island-history">
         {historyTabs}
-        <header><strong>{currentTopic?.title || '对话记录'}</strong>
-          <button type="button" aria-label="关闭对话记录" onClick={() => setHistoryOpen(false)}><X size={16} /></button></header>
         <div ref={historyLog} role="log" aria-label="对话记录"
           onScroll={e => { const log = e.currentTarget; stickToEnd.current = log.scrollHeight - log.clientHeight - log.scrollTop < 8 }}
           onPointerDown={e => {

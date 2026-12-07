@@ -327,8 +327,8 @@
 .island-history [role=log]:active { cursor: grabbing; }
 .island-history p[data-kind=progress] { color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .island-history { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.island-history header { display: flex; align-items: center; justify-content: space-between; gap: var(--size-gap-2); }
-.island-history header strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.island-history > nav { flex: none; width: 100%; }
+.island-history > nav > button { flex: none; }
 .island-history [role=log] { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--size-gap-2); }
 .island-history p { align-self: flex-start; padding: var(--size-gap-2); margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .island-history p[data-role=user] { align-self: flex-end; color: var(--island-accent); background: color-mix(in srgb, var(--island-accent) 12%, transparent); border-radius: var(--size-radius-base); }
