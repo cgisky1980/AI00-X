@@ -15,8 +15,10 @@ export default function BrowserWindowApp() {
       select(added[added.length - 1].id)
     }
     const off = subscribeWindowMessage(message => { if (message.type === 'browser:open') receive() })
+    // WebView2 can miss a cross-window broadcast while its window is backgrounded.
+    const checkPending = window.setInterval(receive, 500)
     receive()
-    return off
+    return () => { off(); window.clearInterval(checkPending) }
   }, [])
   return <main className="browser-window">
     {pages.length > 1 && <nav>{pages.map(page => <button key={page.id} aria-pressed={active === page.id}
