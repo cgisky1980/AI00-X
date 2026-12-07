@@ -100,6 +100,10 @@ export function takeDecisionLatency(): number | undefined {
 export async function decideIslandRequest(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[], model: string): Promise<Decision> {
   const navigation = baiduNavigation(text)
   if (navigation) return navigation
+  const attachedUrls = [...new Set(materials.filter(value => /^https?:\/\/[^\s]+$/i.test(value)).map(value => navigationUrl(value, '')).filter(Boolean))]
+  if (attachedUrls.length === 1 && /^(?:嗯[，,。\s]*)?(?:请|帮我|请帮我)?(?:打开|访问|浏览)(?:一下)?(?:这个|该|附件中?的|粘贴的)(?:网址|网站|链接|地址)?(?:[，,。\s]+(?:这个|该)(?:网址|网站|链接|地址)是[\w\s]+)?[。！!\s]*$/.test(text.trim())) {
+    return { kind: 'navigate', url: attachedUrls[0], steps: [] }
+  }
   await initWorkbenchRegistry()
   if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
   const { projects, tasks } = useTodoStore.getState().data

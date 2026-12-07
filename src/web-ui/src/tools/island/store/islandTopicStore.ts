@@ -24,6 +24,7 @@ export interface IslandTopicMessage {
 }
 
 export interface IslandTopic {
+  tabOpen?: boolean
   id: string
   title: string
   createdAt: number
@@ -36,6 +37,7 @@ export interface IslandTopic {
 }
 
 export interface IslandTopicLinks {
+  tabOpen?: boolean
   taskId?: string
   sessionId?: string
   /** 显式指定上一话题；缺省取创建前的当前话题。 */
@@ -79,6 +81,7 @@ export const useIslandTopicStore = create<IslandTopicState>()(persist((set, get)
       const topic: IslandTopic = {
         id,
         title: titleOf(title),
+        tabOpen: links?.tabOpen,
         createdAt: now,
         updatedAt: now,
         summary: '',
