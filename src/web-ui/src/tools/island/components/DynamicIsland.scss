@@ -314,7 +314,7 @@
   left: 50%;
   transform: translateX(-50%);
   width: max-content;
-  max-width: 100%;
+  max-width: 100vw;
   min-width: 0;
   pointer-events: auto;
   &:empty { display: none; }
@@ -360,8 +360,10 @@
   position: relative;
   display: flex;
   align-items: center;
-  flex: 1 0 auto;
-  max-width: calc(var(--size-gap-12) * 3);
+  box-sizing: border-box;
+  flex: 0 0 2.5em;
+  width: 2.5em;
+  font-variant-numeric: tabular-nums;
   min-width: 0;
   height: var(--size-gap-6);
   padding-inline: var(--size-gap-1);
@@ -387,11 +389,15 @@
     border-left: var(--style-stroke-width) solid color-mix(in srgb, var(--tab-ink) 24%, transparent);
   }
   .island-task-tab__title {
+    width: 100%;
+    height: 100%;
+    padding: 0;
     min-width: 0;
     gap: var(--size-gap-1);
     span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   }
-  .island-task-tab__close { flex: none; opacity: 0; pointer-events: none; }
+  .island-task-tab__close { position: absolute; right: 0; top: 0; padding: 0; opacity: 0; pointer-events: none; }
+  &:hover .island-task-tab__title { padding-right: var(--size-gap-2); }
   &:hover .island-task-tab__close, .island-task-tab__close:focus-visible {
     opacity: 1;
     pointer-events: auto;
@@ -860,8 +866,8 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
 .island-chat .island-chat__actions .island-chat__talk {
   position: relative;
   box-sizing: border-box;
-  width: calc(var(--size-gap-12) + var(--size-gap-5));
-  height: calc(var(--size-gap-12) + var(--size-gap-5));
+  width: calc(var(--size-gap-12) + var(--size-gap-6));
+  height: calc(var(--size-gap-12) + var(--size-gap-6));
   border-radius: var(--size-radius-full);
   flex: none;
   min-width: 0;
@@ -871,7 +877,7 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
   border: var(--style-stroke-width) solid var(--mic-rim);
   background: radial-gradient(ellipse at 50% 108%, color-mix(in srgb, var(--island-accent) 25%, transparent), transparent 52%),
     linear-gradient(155deg, color-mix(in srgb, var(--color-text-secondary) 13%, var(--color-bg-primary)), var(--color-bg-primary) 48%);
-  box-shadow: inset 0 var(--size-gap-1) var(--size-gap-2) var(--color-bg-primary), inset 0 calc(-1 * var(--style-stroke-width)) var(--size-gap-1) var(--mic-rim);
+  box-shadow: inset 0 var(--size-gap-1) var(--size-gap-2) var(--color-bg-primary), inset 0 calc(-1 * var(--style-stroke-width)) var(--size-gap-1) var(--mic-rim), 0 0 var(--size-gap-4) var(--size-gap-1) color-mix(in srgb, var(--island-accent) 18%, transparent);
   svg { position: relative; width: var(--size-gap-6); height: var(--size-gap-6); color: color-mix(in srgb, var(--island-accent) 30%, var(--color-text-primary)); }
   &[aria-pressed='true'], &:active {
     border-color: var(--island-accent);

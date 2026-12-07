@@ -1,6 +1,7 @@
 {
   "islandTasks": { "active": "进行中 {{count}}", "stop": "停止", "clear": "擦除",
     "new": "新对话",
+    "nextTabs": "下一组页签（{{page}} / {{total}}）",
     "answer": "回答当前问题",
     "answerHint": "请在问题气泡中选择或填写答案。",
     "to": "追加到「{{title}}」",

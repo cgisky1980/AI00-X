@@ -6,6 +6,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { createPortal } from 'react-dom'
 import { useI18n } from '@/infrastructure/i18n'
+import { Tooltip } from '@/component-library'
 import { refreshRegions } from '../../../infrastructure/overlay'
 import { useIslandMaterials, type IslandMaterial, type IslandScreenRect } from '../store/islandMaterials'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
@@ -87,6 +88,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const recordingRecipient = useRef<string | undefined>(undefined)
   const ticket = tasks.find(item => item.id === recipient)
   const stopPending = useRef(new Set<string>())
+  const [tabPage, setTabPage] = useState(0)
+  const pageSize = 5
+  const lastPage = Math.max(0, Math.ceil(tasks.length / pageSize) - 1)
+  const page = Math.min(tabPage, lastPage)
+  const selectedPage = Math.floor(tasks.findIndex(item => item.id === recipient) / pageSize)
+  useEffect(() => {
+    if (selectedPage >= 0) setTabPage(selectedPage)
+  }, [recipient, selectedPage])
   function switchTask(item: Ticket) {
     useIslandAskStore.getState().setOpen(undefined)
     setNewInput(false)
@@ -725,21 +734,28 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const frame = requestAnimationFrame(refreshRegions)
     return () => { cancelAnimationFrame(frame); requestAnimationFrame(refreshRegions) }
   }, [region])
+  function newConversation() {
+    useIslandAskStore.getState().setOpen(undefined)
+    select(undefined)
+    useIslandTopicStore.getState().createTopic(t('islandTasks.new'))
+    setNewInput(false)
+    setError('')
+    setAskNotice('')
+    setDraft('')
+    input.current?.focus()
+  }
   function actOnTask(item: Ticket) {
     if (unfinished(item)) { void stopTask(item); return }
     updateTicket(item.id, value => ({ ...value, dismissed: true }))
     if (recipient !== item.id) return
-    const remaining = tasks.filter(value => value.id !== item.id)
-    const next = remaining.find(unfinished) ?? remaining[0]
-    if (next) switchTask(next)
-    else { select(undefined); setNewInput(true) }
+    newConversation()
   }
   const taskTabs = taskSlot && tasks.length > 0 && createPortal(<div className="island-task-strip">
       <div className="island-task-strip__tabs">
-        {tasks.map(item => <div key={item.id} className="island-task-tab" data-selected={item.id === recipient}>
+        {tasks.slice(page * pageSize, (page + 1) * pageSize).map((item, index) => <div key={item.id} className="island-task-tab" data-selected={item.id === recipient}>
           <button type="button" className="island-task-tab__title" aria-pressed={item.id === recipient}
             title={[item.request || item.title, labels[item.phase]].join('\n')} onClick={() => { switchTask(item); openChat() }}>
-            <FileText aria-hidden="true" /><span>{item.title}</span>
+            <span aria-label={item.title}>{page * pageSize + index + 1}</span>
           </button>
           <button type="button" className="island-task-tab__close" disabled={item.phase === 'stopping'}
             title={t(unfinished(item) ? 'islandTasks.stop' : 'islandTasks.clear')}
@@ -748,6 +764,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           </button>
         </div>)}
       </div>
+      {lastPage > 0 && <button type="button" title={t('islandTasks.nextTabs', { page: page + 1, total: lastPage + 1 })}
+        onClick={() => setTabPage(page === lastPage ? 0 : page + 1)}>›</button>}
     </div>, taskSlot)
   if (!visible) return taskTabs || null
 
@@ -889,16 +907,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
 
     <div className="island-chat__actions">
       <button type="button" className="island-chat__keyboard"
-        title={t('islandTasks.new')} aria-label={t('islandTasks.new')} onClick={() => {
-          useIslandAskStore.getState().setOpen(undefined)
-          select(undefined)
-          useIslandTopicStore.getState().createTopic(t('islandTasks.new'))
-          setNewInput(false)
-          setError('')
-          setAskNotice('')
-          setDraft('')
-          input.current?.focus()
-        }}>＋</button>
+        title={t('islandTasks.new')} aria-label={t('islandTasks.new')} onClick={newConversation}>＋</button>
       {keyboard ? <form className="island-chat__form" onSubmit={e => {
         e.preventDefault()
         if (draft.trim()) void sendTyped(draft)
@@ -907,7 +916,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           onChange={e => setDraft(e.target.value)} onKeyDown={e => {
             if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) e.preventDefault()
           }} />
-      </form> : <button className="island-chat__talk" type="button" aria-pressed={listening} aria-label={talkLabel} title={talkLabel}
+      </form> : <Tooltip content={talkLabel} placement="top" disabled={voice.mode !== 'idle'}><button className="island-chat__talk" type="button" aria-pressed={listening} aria-label={talkLabel}
         onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (!e.repeat) startRecording() } }}
         onKeyUp={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); voice.release() } }}
         onContextMenu={e => e.preventDefault()}
@@ -916,7 +925,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         onBlur={() => { if (voice.mode === 'listening') voice.cancel() }}>
         <span className="island-chat__halo" aria-hidden="true" style={{ transform: `scale(${1 + (listening ? voice.level * .48 : 0)})` }} />
         <Mic aria-hidden="true" />
-      </button>}
+      </button></Tooltip>}
       <button type="button" className="island-chat__keyboard" aria-pressed={keyboard}
         title={keyboard ? '返回按住说话' : '键盘输入'} aria-label={keyboard ? '返回按住说话' : '键盘输入'}
         onClick={() => keyboard ? setKeyboard(false) : openKeyboard()}>

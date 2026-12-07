@@ -1,6 +1,7 @@
 {
   "islandTasks": { "active": "{{count}} active", "stop": "Stop", "clear": "Clear",
     "new": "New conversation",
+    "nextTabs": "Next group of tabs ({{page}} / {{total}})",
     "answer": "Answer current question",
     "answerHint": "Choose or enter your answer in the question bubble.",
     "to": "Speak to {{title}}",
