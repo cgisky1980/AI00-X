@@ -20,17 +20,17 @@ export function IslandLimbs({ level, attention, mood }: {
     >
       {level === 1 ? (
         <>
-          <svg width="1" height="1"><path d="M18 16L4 2" /></svg>
-          <svg x="100%" width="1" height="1"><path d="M-18 16L-4 2" /></svg>
-          <svg y="100%" width="1" height="1"><path d="M18 -16L4 -2" /></svg>
-          <svg x="100%" y="100%" width="1" height="1"><path d="M-18 -16L-4 -2" /></svg>
+          <svg width="1" height="1"><path d="M8 8L4 2" /></svg>
+          <svg x="100%" width="1" height="1"><path d="M-8 8L-4 2" /></svg>
+          <svg y="100%" width="1" height="1"><path d="M8 -8L4 -2" /></svg>
+          <svg x="100%" y="100%" width="1" height="1"><path d="M-8 -8L-4 -2" /></svg>
         </>
       ) : (
         <>
-          <svg y="48%" width="1" height="1"><path className="island-limbs__left" d="M4 -2Q-4 0 -12 13" /></svg>
-          <svg x="100%" y="48%" width="1" height="1"><g className="island-limbs__right"><path d="M-4 -2Q4 0 12 13" /></g></svg>
-          <svg x="32%" y="100%" width="1" height="1"><path d="M0 -4Q0 7 -4 14" /></svg>
-          <svg x="68%" y="100%" width="1" height="1"><path d="M0 -4Q0 7 4 14" /></svg>
+          <svg y="48%" width="1" height="1"><path className="island-limbs__left" d="M1 -2Q-4 0 -12 13" /></svg>
+          <svg x="100%" y="48%" width="1" height="1"><g className="island-limbs__right"><path d="M-1 -2Q4 0 12 13" /></g></svg>
+          <svg x="32%" y="100%" width="1" height="1"><path d="M0 -1Q0 7 -4 14" /></svg>
+          <svg x="68%" y="100%" width="1" height="1"><path d="M0 -1Q0 7 4 14" /></svg>
         </>
       )}
     </svg>

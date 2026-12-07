@@ -19,7 +19,7 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
 }) {
   const id = useId()
   const svg = useRef<SVGSVGElement>(null)
-  const [geometry, setGeometry] = useState({ width: 0, height: 0, radius: 0, x: 0, y: 0 })
+  const [geometry, setGeometry] = useState({ width: 0, height: 0, radius: 0, x: 0, y: 0, eyeCutout: '' })
   const [elapsed, setElapsed] = useState(0)
   const clock = useRef(0)
   useLayoutEffect(() => {
@@ -31,7 +31,9 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
       if (!body) return
       const bounds = body.getBoundingClientRect()
       const radius = Number.parseFloat(getComputedStyle(body).borderTopLeftRadius) || 0
-      setGeometry({ width: bounds.width, height: bounds.height, radius, x: bounds.x, y: bounds.y })
+      const eyes = Array.from(body.querySelectorAll('.island-eyes')).map(eye => eye.getBoundingClientRect()).find(rect => rect.width && rect.height)
+      const eyeCutout = eyes ? `M${eyes.left - bounds.left} ${eyes.top - bounds.top}h${eyes.width}v${eyes.height}h-${eyes.width}Z` : ''
+      setGeometry({ width: bounds.width, height: bounds.height, radius, x: bounds.x, y: bounds.y, eyeCutout })
     }
     measure()
     const observer = new ResizeObserver(measure)
@@ -79,13 +81,13 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
     const left = limb === 'left' || limb === 'leftFoot'
     const foot = limb.endsWith('Foot')
     const direction = left ? 1 : -1
-    const inset = level === 1 ? 18 : 4
+    const inset = level === 1 ? 8 : 1
     const rootX = foot && level !== 1 ? width * (left ? .32 : .68) : left ? inset : width - inset
-    const rootY = foot ? height - (level === 1 ? 16 : 4) : level === 1 ? 16 : height * .48 - 2
+    const rootY = foot ? height - (level === 1 ? 8 : 1) : level === 1 ? 8 : height * .48 - 2
     function resolve(pose: Pose) {
       const reach = pose.limbs.find(item => item[0] === limb)
-      const restX = level === 1 ? 14 : foot ? 4 : 16
-      const restY = level === 1 ? (foot ? 14 : -14) : foot ? 18 : 15
+      const restX = level === 1 ? 5 : foot ? 4 : 13
+      const restY = level === 1 ? (foot ? 6 : -6) : 15
       const dx = reach ? reach[1] : -direction * restX
       const dy = reach?.[2] ?? restY
       const inward = dx * direction
@@ -115,16 +117,19 @@ export function IslandGestureLayer({ action, level, reduced, paused = false, tim
   return (
     <svg ref={svg} className="island-gesture" data-gesture={action.id} aria-hidden="true">
       <defs>
+        <clipPath id={id + '-face'}><path clipRule="evenodd" d={`M-256 -256H${width + 256}V${height + 256}H-256Z ${geometry.eyeCutout}`} /></clipPath>
         <clipPath id={id}><rect x={8} y={8} width={Math.max(0, width - 16)} height={Math.max(0, height - 16)} rx={Math.max(0, Math.min(radius, height / 2) - 8)} /></clipPath>
         <g id={id + '-limbs'}>
           {limbs.map(limb => <path key={limb} className="island-gesture__arm" d={segments[limb].path} />)}
         </g>
       </defs>
+      <g clipPath={`url(#${id}-face)`}>
       <use href={'#' + id + '-limbs'} />
       <use href={'#' + id + '-limbs'} className="island-gesture__inside" clipPath={`url(#${id})`} />
       {Icon && <g opacity={propOpacity} transform={`translate(${clamp(mix(from.x, to.x, ease), 15 - x, innerWidth - x - 15)} ${clamp(mix(from.y, to.y, ease), 15 - y, innerHeight - y - 15)}) scale(${.65 + .35 * propOpacity})`}>
         <Icon className="island-gesture__prop" x={-14} y={-14} size={28} />
       </g>}
+      </g>
     </svg>
   )
 }
