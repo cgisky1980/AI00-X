@@ -28,7 +28,9 @@ export function useIslandVoice(
   visible: boolean,
   onText: (text: string, intent?: IntentGuess, options?: VoiceOptions) => Promise<VoiceReply>,
 ) {
-  const [caption, setCaption] = useState('')
+  const [recordingStatus, setRecordingStatus] = useState('')
+  const [transcript, setTranscript] = useState('')
+  const [spokenLine, setSpokenLine] = useState('')
   const [level, setLevel] = useState(0)
   const [error, setError] = useState('')
   const [intentError, setIntentError] = useState('')
@@ -46,7 +48,9 @@ export function useIslandVoice(
     window.clearTimeout(timeout.current)
     session.current?.abort()
     session.current = null
-    setCaption('')
+    setRecordingStatus('')
+    setTranscript('')
+    setSpokenLine('')
     setMode('idle')
     setEmotion('neutral')
   }
@@ -63,7 +67,7 @@ export function useIslandVoice(
       signal.throwIfAborted()
       await playReply(line.text, signal, { speaker, rate: emotionRates[line.emotion], onStart: () => {
         setEmotion(line.emotion)
-        setCaption(line.text)
+        setSpokenLine(line.text)
       } })
     }
   }
@@ -107,7 +111,7 @@ export function useIslandVoice(
       window.clearTimeout(timeout.current)
       const controller = session.current
       if (!controller) return
-      setCaption(transcript)
+      setTranscript(transcript)
       setMode('processing')
       try {
         const reply = await callback.current(transcript, intent, { requestId: 'voice-' + id })
@@ -136,7 +140,7 @@ export function useIslandVoice(
       void acceptTranscript(payload.request, payload.text, intent)
     })
     const started = listenEvent<number>('island_voice_started', ({ payload }) => {
-      if (!closed && payload === request.current) setCaption('正在听')
+      if (!closed && payload === request.current) setRecordingStatus('正在听')
     })
     for (const subscription of [transcript, stop, started, shadow]) {
       void subscription.catch(e => { if (!closed) setError(String(e)) })
@@ -157,7 +161,7 @@ export function useIslandVoice(
     request.current = id
     try {
       setMode('listening')
-      setCaption('继续按住，等待录音开始…')
+      setRecordingStatus('继续按住，等待录音开始…')
       await invoke('set_island_voice_target', { request: id, clear: false })
       if (controller.signal.aborted || request.current !== id) {
         await invoke('set_island_voice_target', { request: id, clear: true })
@@ -170,11 +174,10 @@ export function useIslandVoice(
     if (!request.current) return
     void invoke('set_island_voice_target', { request: request.current, clear: true }).catch(() => {})
     setMode('processing')
-    setCaption('正在识别…')
     timeout.current = window.setTimeout(() => { cancel(); setError('没有收到识别结果，请按住至录音提示出现后再讲话。') }, 30000)
   }
   function stopSpeaking() {
     cancel()
   }
-  return { mode, level, emotion, error, intentError, caption, listen, release, cancel, stopSpeaking, speak }
+  return { mode, level, emotion, error, intentError, recordingStatus, transcript, spokenLine, listen, release, cancel, stopSpeaking, speak }
 }

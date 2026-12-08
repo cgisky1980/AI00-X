@@ -20,7 +20,6 @@ import {
 } from '../store/concierge'
 import { updateTicket, useConcierge } from '../store/conciergeStore'
 import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
-import { IslandTaskFeedback, useFailedTaskReviews } from './IslandTaskFeedback'
 import { buildConversationHistory, buildLongTermMemoryPrompt, buildTopicPrompt, rollTopicSummary } from '../store/islandTopicContext'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
 import { recordIslandIntent } from '../store/islandDiagnostics'
@@ -79,7 +78,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
 }) {
   const { t } = useI18n('vrm')
   const { desk, update } = useConcierge()
-  useFailedTaskReviews(desk.tickets)
   const tasks = desk.tickets.filter(item => !item.dismissed)
   const currentTopic = useIslandTopicStore(s => s.topics.find(item => item.id === s.currentTopicId))
   const [newInput, setNewInput] = useState(false)
@@ -190,7 +188,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }))
   }
 
-  /** 话题消息是 L3「当前一句」与历史的真源。 */
+  /** 话题消息用于恢复岛身字幕和历史记录。 */
   function appendTopic(
     topicId: string | undefined,
     message: Omit<IslandTopicMessage, 'id' | 'at'> & { at?: number },
@@ -887,7 +885,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const statusText = speaking
     ? '正在播报'
     : listening
-      ? (voice.caption || '正在听')
+      ? (voice.recordingStatus || '正在听')
       : processing
         ? '正在识别…'
         : pendingTypedText
@@ -896,7 +894,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             ? '等你回答'
             : '待命'
   const messages = currentTopic?.messages ?? []
-  const latestCaption = messages.filter(message => message.kind !== 'progress').at(-1)?.text
+  let userCaption = voice.transcript || pendingTypedText || draft
+  let assistantCaption = voice.spokenLine
+  for (let index = messages.length - 1; index >= 0 && (!userCaption || !assistantCaption); index--) {
+    const message = messages[index]
+    if (!userCaption && message.role === 'user') userCaption = message.text
+    if (!assistantCaption && message.role === 'assistant' && message.kind !== 'progress') assistantCaption = message.text
+  }
   const recipientTask = tasks.find(item => item.id === recipient)
   const destination = openAskKey ? t('islandTasks.answer') : inputDestination ? t('islandTasks.to', { title: recipientTask?.title ?? currentTopic?.title }) : t('islandTasks.new')
   const talkLabel = listening ? '松开发送' : '按住说话'
@@ -929,14 +933,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       <div className="island-chat__wave" data-active={listening || speaking ? 'true' : 'false'} aria-hidden="true">
         {Array.from({ length: 23 }, (_, index) => <span key={index} />)}
       </div>
-      <IslandCaption className={speaking ? 'island-chat__sentence' : 'island-chat__caption'}
-        text={voice.mode === 'idle' ? (pendingTypedText || draft || latestCaption || '等待输入') : voice.caption} />
+      <IslandCaption className="island-chat__caption island-chat__caption--assistant" text={assistantCaption} />
       {ticket && unfinished(ticket) && progress && <div className="island-chat__cua" role="status" title={progress}>{progress}</div>}
-      <IslandTaskFeedback key={ticket?.id} ticket={ticket} tickets={desk.tickets} anchor={anchor} />
     </div>
 
     {statusSlot && createPortal(<span role="status" title={error || voice.error || askNotice || statusText}>
-      {error || voice.error || askNotice || (voice.mode !== 'idle' || pendingTypedText ? (listening ? '正在听' : statusText) : micUnavailable && !keyboard ? '麦克风不可用' : '')}
+      {error || voice.error || askNotice || (voice.mode !== 'idle' || pendingTypedText ? statusText : micUnavailable && !keyboard ? '麦克风不可用' : '')}
     </span>, statusSlot)}
     {anchor && !region && !capturing && (candidates || pendingPreference || asks.length > 0 && !openAskKey || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
     {candidates && <div className="island-chat__candidates" role="group" aria-label="请选择要回答的选项">
@@ -1041,6 +1043,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>, document.body)}
 
     <div className="island-chat__actions">
+      <IslandCaption className="island-chat__caption island-chat__caption--user" text={userCaption} />
       <PopoverTrigger asChild><button type="button" className="island-chat__attach" aria-label={`管理附件，当前 ${attachments.length} 个`}
         onPointerEnter={event => { if (event.pointerType === 'mouse') { keepAttachmentsOpen(); setAttachmentsOpen(true) } }}
         onPointerLeave={leaveAttachments}>
