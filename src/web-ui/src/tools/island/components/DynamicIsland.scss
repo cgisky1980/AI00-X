@@ -338,6 +338,7 @@
   max-width: none;
   overflow: hidden;
   pointer-events: auto;
+  border-top-left-radius: 0;
 }
 .island-history [role=log] { flex: 1; overscroll-behavior: contain; touch-action: pan-y; user-select: none; cursor: grab; }
 .island-history [role=log]:active { cursor: grabbing; }
