@@ -4,7 +4,9 @@ vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({}))
 vi.mock('@/agent/orchestrator/delegation', () => ({}))
 vi.mock('@/infrastructure/api/aiMemoryApi', () => ({}))
 vi.mock('../src/tools/island/store/islandTopicStore', () => ({}))
-vi.mock('../src/tools/todo/store/todoStore', () => ({}))
+vi.mock('../src/tools/todo/store/todoStore', () => ({
+  useTodoStore: { getState: () => ({ data: { projects: [], tasks: [] } }) },
+}))
 import { addressesIslandTask, baiduNavigation, fullLaunch, navigationUrl, runIslandTurn, shouldDispatchIslandRequest, validateDecision, type Decision } from '../src/tools/island/store/islandDispatch'
 import type { IslandRoute } from '../src/tools/island/store/desktop'
 import { buildConversationHistory } from '../src/tools/island/store/islandTopicContext'
@@ -17,6 +19,11 @@ const launch = (label: string): IslandRoute => ({
 })
 
 describe('灵动岛对话回放', () => {
+  it('仅对无需执行步骤的回复补齐缺失的 steps', () => {
+    expect(validateDecision({ kind: 'qa' } as Decision, '你好')).toEqual({ kind: 'qa', steps: [] })
+    expect(validateDecision({ kind: 'clarify', question: '在哪个网站搜索？' } as Decision, '帮我搜索').steps).toEqual([])
+    expect(() => validateDecision({ kind: 'delegate' } as Decision, '写一份报告')).toThrow()
+  })
   it('拒绝意图类型、步骤或澄清问题无效的调度回复', () => {
     for (const value of [null, { kind: 'browser', steps: [] }, { kind: 'qa', steps: '聊天' }, { kind: 'clarify', steps: [], question: ' ' }]) {
       expect(() => validateDecision(value as Decision, '帮我搜索')).toThrow()

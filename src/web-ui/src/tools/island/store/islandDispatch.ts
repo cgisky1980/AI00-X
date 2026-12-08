@@ -112,6 +112,7 @@ export function navigationUrl(raw: unknown, request: string): string | undefined
 
 export function validateDecision(d: Decision, request: string): Decision {
   if (!d || typeof d !== 'object' || !kinds.includes(d.kind)) throw Error('kind 必须是已定义的调度类型')
+  if (d.steps === undefined && (d.kind === 'qa' || d.kind === 'clarify')) d = { ...d, steps: [] }
   if (!Array.isArray(d.steps) || !d.steps.every(s => typeof s === 'string' && s.trim())) throw Error('steps 必须是字符串数组')
   for (const key of ['projectId', 'workbenchId', 'taskId', 'url', 'question'] as const) {
     if (d[key] !== undefined && (typeof d[key] !== 'string' || !d[key].trim())) throw Error(key + ' 必须是非空字符串')
@@ -191,12 +192,12 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
     try {
       d = parseDecision(response.text)
     } catch (error) {
-      const repaired = await aiApi.completeOnce({
-        ...request,
-        systemPrompt: request.systemPrompt + '\n上一次输出未通过校验。根据原始请求重新生成一条符合契约的调度结果。',
-        userPrompt: JSON.stringify({ input: JSON.parse(request.userPrompt), validationError: (error as Error).message }),
-      })
       try {
+        const repaired = await aiApi.completeOnce({
+          ...request,
+          systemPrompt: request.systemPrompt + '\n上一次输出未通过校验。根据原始请求重新生成一条符合契约的调度结果。',
+          userPrompt: JSON.stringify({ input: JSON.parse(request.userPrompt), validationError: (error as Error).message }),
+        })
         d = parseDecision(repaired.text)
       } catch {
         throw Error('没有得到可执行的调度结果，请换个说法或补充目标。')
