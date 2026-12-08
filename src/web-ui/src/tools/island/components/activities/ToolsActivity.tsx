@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import {
+  Globe,
   LayoutGrid,
   MessageCircle,
   MonitorSmartphone,
@@ -23,6 +24,14 @@ export const ToolsActivity: React.FC = () => {
   const scroll = useHorizontalScroll()
 
   const actions = [
+    {
+      key: 'browser',
+      icon: Globe,
+      label: '浏览器',
+      onClick: () => {
+        WindowAPI.open('browser').catch(error => console.error('打开浏览器失败', error))
+      },
+    },
     {
       key: 'desktop',
       icon: MonitorSmartphone,
@@ -78,6 +87,7 @@ export const ToolsActivity: React.FC = () => {
                 a.onClick()
               }}
               title={a.label}
+              aria-label={a.label}
             >
               <a.icon size={18} strokeWidth={1.5} />
             </button>

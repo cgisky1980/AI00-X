@@ -52,6 +52,9 @@ export default function BrowserWindowApp() {
     })}</nav>
   return <WindowTitleBar title="浏览器" leading={tabs} skinMenuRef={setMenu}>
     <main className="browser-window" ref={content} style={{ boxSizing: 'border-box', paddingTop: clearance }}>
+    <section hidden={!!active}>
+      <BrowserPanel isActive={!active} />
+    </section>
     {pages.map(page => <section hidden={page.id !== active} key={page.id}>
       <BrowserPanel isActive={page.id === active} initialUrl={page.url} taskId={page.id} />
     </section>)}
