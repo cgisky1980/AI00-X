@@ -853,7 +853,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     setError('')
     setAskNotice('')
   }
-  const historyTabs = <nav className="island-task-strip" aria-label="对话编号">
+  const historyTabs = <nav className="island-task-strip no-penetrate" aria-label="对话编号"
+    onPointerDown={event => event.stopPropagation()}>
       <div className="island-task-strip__tabs">
         {tabs.slice(page * pageSize, (page + 1) * pageSize).map((item, index) => <div key={item.id} className="island-task-tab" data-selected={item.id === activeTab}>
           <button type="button" className="island-task-tab__title" aria-pressed={item.id === activeTab}
@@ -876,6 +877,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         onClick={() => setTabPage(page === lastPage ? 0 : page + 1)}>›</button>}
     </nav>
   if (!visible) return null
+  const shell = anchor?.closest('.island-shell')
 
   const listening = voice.mode === 'listening'
   const speaking = voice.mode === 'speaking'
@@ -905,11 +907,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
 
   const history = <div className="island-history">
-    {historyTabs}
     <div ref={historyLog} role="log" aria-label="对话记录"
       onScroll={e => { const log = e.currentTarget; stickToEnd.current = log.scrollHeight - log.clientHeight - log.scrollTop < 8 }}
       onPointerDown={e => {
-        if (e.pointerType !== 'mouse' || e.button !== 0) return
+        if (e.pointerType !== 'mouse' || e.button !== 0 || !e.isPrimary) return
+        e.stopPropagation()
         historyDrag.current = { y: e.clientY, top: e.currentTarget.scrollTop }
         e.currentTarget.setPointerCapture(e.pointerId)
       }}
@@ -969,9 +971,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>}
 
     </IslandSidecar>}
-    {anchor && !region && !capturing && historyOpen && <IslandSidecar anchor={anchor} leftOnly label="对话记录">
-      {history}
-    </IslandSidecar>}
+    {shell && tabs.length > 0 && createPortal(historyTabs, shell)}
+    {shell && !region && !capturing && historyOpen && createPortal(
+      <aside className="island-sidecar island-history-panel no-penetrate" aria-label="对话记录"
+        onPointerDown={event => event.stopPropagation()} onPointerMove={event => event.stopPropagation()}
+        onPointerUp={event => event.stopPropagation()} onPointerCancel={event => event.stopPropagation()}>
+        {history}
+      </aside>, shell)}
     <PopoverContent className="island-chat__attachments no-penetrate" aria-label="本次对话附件"
       side="left" align="end" collisionPadding={8} onOpenAutoFocus={event => event.preventDefault()}
       onCloseAutoFocus={event => event.preventDefault()} onPointerEnter={keepAttachmentsOpen}

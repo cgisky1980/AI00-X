@@ -2,9 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { refreshRegions } from '../../../infrastructure/overlay'
 
-export function IslandSidecar({ anchor, children, leftOnly = false, label = '灵动岛附加内容' }: {
-  anchor: HTMLElement; children: ReactNode; leftOnly?: boolean; label?: string
-}) {
+export function IslandSidecar({ anchor, children }: { anchor: HTMLElement; children: ReactNode }) {
   const ref = useRef<HTMLElement>(null)
   useEffect(() => {
     const panel = ref.current
@@ -17,7 +15,7 @@ export function IslandSidecar({ anchor, children, leftOnly = false, label = '灵
       const width = panel.offsetWidth
       const height = panel.offsetHeight
       const side = rect.left >= width + gap * 2 ? rect.left - width - gap
-        : !leftOnly && rect.right + width + gap * 2 <= innerWidth ? rect.right + gap : undefined
+        : rect.right + width + gap * 2 <= innerWidth ? rect.right + gap : undefined
       const x = side ?? Math.max(gap, Math.min(innerWidth - width - gap, rect.left))
       const y = side !== undefined ? rect.top + rect.height / 2 - height / 2
         : rect.bottom + height + gap <= innerHeight ? rect.bottom + gap : rect.top - height - gap
@@ -33,8 +31,8 @@ export function IslandSidecar({ anchor, children, leftOnly = false, label = '灵
     observer.observe(panel)
     const timer = window.setInterval(place, 80)
     return () => { observer.disconnect(); clearInterval(timer); requestAnimationFrame(refreshRegions) }
-  }, [anchor, leftOnly])
-  return createPortal(<aside ref={ref} className="island-sidecar no-penetrate" aria-label={label}>{children}</aside>, document.body)
+  }, [anchor])
+  return createPortal(<aside ref={ref} className="island-sidecar no-penetrate" aria-label="灵动岛附加内容">{children}</aside>, document.body)
 }
 export function IslandCaption({ text, className }: { text: string; className: string }) {
   const track = useRef<HTMLSpanElement>(null)
