@@ -391,7 +391,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       if (!answer.trim()) throw new Error('Empty reply')
     } catch {
       retry = true
-      setDraft(outcome.desk.messages.at(-2)?.text ?? '')
+      if (source === '语音') setDraft(value => value || outcome.desk.messages.at(-2)?.text || '')
       recordIslandIntent({ source: islandModel(vision ? 'vision' : 'assistant'), label: '回答失败', confidence: 0 })
       answer = '模型回答失败，原话已保留，可以切换模型后重试。'
     }
@@ -556,7 +556,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: '正在判断如何处理请求' })
           decision = await decideIslandRequest(text, topic, guess?.label ?? intent?.label, materialHints, islandModel())
         } catch (error) {
-          setDraft(text)
+          if (source === '语音') setDraft(value => value || text)
           return { ...clarify('这次请求没有完成，原话已保留。' + String(error), turn.topicId), retry: true }
         }
       }
@@ -628,11 +628,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   async function sendTyped(text: string) {
     if (sendingTyped.current) return
     sendingTyped.current = true
+    setDraft(value => value === text ? '' : value)
     try {
       const receipt = await send(text, '文字', openAskKey ? 'ask:' + openAskKey : inputDestination)
-      if ('retry' in receipt && receipt.retry) return
-      setDraft(value => value === text ? '' : value)
-    } catch (e) { setError(String(e)) }
+      if ('retry' in receipt && receipt.retry) {
+        setDraft(value => value || text)
+        return
+      }
+      if (receipt.speak && receipt.text) void voice.speak(receipt.text)
+    } catch (e) {
+      setDraft(value => value || text)
+      setError(String(e))
+    }
     finally { sendingTyped.current = false }
   }
 
