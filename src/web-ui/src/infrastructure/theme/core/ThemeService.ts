@@ -23,6 +23,7 @@ import { DEFAULT_DARK_THEME_ID, DEFAULT_LIGHT_THEME_ID, themeConfigFromSkin } fr
 import { configAPI } from '@/infrastructure/api';
 import { monacoThemeSync } from '../integrations/MonacoThemeSync';
 import { createLogger } from '@/shared/utils/logger';
+import { WINDOW_SKIN_SNAPSHOT } from '../primeWindowSkin';
 import {
   builtinSkins,
   checkSkin,
@@ -353,6 +354,7 @@ export class ThemeService {
     const skin = override ?? this.getSkin();
     this.currentTheme = themeConfigFromSkin(skin);
     if (typeof document === 'undefined') return;
+    if (!override && !isBuiltinSkin(skin.id)) mirrorToStorage(WINDOW_SKIN_SNAPSHOT, JSON.stringify(skin));
 
     const root = document.documentElement;
     root.setAttribute('data-theme', skin.mode === 'light' ? DEFAULT_LIGHT_THEME_ID : DEFAULT_DARK_THEME_ID);

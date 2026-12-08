@@ -22,9 +22,9 @@
         if (mode !== 'dark' && mode !== 'light') {
           if (sel === 'ai00-x-light') mode = 'light';
           else if (sel === 'ai00-x-dark') mode = 'dark';
-          else mode = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          else mode = root.getAttribute('data-app-theme-type') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
         }
-        root.setAttribute('data-skin', skin || 'soot-lime');
+        root.setAttribute('data-skin', skin || (mode === 'light' ? 'teal-paper' : 'soot-lime'));
         root.setAttribute('data-theme', mode === 'light' ? 'ai00-x-light' : 'ai00-x-dark');
         root.setAttribute('data-theme-type', mode);
       })();
@@ -57,9 +57,11 @@
       }
       /* 放在 data-app-theme-type 之后：两属性不一致时以镜像（data-theme-type）为准 */
       html[data-theme-type='light'] {
+        color-scheme: light;
         background-color: var(--skin-bg, #f4f2ec);
       }
       html[data-theme-type='dark'] {
+        color-scheme: dark;
         background-color: var(--skin-bg, #242729);
       }
       @media (prefers-color-scheme: light) {
@@ -71,11 +73,16 @@
       body {
         background-color: inherit;
       }
+      .browser-startup {
+        padding: var(--size-gap-4, 1rem);
+        color: var(--color-text-primary, CanvasText);
+        background-color: var(--color-bg-primary, Canvas);
+      }
     </style>
   </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root"><p class="browser-startup" role="status">正在打开浏览器…</p></div>
     <script type="module" src="/src/browser-main.tsx"></script>
   </body>
 </html>

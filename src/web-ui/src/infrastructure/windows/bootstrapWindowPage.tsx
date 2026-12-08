@@ -41,6 +41,8 @@ export interface WindowPageOptions {
    * `ConfirmDialogRenderer` 始终挂载——它接管原生 confirm/prompt，与 toast 无关。
    */
   toast?: boolean;
+  /** Render using the HTML theme mirror while desktop preferences synchronize. */
+  renderBeforePreferences?: boolean;
   /**
    * 自绘标题栏（WindowTitleBar）。仅适用于注册表里 `decorations:false`
    * 的无边框窗口；传入后 Root 渲染在标题栏下方的内容区，不再占满整窗。
@@ -63,28 +65,38 @@ export async function bootstrapWindowPage(options: WindowPageOptions): Promise<v
   installDialogShim();
   const log = createLogger(name);
 
-  await initLogger();
+  async function initializePreferences() {
+    await initLogger();
 
-  const { initializeFrontendLogLevelSync } = await import(
-    '../config/services/FrontendLogLevelSync'
-  );
-  await initializeFrontendLogLevelSync();
+    const { initializeFrontendLogLevelSync } = await import(
+      '../config/services/FrontendLogLevelSync'
+    );
+    await initializeFrontendLogLevelSync();
 
-  log.info(`Initializing ${name}`);
+    log.info(`Initializing ${name}`);
 
-  const { themeService } = await import('../theme');
-  await themeService.initialize();
+    const { themeService } = await import('../theme');
+    await themeService.initialize();
 
-  const { settingsSyncService } = await import('../services/infra/SettingsSyncService');
-  settingsSyncService.start();
+    const { settingsSyncService } = await import('../services/infra/SettingsSyncService');
+    settingsSyncService.start();
 
-  const { useThemeStore } = await import('../theme/store/themeStore');
-  await useThemeStore.getState().initialize();
+    const { useThemeStore } = await import('../theme/store/themeStore');
+    await useThemeStore.getState().initialize();
+  }
 
-  const { I18nProvider, useI18n } = await import('../i18n');
-  const { ToastProvider, ConfirmDialogRenderer } = await import('@/component-library');
-  const AppErrorBoundary = (await import('../../app/components/AppErrorBoundary')).default;
-  const Root = (await load()).default;
+  if (!options.renderBeforePreferences) await initializePreferences();
+  const [
+    { I18nProvider, useI18n },
+    { ToastProvider, ConfirmDialogRenderer },
+    { default: AppErrorBoundary },
+    { default: Root },
+  ] = await Promise.all([
+    import('../i18n'),
+    import('@/component-library'),
+    import('../../app/components/AppErrorBoundary'),
+    load(),
+  ]);
 
   // titleBar 模式：Root 包进自绘标题栏 shell（children = 窗口内容）
   let content: ReactNode = <Root {...(props ?? {})} />;
@@ -123,4 +135,7 @@ export async function bootstrapWindowPage(options: WindowPageOptions): Promise<v
   );
 
   log.info(`${name} started successfully`);
+  if (options.renderBeforePreferences) {
+    void initializePreferences().catch(error => log.error('Window preference initialization failed', error));
+  }
 }
