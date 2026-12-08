@@ -6,12 +6,9 @@ import type { IslandRoute } from './desktop'
 import type { IslandTopic } from './islandTopicStore'
 import { recordIslandIntent } from './islandDiagnostics'
 
-export type ModelRole = 'assistant' | 'vision' | 'computer'
-export function modelKey(role: ModelRole) {
-  return role === 'assistant' ? 'ai00-x:island-model' : 'ai00-x:island-model-' + role
-}
-export function islandModel(role: ModelRole = 'assistant'): string {
-  return localStorage.getItem(modelKey(role)) || (role === 'vision' ? islandModel() : 'primary')
+export const islandModelKey = 'ai00-x:island-model'
+export function islandModel(): string {
+  return localStorage.getItem(islandModelKey) || 'primary'
 }
 
 export function fullLaunch(text: string, route?: IslandRoute) {

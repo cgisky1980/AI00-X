@@ -117,6 +117,7 @@
     }
   },
   "islandAssistant": {
+    "model": { "title": "模型", "label": "助手模型", "follow": "跟随主模型" },
     "title": "灵动岛助手",
     "subtitle": "设置岛上助手的称呼、语气、播报与长期偏好边界。",
     "enable": {

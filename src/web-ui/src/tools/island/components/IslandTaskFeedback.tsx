@@ -40,7 +40,7 @@ export function useFailedTaskReviews(tickets: Ticket[]) {
 async function analyze(ticketId: string, record: Feedback) {
   if (analyzing.has(record.id)) return
   analyzing.add(record.id)
-  const model = islandModel('assistant')
+  const model = islandModel()
   let result: Partial<Feedback>
   try {
     const reply = await aiApi.completeOnce({

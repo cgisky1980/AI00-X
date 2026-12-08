@@ -436,9 +436,19 @@
   display: flex;
   align-items: center;
   gap: var(--size-gap-1);
+  .island-chat__history-controls {
+    order: -1;
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: var(--size-gap-1);
+  }
   .island-chat__new {
-    order: -1; flex: none; padding: var(--size-gap-1) var(--size-gap-2);
-    color: var(--island-accent); background: transparent; border: 0; cursor: pointer; font-size: var(--font-size-lg);
+    display: grid;
+    place-items: center;
+    flex: none;
+    padding: var(--size-gap-1) var(--size-gap-2);
+    color: var(--island-accent); background: transparent; border: 0; cursor: pointer;
   }
   grid-area: 1 / 1;
   min-width: 0;

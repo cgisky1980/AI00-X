@@ -5,9 +5,8 @@
  * 学习记录与灵动岛来源的长期偏好。
  * 诊断页：只读展示 JEV、TTS、麦克风与最近语音意图。
  */
-import { dshSession } from '@/infrastructure/api/service-api/DshAPI';
 import { ModelSelector } from '@/shared/components/ModelSelector';
-import { modelKey, type ModelRole } from '@/tools/island/store/islandDispatch';
+import { islandModelKey } from '@/tools/island/store/islandDispatch';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -53,7 +52,6 @@ import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import type { SpeakerInfo } from '../../../tools/vrm/types';
 import './IslandAssistantConfig.scss';
-import { IslandGesturePreview } from '@/tools/island/components/IslandGesturePreview';
 
 const FALLBACK_SPEAKERS: SpeakerInfo[] = [{ id: 'Serena', name: 'Serena', gender: null, age: null }];
 
@@ -68,20 +66,11 @@ export const IslandAssistantPage: React.FC = () => {
   const { t } = useTranslation('settings');
   const enabled = useIslandEnabled();
   const persona = useIslandPersona();
-  const [computerModels, setComputerModels] = useState<{value: string; label: string}[]>([]);
-  useEffect(() => {
-    let mounted = true;
-    void dshSession.models('').then(catalog => {
-      const provider = catalog.groups.find(group => group.id === 'ai00-x');
-      if (mounted) setComputerModels(provider?.models.map(m => ({ value: m.id, label: m.name })) ?? []);
-    }).catch(() => {});
-    return () => { mounted = false; };
-  }, []);
-  const [, refreshModels] = useState(0);
-  function chooseModel(role: ModelRole, value?: string) {
-    if (value) localStorage.setItem(modelKey(role), value);
-    else localStorage.removeItem(modelKey(role));
-    refreshModels(count => count + 1);
+  const [model, setModel] = useState(() => localStorage.getItem(islandModelKey) ?? undefined);
+  function chooseModel(value?: string) {
+    if (value) localStorage.setItem(islandModelKey, value);
+    else localStorage.removeItem(islandModelKey);
+    setModel(value);
   }
   const [speakers, setSpeakers] = useState<SpeakerInfo[]>(FALLBACK_SPEAKERS);
   const [flash, setFlashState] = useState('');
@@ -334,20 +323,13 @@ export const IslandAssistantPage: React.FC = () => {
           </ConfigPageRow>
         </ConfigPageSection>
 
-        <ConfigPageSection title="动作预览">
-          <ConfigPageRow label="灵动岛动作" multiline><IslandGesturePreview /></ConfigPageRow>
-        </ConfigPageSection>
-
-        <ConfigPageSection title="模型" description="Computer Use 每一步都要一次模型往返（实测占整轮约 58%），建议给「Computer Use 模型」选低推理/快速档；留空则跟随主模型。">
-          {(['assistant', 'vision', 'computer'] as const).map(role => (
-            <ConfigPageRow key={role} label={{ assistant: '助手模型', vision: '图像理解模型', computer: 'Computer Use 模型' }[role]}>
-              {role === 'computer' ? <Select options={[{ value: 'primary', label: '跟随主模型' }, ...computerModels]}
-                value={localStorage.getItem(modelKey(role)) || 'primary'} onChange={value => chooseModel(role, String(value))} /> : <ModelSelector currentMode="agent" controlledValue={localStorage.getItem(modelKey(role))}
-                displayLabel={localStorage.getItem(modelKey(role)) || (role === 'vision' ? '跟随助手模型' : '跟随主模型')}
-                onControlledSelect={value => chooseModel(role, value)} />}
-              <Button size="small" onClick={() => chooseModel(role)}>恢复跟随</Button>
-            </ConfigPageRow>
-          ))}
+        <ConfigPageSection title={t('islandAssistant.model.title')}>
+          <ConfigPageRow label={t('islandAssistant.model.label')}>
+            <ModelSelector currentMode="agent" controlledValue={model ?? ''}
+              displayLabel={model || t('islandAssistant.model.follow')}
+              onControlledSelect={chooseModel} />
+            <Button size="small" onClick={() => chooseModel()}>{t('islandAssistant.model.follow')}</Button>
+          </ConfigPageRow>
         </ConfigPageSection>
 
         <ConfigPageSection title={t('islandAssistant.persona.title')} description={t('islandAssistant.persona.description')}>

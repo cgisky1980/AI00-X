@@ -117,6 +117,7 @@
     }
   },
   "islandAssistant": {
+    "model": { "title": "Model", "label": "Assistant model", "follow": "Use primary model" },
     "title": "Dynamic Island Assistant",
     "subtitle": "Configure the island assistant's name, tone, speech, and long-term preference boundaries.",
     "enable": {

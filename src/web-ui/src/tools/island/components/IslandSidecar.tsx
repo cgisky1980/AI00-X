@@ -2,7 +2,9 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { refreshRegions } from '../../../infrastructure/overlay'
 
-export function IslandSidecar({ anchor, children }: { anchor: HTMLElement; children: ReactNode }) {
+export function IslandSidecar({ anchor, children, leftOnly = false, label = '灵动岛附加内容' }: {
+  anchor: HTMLElement; children: ReactNode; leftOnly?: boolean; label?: string
+}) {
   const ref = useRef<HTMLElement>(null)
   useEffect(() => {
     const panel = ref.current
@@ -15,7 +17,7 @@ export function IslandSidecar({ anchor, children }: { anchor: HTMLElement; child
       const width = panel.offsetWidth
       const height = panel.offsetHeight
       const side = rect.left >= width + gap * 2 ? rect.left - width - gap
-        : rect.right + width + gap * 2 <= innerWidth ? rect.right + gap : undefined
+        : !leftOnly && rect.right + width + gap * 2 <= innerWidth ? rect.right + gap : undefined
       const x = side ?? Math.max(gap, Math.min(innerWidth - width - gap, rect.left))
       const y = side !== undefined ? rect.top + rect.height / 2 - height / 2
         : rect.bottom + height + gap <= innerHeight ? rect.bottom + gap : rect.top - height - gap
@@ -31,10 +33,9 @@ export function IslandSidecar({ anchor, children }: { anchor: HTMLElement; child
     observer.observe(panel)
     const timer = window.setInterval(place, 80)
     return () => { observer.disconnect(); clearInterval(timer); requestAnimationFrame(refreshRegions) }
-  }, [anchor])
-  return createPortal(<aside ref={ref} className="island-sidecar no-penetrate" aria-label="灵动岛附加内容">{children}</aside>, document.body)
+  }, [anchor, leftOnly])
+  return createPortal(<aside ref={ref} className="island-sidecar no-penetrate" aria-label={label}>{children}</aside>, document.body)
 }
-
 export function IslandCaption({ text, className }: { text: string; className: string }) {
   const track = useRef<HTMLSpanElement>(null)
   const animation = useRef<Animation | undefined>(undefined)
@@ -55,19 +56,4 @@ export function IslandCaption({ text, className }: { text: string; className: st
     onMouseEnter={move} onMouseLeave={stop} onFocus={move} onBlur={stop}>
     <span ref={track}>{text}</span>
   </p>
-}
-
-export function IslandBasket({ anchor, children, open }: { anchor: HTMLElement; children: ReactNode; open: boolean }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const shell = anchor.closest('.island-shell')
-  useEffect(() => {
-    if (!open || !ref.current) return
-    const observer = new ResizeObserver(refreshRegions)
-    observer.observe(ref.current)
-    refreshRegions()
-    return () => { observer.disconnect(); requestAnimationFrame(refreshRegions) }
-  }, [open, shell])
-  return open && shell && createPortal(<div className="island-basket">
-    <div ref={ref} className="island-materials-panel no-penetrate" aria-label="对话记录">{children}</div>
-  </div>, shell)
 }
