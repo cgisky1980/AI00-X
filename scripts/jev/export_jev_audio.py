@@ -6,7 +6,10 @@ mel filters -> conv encoder -> adaptor -> text backbone embeddings.
 Usage (from client/):
   C:/work/ajev/Qwen-Audio-Jev/.venv/Scripts/python.exe scripts/jev/export_jev_audio.py \
       --checkpoint C:/work/ajev/Qwen-Audio-Jev/checkpoints/Qwen-Audio-3.1-Jev-Tiny \
-      --output .ai00-x-dev/jev/jev-audio-f32.safetensors
+      --output .ai00-x-dev/models/jev/jev-audio-f32.safetensors
+
+模型只保留一份：运行时模型目录是 `.ai00-x-dev/models/jev`（`target/release/models`
+是指向它的 junction）。不要再导出到 `.ai00-x-dev/jev/`，否则会多占约 700MB。
 """
 import argparse
 import json

@@ -133,6 +133,37 @@ pub fn transcribe_pcm(samples: Vec<f32>) -> Result<String, String> {
 static TTS_ENGINE: Lazy<Arc<Mutex<Option<crate::tts::TtsEngine>>>> =
     Lazy::new(|| Arc::new(Mutex::new(None)));
 
+/// 文件转写入口（评测 / 音频导入）：把 `AsrTask::File` 交给 ASR worker。
+///
+/// worker 在转写成功后会删除传入文件，调用方必须传副本路径。
+pub fn transcribe_file(path: String) -> Result<String, String> {
+    if !ASR_ENGINE_INITIALIZED.load(Ordering::SeqCst) {
+        let model_dir = ASR_MODEL_DIR
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| {
+                runtime::get_models_dir()
+                    .join("asr")
+                    .to_string_lossy()
+                    .to_string()
+            });
+        do_reinit_asr(&model_dir)?;
+    }
+    let (result_tx, result_rx) = mpsc::channel();
+    {
+        let guard = ASR_REQUEST_TX
+            .lock()
+            .map_err(|_| "ASR channel lock failed".to_string())?;
+        let tx = guard.as_ref().ok_or("ASR worker not ready".to_string())?;
+        tx.send((AsrTask::File(path), result_tx))
+            .map_err(|_| "ASR worker send failed".to_string())?;
+    }
+    result_rx
+        .recv_timeout(std::time::Duration::from_secs(180))
+        .map_err(|_| "ASR file transcribe timeout".to_string())?
+}
+
 #[allow(dead_code)]
 enum TtsRequest {
     Generate {

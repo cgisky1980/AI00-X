@@ -26,6 +26,9 @@ target/
 .ai00-x-dev/
 .tools/
 
+# Comprehensive eval run artifacts (results live outside git; summary goes to 参考/)
+test/eval/results/
+
 # Router head training artifacts (large binaries, distributed via model repos)
 scripts/router_head/.venv/
 scripts/router_head/data/

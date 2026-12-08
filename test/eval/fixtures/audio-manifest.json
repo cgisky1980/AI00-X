@@ -1,0 +1,26 @@
+{
+  "note": "JEV 音频评测用精选子集（20 条），取自 client/.ai00-x-dev/jev/launch/manifest-launch.json。音源为 TTS 合成（huihui/kangkang/yaoyao），非真人录音；路径为当前机器本地路径，换机需重新生成。",
+  "source": "client/.ai00-x-dev/jev/launch",
+  "items": [
+    { "id": "launch-browser-huihui", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\launch-browser-huihui.wav", "text": "打开浏览器", "voice": "huihui", "tags": ["launch"] },
+    { "id": "launch-notepad-yaoyao", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\launch-notepad-yaoyao.wav", "text": "打开记事本", "voice": "yaoyao", "tags": ["launch"] },
+    { "id": "launch-firefox-huihui", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\launch-firefox-huihui.wav", "text": "开一下火狐", "voice": "huihui", "tags": ["launch"] },
+    { "id": "launch-chrome-kangkang", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\launch-chrome-kangkang.wav", "text": "启动 Chrome", "voice": "kangkang", "tags": ["launch"] },
+    { "id": "launch-common-browser-yaoyao", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\launch-common-browser-yaoyao.wav", "text": "打开我常用的浏览器", "voice": "yaoyao", "tags": ["launch"] },
+    { "id": "launch-wechat-kangkang", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\launch-wechat-kangkang.wav", "text": "打开微信", "voice": "kangkang", "tags": ["launch"] },
+    { "id": "compound-negation-kangkang", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\compound-negation-kangkang.wav", "text": "别打开浏览器，打开记事本", "voice": "kangkang", "tags": ["launch", "compound"] },
+    { "id": "compound-correction-huihui", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\compound-correction-huihui.wav", "text": "不是让你打开浏览器，是打开工作台", "voice": "huihui", "tags": ["launch", "compound"] },
+    { "id": "guard-negation-huihui", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\guard-negation-huihui.wav", "text": "别打开浏览器", "voice": "huihui", "tags": ["guard", "negation"] },
+    { "id": "guard-negation-firefox-kangkang", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\guard-negation-firefox-kangkang.wav", "text": "先别启动火狐", "voice": "kangkang", "tags": ["guard", "negation"] },
+    { "id": "guard-how-browser-yaoyao", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\guard-how-browser-yaoyao.wav", "text": "怎么打开浏览器？", "voice": "yaoyao", "tags": ["guard", "question"] },
+    { "id": "guard-why-failure-huihui", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\guard-why-failure-huihui.wav", "text": "为什么浏览器打不开", "voice": "huihui", "tags": ["guard", "failure"] },
+    { "id": "guard-cancel-kangkang", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\guard-cancel-kangkang.wav", "text": "打开浏览器，算了", "voice": "kangkang", "tags": ["guard", "cancel"] },
+    { "id": "guard-quoted-yaoyao", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\guard-quoted-yaoyao.wav", "text": "说“打开浏览器”是什么意思", "voice": "yaoyao", "tags": ["guard", "quoted"] },
+    { "id": "guard-status-huihui", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\guard-status-huihui.wav", "text": "打开浏览器了吗", "voice": "huihui", "tags": ["guard", "status"] },
+    { "id": "guard-modal-question-kangkang", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\guard-modal-question-kangkang.wav", "text": "能不能打开浏览器", "voice": "kangkang", "tags": ["guard", "question"] },
+    { "id": "none-research-browser-huihui", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\none-research-browser-huihui.wav", "text": "帮我调研浏览器", "voice": "huihui", "tags": ["none", "delegate"] },
+    { "id": "none-weather-kangkang", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\none-weather-kangkang.wav", "text": "今天北京天气怎么样？", "voice": "kangkang", "tags": ["none", "qa"] },
+    { "id": "alias-work-browser-huihui", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\alias-work-browser-huihui.wav", "text": "以后我说工作浏览器就是 Edge", "voice": "huihui", "tags": ["alias"] },
+    { "id": "alias-remember-kangkang", "path": "C:\\work\\ai00-x-dev\\client\\.ai00-x-dev\\jev\\launch\\audio\\alias-remember-kangkang.wav", "text": "记住，工作浏览器就是 Edge", "voice": "kangkang", "tags": ["alias"] }
+  ]
+}

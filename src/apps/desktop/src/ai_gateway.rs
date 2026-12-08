@@ -583,6 +583,18 @@ async fn chat_completions(req: &mut Request, res: &mut Response) {
         }
     };
 
+    // 空 messages 直接拒绝：本地 3B 在无历史时会把空 prompt 当续写任务，
+    // 产出与请求无关的正文（2026-12-08 综合评测复现：HTTP 200 + 乱文）。
+    let messages_ok = body
+        .get("messages")
+        .and_then(|v| v.as_array())
+        .is_some_and(|messages| !messages.is_empty());
+    if !messages_ok {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.body(json!({"error": {"message": "messages must be a non-empty array"}}).to_string());
+        return;
+    }
+
     let model = body
         .get("model")
         .and_then(|v| v.as_str())
@@ -902,6 +914,25 @@ async fn local_rwkv_sse(
     } else {
         messages
     };
+    // JSON 模式（OpenAI `response_format: {"type":"json_object"}`）：
+    // 无工具对话才启用。正文改为缓冲，结束后去围栏校验，失败重试一次。
+    let json_mode = !has_tools
+        && !rounds_exhausted
+        && body
+            .get("response_format")
+            .and_then(|v| v.get("type"))
+            .and_then(|v| v.as_str())
+            == Some("json_object");
+    let messages = if json_mode {
+        let mut messages = messages;
+        messages.push(json!({
+            "role": "system",
+            "content": "Return only one valid JSON object: double quotes, no markdown fences, no explanations.",
+        }));
+        messages
+    } else {
+        messages
+    };
     // 终结型工具已成功的下一轮：不再推理，直接以证据收尾。
     // 3B 在拿到 write / ai00_research_collect 的结果后无法自行停止（工具轮预填
     // 使模型只能继续产出工具调用，见 openai_messages_to_rwkv_prompt 末尾），
@@ -1002,7 +1033,9 @@ async fn local_rwkv_sse(
     // 熔断轮同样全缓冲：终答要先收敛成一行 DONE:/BLOCKED:（见 finalize_exhausted_text）。
     let (tx, rx_body) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, salvo::Error>>();
     let model_name = MODEL_RWKV.to_string();
-    let stream_inline_text = !has_tools && !rounds_exhausted;
+    let stream_inline_text = !has_tools && !rounds_exhausted && !json_mode;
+    // JSON 重试复用同一 stop/会话键（缓存命中）。
+    let json_retry_stop = stop.clone();
     // 熔断轮判定"证据 vs 失败"用的历史（含本回合所有工具结果）
     let task_path_hint = hinted_path(&messages);
     let file_hint = hinted_file_path(&messages);
@@ -1095,11 +1128,21 @@ async fn local_rwkv_sse(
             c.as_ref()
                 .is_some_and(|(_, a)| serde_json::from_str::<Value>(a).is_err())
         };
+        // 未知工具名 / 参数 schema 不合格同样要触发一次自愈重试（收窄工具集），
+        // 不能原样下发（见 unknown_tool_rejection / args_schema_violation）。
+        let unusable_call = |c: &Option<(String, String)>| {
+            c.as_ref().is_some_and(|(n, a)| {
+                unknown_tool_rejection(n, &tool_names).is_some()
+                    || args_schema_violation(n, a, tools.as_deref()).is_some()
+            })
+        };
         if has_tools
             && !rounds_exhausted
             && tool_retry_enabled()
             && !tx.is_closed()
-            && (invalid_args(&call) || (call.is_none() && looks_like_tool_call_text(&text)))
+            && (invalid_args(&call)
+                || unusable_call(&call)
+                || (call.is_none() && looks_like_tool_call_text(&text)))
         {
             if let Some(tool_defs) = tools.as_deref() {
                 let (messages_retry, narrowed) =
@@ -1162,6 +1205,20 @@ async fn local_rwkv_sse(
         }
         if let Some((name, arguments)) = call {
             let arguments = apply_summary_path_hint(&name, arguments, file_hint.as_deref());
+            if let Some(reason) = unknown_tool_rejection(&name, &tool_names) {
+                log::warn!("[ai-gateway] rejected unknown tool {name}; allowed={tool_names:?}");
+                let chunk = sse_error("AI00X_TOOL_UNKNOWN", &reason);
+                let _ = tx.send(Ok(Bytes::from(chunk)));
+                let _ = tx.send(Ok(Bytes::from("data: [DONE]\n\n")));
+                return;
+            }
+            if let Some(reason) = args_schema_violation(&name, &arguments, tools.as_deref()) {
+                log::warn!("[ai-gateway] rejected {name} args: {reason}");
+                let chunk = sse_error("AI00X_TOOL_ARGS", &format!("工具参数不可用：{reason}"));
+                let _ = tx.send(Ok(Bytes::from(chunk)));
+                let _ = tx.send(Ok(Bytes::from("data: [DONE]\n\n")));
+                return;
+            }
             if let Some(reason) = write_rejection(&name, &arguments) {
                 // 空写会整文件覆盖 → 清空既有交付物；超长写会让 3B 退化。
                 // 强制本地路径（rwkv-local）也必须拦，工人正是走这条路。
@@ -1209,18 +1266,82 @@ async fn local_rwkv_sse(
             let _ = tx.send(Ok(Bytes::from("data: [DONE]\n\n")));
             return;
         } else {
+            // JSON 模式：缓冲正文 → 去围栏 → 校验；失败重试一次（同会话键，
+            // 只多付几十 token 的 prefill）。仍失败则显式报 AI00X_JSON_INVALID，
+            // 不把伪 JSON 交给调用方。
+            let mut final_text = text;
+            if json_mode {
+                match parse_json_output(&final_text) {
+                    Some(value) => final_text = value.to_string(),
+                    None => {
+                        log::warn!("[ai-gateway] json mode: draft invalid, retrying once");
+                        let mut retry_messages = messages_for_evidence.clone();
+                        retry_messages.push(json!({
+                            "role": "system",
+                            "content": "Return only one valid JSON object: double quotes, no markdown fences, no explanations.",
+                        }));
+                        let retry_prompt = openai_messages_to_rwkv_prompt(&retry_messages, None);
+                        let mut recovered: Option<String> = None;
+                        if let Ok(mut rx_json) = pool_infer(
+                            retry_prompt,
+                            max_tokens.min(512),
+                            0.1,
+                            1,
+                            0.0,
+                            0.0,
+                            0.996,
+                            Some(json_retry_stop.clone()),
+                            Some(retry_session.clone()),
+                            false,
+                            false,
+                            String::new(),
+                        )
+                        .await
+                        {
+                            let mut retry_text = String::new();
+                            while let Some(event) = rx_json.recv().await {
+                                match event {
+                                    InferenceEvent::Token(t) => retry_text.push_str(&t),
+                                    InferenceEvent::Done { text, .. } => {
+                                        retry_text = text;
+                                        break;
+                                    }
+                                    InferenceEvent::Error(_) => break,
+                                }
+                            }
+                            if let Some(value) = parse_json_output(&retry_text) {
+                                recovered = Some(value.to_string());
+                            }
+                        }
+                        match recovered {
+                            Some(valid) => final_text = valid,
+                            None => {
+                                log::warn!("[ai-gateway] json mode: retry still invalid");
+                                let snippet: String = final_text.chars().take(120).collect();
+                                let chunk = sse_error(
+                                    "AI00X_JSON_INVALID",
+                                    &format!("模型没有返回合法 JSON（已重试一次）：{snippet}"),
+                                );
+                                let _ = tx.send(Ok(Bytes::from(chunk)));
+                                let _ = tx.send(Ok(Bytes::from("data: [DONE]\n\n")));
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
             // 流式正文：把回看窗口里还没发的尾巴补上（Done.text 已按 stop 截断）
             if stream_inline_text {
-                let total = text.chars().count();
+                let total = final_text.chars().count();
                 if total > emitted_chars {
-                    let chunk: String = text.chars().skip(emitted_chars).collect();
+                    let chunk: String = final_text.chars().skip(emitted_chars).collect();
                     let chunk = sse_text_delta(&model_name, &chunk);
                     let _ = tx.send(Ok(Bytes::from(chunk)));
                 }
             }
-            // 缓冲模式（带工具 / 熔断轮）还没发过正文，这里整段补发
-            if !stream_inline_text && !text.is_empty() {
-                let chunk = sse_text_delta(&model_name, &text);
+            // 缓冲模式（带工具 / 熔断轮 / JSON）还没发过正文，这里整段补发
+            if !stream_inline_text && !final_text.is_empty() {
+                let chunk = sse_text_delta(&model_name, &final_text);
                 let _ = tx.send(Ok(Bytes::from(chunk)));
             }
             let chunk = sse_usage_cached(&model_name, input_tokens, output_tokens, cached_tokens);
@@ -1603,6 +1724,25 @@ async fn local_tool_round(
         let arguments = apply_path_hint(&name, arguments, task_path_hint.as_deref());
         // 长文总结的 path 写坏（复读/截断/写成目录）时按 brief 点名的文件纠偏
         let arguments = apply_summary_path_hint(&name, arguments, file_hint.as_deref());
+        // 未知工具名 / 参数 schema 不合格：绝不把调用交给执行器（见函数注释）。
+        if let Some(reason) = unknown_tool_rejection(&name, &tool_names) {
+            log::warn!("[ai-gateway] rejected unknown tool {name}; allowed={tool_names:?}");
+            return Ok(ToolRoundOutcome::Draft {
+                text: format!("BLOCKED: {reason}"),
+                hit_len: false,
+                input_tokens,
+                output_tokens,
+            });
+        }
+        if let Some(reason) = args_schema_violation(&name, &arguments, tools.as_deref()) {
+            log::warn!("[ai-gateway] rejected {name} args: {reason}");
+            return Ok(ToolRoundOutcome::Draft {
+                text: format!("BLOCKED: 工具参数不可用：{reason}"),
+                hit_len: false,
+                input_tokens,
+                output_tokens,
+            });
+        }
         // 空内容 write 会把已有文件截成 0 字节：实测 T2/T3 的本地工人在"追加"
         // 失败后都发出了 {"content":"","file_path":"report.md"}，直接把刚写好的
         // 报告清空（2026-11-21 会话 87c876ca / caeffa9d）。拒绝执行，按 BLOCKED 收尾。
@@ -2731,27 +2871,30 @@ fn focus_tool<'a>(tools: &'a [Value], messages: &[Value]) -> Option<&'a str> {
     ]) {
         return pick("write");
     }
-    // 长文总结意图优先于「按扩展名判读」：brief 要「总结/暗号/关键内容」时，
+    // 长文总结意图优先于「按扩展名判读」：brief 要「总结/摘要/要点/关键内容」时，
     // 3B 会照 read 的示例整篇读入（local_reader 实测 0/6 选 summarize），
     // 把宿主 summarize 的示例放末位才选得中。工具集没有 summarize 时继续
     // 往下走原有规则（s2 的 grep 用例也含「暗号」，不能因此丢示例）。
-    if available("ai00_text_summarize")
-        && any(&[
-            "总结",
-            "摘要",
-            "概括",
-            "提炼",
-            "要点",
-            "关键内容",
-            "暗号",
-            "summarize",
-            "summary",
-            "summarise",
-        ])
-    {
+    //
+    // 2026-12-08 综合评测修正：`暗号` 只是**内容词**，不是总结意图；显式检索
+    // 意图（搜索/关键词/grep…）必须压过它。旧顺序把「搜索关键词 暗号ZQ」
+    // 锁到 summarize，3B 直接调用 ai00_text_summarize（2/2 复现）。
+    let wants_summary = any(&[
+        "总结",
+        "摘要",
+        "概括",
+        "提炼",
+        "要点",
+        "关键内容",
+        "summarize",
+        "summary",
+        "summarise",
+    ]);
+    let wants_search = any(&["grep", "搜索", "查找内容", "匹配", "关键词", "todo"]);
+    if available("ai00_text_summarize") && (wants_summary || (!wants_search && any(&["暗号"]))) {
         return Some("ai00_text_summarize");
     }
-    if any(&["grep", "搜索", "查找内容", "匹配", "todo"]) {
+    if wants_search {
         return pick("grep");
     }
     if any(&[
@@ -3754,6 +3897,117 @@ fn write_rejection(name: &str, arguments: &str) -> Option<String> {
     None
 }
 
+/// 本轮可用工具名里是否包含该名字。
+fn tool_available(name: &str, tool_names: &[String]) -> bool {
+    tool_names.iter().any(|candidate| candidate == name)
+}
+
+/// 未知工具名拦截原因（None = 放行）。
+///
+/// 3B 会产出不存在的工具名（实测 `ai00_text_grep`，以及在只读工具集里直接
+/// 调用 `write`）。`normalize_tool_name` 只负责把近似名字映射回来，映射失败
+/// 时原样返回；若不在这里拦住，未知调用会被原样下发，宿主只能报 unknown
+/// tool，甚至被错误执行器接住。空工具表（纯文本对话）不拦。
+fn unknown_tool_rejection(name: &str, tool_names: &[String]) -> Option<String> {
+    if tool_names.is_empty() || tool_available(name, tool_names) {
+        return None;
+    }
+    Some(format!(
+        "模型请求了不可用工具「{name}」；本轮可用：{}",
+        tool_names.join(", ")
+    ))
+}
+
+/// 工具参数确定性校验：合法 JSON + required 存在 + 一级类型匹配。
+///
+/// 不做完整 JSON Schema（不引第三方依赖），只覆盖 3B 的坏参数形态：
+/// 截断/拼接 JSON、漏必填键、字符串写成数字。None = 通过。
+fn args_schema_violation(name: &str, arguments: &str, tools: Option<&[Value]>) -> Option<String> {
+    let parsed: Value = match serde_json::from_str(arguments) {
+        Ok(value) => value,
+        Err(error) => return Some(format!("参数不是合法 JSON：{error}")),
+    };
+    let tools = tools?;
+    let function = tools.iter().find_map(|tool| {
+        let function = tool.get("function")?;
+        (function.get("name")?.as_str()? == name).then_some(function)
+    })?;
+    let params = function.get("parameters");
+    if let Some(required) = params
+        .and_then(|p| p.get("required"))
+        .and_then(|r| r.as_array())
+    {
+        for key in required {
+            let Some(key) = key.as_str() else { continue };
+            if parsed.get(key).is_none_or(Value::is_null) {
+                return Some(format!("缺少必填参数 {key}"));
+            }
+        }
+    }
+    if let Some(properties) = params
+        .and_then(|p| p.get("properties"))
+        .and_then(|p| p.as_object())
+    {
+        for (key, schema) in properties {
+            let Some(value) = parsed.get(key) else {
+                continue;
+            };
+            let Some(ty) = schema.get("type").and_then(|t| t.as_str()) else {
+                continue;
+            };
+            let ok = match ty {
+                "string" => value.is_string(),
+                "number" => value.is_number(),
+                "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+                "boolean" => value.is_boolean(),
+                "array" => value.is_array(),
+                "object" => value.is_object(),
+                _ => true,
+            };
+            if !ok {
+                return Some(format!("参数 {key} 类型应为 {ty}"));
+            }
+        }
+    }
+    None
+}
+
+/// 去掉模型包在 JSON 外面的 ```json 围栏（围栏可能在散文之后）。
+fn strip_json_fence(text: &str) -> String {
+    let trimmed = text.trim();
+    for marker in ["```json", "```JSON", "```"] {
+        if let Some(start) = trimmed.find(marker) {
+            let after = &trimmed[start + marker.len()..];
+            let after = after.trim_start_matches(['\r', '\n', ' ']);
+            if let Some(end) = after.find("```") {
+                return after[..end].trim().to_string();
+            }
+            return after.trim().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+/// 解析模型产出的 JSON：先去围栏；仍失败时对“前后有散文”的输出取最外层
+/// 对象/数组再试一次。返回规范化后的值。
+fn parse_json_output(text: &str) -> Option<Value> {
+    let cleaned = strip_json_fence(text);
+    if let Ok(value) = serde_json::from_str::<Value>(&cleaned) {
+        return Some(value);
+    }
+    let (open, close) = if cleaned.contains('{') {
+        ('{', '}')
+    } else {
+        ('[', ']')
+    };
+    let start = cleaned.find(open)?;
+    let end = cleaned.rfind(close)?;
+    if end <= start {
+        return None;
+    }
+    serde_json::from_str::<Value>(&cleaned[start..=end]).ok()
+}
+
 /// 本地写手一步只写一个文件：模型把路径写坏时（`Users` / `section?2.md` /
 /// 绝对路径被重排）用 brief 里点名的文件名确定性覆盖。只在 basename 不匹配
 /// 时动手，避免误改模型给出的合法同名路径。
@@ -4382,6 +4636,14 @@ fn sse_text_delta(model: &str, text: &str) -> String {
             "model": model,
             "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": null}],
         })
+    )
+}
+
+/// 本地路径的显式错误事件（工具名/参数/JSON 校验失败时收尾）。
+fn sse_error(code: &str, message: &str) -> String {
+    format!(
+        "data: {}\n\n",
+        json!({"error": {"message": message, "code": code}})
     )
 }
 
@@ -5465,6 +5727,86 @@ mod tests {
         );
         // 工具集没有 summarize（编排者的只读轮）：仍按扩展名落到 read。
         assert_eq!(focus_tool(&[read], &messages), Some("read"));
+    }
+
+    /// 未知工具名必须被拦截；空工具表（纯文本请求）不受影响。
+    #[test]
+    fn rejects_unknown_tool_names() {
+        let allowed = vec!["read".to_string(), "grep".to_string()];
+        assert!(unknown_tool_rejection("read", &allowed).is_none());
+        assert!(unknown_tool_rejection("ai00_text_grep", &allowed).is_some());
+        assert!(unknown_tool_rejection("write", &allowed).is_some());
+        assert!(unknown_tool_rejection("read", &[]).is_none());
+    }
+
+    /// 工具参数：required 缺失 / 类型错 / JSON 坏都要拦；合法参数放行。
+    #[test]
+    fn validates_tool_args_schema() {
+        let tools = vec![json!({"type": "function", "function": {
+            "name": "grep",
+            "parameters": {
+                "properties": {"pattern": {"type": "string"}},
+                "required": ["pattern"]
+            }
+        }})];
+        assert!(args_schema_violation("grep", "{\"pattern\":\"ZQ\"}", Some(&tools)).is_none());
+        assert!(args_schema_violation("grep", "{}", Some(&tools)).is_some());
+        assert!(args_schema_violation("grep", "{\"pattern\":1}", Some(&tools)).is_some());
+        assert!(args_schema_violation("grep", "{oops", Some(&tools)).is_some());
+        // 不在工具表里的名字不在这里判（未知工具由 unknown_tool_rejection 处理）
+        assert!(args_schema_violation("other", "{}", Some(&tools)).is_none());
+    }
+
+    #[test]
+    fn strips_json_fences() {
+        assert_eq!(strip_json_fence("```json\n{\"a\":1}\n```"), "{\"a\":1}");
+        assert_eq!(strip_json_fence("{\"a\":1}"), "{\"a\":1}");
+        assert_eq!(strip_json_fence("  ```\n[]\n```  "), "[]");
+    }
+
+    /// 显式检索意图压过「暗号」内容词：综合评测 2026-12-08 复现
+    /// “搜索关键词 暗号ZQ”被 old 顺序锁到 summarize（2/2 复现）。
+    #[test]
+    fn focus_search_keyword_beats_secret_word() {
+        let read = json!({"type": "function", "function": {
+            "name": "read",
+            "description": "Read a file",
+            "parameters": {"properties": {"file_path": {"type": "string"}}}
+        }});
+        let grep = json!({"type": "function", "function": {
+            "name": "grep",
+            "description": "Search file contents",
+            "parameters": {"properties": {"pattern": {"type": "string"}}}
+        }});
+        let summarize = json!({"type": "function", "function": {
+            "name": "ai00_text_summarize",
+            "description": "Summarize a long text LOCALLY",
+            "parameters": {"properties": {
+                "path": {"type": "string"},
+                "focus": {"type": "string"}
+            }}
+        }});
+        let tools = [read, grep, summarize];
+        let search = vec![json!({
+            "role": "user",
+            "content": "请在报告里搜索关键词 暗号ZQ。"
+        })];
+        assert_eq!(focus_tool(&tools, &search), Some("grep"));
+        // “找暗号”没有检索词时仍应走宿主 summarize。
+        let find_secret = vec![json!({
+            "role": "user",
+            "content": "从 notes-long.md 中找出登记的暗号并报告。"
+        })];
+        assert_eq!(
+            focus_tool(&tools, &find_secret),
+            Some("ai00_text_summarize")
+        );
+        // “搜索并总结”仍按总结意图优先（宿主 summarize 能带 focus 一次完成）。
+        let both = vec![json!({
+            "role": "user",
+            "content": "搜索这份报告并总结要点。"
+        })];
+        assert_eq!(focus_tool(&tools, &both), Some("ai00_text_summarize"));
     }
 
     /// focus 已由 brief 意图锁定 summarize 时，few-shot 不得再出现 read 的

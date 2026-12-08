@@ -713,6 +713,7 @@ pub async fn run() {
             api::skill_api::search_skill_market,
             api::skill_api::download_skill_market,
             asr_api::asr_inspect_gguf,
+            asr_api::asr_transcribe_file,
             asr_api::asr_download_aligner,
             asr_api::asr_get_aligner_status,
             asr_api::asr_poll_aligner_progress,

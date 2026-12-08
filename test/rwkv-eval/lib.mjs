@@ -195,12 +195,14 @@ export async function chat({
   stream = false,
   sid,
   topK,
+  responseFormat,
   model = "rwkv-local",
 }) {
   const body = { model, messages, max_tokens: maxTokens, stream, temperature: 0 };
   if (tools) body.tools = tools;
   if (stop) body.stop = stop;
   if (Number.isFinite(topK)) body.top_k = topK;
+  if (responseFormat) body.response_format = responseFormat;
   const t0 = performance.now();
   const res = await fetch(CHAT_URL, {
     method: "POST",

@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Ai00-X comprehensive capability eval case",
+  "description": "One case per JSONL line. Deterministic grading only; no human reading and no model self-judging decides pass/fail.",
+  "type": "object",
+  "required": ["id", "capability", "category", "layer", "suite", "input", "expect"],
+  "additionalProperties": true,
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z]+\\.[a-z0-9-]+(\\.[a-z0-9-]+)*$" },
+    "capability": { "enum": ["agent", "voice", "desktop", "system"] },
+    "category": { "type": "string" },
+    "layer": { "enum": ["api", "app"] },
+    "suite": { "enum": ["p0", "p1"] },
+    "diagnostic": {
+      "type": "boolean",
+      "description": "Known-limitation observation; reported separately and excluded from the pass-rate denominator."
+    },
+    "envSkipIf": {
+      "type": "object",
+      "description": "Environment-dependent outcome (e.g. target app not installed): mark the case skipped instead of failed."
+    },
+    "preconditions": {
+      "type": "object",
+      "properties": {
+        "clientRunning": { "type": "boolean" },
+        "models": { "type": "array", "items": { "type": "string" } },
+        "fixtures": { "type": "array", "items": { "type": "string" } },
+        "env": { "type": "object" }
+      }
+    },
+    "input": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "enum": [
+            "http_chat",
+            "http_chat_loop",
+            "http_chat_series",
+            "http_chat_parallel",
+            "http_summarize",
+            "http",
+            "tauri_invoke",
+            "tauri_flow",
+            "text_intent",
+            "jev_audio",
+            "tts_roundtrip",
+            "process_check",
+            "file_check"
+          ]
+        }
+      }
+    },
+    "expect": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "enum": ["text", "tool", "json", "http", "process", "file", "metric", "custom"]
+        }
+      }
+    },
+    "repeat": { "type": "integer", "minimum": 1 },
+    "timeoutMs": { "type": "integer", "minimum": 1000 },
+    "tags": { "type": "array", "items": { "type": "string" } },
+    "attribution": {
+      "type": "string",
+      "description": "Default failure attribution: asr_word | intent_misroute | unsafe_exec | tool_choice | tool_args | executor | timeout_perf | missing_capability | env | harness_bug"
+    },
+    "notes": { "type": "string" }
+  }
+}

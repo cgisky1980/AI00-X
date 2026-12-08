@@ -7,7 +7,7 @@ exported weight/bias so inference only needs `state @ W^T + b`.
 Usage (from client/):
   C:/work/ajev/Qwen-Audio-Jev/.venv/Scripts/python.exe scripts/jev/train_export_head.py \
       --features .ai00-x-dev/jev/eval/features-all.npz \
-      --output .ai00-x-dev/jev/jev-intent-head.safetensors \
+      --output .ai00-x-dev/models/jev/jev-intent-head.safetensors \
       --report .ai00-x-dev/jev/eval/report-head.json
 """
 import argparse

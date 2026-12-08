@@ -50,6 +50,39 @@ pub struct GgufInspectResult {
     pub tensor_groups: Vec<(String, usize)>,
 }
 
+/// 文件转写结果。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsrTranscribeResult {
+    pub text: String,
+    pub ms: u64,
+}
+
+/// 转写本地音频文件（wav）。
+///
+/// 评测与音频导入场景使用。只读源文件：先复制到临时文件再交给 ASR worker
+/// （`AsrTask::File` 分支在转写后会删除传入文件，不能把调用方路径直接送进去）。
+#[tauri::command]
+pub async fn asr_transcribe_file(path: String) -> Result<AsrTranscribeResult, String> {
+    let source = PathBuf::from(&path);
+    if !source.is_file() {
+        return Err(format!("audio file not found: {path}"));
+    }
+    let started = std::time::Instant::now();
+    let temp = std::env::temp_dir().join(format!("ai00x-asr-{}.wav", uuid::Uuid::new_v4()));
+    tokio::fs::copy(&source, &temp)
+        .await
+        .map_err(|e| format!("copy audio to temp: {e}"))?;
+    let temp_path = temp.to_string_lossy().to_string();
+    let text = tokio::task::spawn_blocking(move || crate::model_init::transcribe_file(temp_path))
+        .await
+        .map_err(|e| format!("ASR task join failed: {e}"))??;
+    Ok(AsrTranscribeResult {
+        text,
+        ms: started.elapsed().as_millis() as u64,
+    })
+}
+
 /// Inspect a GGUF file: return all metadata and tensor info.
 ///
 /// This is a read-only operation — it only parses the GGUF header, not the
