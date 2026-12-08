@@ -20,6 +20,16 @@
     "core:webview:allow-set-webview-size",
     "core:webview:allow-set-webview-focus",
     "core:webview:allow-webview-show",
-    "core:webview:allow-webview-hide"
+    "core:webview:allow-webview-hide",
+    "core:webview:allow-reparent",
+    "core:window:allow-create",
+    "core:window:allow-hide",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://*" },
+        { "url": "http://*" }
+      ]
+    }
   ]
 }
