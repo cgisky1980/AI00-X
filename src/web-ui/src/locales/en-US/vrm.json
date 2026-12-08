@@ -8,16 +8,7 @@
     "closed": "Task closed. Select New task.",
     "pick": "Select the task to follow up.",
     "sent": "Sent to {{title}}.",
-    "saved": "Added a note to {{title}}.",
-    "rate": "Rate result",
-    "reason": "What worked or needs improvement? (optional)",
-    "save": "Save rating",
-    "rated": "Saved {{score}} / 5",
-    "analyzing": "Analyzing feedback",
-    "retry": "Analyze again",
-    "export": "Export {{count}} ratings",
-    "close": "Close",
-    "records": "Rating records"
+    "saved": "Added a note to {{title}}."
   },
   "networkRadio": {
     "topPicks": "Top picks",
