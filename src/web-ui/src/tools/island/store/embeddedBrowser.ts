@@ -92,7 +92,7 @@ export async function runEmbeddedBrowser(id: string, url: string, goal: string, 
       kind: next.kind, index: next.index, value: next.value, revision: page.revision,
     })
     if (!result?.applied) throw Error(result?.error || '操作未确认')
-    const summary = (next.kind === 'fill' ? '已填写 ' : '已点击 ') + control.name
+    const summary = next.kind === 'fill' ? '已更新表单控件' : '已点击 ' + control.name
     actions.push(summary)
     onActivity?.(summary)
     updateTicket(id, item => item.phase === 'working' ? { ...item, waiting: summary, notes: [...item.notes, summary] } : item)
