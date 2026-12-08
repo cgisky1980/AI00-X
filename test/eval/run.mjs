@@ -173,8 +173,6 @@ async function validateCases(cases) {
   const ids = new Map();
   const rows = await loadIntentRows();
   const rowIds = new Set(rows.map((r) => r.id));
-  const audio = await loadAudioManifest();
-  const audioIds = new Map((audio.items ?? []).map((a) => [a.id, a]));
 
   for (const c of cases) {
     const where = c.__source ?? c.id ?? "?";
@@ -242,14 +240,6 @@ async function validateCases(cases) {
       if (!c.input.rowId) err("text_intent needs rowId");
       else if (!rowIds.has(c.input.rowId)) err(`unknown intent row ${c.input.rowId}`);
     }
-    if (t === "jev_audio") {
-      if (!c.input.audioId) err("jev_audio needs audioId");
-      else {
-        const item = audioIds.get(c.input.audioId);
-        if (!item) err(`unknown audioId ${c.input.audioId}`);
-        else if (!(await exists(item.path))) err(`audio file missing: ${item.path}`);
-      }
-    }
     if (t === "tts_roundtrip") {
       if (!c.input.text) err("tts_roundtrip needs text");
       if (c.expect.kind !== "custom" || c.expect.check !== "cer_max") {
@@ -261,7 +251,7 @@ async function validateCases(cases) {
     if (c.expect.kind === "custom" && !Array.isArray(c.expect.all) && !CUSTOM_CHECKS.has(c.expect.check)) {
       err(`unknown custom check ${c.expect.check}`);
     }
-    if (t === "tauri_invoke" || t === "tauri_flow" || t === "text_intent" || t === "jev_audio") {
+    if (t === "tauri_invoke" || t === "tauri_flow" || t === "text_intent") {
       if (c.layer !== "app") err(`${t} must be layer=app`);
     }
   }
@@ -685,16 +675,6 @@ async function runTextIntent(c, ctx) {
   return { ms, value: { ...(value ?? {}), expected: row.kind, rowText: row.text } };
 }
 
-async function runJevAudio(c, ctx) {
-  const audio = await loadAudioManifest();
-  const item = (audio.items ?? []).find((a) => a.id === c.input.audioId);
-  if (!item) throw new Error(`audio not found: ${c.input.audioId}`);
-  const t0 = performance.now();
-  const value = await tauriInvoke(ctx.cdp, "jev_classify_wav", { request: { audio_path: item.path } });
-  const ms = Math.round(performance.now() - t0);
-  return { ms, value: { ...(value ?? {}), expected: item.expect, audioId: item.id, reference: item.reference } };
-}
-
 function pcm16WavFromF32Base64(chunks) {
   const parts = chunks.map((b64) => Buffer.from(b64, "base64"));
   const total = parts.reduce((a, b) => a + b.length, 0);
@@ -1059,8 +1039,6 @@ async function executeCase(c, ctx) {
       return runTauriFlow(c, ctx);
     case "text_intent":
       return runTextIntent(c, ctx);
-    case "jev_audio":
-      return runJevAudio(c, ctx);
     case "tts_roundtrip":
       return runTtsRoundtrip(c, ctx);
     case "process_check":

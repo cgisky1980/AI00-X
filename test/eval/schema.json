@@ -43,7 +43,6 @@
             "tauri_invoke",
             "tauri_flow",
             "text_intent",
-            "jev_audio",
             "tts_roundtrip",
             "process_check",
             "file_check"

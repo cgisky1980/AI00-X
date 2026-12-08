@@ -7,7 +7,7 @@ vi.mock('../src/tools/island/store/islandTopicStore', () => ({}))
 vi.mock('../src/tools/todo/store/todoStore', () => ({
   useTodoStore: { getState: () => ({ data: { projects: [], tasks: [] } }) },
 }))
-import { addressesIslandTask, baiduNavigation, fullLaunch, navigationUrl, runIslandTurn, shouldDispatchIslandRequest, validateDecision, type Decision } from '../src/tools/island/store/islandDispatch'
+import { baiduNavigation, directSearchQuery, fullLaunch, navigationUrl, realtimeInfoQuery, runIslandTurn, validateDecision, type Decision } from '../src/tools/island/store/islandDispatch'
 import type { IslandRoute } from '../src/tools/island/store/desktop'
 import { buildConversationHistory } from '../src/tools/island/store/islandTopicContext'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
@@ -21,7 +21,11 @@ const launch = (label: string): IslandRoute => ({
 describe('灵动岛对话回放', () => {
   it('仅对无需执行步骤的回复补齐缺失的 steps', () => {
     expect(validateDecision({ kind: 'qa' } as Decision, '你好')).toEqual({ kind: 'qa', steps: [] })
-    expect(validateDecision({ kind: 'clarify', question: '在哪个网站搜索？' } as Decision, '帮我搜索').steps).toEqual([])
+    expect(validateDecision({ kind: 'search', query: '今日金价' } as Decision, '帮我搜索今日金价'))
+      .toEqual({ kind: 'search', query: '今日金价', steps: [] })
+    expect(validateDecision({ kind: 'search', steps: [] } as Decision, '今日金价'))
+      .toMatchObject({ kind: 'search', query: '今日金价' })
+    expect(validateDecision({ kind: 'clarify', question: '在哪个城市？' } as Decision, '帮我查天气').steps).toEqual([])
     expect(() => validateDecision({ kind: 'delegate' } as Decision, '写一份报告')).toThrow()
   })
   it('拒绝意图类型、步骤或澄清问题无效的调度回复', () => {
@@ -29,27 +33,23 @@ describe('灵动岛对话回放', () => {
       expect(() => validateDecision(value as Decision, '帮我搜索')).toThrow()
     }
   })
-  it('将口语浏览器搜索交给路由，并清除从聊天接口返回的工具标记', () => {
-    expect(shouldDispatchIslandRequest('你可以用浏览器的，你赶紧你自个儿去搜一下。', false)).toBe(true)
+  it('显式搜索在本地取词条，不走浏览器或语义路由', () => {
+    expect(directSearchQuery('搜索一下今天金价')).toBe('今天金价')
+    expect(directSearchQuery('帮我查一下 黄金价格')).toBe('黄金价格')
+    expect(directSearchQuery('查询今日汇率。')).toBe('今日汇率')
+    expect(directSearchQuery('打开浏览器用百度搜索今天金价')).toBeUndefined()
+    expect(directSearchQuery('搜索今天金价并写成报告')).toBeUndefined()
+    expect(directSearchQuery('查一下这个网址')).toBeUndefined()
+    expect(directSearchQuery('今天有点累，陪我聊会儿')).toBeUndefined()
     expect(stripIslandToolCalls('等一下。<tool_call>\n{"tool":"browser"}\n</tool_call>')).toBe('等一下。')
     expect(stripIslandToolCalls('<tool_call>{"tool":"browser"')).toBe('')
   })
-  const prediction = (label: string, confidence: number) => ({ label, probabilities: { [label]: confidence }, latency_ms: 20 })
-
-  it('默认接话，能接续短追问，且不会因任务选中而把闲聊发送给工作台', () => {
-    expect(shouldDispatchIslandRequest('今天有点累，陪我聊会儿', false, prediction('delegate', 0.99))).toBe(false)
-    expect(shouldDispatchIslandRequest('你刚才那个建议能展开吗', false)).toBe(false)
-    expect(addressesIslandTask('先不聊这个，陪我聊会儿')).toBe(false)
-    expect(addressesIslandTask('帮我继续这个任务')).toBe(true)
-  })
-
-  it('JEV 可分流隐式操作，但明确的委派、附件和操作不依赖 JEV', () => {
-    expect(shouldDispatchIslandRequest('桌面上那个软件', false, prediction('desktop', 0.93))).toBe(true)
-    expect(shouldDispatchIslandRequest('桌面上那个软件', false, prediction('desktop', 0.6))).toBe(false)
-    expect(shouldDispatchIslandRequest('桌面上那个软件', false, prediction('qa', 0.99))).toBe(false)
-    expect(shouldDispatchIslandRequest('把这段整理成周报，交给工作台', false, prediction('qa', 0.99))).toBe(true)
-    expect(shouldDispatchIslandRequest('打开浏览器，浏览百度', false)).toBe(true)
-    expect(shouldDispatchIslandRequest('这个是什么', true)).toBe(true)
+  it('时效事实即使被路由判成问答或澄清，也强制先检索', () => {
+    expect(realtimeInfoQuery('今天金价多少')).toBe('今天金价多少')
+    expect(realtimeInfoQuery('现在天气怎么样')).toBe('现在天气怎么样')
+    expect(realtimeInfoQuery('金价')).toBeUndefined()
+    expect(realtimeInfoQuery('今天有点累，陪我聊会儿')).toBeUndefined()
+    expect(realtimeInfoQuery('写一份金价分析报告')).toBeUndefined()
   })
 
   it('接续历史保留角色和原话，过滤调度进度与失败提示', () => {

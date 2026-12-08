@@ -212,45 +212,31 @@ enum PoolRequest {
     },
     Submit(InferenceTaskParams),
     ClearSession(String),
-    /// Single-shot classification (smart router): mean-hidden extraction from
-    /// a zero state + trained MLP head -> four tier probabilities (R0-R3).
-    /// `prev_tier`: sticky-tier value of the previous turn (v4 head one-hot;
-    /// v1 head ignores). `capture`: true = 真实路由（进化数据回流捕获样本）；
-    /// false = 设置页预览（不采集）。
-    Classify {
-        request: String,
-        prev_tier: Option<u8>,
-        capture: bool,
-        reply: oneshot::Sender<Result<Vec<f32>, String>>,
-    },
     /// 候选打分（Jev 式：单次前向、零生成 token）：逐候选算平均 NLL，升序回表。
-    /// 口径与三处 quirk 见 [`crate::rwkv_choose`]。只走主引擎——router_mini 是
-    /// 分类专用小模型，能分类不代表会打分。
+    /// 口径与三处 quirk 见 [`crate::rwkv_choose`]。只走主引擎。
     Choose {
         prompt: String,
         choices: Vec<String>,
         calibrate: bool,
         reply: oneshot::Sender<Result<Vec<ChoiceScore>, String>>,
     },
-    /// 查询当前可用分类骨干的 hidden 维度（router_mini 优先，主模型回退）；
-    /// 两者皆未加载时 None。进化流程用于样本维度过滤。
-    RouterDim {
-        reply: oneshot::Sender<Option<usize>>,
-    },
-    /// Hot-reload the router classification head (router_head.json) into the
-    /// running engine without an app restart.
-    ReloadRouterHead {
-        reply: oneshot::Sender<Result<(), String>>,
-    },
-    /// Load/replace the resident router mini model (0.1B, classify-only).
-    /// Independent of the main engine: does not touch slots/Init/Evict.
-    InitRouter {
-        model_path: String,
-        vocab_path: String,
-        reply: oneshot::Sender<Result<(), String>>,
+    /// 灵动岛文本意图特征：prompt 分词后单次前向，返回 mean-pooled 最后层 hidden。
+    /// 与 Choose 共用 `classify_state`（入口清零，互不污染，也不碰生成槽位）。
+    MeanHidden {
+        prompt: String,
+        /// 截断长度（与训练特征提取的 MAX_TOKENS 同口径）。
+        max_tokens: usize,
+        reply: oneshot::Sender<Result<MeanHidden, String>>,
     },
     /// VRAM manager eviction: unload the engine if idle (busy -> ignored).
     Evict,
+}
+
+/// mean-pooled 最后层 hidden 与参与池化的 token 数。
+#[derive(Debug, Clone)]
+pub struct MeanHidden {
+    pub hidden: Vec<f32>,
+    pub tokens: usize,
 }
 
 struct InferencePoolHandle {
@@ -286,26 +272,18 @@ static LLM_READY: AtomicBool = AtomicBool::new(false);
 /// Inference in progress (any active slot or pending task). Governed engines
 /// with busy=true are never evicted.
 static LLM_BUSY: AtomicBool = AtomicBool::new(false);
-/// Last submit/classify timestamp (ms since epoch) for keep_alive accounting.
+/// Last submit/choose timestamp (ms since epoch) for keep_alive accounting.
 static LLM_LAST_USED_MS: AtomicU64 = AtomicU64::new(0);
 static CANCEL_EPOCH: OnceLock<AtomicU64> = OnceLock::new();
 static LLM_INITING: OnceLock<Mutex<bool>> = OnceLock::new();
 /// 当前已加载模型路径（路径感知切换 gate：相同路径直接返回，不同路径触发热切换）。
 static LLM_CURRENT_MODEL: RwLock<Option<String>> = RwLock::new(None);
-/// 路由小模型（0.1B）常驻槽就绪标志：与主模型 LLM_READY 相互独立。
-static ROUTER_MINI_READY: AtomicBool = AtomicBool::new(false);
-/// 路由小模型固定文件名（models/rwkv/ 下；`router-` 前缀用于主模型扫描过滤）。
-const ROUTER_MODEL_FILE: &str = "router-0.1B-int8.st";
-
-fn router_model_path() -> PathBuf {
-    assets_models_dir().join(ROUTER_MODEL_FILE)
-}
 
 fn get_inference_pool() -> Option<&'static InferencePoolHandle> {
     INFERENCE_POOL.get()
 }
 
-/// 确保 pool 线程已启动（Init / InitRouter 共用入口）。
+/// 确保 pool 线程已启动。
 fn ensure_inference_pool() -> &'static InferencePoolHandle {
     INFERENCE_POOL.get_or_init(|| {
         let (pool_tx, pool_rx) = mpsc::unbounded_channel::<PoolRequest>();
@@ -414,110 +392,6 @@ pub fn is_llm_initialized() -> bool {
     LLM_READY.load(Ordering::SeqCst)
 }
 
-/// 智能路由分类头的全局可查询加载状态（引擎 Init 时写入，UI 读取展示）。
-#[derive(Debug, Clone, Serialize)]
-pub struct RouterHeadStatus {
-    pub loaded: bool,
-    pub input_dim: Option<usize>,
-    /// 未加载原因（文件缺失 / 解析失败 / 维度不匹配 / 引擎未初始化）。
-    pub detail: Option<String>,
-}
-
-impl RouterHeadStatus {
-    fn engine_not_ready() -> Self {
-        Self {
-            loaded: false,
-            input_dim: None,
-            detail: Some("engine not initialized".to_string()),
-        }
-    }
-}
-
-static ROUTER_HEAD_STATUS: OnceLock<RwLock<RouterHeadStatus>> = OnceLock::new();
-
-fn set_router_head_status(status: RouterHeadStatus) {
-    let lock = ROUTER_HEAD_STATUS.get_or_init(|| RwLock::new(RouterHeadStatus::engine_not_ready()));
-    if let Ok(mut guard) = lock.write() {
-        *guard = status;
-    }
-}
-
-/// 读取分类头当前加载状态；引擎从未初始化过时返回"未初始化"。
-pub fn get_router_head_status() -> RouterHeadStatus {
-    match ROUTER_HEAD_STATUS.get() {
-        Some(lock) => lock
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_else(|_| RouterHeadStatus::engine_not_ready()),
-        None => RouterHeadStatus::engine_not_ready(),
-    }
-}
-
-/// 加载智能路由分类头（models 目录 router_head.json），并写入全局状态。
-/// 缺失/损坏/维度不匹配时返回 None（分类降级回落），状态记录原因。
-fn load_router_head(model_num_emb: usize) -> Option<ai00_x_core::routing::head::RouterHead> {
-    let head_path = assets_models_dir().join("router_head.json");
-    if !head_path.exists() {
-        log::info!(
-            "[rwkv] router head not found at {}, smart-router classify disabled",
-            head_path.display()
-        );
-        set_router_head_status(RouterHeadStatus {
-            loaded: false,
-            input_dim: None,
-            detail: Some("router_head.json not found in models/rwkv".to_string()),
-        });
-        return None;
-    }
-    match ai00_x_core::routing::head::RouterHead::from_json_file(&head_path) {
-        Ok(head) => {
-            // v4 头 input_dim = base_dim + 5（prev_tier one-hot），须按
-            // expected_hidden_dim（= base_dim）与模型 n_embd 校验。
-            if head.expected_hidden_dim() != model_num_emb {
-                log::warn!(
-                    "[rwkv] router head hidden dim {} != model n_embd {}, classify disabled",
-                    head.expected_hidden_dim(),
-                    model_num_emb
-                );
-                set_router_head_status(RouterHeadStatus {
-                    loaded: false,
-                    input_dim: Some(head.input_dim()),
-                    detail: Some(format!(
-                        "dimension mismatch: head hidden {} vs model {}",
-                        head.expected_hidden_dim(),
-                        model_num_emb
-                    )),
-                });
-                return None;
-            }
-            log::info!(
-                "[rwkv] router head loaded: input_dim={} hidden_dim={}",
-                head.input_dim(),
-                head.hidden_dim()
-            );
-            set_router_head_status(RouterHeadStatus {
-                loaded: true,
-                input_dim: Some(head.input_dim()),
-                detail: None,
-            });
-            Some(head)
-        }
-        Err(e) => {
-            log::warn!(
-                "[rwkv] router head load failed ({}), classify disabled: {}",
-                head_path.display(),
-                e
-            );
-            set_router_head_status(RouterHeadStatus {
-                loaded: false,
-                input_dim: None,
-                detail: Some(format!("parse failed: {e}")),
-            });
-            None
-        }
-    }
-}
-
 /// 推理引擎全部状态（仅 pool 线程访问，无锁）。
 struct PoolEngine {
     model: GpuModel,
@@ -569,26 +443,10 @@ struct BatchPrefillGroup {
     started_at: std::time::Instant,
 }
 
-/// 常驻路由小模型（0.1B，仅做 R0-R3 分类）。生命周期与主引擎完全独立：
-/// 主模型 Init/热切换/Evict 均不触碰本槽，路由可用性不受主模型影响。
-struct RouterMini {
-    model: GpuModel,
-    /// 零初始状态快照（每次分类前重置）。
-    initial_state: Vec<f32>,
-    classify_state: State,
-    tokenizer: Tokenizer,
-    num_embd: usize,
-    model_path: String,
-}
-
 /// pool 线程主循环：常驻，Init 消息触发（重）加载，Submit/ClearSession 业务消息。
 fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
     let mut pool_rx = pool_rx;
     let mut engine: Option<PoolEngine> = None;
-    // 常驻路由小模型与分类头（与主引擎生命周期解耦；分类头全局唯一，
-    // 按所选分类模型的 n_embd 校验匹配）。
-    let mut router_mini: Option<RouterMini> = None;
-    let mut router_head: Option<ai00_x_core::routing::head::RouterHead> = None;
     // 解码组：活跃任务密集占前缀 [0, n_active)，索引即 batch 行。
     let mut tasks: Vec<Option<InferenceTask>> = (0..MAX_SLOTS).map(|_| None).collect();
     // prefill 队列：串行推进（prefill_state 独占），每轮喂一块。
@@ -600,9 +458,8 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
     let mut seed_counter: u32 = 1;
 
     loop {
-        // 引擎或路由小模型存在且完全空闲 → 可进入等待；否则非阻塞抽干消息。
-        // 注意 router_mini 计入空闲判定：主模型未加载时不能陷入忙等空转。
-        let idle = (engine.is_some() || router_mini.is_some())
+        // 引擎存在且完全空闲 → 可进入等待；否则非阻塞抽干消息。
+        let idle = engine.is_some()
             && tasks.iter().all(|s| s.is_none())
             && prefill_queue.is_empty()
             && batch_prefill.is_none()
@@ -630,14 +487,7 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
                 'keep_alive_wait: loop {
                     // 抽干已到达的消息
                     while let Ok(req) = pool_rx.try_recv() {
-                        if !handle_request(
-                            req,
-                            &mut engine,
-                            &mut router_mini,
-                            &mut router_head,
-                            &mut pending,
-                            false,
-                        ) {
+                        if !handle_request(req, &mut engine, &mut pending, false) {
                             exit_pool = true;
                             break 'keep_alive_wait;
                         }
@@ -688,14 +538,7 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
             } else {
                 match pool_rx.blocking_recv() {
                     Some(req) => {
-                        if !handle_request(
-                            req,
-                            &mut engine,
-                            &mut router_mini,
-                            &mut router_head,
-                            &mut pending,
-                            false,
-                        ) {
+                        if !handle_request(req, &mut engine, &mut pending, false) {
                             break;
                         }
                     }
@@ -708,14 +551,7 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
                     || !prefill_queue.is_empty()
                     || batch_prefill.is_some()
                     || tasks.iter().any(|s| s.is_some());
-                if !handle_request(
-                    req,
-                    &mut engine,
-                    &mut router_mini,
-                    &mut router_head,
-                    &mut pending,
-                    busy,
-                ) {
+                if !handle_request(req, &mut engine, &mut pending, busy) {
                     return;
                 }
             }
@@ -937,12 +773,9 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
 
 /// 处理一条请求。返回 false 表示线程应退出（channel 关闭或 Shutdown）。
 /// `busy`：调用时是否有活跃/待处理任务（热切换忙检查用；阻塞等待路径恒为 false）。
-#[allow(clippy::too_many_arguments)]
 fn handle_request(
     req: PoolRequest,
     engine: &mut Option<PoolEngine>,
-    router_mini: &mut Option<RouterMini>,
-    router_head: &mut Option<ai00_x_core::routing::head::RouterHead>,
     pending: &mut Vec<InferenceTaskParams>,
     busy: bool,
 ) -> bool {
@@ -1022,7 +855,6 @@ fn handle_request(
                 crate::vram_manager::notify_state("rwkv-llm", "RWKV 对话", false, "evicted");
             }
             // busy: ignore — the manager never evicts busy engines.
-            // 注意：router_mini 常驻槽不随 Evict 卸载（路由可用性独立于主模型）。
             true
         }
         PoolRequest::Submit(params) => {
@@ -1043,54 +875,6 @@ fn handle_request(
             }
             true
         }
-        PoolRequest::Classify {
-            request,
-            prev_tier,
-            capture,
-            reply,
-        } => {
-            // 分类优先级链：常驻 router_mini → 主模型兼容回退（头与主模型
-            // 维度匹配时）→ Err（上游降级回落远程）。
-            if let Some(mini) = router_mini.as_mut() {
-                let result = classify_with_mini(mini, router_head.as_ref(), &request, prev_tier);
-                if capture {
-                    if let Ok((ref probs, ref hidden)) = result {
-                        crate::router_evolution::capture_route_sample(
-                            &request,
-                            hidden,
-                            prev_tier,
-                            probs,
-                            mini.num_embd,
-                        );
-                    }
-                }
-                let _ = reply.send(result.map(|(probs, _)| probs));
-                return true;
-            }
-            if let Some(engine) = engine.as_mut() {
-                // 仅主模型回退路径计入主模型 keep_alive（router_mini 分类不续命大模型）。
-                LLM_LAST_USED_MS.store(now_ms(), Ordering::Relaxed);
-                let result =
-                    classify_with_engine(engine, router_head.as_ref(), &request, prev_tier);
-                if capture {
-                    if let Ok((ref probs, ref hidden)) = result {
-                        crate::router_evolution::capture_route_sample(
-                            &request,
-                            hidden,
-                            prev_tier,
-                            probs,
-                            engine.model.info().num_emb,
-                        );
-                    }
-                }
-                let _ = reply.send(result.map(|(probs, _)| probs));
-                return true;
-            }
-            let _ = reply.send(Err(
-                "router mini model not loaded and LLM engine not initialized".to_string(),
-            ));
-            true
-        }
         PoolRequest::Choose {
             prompt,
             choices,
@@ -1098,12 +882,12 @@ fn handle_request(
             reply,
         } => {
             // 打分与分类同律：pool 线程内同步跑完再回通道（几十次单 token 前向，
-            // 短于一次生成）。router_mini 不参与——只有主模型会打分。
+            // 短于一次生成）。只有主模型会打分。
             let Some(engine) = engine.as_mut() else {
                 let _ = reply.send(Err("LLM engine not initialized".to_string()));
                 return true;
             };
-            // 打分计入主模型 keep_alive（与主模型回退分类同一条）。
+            // 打分计入主模型 keep_alive。
             LLM_LAST_USED_MS.store(now_ms(), Ordering::Relaxed);
             let result = choose_with_engine(engine, &prompt, &choices, calibrate);
             match &result {
@@ -1118,200 +902,24 @@ fn handle_request(
             let _ = reply.send(result);
             true
         }
-        PoolRequest::RouterDim { reply } => {
-            let dim = router_mini
-                .as_ref()
-                .map(|m| m.num_embd)
-                .or_else(|| engine.as_ref().map(|e| e.model.info().num_emb));
-            let _ = reply.send(dim);
-            true
-        }
-        PoolRequest::ReloadRouterHead { reply } => {
-            // 校验对象随可用分类模型走：优先 router_mini，其次主模型。
-            let target_emb = router_mini
-                .as_ref()
-                .map(|m| m.num_embd)
-                .or_else(|| engine.as_ref().map(|e| e.model.info().num_emb));
-            let result = match target_emb {
-                Some(num_emb) => {
-                    *router_head = load_router_head(num_emb);
-                    if router_head.is_some() {
-                        Ok(())
-                    } else {
-                        Err(get_router_head_status()
-                            .detail
-                            .unwrap_or_else(|| "router head reload failed".to_string()))
-                    }
-                }
-                None => {
-                    Err("router mini model not loaded and LLM engine not initialized".to_string())
-                }
+        PoolRequest::MeanHidden {
+            prompt,
+            max_tokens,
+            reply,
+        } => {
+            let Some(engine) = engine.as_mut() else {
+                let _ = reply.send(Err("LLM engine not initialized".to_string()));
+                return true;
             };
+            LLM_LAST_USED_MS.store(now_ms(), Ordering::Relaxed);
+            let result = mean_hidden_with_engine(engine, &prompt, max_tokens);
+            if let Err(e) = &result {
+                log::warn!("[rwkv] mean-hidden failed: {e}");
+            }
             let _ = reply.send(result);
             true
         }
-        PoolRequest::InitRouter {
-            model_path,
-            vocab_path,
-            reply,
-        } => {
-            // 路径感知 gate：同路径已加载直接成功（幂等，懒加载防重复）。
-            if let Some(mini) = router_mini.as_ref() {
-                if mini.model_path == model_path {
-                    let _ = reply.send(Ok(()));
-                    return true;
-                }
-            }
-            // VRAM 预算检查（0.1B int8 ~0.2GB，预算不足时仅告警照常加载）。
-            let estimate = estimate_rwkv_vram_bytes(&model_path).unwrap_or(0);
-            if let Err(e) = crate::vram_manager::ensure_capacity(estimate, None) {
-                log::warn!("[rwkv] router mini budget check failed, loading anyway: {e}");
-            }
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                load_router_mini(&model_path, &vocab_path)
-            }));
-            match result {
-                Ok(Ok(mini)) => {
-                    // 分类头与路由小模型绑定加载（校验对象 = mini n_embd）。
-                    *router_head = load_router_head(mini.num_embd);
-                    let head_ok = router_head.is_some();
-                    log::info!(
-                        "[rwkv] router mini loaded: n_embd={} (head {})",
-                        mini.num_embd,
-                        if head_ok {
-                            "loaded"
-                        } else {
-                            "missing/mismatch"
-                        }
-                    );
-                    *router_mini = Some(mini);
-                    ROUTER_MINI_READY.store(true, Ordering::SeqCst);
-                    if !head_ok {
-                        // 模型已就绪但头缺失：分类头状态已由 load_router_head 记录，
-                        // 这里补写 detail 说明分类仍不可用。
-                        set_router_head_status(RouterHeadStatus {
-                            loaded: false,
-                            input_dim: None,
-                            detail: Some(
-                                "router model loaded but router_head.json missing/mismatch"
-                                    .to_string(),
-                            ),
-                        });
-                    }
-                    let _ = reply.send(Ok(()));
-                }
-                Ok(Err(e)) => {
-                    log::warn!("[rwkv] router mini load failed: {e}");
-                    set_router_head_status(RouterHeadStatus {
-                        loaded: false,
-                        input_dim: None,
-                        detail: Some(format!("router model load failed: {e}")),
-                    });
-                    let _ = reply.send(Err(e));
-                }
-                Err(panic) => {
-                    let msg = format!("router mini init panicked: {panic:?}");
-                    log::error!("[rwkv] {}", msg);
-                    set_router_head_status(RouterHeadStatus {
-                        loaded: false,
-                        input_dim: None,
-                        detail: Some(msg.clone()),
-                    });
-                    let _ = reply.send(Err(msg));
-                }
-            }
-            true
-        }
     }
-}
-
-/// 分类请求截断上限（token）：双段预算 = 会话摘要（~128）+ 当前请求（~128）。
-/// 256 与 seq 路径 GEMM 的 m_pad 对齐档一致，延迟与旧 128 档基本持平。
-const CLASSIFY_MAX_TOKENS: usize = 256;
-
-/// 分类特征提取（共享）：tokenize 输入（摘要+请求，截断 256）→ 零状态恢复 →
-/// mean-hidden（state embedding）。在 pool 线程内同步执行（prefill 短）。
-fn classify_extract_hidden(
-    model: &mut GpuModel,
-    tokenizer: &Tokenizer,
-    classify_state: &mut State,
-    initial_state: &[f32],
-    request: &str,
-) -> Result<Vec<f32>, String> {
-    // 分类输入是原始用户文本（非对话提示词）：只做换行归一，不套块规则。
-    let request = rwkv_rsv::prompt_format::normalize_raw(request);
-    let mut tokens = tokenizer
-        .encode(request.as_bytes())
-        .map_err(|e| format!("failed to encode classify request: {}", e))?;
-    if tokens.is_empty() {
-        // 空文本无法 prefill（闲聊类应由 core 的 trivial-ack 规则先行拦截）。
-        return Err("classify request encoded to zero tokens".to_string());
-    }
-    tokens.truncate(CLASSIFY_MAX_TOKENS);
-
-    model
-        .state_load(classify_state, initial_state)
-        .map_err(|e| format!("failed to reset classify state: {}", e))?;
-    model
-        .forward_seq_mean_hidden(classify_state, &tokens)
-        .map_err(|e| format!("classify prefill failed: {}", e))
-}
-
-/// 分类头可用性校验：头已加载且 expected_hidden_dim 与所选模型 n_embd 匹配。
-/// v4 head 的 expected_hidden_dim = base_dim（input_dim 含 5 维 one-hot）。
-fn check_router_head(
-    head: Option<&ai00_x_core::routing::head::RouterHead>,
-    num_embd: usize,
-) -> Result<&ai00_x_core::routing::head::RouterHead, String> {
-    let head =
-        head.ok_or_else(|| "router head not loaded (router_head.json missing)".to_string())?;
-    if head.expected_hidden_dim() != num_embd {
-        return Err(format!(
-            "router head expects hidden {} != model n_embd {} (head/model mismatch)",
-            head.expected_hidden_dim(),
-            num_embd
-        ));
-    }
-    Ok(head)
-}
-
-/// 常驻路由小模型分类路径（主模型无关）。返回 `(probs, hidden)`，
-/// hidden 供进化数据回流捕获。
-fn classify_with_mini(
-    mini: &mut RouterMini,
-    head: Option<&ai00_x_core::routing::head::RouterHead>,
-    request: &str,
-    prev_tier: Option<u8>,
-) -> Result<(Vec<f32>, Vec<f32>), String> {
-    let head = check_router_head(head, mini.num_embd)?;
-    let hidden = classify_extract_hidden(
-        &mut mini.model,
-        &mini.tokenizer,
-        &mut mini.classify_state,
-        &mini.initial_state,
-        request,
-    )?;
-    let probs = head.forward(&hidden, prev_tier)?;
-    Ok((probs.to_vec(), hidden))
-}
-
-/// 主模型兼容回退分类路径（router_mini 未加载且主模型头维度匹配时）。
-fn classify_with_engine(
-    engine: &mut PoolEngine,
-    head: Option<&ai00_x_core::routing::head::RouterHead>,
-    request: &str,
-    prev_tier: Option<u8>,
-) -> Result<(Vec<f32>, Vec<f32>), String> {
-    let head = check_router_head(head, engine.model.info().num_emb)?;
-    let hidden = classify_extract_hidden(
-        &mut engine.model,
-        &engine.tokenizer,
-        &mut engine.classify_state,
-        &engine.initial_state,
-        request,
-    )?;
-    let probs = head.forward(&hidden, prev_tier)?;
-    Ok((probs.to_vec(), hidden))
 }
 
 /// 候选打分（Jev 式：单次前向、零生成 token）。口径与三处 quirk 见
@@ -1362,6 +970,35 @@ fn choose_with_engine(
         &cands,
         calibrate,
     )
+}
+
+/// 单次前向取 mean-pooled 最后层 hidden（灵动岛文本意图）。入口先清零专用状态，
+/// 因此不继承上一次打分/分类，也不影响在飞的生成。
+fn mean_hidden_with_engine(
+    engine: &mut PoolEngine,
+    prompt: &str,
+    max_tokens: usize,
+) -> Result<MeanHidden, String> {
+    let mut tokens = engine
+        .tokenizer
+        .encode(prompt.as_bytes())
+        .map_err(|e| format!("failed to encode intent prompt: {e}"))?;
+    if tokens.is_empty() {
+        return Err("intent prompt encoded to zero tokens".to_string());
+    }
+    tokens.truncate(max_tokens.max(1));
+    engine
+        .model
+        .reset_state_of(&engine.classify_state)
+        .map_err(|e| format!("intent state reset failed: {e}"))?;
+    let hidden = engine
+        .model
+        .forward_seq_mean_hidden(&mut engine.classify_state, &tokens)
+        .map_err(|e| format!("intent mean-hidden failed: {e}"))?;
+    Ok(MeanHidden {
+        hidden,
+        tokens: tokens.len(),
+    })
 }
 
 /// 按模型规模动态核减生成槽位数：RWKV state 显存随模型规模线性放大，
@@ -1499,36 +1136,6 @@ fn load_engine(model_path: &str, vocab_path: &str) -> Result<PoolEngine, String>
         session_order: VecDeque::new(),
         classify_state,
         batch_prefill_states: None,
-    })
-}
-
-/// 加载常驻路由小模型（0.1B int8）：仅创建分类状态，无生成槽位。
-fn load_router_mini(model_path: &str, vocab_path: &str) -> Result<RouterMini, String> {
-    log::info!("[rwkv] loading router mini model: {}", model_path);
-    let bundle: Bundle = ModelBuilder::new(model_path)
-        .build()
-        .map_err(|e| format!("failed to load router mini '{}': {}", model_path, e))?;
-    let Bundle { mut model, state } = bundle;
-
-    let initial_state = model
-        .state_back(&state)
-        .map_err(|e| format!("failed to snapshot router mini initial state: {}", e))?;
-    let classify_state = model
-        .create_state()
-        .map_err(|e| format!("failed to create router mini classify state: {}", e))?;
-
-    let vocab = std::fs::read_to_string(vocab_path)
-        .map_err(|e| format!("failed to read vocab '{}': {}", vocab_path, e))?;
-    let tokenizer = Tokenizer::new(&vocab).map_err(|e| format!("failed to parse vocab: {}", e))?;
-
-    let num_embd = model.info().num_emb;
-    Ok(RouterMini {
-        model,
-        initial_state,
-        classify_state,
-        tokenizer,
-        num_embd,
-        model_path: model_path.to_string(),
     })
 }
 
@@ -2710,56 +2317,11 @@ pub async fn pool_infer(
     Ok(rx)
 }
 
-/// 单次分类请求（智能路由用）：mean-hidden 提取 + MLP 头 → 4 类概率（R0-R3）。
-/// `capture`：true = 真实路由（进化数据回流）；false = 设置页预览（不采集）。
-pub async fn rwkv_classify(
-    request: String,
-    prev_tier: Option<u8>,
-    capture: bool,
-) -> Result<Vec<f32>, String> {
-    let started = std::time::Instant::now();
-    let prompt_tokens = estimate_prompt_tokens(&request);
-    // 路由分类与主模型解耦：router_mini 未就绪但模型文件已下载时先懒加载
-    // （幂等；下载完成后的首次分类自动恢复，无需重启）。文件缺失时直接
-    // 走 pool 内兼容回退链（主模型匹配头 / Err 降级回落远程）。
-    if !ROUTER_MINI_READY.load(Ordering::SeqCst) && router_model_path().exists() {
-        if let Err(e) = init_router_internal().await {
-            log::warn!("[rwkv] router mini lazy-init failed, classify falls back: {e}");
-        }
-    }
-    let pool = get_inference_pool().ok_or("inference pool not started")?;
-    let (reply_tx, reply_rx) = oneshot::channel::<Result<Vec<f32>, String>>();
-    pool.tx
-        .send(PoolRequest::Classify {
-            request,
-            prev_tier,
-            capture,
-            reply: reply_tx,
-        })
-        .map_err(|e| format!("failed to send classify request: {}", e))?;
-    match tokio::time::timeout(Duration::from_secs(30), reply_rx).await {
-        Ok(Ok(Ok(result))) => {
-            record_local_usage(
-                "local-router-classify",
-                "rwkv-router-mini",
-                prompt_tokens,
-                0,
-                started.elapsed().as_millis() as u64,
-            )
-            .await;
-            Ok(result)
-        }
-        Ok(Ok(Err(e))) => Err(e),
-        Ok(Err(_)) => Err("classify reply channel closed".to_string()),
-        Err(_) => Err("classify request timed out after 30s".to_string()),
-    }
-}
-
 /// 候选打分（Jev 式：单次前向、零生成 token）：对 `choices` 逐个算平均 NLL，
 /// 返回**升序**表（`rank=0` 最优）。与 `/v1/chat/completions` 不同，`prompt` 原样
 /// 分词、不经模板渲染（口径见 [`crate::rwkv_choose`]）。
 ///
-/// 走主引擎：未加载即 Err（上游自行回落生成）。30s 超时与 [`rwkv_classify`] 同一条。
+/// 走主引擎：未加载即 Err（上游自行回落生成）。30s 超时。
 pub async fn rwkv_choose(
     prompt: String,
     choices: Vec<String>,
@@ -2800,6 +2362,25 @@ pub async fn rwkv_choose(
     }
 }
 
+/// 灵动岛文本意图特征入口：单次前向、零生成 token，返回 mean-pooled hidden。
+/// 走主引擎：未加载即 Err（调用方回退到对话路由）。30s 超时。
+pub async fn rwkv_mean_hidden(prompt: String, max_tokens: usize) -> Result<MeanHidden, String> {
+    let pool = get_inference_pool().ok_or("inference pool not started")?;
+    let (reply_tx, reply_rx) = oneshot::channel::<Result<MeanHidden, String>>();
+    pool.tx
+        .send(PoolRequest::MeanHidden {
+            prompt,
+            max_tokens,
+            reply: reply_tx,
+        })
+        .map_err(|e| format!("failed to send mean-hidden request: {e}"))?;
+    match tokio::time::timeout(Duration::from_secs(30), reply_rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("mean-hidden reply channel closed".to_string()),
+        Err(_) => Err("mean-hidden request timed out after 30s".to_string()),
+    }
+}
+
 /// Tauri 侧的响应包装：`ChoiceScore` 是打分内核的中性类型，前端/HTTP 只需要这四个字段
 /// （与 mytown `/v1/chooses` 的 `data` 行同形）。
 #[derive(Debug, Clone, Serialize)]
@@ -2830,78 +2411,6 @@ pub async fn rwkv_choose_cmd(
 ) -> Result<Vec<RwkvChoice>, String> {
     let rows = rwkv_choose(prompt, choices, calibrate.unwrap_or(false)).await?;
     Ok(rows.iter().map(RwkvChoice::from).collect())
-}
-
-/// 查询当前分类骨干 hidden 维度（router_mini 优先，主模型回退；未就绪 = None）。
-/// 仅在阻塞线程上下文调用（blocking_recv）。
-pub fn router_head_target() -> Result<(std::path::PathBuf, usize), String> {
-    let pool = get_inference_pool().ok_or("inference pool not started")?;
-    let (reply_tx, reply_rx) = oneshot::channel::<Option<usize>>();
-    pool.tx
-        .send(PoolRequest::RouterDim { reply: reply_tx })
-        .map_err(|e| format!("failed to send router-dim request: {e}"))?;
-    let dim = reply_rx
-        .blocking_recv()
-        .ok()
-        .flatten()
-        .ok_or("no classification backbone loaded (router mini / LLM engine)")?;
-    Ok((assets_models_dir().join("router_head.json"), dim))
-}
-
-/// 同步热重载路由头（进化流程写入新 router_head.json 后复用）。
-/// 仅在阻塞线程上下文调用（blocking_recv）。
-pub fn reload_head_blocking() -> Result<(), String> {
-    let pool = get_inference_pool().ok_or("inference pool not started")?;
-    let (reply_tx, reply_rx) = oneshot::channel::<Result<(), String>>();
-    pool.tx
-        .send(PoolRequest::ReloadRouterHead { reply: reply_tx })
-        .map_err(|e| format!("failed to send reload request: {e}"))?;
-    reply_rx
-        .blocking_recv()
-        .unwrap_or_else(|_| Err("reload reply channel closed".to_string()))
-}
-
-/// 加载/替换常驻路由小模型（0.1B）。幂等：同路径已加载直接成功。
-async fn init_router_internal() -> Result<(), String> {
-    let mp = router_model_path();
-    if !mp.exists() {
-        return Err("router model not downloaded (router-0.1B-int8.st missing)".to_string());
-    }
-    let (default_vocab, _) = resolve_default_paths();
-    let pool = ensure_inference_pool();
-    register_with_vram_manager();
-    let (reply_tx, reply_rx) = oneshot::channel::<Result<(), String>>();
-    pool.tx
-        .send(PoolRequest::InitRouter {
-            model_path: mp.to_string_lossy().into_owned(),
-            vocab_path: default_vocab,
-            reply: reply_tx,
-        })
-        .map_err(|e| format!("failed to send init-router request: {}", e))?;
-    // 0.1B 加载很快（秒级），超时放宽到 60s 覆盖首载 GPU 初始化。
-    match tokio::time::timeout(Duration::from_secs(60), reply_rx).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err("init-router reply channel closed".to_string()),
-        Err(_) => Err("router mini load timed out after 60s".to_string()),
-    }
-}
-
-/// 热重载智能路由分类头（router_head.json）：无需重启应用/引擎。
-pub async fn rwkv_reload_router_head() -> Result<(), String> {
-    // 路由头校验对象优先 router_mini，主模型仅兼容回退——两者皆未加载才拒绝。
-    if !ROUTER_MINI_READY.load(Ordering::SeqCst) && !LLM_READY.load(Ordering::SeqCst) {
-        return Err("no engine available (router mini and LLM engine not initialized)".to_string());
-    }
-    let pool = get_inference_pool().ok_or("inference pool not started")?;
-    let (reply_tx, reply_rx) = oneshot::channel::<Result<(), String>>();
-    pool.tx
-        .send(PoolRequest::ReloadRouterHead { reply: reply_tx })
-        .map_err(|e| format!("failed to send reload request: {}", e))?;
-    match tokio::time::timeout(Duration::from_secs(10), reply_rx).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err("reload reply channel closed".to_string()),
-        Err(_) => Err("reload request timed out after 10s".to_string()),
-    }
 }
 
 pub(crate) fn cancel_epoch() -> &'static AtomicU64 {
@@ -3204,16 +2713,16 @@ struct BuiltinRwkvModel {
     display: &'static str,
     /// models/rwkv/ 下 .st 文件名（与统一仓库布局一致，落盘即被 list_rwkv_models 扫描到）。
     file: &'static str,
-    /// models/ 下 vocab 相对保存路径（7.2B 有独立 vocab 子目录，其余共用顶层 vocab.json）。
+    /// models/ 下 vocab 相对保存路径（统一仓库布局与 3B 共用顶层 vocab.json）。
     vocab_rel: &'static str,
-    /// 部署量化近似字节数（3B 当前为 int8，其余档位 int8）。
+    /// 部署量化近似字节数（当前 3B 为 int8）。
     size_bytes: u64,
     /// 就绪匹配区间（字节）：按当前部署量化体积紧凑匹配。
     min_bytes: u64,
     max_bytes: u64,
-    /// 必需档位（启动期自动下载）；其余为可选档位，只在模型选择器里按需下载。
+    /// 必需档位（启动期自动下载，本地协同默认模型）。
     required: bool,
-    /// 权重是否已上架仓库（13B 尚未上传，仅占位）。
+    /// 权重是否已上架仓库（false = 仅占位展示，不提供下载）。
     available: bool,
 }
 
@@ -3224,46 +2733,19 @@ impl BuiltinRwkvModel {
     }
 }
 
-const BUILTIN_RWKV: &[BuiltinRwkvModel] = &[
-    BuiltinRwkvModel {
-        key: "rwkv-3b",
-        display: "RWKV 3B",
-        // g1m 2.9b（20261130，ctx65536）int8；版本名只由 RWKV_3B_MODEL_FILE 决定。
-        file: RWKV_3B_MODEL_FILE,
-        vocab_rel: "rwkv/vocab.json",
-        size_bytes: 3_295_783_296,
-        // 区间只覆盖 int8 体积：同目录的 int6 小体积件（2,666,658,289 B）不会被判成就绪。
-        min_bytes: 3_000_000_000,
-        max_bytes: 3_500_000_000,
-        required: true,
-        available: true,
-    },
-    // 可选档位：不在启动期自动下载，用户可在模型选择器「本地模型」里按需下载。
-    // 下载后不会自动改变引擎默认模型（scan_model_file 恒优先必需档位）。
-    BuiltinRwkvModel {
-        key: "rwkv-7b",
-        display: "RWKV 7B",
-        file: "rwkv7-7B-int8.st",
-        vocab_rel: "rwkv/vocab.json",
-        size_bytes: 7_898_815_456,
-        min_bytes: 7_000_000_000,
-        max_bytes: 9_000_000_000,
-        required: false,
-        available: true,
-    },
-    // 13B 权重尚未上传统一仓库：保留目录占位，UI 显示「暂未提供」，不提供下载。
-    BuiltinRwkvModel {
-        key: "rwkv-13b",
-        display: "RWKV 13B",
-        file: "rwkv7-13B-int8.st",
-        vocab_rel: "rwkv/vocab.json",
-        size_bytes: 0,
-        min_bytes: 12_000_000_000,
-        max_bytes: 16_000_000_000,
-        required: false,
-        available: false,
-    },
-];
+const BUILTIN_RWKV: &[BuiltinRwkvModel] = &[BuiltinRwkvModel {
+    key: "rwkv-3b",
+    display: "RWKV 3B",
+    // g1m 2.9b（20261130，ctx65536）int8；版本名只由 RWKV_3B_MODEL_FILE 决定。
+    file: RWKV_3B_MODEL_FILE,
+    vocab_rel: "rwkv/vocab.json",
+    size_bytes: 3_295_783_296,
+    // 区间只覆盖 int8 体积：同目录的 int6 小体积件（2,666,658,289 B）不会被判成就绪。
+    min_bytes: 3_000_000_000,
+    max_bytes: 3_500_000_000,
+    required: true,
+    available: true,
+}];
 
 const RWKV_UNIFIED_REPO: &str = "cgisky/ai00-x";
 /// ModelScope 镜像仓库（同步脚本 sync-models.py 的 MS_REPO）。
@@ -3380,8 +2862,8 @@ pub async fn rwkv_builtin_download(key: String) -> Result<Vec<String>, String> {
 
 /// 扫描模型目录，返回默认 RWKV 模型文件（跳过路由小模型）。
 ///
-/// 优先必需档位（3B）：可选档位（7B/13B）下载后不得悄悄改变本地协同模型的
-/// 实际加载文件（否则同一台机器行为随下载历史漂移）。
+/// 优先必需档位（3B，本地协同唯一默认模型）。`rwkv-13b` 等可选档位已下架，
+/// 目录里残留的旧权重只在无 3B 时作为回退扫描命中。
 fn scan_model_file() -> Option<String> {
     let models_dir = assets_models_dir();
     // 测试/运维参数：`AI00X_RWKV_MODEL_PATH` 指定本次加载的模型，无需改常量重编译。
@@ -3422,6 +2904,17 @@ fn scan_model_file() -> Option<String> {
         }
     }
     None
+}
+
+/// 本地主模型与词表是否都已就位（灵动岛文本意图的可用性判据）。
+pub fn has_local_model() -> bool {
+    let (vocab, _) = resolve_default_paths();
+    scan_model_file().is_some() && Path::new(&vocab).is_file()
+}
+
+/// 当前会加载的本地模型路径（诊断展示）。
+pub fn current_model_path() -> Option<String> {
+    scan_model_file()
 }
 
 #[tauri::command]
@@ -3773,37 +3266,6 @@ mod router_mini_tests {
         assert!(!yes("rwkv7-7B-int8.st"));
         // 无连缀前缀（routerX）不是路由模型。
         assert!(!yes("routerx.st"));
-    }
-
-    fn toy_v4_head(base_dim: usize) -> ai00_x_core::routing::head::RouterHead {
-        let n = base_dim + 5;
-        let mean = vec![0.0_f32; n];
-        let std = vec![1.0_f32; n];
-        let mut w1 = vec![0.0_f32; n];
-        w1[0] = 1.0;
-        let json = format!(
-            r#"{{"version":1,"input_dim":{n},"hidden_dim":1,"base_dim":{base_dim},
-                "mean":{mean:?},"std":{std:?},
-                "w1":{w1:?},"b1":[0.0],"ln_g":[1.0],"ln_b":[0.0],
-                "w2":[1.0,0.0,0.0,0.0],"b2":[0.0,0.0,0.0,0.0]}}"#
-        );
-        ai00_x_core::routing::head::RouterHead::from_json_str(&json).unwrap()
-    }
-
-    /// 分类头校验：缺失拒绝；维度不匹配拒绝；匹配通过（回退链判定核心）。
-    #[test]
-    fn check_router_head_dims() {
-        let head = toy_v4_head(2);
-        assert!(check_router_head(None, 2).is_err());
-        assert!(check_router_head(Some(&head), 3).is_err());
-        assert!(check_router_head(Some(&head), 2).is_ok());
-        // 错误信息可定位（缺失 vs 不匹配）。
-        assert!(check_router_head(None, 2)
-            .unwrap_err()
-            .contains("not loaded"));
-        assert!(check_router_head(Some(&head), 3)
-            .unwrap_err()
-            .contains("mismatch"));
     }
 }
 

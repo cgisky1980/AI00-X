@@ -26,37 +26,12 @@ export interface IntentGuess {
   label: string
   confidence: number
   probabilities: Record<string, number>
-  source: 'ajev-native' | 'text' | 'local'
+  source: 'rwkv-text' | 'text' | 'local'
   latencyMs?: number
-  audioTokens?: number
-}
-
-export interface VoiceIntentPayload {
-  label: string
-  probabilities: Record<string, number>
-  source: string
-  latency_ms?: number
-  audio_tokens?: number
 }
 
 export function intentKindOf(label: string): IntentKind | undefined {
   return intentKinds[label.trim()]
-}
-
-export function intentFromVoice(payload?: VoiceIntentPayload | null): IntentGuess | undefined {
-  if (!payload) return undefined
-  const kind = intentKindOf(payload.label)
-  if (!kind) return undefined
-  const values = Object.values(payload.probabilities)
-  return {
-    kind,
-    label: payload.label,
-    confidence: values.length ? Math.max(...values) : 0,
-    probabilities: payload.probabilities,
-    source: payload.source === 'ajev-native' ? 'ajev-native' : 'text',
-    latencyMs: payload.latency_ms,
-    audioTokens: payload.audio_tokens,
-  }
 }
 
 export interface CandidateSummary { id: string; title: string; owner: Assistant; phase: Phase }
@@ -230,15 +205,6 @@ function matches(t: Ticket, text: string) {
   return text.includes(t.title)
     || (/(调研|调查)/.test(text) && /调研|调查/.test(t.title))
     || (/(提纲|写作|整理)/.test(text) && /提纲|写作|整理/.test(t.title))
-}
-
-function heuristicIntent(text: string): IntentKind {
-  if (/停止播报|别说了|安静|闭嘴/.test(text)) return 'desktop'
-  if (/还剩|进度|谁在|在忙|哪些委托|怎么样了|停了吗|完成了吗|到哪了/.test(text)) return 'followup'
-  if (/^(只|改|补充|停|取消)|交给|改派|停一下|停止/.test(text)) return 'followup'
-  if (/调研|整理|写|准备|调查|做|生成|比较|制作|安排|帮我|提醒|分析|创建/.test(text)) return 'delegate'
-  if (/那个|这个|弄一下|搞一下|什么的/.test(text)) return 'clarify'
-  return 'qa'
 }
 
 export interface SubmitOptions {
@@ -416,15 +382,7 @@ export function submit(desk: Desk, input: string, source: Message['source'], opt
       : '目前没有进行中的委托。')
   }
 
-  let kind = !options.semantic && isPageSummary(text) ? 'qa' : options.intent?.kind ?? heuristicIntent(text)
-  if (!options.semantic && kind === 'qa' && /(帮我|给我)(写|调研|整理|生成|制作|分析|准备|做|列|设计)/.test(text)) {
-    kind = 'delegate'
-  }
-  const vague = /那个|这个|你懂的|随便|看着办|差不多|还是老样子|再等等|搞一下|弄一下|处理一下/.test(text)
-  const taskSignal = /调研|报告|提纲|方案|任务|写|分析|整理|生成|打开|关闭|停止|交给|改派|进度|还剩|播放|音量|静音|代码|数据/.test(text)
-  if (!options.semantic && (kind === 'followup' || kind === 'delegate') && vague && !taskSignal && !selected) {
-    kind = 'clarify'
-  }
+  const kind = options.intent?.kind ?? 'qa'
   switch (kind) {
     case 'desktop':
       return reply('这个桌面操作暂未实现。可以试试「停止播报」。')

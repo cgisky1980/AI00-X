@@ -214,18 +214,18 @@
   },
   "islandDiagnostics": {
     "title": "灵动岛诊断",
-    "subtitle": "只读检查语音意图、TTS 与麦克风是否就绪。",
+    "subtitle": "只读检查文字意图、TTS 与麦克风是否就绪。",
     "refresh": "刷新",
     "checking": "检查中…",
     "yes": "是",
     "no": "否",
     "jev": {
-      "title": "语音意图（JEV）",
-      "description": "来源、置信度与延迟由语音分发实时记录。",
+      "title": "文字意图（RWKV）",
+      "description": "语音只做转写；意图由本地 RWKV 3B 的 mean-hidden 线性头分类。",
       "configured": "已配置",
       "loaded": "已加载",
-      "textModel": "文本模型",
-      "audioModel": "音频模型"
+      "model": "骨干模型",
+      "head": "意图头"
     },
     "tts": {
       "title": "语音合成（TTS）",

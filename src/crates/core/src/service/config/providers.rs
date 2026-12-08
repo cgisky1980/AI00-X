@@ -117,6 +117,8 @@ impl ConfigProvider for AIConfigProvider {
         let rwkv_model = get_default_rwkv_model_config();
 
         default.models.push(rwkv_model);
+        // 默认启动模型 = 本地 RWKV 3B（启动期自动下载）；用户可随时在模型选择器切换。
+        default.default_models.primary = Some(RWKV_LOCAL_MODEL_ID.to_string());
 
         serialize_default_config("ai", default)
     }

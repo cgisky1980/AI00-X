@@ -28,28 +28,6 @@ pub trait RwkvInferenceEngine: Send + Sync {
         frequency_penalty: f32,
     ) -> Result<String, String>;
 
-    /// Single-shot classification: classifies a raw user request into four
-    /// tier probabilities (R0-R3, order preserved).
-    ///
-    /// Implemented on desktop as mean-hidden extraction (state embedding) +
-    /// trained MLP head. Returns an error when unsupported, the head is
-    /// missing, or the engine is unavailable.
-    ///
-    /// `prev_tier`: tier routed for the previous turn of the same session
-    /// (sticky-tier value; 0-3), `None` on the first turn/unknown. v4 heads
-    /// feed it as a one-hot feature; v1 heads ignore it.
-    ///
-    /// `capture`: true = 真实路由请求（进化数据回流采集 hidden 样本）；
-    /// false = 无状态预览/测试（不采集）。
-    async fn classify(
-        &self,
-        _request: String,
-        _prev_tier: Option<u8>,
-        _capture: bool,
-    ) -> Result<Vec<f32>, String> {
-        Err("classify not supported by this engine".to_string())
-    }
-
     /// Candidate scoring (Jev-style: one forward pass, zero generated tokens):
     /// mean NLL per candidate, ascending (`rank = 0` is the best). `prompt` and
     /// every candidate are tokenized **verbatim** — no chat template — which is

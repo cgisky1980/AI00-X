@@ -214,18 +214,18 @@
   },
   "islandDiagnostics": {
     "title": "Dynamic Island Diagnostics",
-    "subtitle": "Read-only checks for voice intent, TTS, and microphone readiness.",
+    "subtitle": "Read-only checks for text intent, TTS, and microphone readiness.",
     "refresh": "Refresh",
     "checking": "Checking…",
     "yes": "Yes",
     "no": "No",
     "jev": {
-      "title": "Voice intent (JEV)",
-      "description": "Source, confidence, and latency are recorded during voice dispatch.",
+      "title": "Text intent (RWKV)",
+      "description": "Voice is transcription-only; intent comes from a local RWKV 3B mean-hidden linear head.",
       "configured": "Configured",
       "loaded": "Loaded",
-      "textModel": "Text model",
-      "audioModel": "Audio model"
+      "model": "Backbone model",
+      "head": "Intent head"
     },
     "tts": {
       "title": "Speech synthesis (TTS)",

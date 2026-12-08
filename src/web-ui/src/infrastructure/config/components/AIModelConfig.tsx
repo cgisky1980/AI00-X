@@ -16,7 +16,6 @@ import { DEFAULT_REASONING_MODE, getEffectiveReasoningMode, supportsAnthropicAda
 import { aiApi, systemAPI } from '@/infrastructure/api';
 import { useNotification } from '@/shared/notification-system';
 import { ConfigPageHeader, ConfigPageLayout, ConfigPageContent, ConfigPageSection, ConfigPageRow, ConfigCollectionItem } from './common';
-import SmartRouterConfig from './SmartRouterConfig';
 import LocalModelVramConfig from './LocalModelVramConfig';
 import { createLogger } from '@/shared/utils/logger';
 import { translateConnectionTestMessage } from '@/shared/utils/aiConnectionTestMessages';
@@ -2168,13 +2167,6 @@ const AIModelConfig: React.FC = () => {
 
       <ConfigPageContent className="ai00-x-ai-model-config__content">
         {/* 主力/中档设置已废除：当前模型由模型选择器（task 窗口/策窗口）直接选定 */}
-
-        <ConfigPageSection
-          title={tDefault('smartRouter.sectionTitle')}
-          description={tDefault('smartRouter.sectionDescription')}
-        >
-          <SmartRouterConfig />
-        </ConfigPageSection>
 
         <ConfigPageSection
           title={t('localModelVram.title')}

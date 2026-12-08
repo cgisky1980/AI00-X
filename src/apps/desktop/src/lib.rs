@@ -40,7 +40,6 @@ pub mod model_init;
 pub mod overlay;
 pub mod resource_manager;
 pub mod resource_p2p;
-pub mod router_evolution;
 pub mod shutdown;
 pub mod tray;
 pub use ai00_x_inference::runtime;
@@ -533,9 +532,8 @@ pub async fn run() {
             api::voice_api::get_global_voice_input_status,
             api::voice_api::set_island_voice_target,
             api::jev_api::jev_status,
+            api::jev_api::jev_warmup,
             api::jev_api::jev_classify_island,
-            api::jev_api::jev_classify_wav,
-            api::jev_api::jev_debug_trace,
             island_route_input,
             island_capture_context,
             island_list_windows,
@@ -680,20 +678,11 @@ pub async fn run() {
             get_config,
             api::config_api::get_ai00_s_base_url,
             api::config_api::get_ai00_s_internal_token,
-            api::config_api::get_router_status,
-            api::config_api::test_router_classification,
-            api::config_api::reload_router_head,
             api::config_api::get_dsh_permission_mode,
             api::config_api::set_dsh_permission_mode,
             api::git_api::git_snapshots_list,
             api::git_api::git_snapshot_now,
             api::git_api::git_snapshot_rollback,
-            router_evolution::router_capture_stats,
-            router_evolution::router_capture_list,
-            router_evolution::router_capture_label,
-            router_evolution::router_capture_delete,
-            router_evolution::router_capture_clear,
-            router_evolution::evolve_router_head,
             set_config,
             reset_config,
             export_config,
@@ -948,6 +937,7 @@ pub async fn run() {
             api::browser_api::browser_webview_eval,
             api::browser_api::browser_task_action,
             api::browser_api::browser_get_url,
+            api::browser_api::browser_watch_popups,
             // SSH Remote API
             api::ssh_api::ssh_list_saved_connections,
             api::ssh_api::ssh_save_connection,

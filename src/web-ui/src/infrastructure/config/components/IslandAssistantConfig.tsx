@@ -588,9 +588,8 @@ export const IslandAssistantPage: React.FC = () => {
 interface JevStatus {
   configured: boolean;
   loaded: boolean;
-  text_model?: string | null;
-  audio_model?: string | null;
-  gpu_layers?: number;
+  model?: string | null;
+  head?: string | null;
   error?: string | null;
 }
 
@@ -665,14 +664,14 @@ export const IslandDiagnosticsPage: React.FC = () => {
               {jev?.loaded ? t('islandDiagnostics.yes') : t('islandDiagnostics.no')}
             </span>
           </ConfigPageRow>
-          {jev?.text_model && (
-            <ConfigPageRow label={t('islandDiagnostics.jev.textModel')} align="center">
-              <span className="ai00-x-island-assistant-config__mono">{jev.text_model}</span>
+          {jev?.model && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.model')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">{jev.model}</span>
             </ConfigPageRow>
           )}
-          {jev?.audio_model && (
-            <ConfigPageRow label={t('islandDiagnostics.jev.audioModel')} align="center">
-              <span className="ai00-x-island-assistant-config__mono">{jev.audio_model}</span>
+          {jev?.head && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.head')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">{jev.head}</span>
             </ConfigPageRow>
           )}
           {jev?.error && <Alert type="error" message={jev.error} />}

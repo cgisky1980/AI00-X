@@ -60,15 +60,6 @@ impl RwkvInferenceEngine for DesktopRwkvEngine {
         Ok(())
     }
 
-    async fn classify(
-        &self,
-        request: String,
-        prev_tier: Option<u8>,
-        capture: bool,
-    ) -> Result<Vec<f32>, String> {
-        rwkv_llm::rwkv_classify(request, prev_tier, capture).await
-    }
-
     async fn choose(
         &self,
         prompt: String,

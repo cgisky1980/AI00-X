@@ -1,4 +1,3 @@
-import { recordIslandIntent } from '../store/islandDiagnostics'
 import { useEffect, useRef, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { useAudioPlaybackStore } from '../../vrm/store/audioPlaybackStore'
@@ -6,7 +5,7 @@ import { playReply, prepareIslandVoice } from './localVoice'
 import { emotionRates, speechLines, type IslandEmotion } from '../store/islandEmotion'
 import { getIslandPersona } from '../store/islandPersona'
 import { listen as listenEvent } from '@tauri-apps/api/event'
-import { intentFromVoice, type IntentGuess, type VoiceIntentPayload } from '../store/concierge'
+import { type IntentGuess } from '../store/concierge'
 
 export type VoiceReply = string | { text: string; speak?: boolean; handled?: boolean }
 export interface VoiceOptions { requestId: string }
@@ -15,8 +14,6 @@ interface IslandVoiceResult {
   text: string | null
   error: string | null
   request: number
-  intent?: VoiceIntentPayload | null
-  intent_error?: string | null
 }
 
 interface IslandVoiceTranscript {
@@ -33,14 +30,17 @@ export function useIslandVoice(
   const [spokenLine, setSpokenLine] = useState('')
   const [level, setLevel] = useState(0)
   const [error, setError] = useState('')
-  const [intentError, setIntentError] = useState('')
   const [mode, setMode] = useState<'idle' | 'listening' | 'processing' | 'speaking'>('idle')
   const [emotion, setEmotion] = useState<IslandEmotion>('neutral')
   const session = useRef<AbortController | null>(null)
+  const ackSession = useRef<AbortController | null>(null)
+  const ackDone = useRef<Promise<void> | null>(null)
   const request = useRef(0)
   const timeout = useRef<number | undefined>(undefined)
   const callback = useRef(onText)
   callback.current = onText
+  const modeRef = useRef(mode)
+  modeRef.current = mode
   function cancel() {
     setLevel(0)
     if (request.current) void invoke('set_island_voice_target', { request: request.current, clear: true }).catch(() => {})
@@ -48,6 +48,8 @@ export function useIslandVoice(
     window.clearTimeout(timeout.current)
     session.current?.abort()
     session.current = null
+    ackSession.current?.abort()
+    ackSession.current = null
     setRecordingStatus('')
     setTranscript('')
     setSpokenLine('')
@@ -82,6 +84,24 @@ export function useIslandVoice(
     catch (e) { if (!controller.signal.aborted) setError(String(e)) }
     finally { if (session.current === controller) cancel() }
   }
+  /**
+   * 语音转写后先播一句承接短句，不打断当前处理会话。
+   * 只做填充静默，不承诺结果；失败静默忽略。
+   */
+  async function speakAck(text: string) {
+    const persona = getIslandPersona()
+    if (!persona.speak || !isTauri() || modeRef.current === 'listening' || modeRef.current === 'speaking') return
+    ackSession.current?.abort()
+    const controller = new AbortController()
+    ackSession.current = controller
+    const task = (async () => {
+      try { await playLines(text, controller.signal, persona.speaker) }
+      catch { /* filler is best-effort */ }
+      finally { if (ackSession.current === controller) ackSession.current = null }
+    })()
+    ackDone.current = task
+    await task
+  }
   useEffect(() => {
     if (!duck) return
     const audio = useAudioPlaybackStore.getState()
@@ -102,11 +122,7 @@ export function useIslandVoice(
     const meter = listenEvent<[number, number]>('island_voice_level', ({ payload: [id, value] }) => {
       if (!closed && request.current === id) setLevel(value)
     })
-    const shadow = listenEvent<VoiceIntentPayload>('island_jev_shadow', ({ payload }) => {
-      if (!closed) recordIslandIntent({ source: 'JEV 二级观察', label: payload.label,
-        confidence: payload.probabilities[payload.label] ?? 0, latencyMs: payload.latency_ms })
-    })
-    async function acceptTranscript(id: number, transcript: string, intent?: IntentGuess) {
+    async function acceptTranscript(id: number, transcript: string) {
       request.current = 0
       window.clearTimeout(timeout.current)
       const controller = session.current
@@ -114,13 +130,15 @@ export function useIslandVoice(
       setTranscript(transcript)
       setMode('processing')
       try {
-        const reply = await callback.current(transcript, intent, { requestId: 'voice-' + id })
+        const reply = await callback.current(transcript, undefined, { requestId: 'voice-' + id })
         const text = typeof reply === 'string' ? reply : reply.text
         const speak = typeof reply === 'string' || reply.speak !== false
         const persona = getIslandPersona()
         if (text && speak && persona.speak && !controller.signal.aborted) {
           setMode('speaking')
-          await playLines(text, controller.signal, persona.speaker)
+          // 先让承接短句播完，避免与最终回答叠音。
+          await ackDone.current?.catch(() => {})
+          if (!controller.signal.aborted) await playLines(text, controller.signal, persona.speaker)
         }
       } catch (e) {
         if (!controller.signal.aborted) setError(String(e))
@@ -132,28 +150,24 @@ export function useIslandVoice(
     })
     const stop = listenEvent<IslandVoiceResult>('island_voice_result', ({ payload }) => {
       if (closed) return
-      const intent = intentFromVoice(payload.intent)
-      if (intent) recordIslandIntent({ source: intent.source, label: intent.label, confidence: intent.confidence, latencyMs: intent.latencyMs })
       if (!request.current || payload.request !== request.current) return
-      if (payload.intent_error) setIntentError(payload.intent_error)
       if (payload.error || !payload.text) { cancel(); setError(payload.error ?? '没有识别到文字'); return }
-      void acceptTranscript(payload.request, payload.text, intent)
+      void acceptTranscript(payload.request, payload.text)
     })
     const started = listenEvent<number>('island_voice_started', ({ payload }) => {
       if (!closed && payload === request.current) setRecordingStatus('正在听')
     })
-    for (const subscription of [transcript, stop, started, shadow]) {
+    for (const subscription of [transcript, stop, started]) {
       void subscription.catch(e => { if (!closed) setError(String(e)) })
     }
     return () => {
       closed = true
-      for (const subscription of [transcript, stop, started, shadow, meter]) void subscription.then(unlisten => unlisten()).catch(() => {})
+      for (const subscription of [transcript, stop, started, meter]) void subscription.then(unlisten => unlisten()).catch(() => {})
     }
   }, [visible])
   async function listen() {
     cancel()
     setError('')
-    setIntentError('')
     if (!isTauri()) { setError('请在 Ai00-X 桌面端使用本地语音。'); return }
     const controller = new AbortController()
     session.current = controller
@@ -179,5 +193,5 @@ export function useIslandVoice(
   function stopSpeaking() {
     cancel()
   }
-  return { mode, level, emotion, error, intentError, recordingStatus, transcript, spokenLine, listen, release, cancel, stopSpeaking, speak }
+  return { mode, level, emotion, error, recordingStatus, transcript, spokenLine, listen, release, cancel, stopSpeaking, speak, speakAck }
 }

@@ -4,7 +4,7 @@
 
 pub mod infrastructure;
 pub mod miniapp;
-pub mod routing;
+
 pub mod service;
 pub mod util;
 pub mod wallpaper;

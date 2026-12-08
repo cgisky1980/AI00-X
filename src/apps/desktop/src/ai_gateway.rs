@@ -27,8 +27,6 @@ use salvo::prelude::*;
 use serde_json::{json, Value};
 
 use ai00_x_core::infrastructure::ai::client_factory::{ai00_s_internal_token, AIClientFactory};
-use ai00_x_core::routing::get_smart_router;
-use ai00_x_core::routing::RouteClass;
 use ai00_x_core::service::config::get_global_config_service;
 /// 工具名归一（本地小模型写坏工具名时按编辑距离映射回真实名；
 /// 实现在 core，纯函数可在 core 侧单测）。
@@ -654,44 +652,23 @@ async fn chat_completions(req: &mut Request, res: &mut Response) {
         MODEL_REMOTE | MODEL_REMOTE_LEGACY => false,
         _ if is_specific_ref => false,
         _ if has_tools => {
-            // M1.2 分层路由 v2：默认远程（本地 RWKV 结构化 tool-call 可靠性
-            // 待真机 G1x 验证）。AI00X_DSH_LOCAL_TOOLS=1 且工具全在本地白名单
-            // 且 SmartRouter 判 R0/R1 时尝试本地；本地分支失败自动降级远程。
-            if local_tools_enabled() && tools_all_local(&body) {
-                let decision = smart_route(&session_id, &last_user_text(&body)).await;
-                log::info!(
-                    "[ai-gateway] local-tools path: session={:?}, tier={}, whitelist tools={}",
-                    session_id,
-                    decision,
-                    body.get("tools")
-                        .and_then(|v| v.as_array())
-                        .map(|t| t.len())
-                        .unwrap_or(0)
-                );
-                matches!(decision, RouteClass::R0 | RouteClass::R1)
-            } else {
-                log::info!(
-                    "[ai-gateway] tools present ({} tools) -> forced remote",
-                    body.get("tools")
-                        .and_then(|v| v.as_array())
-                        .map(|t| t.len())
-                        .unwrap_or(0)
-                );
-                false
-            }
+            // 工具请求一律远端：本地路由分类已于 2026-12-09 移除（0.1B 常驻模型与
+            // router_head.json 不再随包分发，分类结果实际失效）。
+            log::info!(
+                "[ai-gateway] tools present ({} tools) -> forced remote",
+                body.get("tools")
+                    .and_then(|v| v.as_array())
+                    .map(|t| t.len())
+                    .unwrap_or(0)
+            );
+            false
         }
         _ => {
-            // ai00-auto 无工具（含 dsh 标题/摘要类 aux 请求）：SmartRouter 分类，
-            // R0/R1 → 本地 RWKV（省远端 token 的主通路）
-            let user_input = last_user_text(&body);
-            let decision = smart_route(&session_id, &user_input).await;
+            // ai00-auto 无工具（含 dsh 标题/摘要类 aux 请求）：路由分类已移除，固定远端。
             log::info!(
-                "[ai-gateway] smart route: session={:?}, tier={}, -> {}",
-                session_id,
-                decision,
-                matches!(decision, RouteClass::R0 | RouteClass::R1)
+                "[ai-gateway] ai00-auto without tools -> remote (router classification removed)"
             );
-            matches!(decision, RouteClass::R0 | RouteClass::R1)
+            false
         }
     };
 
@@ -736,13 +713,8 @@ const LOCAL_TOOL_WHITELIST: &[&str] = &[
     "ai00_web_extract",
 ];
 
-/// 本地工具路径开关（env `AI00X_DSH_LOCAL_TOOLS=1`；默认关，M1.1 真机验证
-/// 通过后再默认放开）。
-fn local_tools_enabled() -> bool {
-    std::env::var("AI00X_DSH_LOCAL_TOOLS")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
-}
+// 本地工具路径开关（env `AI00X_DSH_LOCAL_TOOLS=1`；默认关，M1.1 真机验证
+// 通过后再默认放开）。
 
 /// 混合工具循环入口判定（纯函数，便于单测）：仅智能路由语义（空 / ai00-auto）
 /// 才允许进入本地工具循环；显式选型（rwkv-local=强制本地 / ai00-api=强制远端 /
@@ -801,40 +773,6 @@ fn local_session_key(messages: &[Value]) -> String {
         }
     }
     format!("gw-{:016x}", hasher.finish())
-}
-
-/// SmartRouter 分类（失败时降级 R2 → 远程，保守）。
-async fn smart_route(session_id: &Option<String>, user_input: &str) -> RouteClass {
-    let config_service = match get_global_config_service() {
-        Ok(s) => s,
-        Err(_) => return RouteClass::R2,
-    };
-    let config: ai00_x_core::service::config::GlobalConfig =
-        match config_service.get_config(None).await {
-            Ok(c) => c,
-            Err(_) => return RouteClass::R2,
-        };
-    let router_config = config.ai.router.clone();
-    let sid = session_id.clone().unwrap_or_else(|| "dsh-anon".to_string());
-    get_smart_router()
-        .route(&sid, user_input, None, 0, &router_config)
-        .await
-        .route
-}
-
-/// 取最后一条 user 消息文本（SmartRouter 分类输入）。
-fn last_user_text(body: &Value) -> String {
-    body.get("messages")
-        .and_then(|m| m.as_array())
-        .and_then(|msgs| {
-            msgs.iter()
-                .rev()
-                .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
-        })
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -5400,14 +5338,6 @@ mod tests {
         // 空数组与缺失 tools → false
         assert!(!tools_all_local(&json!({"tools": []})));
         assert!(!tools_all_local(&json!({})));
-    }
-
-    #[test]
-    fn local_tools_switch_defaults_off() {
-        // 未设 env 时默认关（M1.1 真机验证前的保守默认）
-        // 注：CI 环境不设 AI00X_DSH_LOCAL_TOOLS；若显式设为 0/false 也应关
-        std::env::remove_var("AI00X_DSH_LOCAL_TOOLS");
-        assert!(!local_tools_enabled());
     }
 
     #[test]
