@@ -177,6 +177,8 @@ See `tests/e2e/E2E-TESTING-GUIDE.md` for complete details.
 
 ## Critical Rules
 
+**Git 分支**：未经用户明确同意，不得创建本地或远端分支，包括通过 worktree 创建。确需新建分支时，先向用户说明理由并询问，得到明确同意后再创建。用户指定主分支时，将变更提交到主分支。
+
 ### Code Quality Standards
 
 #### General Development Rules
