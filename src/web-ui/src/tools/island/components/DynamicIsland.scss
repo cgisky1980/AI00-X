@@ -403,7 +403,7 @@
   gap: var(--style-stroke-width);
   overflow-x: auto;
   scrollbar-width: none;
-  padding-inline-end: var(--tab-curve);
+  padding-inline: var(--tab-curve);
 }
 .island-task-tab {
   position: relative;
@@ -430,7 +430,6 @@
     }
     &::before { right: 100%; background: radial-gradient(circle at top left, transparent 69%, var(--tab-paper) 72%); }
     &::after { left: 100%; background: radial-gradient(circle at top right, transparent 69%, var(--tab-paper) 72%); }
-    &:first-child::before { content: none; }
   }
   .island-task-tab__title {
     width: 100%;
