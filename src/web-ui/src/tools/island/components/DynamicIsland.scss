@@ -477,7 +477,14 @@
   padding-inline-end: calc(var(--size-gap-10) * 2);
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
-  span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+.island-chat__screen-reader-status {
+  position: absolute;
+  inline-size: var(--style-stroke-width);
+  block-size: var(--style-stroke-width);
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .island-l3-controls button {
   display: grid;
@@ -1050,19 +1057,6 @@ body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
       outline: none;
     }
   }
-}
-.island-chat__cua {
-  margin-block-start: var(--size-gap-8);
-  max-width: 100%;
-  box-sizing: border-box;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
-  padding: var(--size-gap-2);
-  border-radius: var(--size-radius-base);
-  background: color-mix(in oklab, var(--island-accent) 8%, transparent);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
 }
 .dynamic-island .network-radio { width: 100%; display: flex; flex-direction: column; overflow: auto; min-height: 0; }
 .dynamic-island .network-radio__grid { overflow-y: auto; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--size-gap-2); }

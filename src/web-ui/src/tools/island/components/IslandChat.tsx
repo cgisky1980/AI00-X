@@ -882,6 +882,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const processing = voice.mode === 'processing'
   const micUnavailable = !isTauri()
     || /桌面端|麦克风|录音|设备|权限|语音/.test(voice.error)
+  const noticeText = error || voice.error || askNotice || (micUnavailable && !keyboard ? '麦克风不可用' : '')
   const statusText = speaking
     ? '正在播报'
     : listening
@@ -934,13 +935,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         {Array.from({ length: 23 }, (_, index) => <span key={index} />)}
       </div>
       <IslandCaption className="island-chat__caption island-chat__caption--assistant" text={assistantCaption} />
-      {ticket && unfinished(ticket) && progress && <div className="island-chat__cua" role="status" title={progress}>{progress}</div>}
     </div>
 
-    {statusSlot && createPortal(<span role="status" title={error || voice.error || askNotice || statusText}>
-      {error || voice.error || askNotice || (voice.mode !== 'idle' || pendingTypedText ? statusText : micUnavailable && !keyboard ? '麦克风不可用' : '')}
-    </span>, statusSlot)}
-    {anchor && !region && !capturing && (candidates || pendingPreference || asks.length > 0 && !openAskKey || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
+    {statusSlot && createPortal(<span className="island-chat__screen-reader-status" role="status">{statusText}</span>, statusSlot)}
+    {anchor && !region && !capturing && (noticeText || candidates || pendingPreference || asks.length > 0 && !openAskKey || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
+    {noticeText && <div role="status">{noticeText}</div>}
     {candidates && <div className="island-chat__candidates" role="group" aria-label="请选择要回答的选项">
       <small>你说：{candidates.text}</small>
       <div>
