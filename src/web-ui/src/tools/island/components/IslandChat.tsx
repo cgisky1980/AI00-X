@@ -165,6 +165,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
   useEffect(() => () => clearTimeout(attachmentCloseTimer.current), [])
   const sendingTyped = useRef(false)
+  const [pendingTypedText, setPendingTypedText] = useState('')
   const [pendingPreference, setPendingPreference] = useState<{ text: string; source: '文字' | '语音'; topicId: string }>()
   const voiceStop = useRef<() => void>(() => {})
   const input = useRef<HTMLInputElement>(null)
@@ -628,6 +629,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   async function sendTyped(text: string) {
     if (sendingTyped.current) return
     sendingTyped.current = true
+    setPendingTypedText(text)
     setDraft(value => value === text ? '' : value)
     try {
       const receipt = await send(text, '文字', openAskKey ? 'ask:' + openAskKey : inputDestination)
@@ -640,7 +642,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       setDraft(value => value || text)
       setError(String(e))
     }
-    finally { sendingTyped.current = false }
+    finally {
+      sendingTyped.current = false
+      setPendingTypedText('')
+    }
   }
 
   async function chooseCandidate(label: string) {
@@ -766,8 +771,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
   voiceStop.current = voice.stopSpeaking
   useEffect(() => {
-    onVoiceMode?.(voice.mode, voice.emotion)
-  }, [voice.mode, voice.emotion, onVoiceMode])
+    onVoiceMode?.(voice.mode === 'idle' && pendingTypedText ? 'processing' : voice.mode, voice.emotion)
+  }, [voice.mode, voice.emotion, pendingTypedText, onVoiceMode])
   useEffect(() => {
     const unsubscribe = followWorkbench()
     return () => unsubscribe()
@@ -883,10 +888,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       ? (voice.caption || '正在听')
       : processing
         ? '正在识别…'
-        : asks.length
+        : pendingTypedText
+          ? t('islandTasks.waitingReply')
+          : asks.length
           ? '等你回答'
           : '待命'
   const messages = currentTopic?.messages ?? []
+  const latestCaption = messages.findLast(message => message.kind !== 'progress')?.text
   const recipientTask = tasks.find(item => item.id === recipient)
   const destination = openAskKey ? t('islandTasks.answer') : inputDestination ? t('islandTasks.to', { title: recipientTask?.title ?? currentTopic?.title }) : t('islandTasks.new')
   const talkLabel = listening ? '松开发送' : '按住说话'
@@ -920,13 +928,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         {Array.from({ length: 23 }, (_, index) => <span key={index} />)}
       </div>
       <IslandCaption className={speaking ? 'island-chat__sentence' : 'island-chat__caption'}
-        text={voice.mode === 'idle' ? (draft || '等待输入') : voice.caption} />
+        text={voice.mode === 'idle' ? (pendingTypedText || draft || latestCaption || '等待输入') : voice.caption} />
       {ticket && unfinished(ticket) && progress && <div className="island-chat__cua" role="status" title={progress}>{progress}</div>}
       <IslandTaskFeedback key={ticket?.id} ticket={ticket} tickets={desk.tickets} anchor={anchor} />
     </div>
 
     {statusSlot && createPortal(<span role="status" title={error || voice.error || askNotice || statusText}>
-      {error || voice.error || askNotice || (micUnavailable && !keyboard ? '麦克风不可用' : voice.mode !== 'idle' ? (listening ? '正在听' : statusText) : '')}
+      {error || voice.error || askNotice || (voice.mode !== 'idle' || pendingTypedText ? (listening ? '正在听' : statusText) : micUnavailable && !keyboard ? '麦克风不可用' : '')}
     </span>, statusSlot)}
     {anchor && !region && !capturing && (candidates || pendingPreference || asks.length > 0 && !openAskKey || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
     {candidates && <div className="island-chat__candidates" role="group" aria-label="请选择要回答的选项">
