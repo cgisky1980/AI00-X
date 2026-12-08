@@ -31,7 +31,8 @@ const actionRequest = /(?:^|[，。！？,.!?；;]\s*)(?:那就|先|然后|接�
 const taskReference = /(?:交给|交到|发给|派给|委托给).{0,24}(?:工作台|助手|任务)|(?:任务|项目|委托).{0,16}(?:进度|状态|完成|做到哪)|(?:有哪些|列一下|还有什么).{0,8}(?:任务|项目|委托)/u
 
 export function shouldDispatchIslandRequest(text: string, hasMaterials: boolean, intent?: TextIntent): boolean {
-  if (hasMaterials || actionRequest.test(text) || taskReference.test(text)) return true
+  const browserSearch = /(?:用|通过|打开)(?:内置)?浏览器[^。！？!?]*?(?:搜索|搜一下|去搜|查一下)/u
+  if (hasMaterials || actionRequest.test(text) || taskReference.test(text) || browserSearch.test(text)) return true
   if (conversationRequest.test(text)) return false
   const confidence = intent?.probabilities[intent.label] ?? 0
   return !!intent && confidence >= 0.9 && kinds.some(kind => kind === intent.label && kind !== 'qa')

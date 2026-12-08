@@ -3,6 +3,7 @@ import { getAllMemories } from '@/infrastructure/api/aiMemoryApi'
 import { selectRelevantMemories } from '@/agent/orchestrator/delegation'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
+import { stripIslandToolCalls } from './islandEmotion'
 
 const RECENT_MESSAGES = 12
 const SUMMARY_THRESHOLD = 24
@@ -28,7 +29,10 @@ function linkedTaskTitles(topic: IslandTopic) {
 export function buildConversationHistory(topic?: IslandTopic): NonNullable<AiCompleteOnceRequest['history']> {
   return (topic?.messages ?? [])
     .filter(message => message.kind === 'chat' && message.source !== '系统' && message.text.trim())
-    .flatMap(({ role, text }) => role === 'system' ? [] : [{ role, content: truncate(text, 2000) }])
+    .flatMap(({ role, text }) => {
+      const content = truncate(role === 'assistant' ? stripIslandToolCalls(text) : text, 2000)
+      return role === 'system' || !content ? [] : [{ role, content }]
+    })
     .slice(-RECENT_MESSAGES)
 }
 

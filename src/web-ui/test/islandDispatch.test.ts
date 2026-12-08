@@ -9,6 +9,7 @@ import { addressesIslandTask, baiduNavigation, fullLaunch, navigationUrl, runIsl
 import type { IslandRoute } from '../src/tools/island/store/desktop'
 import { buildConversationHistory } from '../src/tools/island/store/islandTopicContext'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
+import { stripIslandToolCalls } from '../src/tools/island/store/islandEmotion'
 
 const launch = (label: string): IslandRoute => ({
   kind: 'launch', target: { label, id: label, kind: 'exe', source: 'catalog' },
@@ -16,6 +17,11 @@ const launch = (label: string): IslandRoute => ({
 })
 
 describe('灵动岛对话回放', () => {
+  it('将口语浏览器搜索交给路由，并清除从聊天接口返回的工具标记', () => {
+    expect(shouldDispatchIslandRequest('你可以用浏览器的，你赶紧你自个儿去搜一下。', false)).toBe(true)
+    expect(stripIslandToolCalls('等一下。<tool_call>\n{"tool":"browser"}\n</tool_call>')).toBe('等一下。')
+    expect(stripIslandToolCalls('<tool_call>{"tool":"browser"')).toBe('')
+  })
   const prediction = (label: string, confidence: number) => ({ label, probabilities: { [label]: confidence }, latency_ms: 20 })
 
   it('默认接话，能接续短追问，且不会因任务选中而把闲聊发送给工作台', () => {
