@@ -215,6 +215,8 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl, taskI
     webviewLabelRef.current = label;
     const handle = new Webview(getCurrentWindow(), label, {
       url,
+      // Use native HTML file drops inside the embedded page on Windows.
+      dragDropEnabled: false,
       x: 0,
       y: 0,
       width: 960,

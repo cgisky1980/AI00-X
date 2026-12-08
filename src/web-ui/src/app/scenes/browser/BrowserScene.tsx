@@ -237,6 +237,8 @@ const BrowserScene: React.FC = () => {
     webviewLabelRef.current = nextLabel;
     const handle = new Webview(getCurrentWindow(), nextLabel, {
       url,
+      // Use native HTML file drops inside the embedded page on Windows.
+      dragDropEnabled: false,
       x: 0,
       y: 0,
       width: 960,
