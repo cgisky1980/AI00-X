@@ -1243,7 +1243,9 @@ fn load_engine(model_path: &str, vocab_path: &str) -> Result<PoolEngine, String>
     let tokenizer = Tokenizer::new(&vocab).map_err(|e| format!("failed to parse vocab: {}", e))?;
     // EOS 类特殊 token：词表里单 token 才收录（拆成多 token 的走 finalize 的
     // `strip_special_markers` 兜底）。词表不含该标记时保持旧行为。
-    let mut eos_ids: Vec<u32> = Vec::new();
+    // token 0 是训练器词表的 `<EOD>`（vocab.json 从 1 开始，0 位为空字节），
+    // 采样命中即文档结束；与 `examples/state_ab.rs` 的 EOS 口径保持一致。
+    let mut eos_ids: Vec<u32> = vec![0];
     for marker in ["<|end|>", "<|endoftext|>"] {
         if let Ok(ids) = tokenizer.encode(marker.as_bytes()) {
             if ids.len() == 1 && !eos_ids.contains(&ids[0]) {
