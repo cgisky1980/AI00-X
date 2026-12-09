@@ -219,8 +219,6 @@ struct InferenceTask {
     ended_by_stop: bool,
     /// 命中的 stop 串（Done 时从文本尾部截断用）。
     hit_stop: Option<String>,
-    /// 分模式请求：首个括号配平 JSON 对象的结束字节位（命中后停止生成）。
-    json_stop_end: Option<usize>,
     /// 已判定结束、等待最后一次补喂（下一轮喂完即回写缓存并发 Done）。
     finish_pending: bool,
     /// 显式指定的模式初始 state（None = 旧请求，零态、无文件）。
@@ -1573,7 +1571,6 @@ fn prepare_task(
         steps_done: 0,
         ended_by_stop: false,
         hit_stop: None,
-        json_stop_end: None,
         finish_pending: false,
         state_mode,
         state_sha256,
@@ -2285,18 +2282,6 @@ fn post_sample(engine: &PoolEngine, task: &mut InferenceTask) {
         }
     }
 
-    // 分模式请求：契约要求只输出一条 JSON。模型学到的先验会在对象后继续生成
-    //（重复词/下一对象/正文），这里在首个括号配平对象结束时停止；零态/旧请求
-    // 不启用，保持现有产品行为。
-    if task.state_mode.is_some() && task.json_stop_end.is_none() {
-        if let Ok(decoded) = engine.tokenizer.decode(&task.acc_ids) {
-            let text = String::from_utf8_lossy(&decoded);
-            if let Some(end) = first_json_object_end(&text) {
-                task.json_stop_end = Some(end);
-            }
-        }
-    }
-
     if task.is_streaming {
         if let Ok(decoded) = engine.tokenizer.decode(&task.acc_ids) {
             // 增量发射：以原始字节为基准切新增段；末尾不完整的 UTF-8 序列
@@ -2324,52 +2309,9 @@ fn post_sample(engine: &PoolEngine, task: &mut InferenceTask) {
         }
     }
 
-    if task.ended_by_stop || task.json_stop_end.is_some() || task.steps_done >= task.max_tokens {
+    if task.ended_by_stop || task.steps_done >= task.max_tokens {
         task.finish_pending = true;
     }
-}
-
-/// 返回文本中第一个括号配平 JSON 对象的结束字节位置（跳过字符串内的括号）。
-///
-/// 分模式请求在生成阶段用它停止；实现与评测脚本 `first_json_object` 同口径。
-fn first_json_object_end(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut search = 0;
-    while let Some(rel) = text[search..].find('{') {
-        let start = search + rel;
-        let mut depth = 0usize;
-        let mut in_string = false;
-        let mut escaped = false;
-        let mut index = start;
-        while index < bytes.len() {
-            let byte = bytes[index];
-            if in_string {
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' {
-                    escaped = true;
-                } else if byte == b'"' {
-                    in_string = false;
-                }
-            } else if byte == b'"' {
-                in_string = true;
-            } else if byte == b'{' {
-                depth += 1;
-            } else if byte == b'}' {
-                depth -= 1;
-                if depth == 0 {
-                    // 括号配平还不够：散文里的 `{不是对象}` 也会配平，需 JSON 解析通过。
-                    if serde_json::from_str::<serde_json::Value>(&text[start..=index]).is_ok() {
-                        return Some(index + 1);
-                    }
-                    break;
-                }
-            }
-            index += 1;
-        }
-        search = start + 1;
-    }
-    None
 }
 
 /// 任务收尾：发送 Done。
@@ -2389,11 +2331,6 @@ fn finalize_task(task: &mut InferenceTask, engine: &mut PoolEngine, _row: Option
     if let Some(ref seq) = task.hit_stop {
         if let Some(pos) = text.rfind(seq.as_str()) {
             text.truncate(pos);
-        }
-    }
-    if let Some(end) = task.json_stop_end {
-        if end <= text.len() && text.is_char_boundary(end) {
-            text.truncate(end);
         }
     }
     let text = strip_special_markers(&text);
@@ -3784,33 +3721,5 @@ mod special_marker_tests {
         assert_eq!(match_stop("\n```json", &stops), None);
         assert_eq!(match_stop("正文\n```", &stops).as_deref(), Some("\n```"));
         assert_eq!(match_stop("正文\n\n", &stops).as_deref(), Some("\n\n"));
-    }
-}
-
-#[cfg(test)]
-mod json_stop_tests {
-    use super::*;
-
-    #[test]
-    fn stops_after_first_balanced_object() {
-        let text = "{\"kind\":\"search\",\"steps\":[],\"query\":\"金价\"}后面的正文";
-        let end = first_json_object_end(text).expect("应找到完整对象");
-        assert_eq!(
-            &text[..end],
-            "{\"kind\":\"search\",\"steps\":[],\"query\":\"金价\"}"
-        );
-    }
-
-    #[test]
-    fn ignores_braces_inside_strings_and_prose() {
-        let text = "说明 {不是对象} 然后 {\"query\":\"a } b\",\"steps\":[]}尾巴";
-        let end = first_json_object_end(text).expect("应找到第二个对象");
-        assert_eq!(&text[..end], "{\"query\":\"a } b\",\"steps\":[]}");
-    }
-
-    #[test]
-    fn returns_none_for_incomplete_or_missing_object() {
-        assert_eq!(first_json_object_end("{\"kind\":\"search\""), None);
-        assert_eq!(first_json_object_end("没有 JSON"), None);
     }
 }

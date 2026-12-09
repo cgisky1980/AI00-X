@@ -67,7 +67,8 @@ pub async fn send_stream(
     // presence/frequency penalty 才能压制（0.5 实测把协议遵循率拉满）。
     let presence_penalty = client.config.presence_penalty.unwrap_or(0.0) as f32;
     let frequency_penalty = client.config.frequency_penalty.unwrap_or(0.0) as f32;
-    let mut stop = client.config.stop.clone().unwrap_or_else(|| {
+    let custom_stop = client.config.stop.clone();
+    let mut stop = custom_stop.clone().unwrap_or_else(|| {
         vec![
             "\n\nUser:".to_string(),
             "\n\nSystem:".to_string(),
@@ -80,6 +81,12 @@ pub async fn send_stream(
         // compact output (one sentence / one-line JSON). ANY blank line
         // means the model left the answer and started free continuation —
         // stop right there, before it can hallucinate a new block.
+        stop.push("\n\n".to_string());
+    }
+    if state_mode.is_some() && custom_stop.is_none() {
+        // 分模式默认停止语义：契约要求单条 JSON，空行表示模型已离开答案
+        // 继续自由续写。停止串可由 `client.config.stop` 自定义；显式配置时
+        // 按调用方列表执行，不再追加。
         stop.push("\n\n".to_string());
     }
 
