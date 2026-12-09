@@ -105,7 +105,7 @@ fn batch_length_spread() -> usize {
 /// state 文件 metadata 绑定训练时的协议；协议一变（模板、情绪、语言契约），
 /// 旧 state 必须重新训练/验收。此处显式拒绝，避免旧 state 静默跑在新 prompt 上。
 const EXPECTED_PROTOCOL_SHA256: &str =
-    "d14f2bb16346add3c60af83f111ae8b53f07aa6db7396472ef3579202609f4f4";
+    "25ccce9e2e992d9f5c0880835e9f051f34a8ba26df45375bdbca1855b7bcc85f";
 
 /// 分模式请求是否在首个完整 JSON 对象后停止（`AI00_X_RWKV_JSON_STOP=0` 关闭；
 /// 默认开启）。读一次即缓存，A/B 须重启进程换档。
@@ -117,6 +117,21 @@ fn state_mode_json_stop() -> bool {
     static V: OnceLock<bool> = OnceLock::new();
     *V.get_or_init(|| {
         std::env::var("AI00_X_RWKV_JSON_STOP")
+            .map(|v| v != "0")
+            .unwrap_or(true)
+    })
+}
+
+/// 分模式请求是否以结束围栏 ``` 停止（协议 v3 默认开；
+/// `AI00_X_RWKV_FENCE_STOP=0` 关闭后回退旧的对象边界停止）。
+///
+/// 协议 v3 的训练目标是 ```json 包裹的 Decision；生成到闭栏即停，
+/// 避免对象 `}` 后继续生成解释或重复字段。命中后 Done 文本保留围栏，
+/// 由前端 `parseDecision` 剥离。
+fn state_mode_fence_stop() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("AI00_X_RWKV_FENCE_STOP")
             .map(|v| v != "0")
             .unwrap_or(true)
     })
@@ -241,8 +256,10 @@ struct InferenceTask {
     ended_by_stop: bool,
     /// 命中的 stop 串（Done 时从文本尾部截断用）。
     hit_stop: Option<String>,
-    /// 分模式请求：是否在首个完整 JSON 对象后停止（默认开，环境变量可关）。
+    /// 分模式请求：是否在首个完整 JSON 对象后停止（v3 起默认关，回退用）。
     json_stop: bool,
+    /// 分模式请求：是否以结束围栏 ``` 停止（协议 v3 默认开）。
+    fence_stop: bool,
     /// 分模式请求：首个括号配平 JSON 对象的结束字节位（命中后停止生成）。
     json_stop_end: Option<usize>,
     /// 已判定结束、等待最后一次补喂（下一轮喂完即回写缓存并发 Done）。
@@ -1610,7 +1627,8 @@ fn prepare_task(
         steps_done: 0,
         ended_by_stop: false,
         hit_stop: None,
-        json_stop: state_mode.is_some() && state_mode_json_stop(),
+        json_stop: state_mode.is_some() && !state_mode_fence_stop() && state_mode_json_stop(),
+        fence_stop: state_mode.is_some() && state_mode_fence_stop(),
         json_stop_end: None,
         finish_pending: false,
         state_mode,
@@ -2359,13 +2377,21 @@ fn post_sample(engine: &PoolEngine, task: &mut InferenceTask) {
         }
     }
 
-    // 分模式 JSON 契约：在首个括号配平对象结束时停止。必须先于 stop 串判定，
-    // 否则对象后正文里的空行/角色标记会先截断，Done 文本仍带散文尾巴。
-    if task.json_stop && task.json_stop_end.is_none() {
+    // 分模式 JSON 契约：协议 v3 以结束围栏 ``` 停止（对象完整且文本以闭栏收尾）；
+    // 回退档再按首个括号配平对象结束。必须先于 stop 串判定，否则对象后正文里的
+    // 空行/角色标记会先截断，Done 文本仍带散文尾巴。
+    if (task.fence_stop || task.json_stop) && task.json_stop_end.is_none() {
         if let Ok(decoded) = engine.tokenizer.decode(&task.acc_ids) {
             let text = String::from_utf8_lossy(&decoded);
-            if let Some(end) = first_json_object_end(&text) {
-                task.json_stop_end = Some(end);
+            if task.fence_stop
+                && first_json_object_end(&text).is_some()
+                && text.trim_end().ends_with("```")
+            {
+                task.json_stop_end = Some(text.trim_end().len());
+            } else if task.json_stop {
+                if let Some(end) = first_json_object_end(&text) {
+                    task.json_stop_end = Some(end);
+                }
             }
         }
     }
