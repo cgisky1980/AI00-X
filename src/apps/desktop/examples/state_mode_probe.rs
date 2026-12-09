@@ -33,9 +33,13 @@ struct Outcome {
 }
 
 async fn run(prompt: &str, mode: Option<StateMode>, session: &str) -> Result<Outcome, String> {
+    let max_tokens: usize = std::env::var("PROBE_MAX_TOKENS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(8);
     let mut rx = rwkv_llm::pool_infer(
         prompt.to_string(),
-        8,
+        max_tokens,
         0.1,
         1,
         0.0,
@@ -116,7 +120,7 @@ async fn main() -> Result<(), String> {
 
     let _ = std::fs::remove_dir_all(&states_dir);
     rwkv_llm::init_engine_internal(None, Some(model), Some(vocab)).await?;
-    let prompt = probe_prompt();
+    let prompt = std::env::var("PROBE_PROMPT").unwrap_or_else(|_| probe_prompt());
     let mut checks: Vec<(&str, bool, String)> = Vec::new();
 
     // 1) 缺文件 → 明确错误
@@ -139,8 +143,20 @@ async fn main() -> Result<(), String> {
     checks.push((
         "restored-load",
         first.mode == Some(StateMode::Dispatch) && first.sha.is_some(),
-        format!("mode={:?} sha={:?}", first.mode, first.sha),
+        format!(
+            "mode={:?} sha={:?} text={}",
+            first.mode,
+            first.sha,
+            first.text.chars().take(120).collect::<String>()
+        ),
     ));
+    if std::env::var("PROBE_EXPECT_JSON").is_ok_and(|value| value == "1") {
+        checks.push((
+            "json-whole",
+            serde_json::from_str::<serde_json::Value>(first.text.trim()).is_ok(),
+            first.text.chars().take(160).collect::<String>(),
+        ));
+    }
 
     // 3) 同指纹同会话 → 缓存命中
     let cached = match run(&prompt, Some(StateMode::Dispatch), &session).await {
