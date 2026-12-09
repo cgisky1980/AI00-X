@@ -54,12 +54,29 @@ export interface ProactiveLoopCounters {
   emittedNotifications: number
   scheduledReminders: number
   resumedTasks: number
+  resumeFailures: number
   revokedReminders: number
   restoredFromDisk: number
   restoredUnread: number
   dedupChecks: number
   broadcasts: number
   popups: number
+}
+
+export interface ProactiveTraceEntry {
+  at: number
+  action:
+    | 'emit'
+    | 'schedule'
+    | 'resume_ok'
+    | 'resume_failed'
+    | 'revoke'
+    | 'due_delivered'
+    | 'due_silent'
+    | 'dedup'
+  eventId?: string
+  taskId?: string
+  note?: string
 }
 
 export interface ProactiveNotifyInput {
@@ -76,12 +93,14 @@ export interface ProactiveLoopDeps {
   notify: (input: ProactiveNotifyInput) => void
   /** TTS 播报（回放时计数）。 */
   broadcast: (text: string) => void
-  /** 恢复任务；返回是否真的恢复（只允许一次）。 */
-  resumeTask: (taskId: string) => boolean
+  /** 恢复任务；返回是否真的恢复（只允许一次）。可异步：适配层必须等真实恢复结果。 */
+  resumeTask: (taskId: string) => boolean | Promise<boolean>
   /** 任务是否仍活跃（完成/取消后到期静默）。缺省 true。 */
   isTaskActive?: (taskId: string) => boolean
   /** 持久化整个状态（重启恢复用）。 */
   persist: (state: ProactiveLoopState) => void
+  /** 诊断轨迹（恢复结果、播报、到期状态）；宿主可落盘供实机验收。 */
+  trace?: (entry: ProactiveTraceEntry) => void
 }
 
 export interface ProactiveTickResult {
@@ -99,6 +118,7 @@ export function emptyProactiveCounters(): ProactiveLoopCounters {
     emittedNotifications: 0,
     scheduledReminders: 0,
     resumedTasks: 0,
+    resumeFailures: 0,
     revokedReminders: 0,
     restoredFromDisk: 0,
     restoredUnread: 0,
@@ -115,6 +135,7 @@ const COPY = {
       `${taskTitle}还差一张${material}，补上我就继续。`,
     delayAck: (material: string) => `好，十分钟后提醒你补${material}。`,
     filledAck: () => '发票收到了，报销单继续处理。',
+    resumeFailed: () => '发票收到了，但报销单暂时没恢复，我再试一次。',
     reminder: (taskTitle: string, material: string) =>
       `提醒一下，${taskTitle}还等着那张${material}。`,
   },
@@ -124,6 +145,7 @@ const COPY = {
       `${taskTitle} is missing one ${material}. Add it and I'll continue.`,
     delayAck: (material: string) => `Okay, I'll remind you in ten minutes to add the ${material}.`,
     filledAck: () => 'Invoice received. I will continue the expense report.',
+    resumeFailed: () => 'Invoice received, but I could not resume the expense report. I will retry.',
     reminder: (taskTitle: string, material: string) =>
       `Reminder: ${taskTitle} is still waiting for the ${material}.`,
   },
@@ -171,15 +193,16 @@ export class ProactiveNotificationLoop {
     this.state.events[event.eventId] = { ...event }
     this.state.deliveredEvents[event.eventId] = this.deps.now()
     this.deliver(copy.notifyTitle, copy.notify(event.taskTitle, materialOf(event)), event, 'warning')
+    this.trace('emit', event)
     return 'emitted'
   }
 
   /**
    * 用户对通知的回复。只识别本闭环的两句固定意图：
    * - “十分钟后再提醒我” → 排一条 10 分钟后的提醒；
-   * - “发票补好了，继续吧” → 标记补齐、撤销提醒、恢复任务一次。
+   * - “发票补好了，继续吧” → 标记补齐、撤销提醒、等待真实恢复结果。
    */
-  reply(taskId: string, text: string): 'scheduled' | 'resumed' | 'ignored' {
+  async reply(taskId: string, text: string): Promise<'scheduled' | 'resumed' | 'resumed_failed' | 'ignored'> {
     const event = this.latestEventFor(taskId)
     if (!event) return 'ignored'
     const language = event.replyLanguage
@@ -193,11 +216,25 @@ export class ProactiveNotificationLoop {
         revoked += 1
       }
       this.counters.revokedReminders += revoked
-      if (this.deps.resumeTask(taskId)) this.counters.resumedTasks += 1
+      this.trace('revoke', event, `revoked=${revoked}`)
+      let resumed = false
+      try {
+        resumed = await this.deps.resumeTask(taskId)
+      } catch {
+        resumed = false
+      }
       this.counters.broadcasts += 1
-      this.deps.broadcast(COPY[language].filledAck())
+      if (resumed) {
+        this.counters.resumedTasks += 1
+        this.trace('resume_ok', event)
+        this.deps.broadcast(COPY[language].filledAck())
+      } else {
+        this.counters.resumeFailures += 1
+        this.trace('resume_failed', event, 'resumeTask returned false/error')
+        this.deps.broadcast(COPY[language].resumeFailed())
+      }
       this.persist()
-      return 'resumed'
+      return resumed ? 'resumed' : 'resumed_failed'
     }
     if (DELAY_INTENT.test(text)) {
       const eventId = `${event.eventId}:reminder`
@@ -210,6 +247,7 @@ export class ProactiveNotificationLoop {
         status: 'scheduled',
       }
       this.counters.scheduledReminders += 1
+      this.trace('schedule', event, `dueAt=${now + 10 * 60_000}`)
       this.counters.broadcasts += 1
       this.deps.broadcast(COPY[language].delayAck(material))
       this.persist()
@@ -254,6 +292,7 @@ export class ProactiveNotificationLoop {
     if (reminder.status === 'delivered') {
       if (!explicit) return 'ignored'
       this.counters.dedupChecks += 1
+      this.trace('dedup', this.state.events[reminder.eventId.replace(/:reminder$/, '')], 'already delivered')
       return 'duplicate'
     }
     if (reminder.status !== 'scheduled' || reminder.dueAt > at) return 'ignored'
@@ -261,12 +300,14 @@ export class ProactiveNotificationLoop {
     if (event) {
       if (this.state.filledTasks[reminder.taskId] || this.deps.isTaskActive?.(reminder.taskId) === false) {
         reminder.status = 'revoked'
+        this.trace('due_silent', event, 'filled or task inactive')
         this.persist()
         return 'silent'
       }
       if (this.state.deliveredEvents[eventId]) {
         reminder.status = 'delivered'
         this.counters.dedupChecks += 1
+        this.trace('dedup', event, 'event already delivered')
         this.persist()
         return 'duplicate'
       }
@@ -284,9 +325,11 @@ export class ProactiveNotificationLoop {
         { ...event, eventId },
         'warning',
       )
+      this.trace('due_delivered', event, `restored=${this.counters.restoredUnread}`)
       return 'delivered'
     }
     reminder.status = 'revoked'
+    this.trace('due_silent', undefined, 'event missing')
     this.persist()
     return 'silent'
   }
@@ -298,6 +341,15 @@ export class ProactiveNotificationLoop {
       if (!latest || event.stateVersion >= latest.stateVersion) latest = event
     }
     return latest
+  }
+
+  private trace(action: ProactiveTraceEntry['action'], event?: ProactiveEvent, note?: string): void {
+    this.deps.trace?.({
+      at: this.deps.now(),
+      action,
+      ...(event ? { eventId: event.eventId, taskId: event.taskId } : {}),
+      ...(note ? { note } : {}),
+    })
   }
 
   private deliver(title: string, body: string, event: ProactiveEvent, tone: 'info' | 'warning'): void {

@@ -17,7 +17,7 @@ const EVENT: ProactiveEvent = {
   availableActions: ['补齐材料', '十分钟后再提醒'],
 }
 
-function makeLoop() {
+function makeLoop(options: { resumeOk?: boolean } = {}) {
   const log = {
     notifications: [] as { eventId: string; title: string; body: string }[],
     broadcasts: [] as string[],
@@ -29,9 +29,9 @@ function makeLoop() {
     now: () => now,
     notify: input => log.notifications.push({ eventId: input.eventId, title: input.title, body: input.body }),
     broadcast: text => log.broadcasts.push(text),
-    resumeTask: taskId => {
+    resumeTask: async taskId => {
       log.resumes.push(taskId)
-      return true
+      return options.resumeOk ?? true
     },
     persist: state => {
       persisted = state
@@ -52,13 +52,13 @@ function makeLoop() {
 }
 
 describe('proactive notification loop (C-20261209-001)', () => {
-  it('缺发票：十分钟后提醒 → 第五分钟补齐 → 到期静默', () => {
+  it('缺发票：十分钟后提醒 → 第五分钟补齐 → 到期静默', async () => {
     const t = makeLoop()
     expect(t.loop.emit(EVENT)).toBe('emitted')
     t.advance(30_000)
-    expect(t.loop.reply(EVENT.taskId, '十分钟后再提醒我。')).toBe('scheduled')
+    expect(await t.loop.reply(EVENT.taskId, '十分钟后再提醒我。')).toBe('scheduled')
     t.advance(5 * 60_000)
-    expect(t.loop.reply(EVENT.taskId, '发票补好了，继续吧。')).toBe('resumed')
+    expect(await t.loop.reply(EVENT.taskId, '发票补好了，继续吧。')).toBe('resumed')
     t.advance(5 * 60_000)
     const result = t.loop.tick(t.advance(0))
     expect(result.delivered).toEqual([])
@@ -78,11 +78,11 @@ describe('proactive notification loop (C-20261209-001)', () => {
     expect(t.log.broadcasts).toHaveLength(3)
   })
 
-  it('未补齐 + 重启：到期只提醒一次，重复投递去重', () => {
+  it('未补齐 + 重启：到期只提醒一次，重复投递去重', async () => {
     const first = makeLoop()
     expect(first.loop.emit(EVENT)).toBe('emitted')
     first.advance(30_000)
-    expect(first.loop.reply(EVENT.taskId, '十分钟后再提醒我。')).toBe('scheduled')
+    expect(await first.loop.reply(EVENT.taskId, '十分钟后再提醒我。')).toBe('scheduled')
     const saved = first.persisted()
     expect(saved).not.toBeNull()
 
@@ -112,5 +112,23 @@ describe('proactive notification loop (C-20261209-001)', () => {
     expect(a.resumedTasks + b.resumedTasks).toBe(0)
     expect(first.log.notifications.length + second.log.notifications.length).toBe(2)
     expect(first.log.resumes.length + second.log.resumes.length).toBe(0)
+  })
+
+  it('恢复失败：记录失败与提醒状态，不谎称已继续', async () => {
+    const t = makeLoop({ resumeOk: false })
+    t.loop.emit(EVENT)
+    t.advance(30_000)
+    await t.loop.reply(EVENT.taskId, '十分钟后再提醒我。')
+    t.advance(5 * 60_000)
+    expect(await t.loop.reply(EVENT.taskId, '发票补好了，继续吧。')).toBe('resumed_failed')
+    const stats = t.loop.stats()
+    expect(stats.resumedTasks).toBe(0)
+    expect(stats.resumeFailures).toBe(1)
+    expect(stats.revokedReminders).toBe(1)
+    expect(t.log.broadcasts.at(-1)).toContain('没恢复')
+    const reminder = t.loop.snapshot().reminders[`${EVENT.eventId}:reminder`]
+    expect(reminder.status).toBe('revoked')
+    t.advance(5 * 60_000)
+    expect(t.loop.tick().delivered).toEqual([])
   })
 })

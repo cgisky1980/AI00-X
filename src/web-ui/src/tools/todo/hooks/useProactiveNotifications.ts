@@ -6,12 +6,15 @@ import {
   createProactiveNotificationLoop,
   type ProactiveEvent,
   type ProactiveLoopState,
+  type ProactiveTraceEntry,
 } from '../proactive/notificationLoop'
 
 const PLUGIN_ID = 'com.ai00x.todo'
 const STORAGE_KEY = 'proactive_notifications'
+const TRACE_KEY = 'proactive_trace'
 
 let active: ReturnType<typeof createProactiveNotificationLoop> | null = null
+let traceBuffer: ProactiveTraceEntry[] = []
 
 /**
  * 宿主事件入口：缺材料/交付完成/待批准/待验收/失败可重试。
@@ -22,8 +25,11 @@ export function emitProactiveEvent(event: ProactiveEvent): 'emitted' | 'duplicat
 }
 
 /** 用户对通知的回复（“十分钟后再提醒我”/“发票补好了，继续吧”）。 */
-export function replyProactiveTask(taskId: string, text: string): 'scheduled' | 'resumed' | 'ignored' {
-  return active?.reply(taskId, text) ?? 'ignored'
+export function replyProactiveTask(
+  taskId: string,
+  text: string,
+): Promise<'scheduled' | 'resumed' | 'resumed_failed' | 'ignored'> {
+  return active?.reply(taskId, text) ?? Promise.resolve('ignored')
 }
 
 /** 独立窗口的 ticker 用：返回当前状态供调试/诊断。 */
@@ -62,19 +68,31 @@ export function useProactiveNotifications(): void {
           })
           .catch(() => undefined)
       },
-      resumeTask: taskId => {
+      resumeTask: async taskId => {
         const task = useTodoStore.getState().data.tasks.find(t => t.id === taskId)
         if (!task) return false
         const workbenchId = task.workbenchId ?? 'tasks'
-        void import('@/app/scenes/tasks/taskSession')
-          .then(({ resumeTaskRun }) => resumeTaskRun(task, workbenchId))
-          .catch(() => undefined)
-        return true
+        try {
+          const { resumeTaskRun } = await import('@/app/scenes/tasks/taskSession')
+          await resumeTaskRun(task, workbenchId)
+          return true
+        } catch (error) {
+          console.warn('[proactive] resume failed', taskId, error)
+          return false
+        }
       },
       persist: state => {
         void invoke('plugin_data_set', { pluginId: PLUGIN_ID, key: STORAGE_KEY, value: state }).catch(
           () => undefined,
         )
+      },
+      trace: entry => {
+        traceBuffer = [...traceBuffer, entry].slice(-100)
+        void invoke('plugin_data_set', {
+          pluginId: PLUGIN_ID,
+          key: TRACE_KEY,
+          value: traceBuffer,
+        }).catch(() => undefined)
       },
     })
     active = loop
@@ -85,7 +103,12 @@ export function useProactiveNotifications(): void {
           pluginId: PLUGIN_ID,
           key: STORAGE_KEY,
         })
+        const savedTrace = await invoke<ProactiveTraceEntry[] | null>('plugin_data_get', {
+          pluginId: PLUGIN_ID,
+          key: TRACE_KEY,
+        })
         if (stopped) return
+        if (Array.isArray(savedTrace)) traceBuffer = savedTrace.slice(-100)
         loop.load(saved)
         loop.tick()
       } catch {
