@@ -457,7 +457,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const chatMode = images.length === 0 && stateArm('chat') === 'enabled' ? 'chat' : undefined
         if (!chatMode) return aiApi.completeOnce(request)
         try {
-          return await aiApi.completeOnce({ ...request, stateMode: chatMode })
+          const response = await aiApi.completeOnce({ ...request, stateMode: chatMode })
+          if (response.stateMode) {
+            recordIslandIntent({
+              source: islandModel(),
+              label: 'chat',
+              confidence: 1,
+              stateMode: response.stateMode,
+              stateFingerprint: response.stateSha256,
+            })
+          }
+          return response
         } catch {
           recordIslandIntent({ source: islandModel(), label: 'state:chat 回退', confidence: 0, stateMode: chatMode })
           return aiApi.completeOnce(request)

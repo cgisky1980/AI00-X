@@ -462,6 +462,27 @@ pub fn is_llm_initialized() -> bool {
     LLM_READY.load(Ordering::SeqCst)
 }
 
+/// 已装载模式 state 的指纹镜像（池线程写，命令线程读；引擎卸载时清空）。
+static MODE_STATE_SHAS: OnceLock<RwLock<HashMap<StateMode, String>>> = OnceLock::new();
+
+fn mode_state_shas() -> &'static RwLock<HashMap<StateMode, String>> {
+    MODE_STATE_SHAS.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// 读取某个模式当前已装载 state 的文件指纹（未装载/引擎未就绪 → None）。
+pub fn mode_state_fingerprint(mode: StateMode) -> Option<String> {
+    mode_state_shas()
+        .read()
+        .ok()
+        .and_then(|map| map.get(&mode).cloned())
+}
+
+fn clear_mode_state_fingerprints() {
+    if let Ok(mut map) = mode_state_shas().write() {
+        map.clear();
+    }
+}
+
 /// 推理引擎全部状态（仅 pool 线程访问，无锁）。
 struct PoolEngine {
     model: GpuModel,
@@ -607,6 +628,7 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
                         keep_alive
                     );
                     engine = None;
+                    clear_mode_state_fingerprints();
                     LLM_READY.store(false, Ordering::SeqCst);
                     crate::vram_manager::notify_state(
                         "rwkv-llm",
@@ -888,6 +910,7 @@ fn handle_request(
                     engine.as_ref().map(|e| e.slot_count).unwrap_or(0)
                 );
                 *engine = None;
+                clear_mode_state_fingerprints();
                 LLM_READY.store(false, Ordering::SeqCst);
             }
             if let Some(app) = &app {
@@ -934,6 +957,7 @@ fn handle_request(
             if engine.is_some() && !busy {
                 log::info!("[rwkv] evicted by VRAM manager, releasing VRAM");
                 *engine = None;
+                clear_mode_state_fingerprints();
                 LLM_READY.store(false, Ordering::SeqCst);
                 crate::vram_manager::notify_state("rwkv-llm", "RWKV 对话", false, "evicted");
             }
@@ -1331,6 +1355,9 @@ impl PoolEngine {
                     loaded.sha256,
                     loaded.metadata.n_layer
                 );
+                if let Ok(mut map) = mode_state_shas().write() {
+                    map.insert(mode, loaded.sha256.clone());
+                }
                 let arc = std::sync::Arc::new(loaded);
                 self.mode_states.insert(mode, arc.clone());
                 self.mode_errors.remove(&mode);

@@ -129,6 +129,8 @@ pub struct AiCompleteOnceResponse {
     pub model: String,
     /// 实际生效的 state_mode（远端/未传为 None）。
     pub state_mode: Option<String>,
+    /// 实际装载的 state 文件指纹（零态/未装载为 None）。
+    pub state_sha256: Option<String>,
 }
 
 #[tauri::command]
@@ -200,9 +202,14 @@ pub async fn ai_complete_once(
         Err(error) => return Err(error),
     };
 
+    let state_sha256 = effective_mode
+        .as_deref()
+        .and_then(crate::rwkv_llm::StateMode::parse)
+        .and_then(crate::rwkv_llm::mode_state_fingerprint);
     Ok(AiCompleteOnceResponse {
         text,
         model,
         state_mode: effective_mode,
+        state_sha256,
     })
 }

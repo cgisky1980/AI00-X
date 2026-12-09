@@ -45,6 +45,8 @@ export interface AiCompleteOnceResponse {
   model?: string;
   /** 实际生效的 state_mode（远端/未传为空）。 */
   stateMode?: string;
+  /** 实际装载的 state 文件指纹（零态/未装载为空）。 */
+  stateSha256?: string;
 }
 
 export interface RemoteModelInfo {

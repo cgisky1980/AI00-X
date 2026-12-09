@@ -6,7 +6,7 @@ import { useTodoStore } from '../../todo/store/todoStore'
 import type { IslandRoute } from './desktop'
 import type { IslandTopic } from './islandTopicStore'
 import { recordIslandIntent } from './islandDiagnostics'
-import { allowedKindsForState, dispatchStateModeForHint, stateArm, type IslandStateMode } from './islandStateExperiment'
+import { allowedKindsForState, dispatchStateModeForHint, readIslandStateExperiment, type IslandStateMode } from './islandStateExperiment'
 
 export const islandModelKey = 'ai00-x:island-model'
 export function islandModel(): string {
@@ -263,8 +263,12 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
   // 分模式实验：off 走现行零态；enabled 允许本地提出 Decision（失败/越权 kind
   // 回退一次无 mode 调用）；shadow 只旁路运行，界面仍用现行结果。
   const mode = dispatchStateModeForHint(hint)
-  const arm = mode ? stateArm(mode) : 'off'
-  const key = JSON.stringify([text.trim(), topic?.id, topic?.messages.slice(-8).map(message => message.id), hint, materials, mode ?? 'baseline', arm])
+  const experiment = readIslandStateExperiment()
+  const arm = mode ? experiment.modes[mode] : 'off'
+  const key = JSON.stringify([
+    text.trim(), topic?.id, topic?.messages.slice(-8).map(message => message.id),
+    hint, materials, mode ?? 'baseline', arm, mode ? experiment.fingerprints[mode] ?? '' : '',
+  ])
   const cached = decisionCache.get(key)
   if (cached && Date.now() < cached.expiresAt) {
     try {
@@ -293,13 +297,13 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
   }
   const requestOnce = async (stateMode: IslandStateMode | undefined) => {
     const response = await aiApi.completeOnce({ ...request, ...(stateMode ? { stateMode } : {}) })
-    return { text: response.text, stateMode: response.stateMode }
+    return { text: response.text, stateMode: response.stateMode, stateSha256: response.stateSha256 }
   }
   /** 一次调用 + 一次「带校验错误的重试」（现行路径的原有容错）。 */
-  const decideWithRepair = async (stateMode: IslandStateMode | undefined): Promise<{ decision: Decision; actualMode?: string }> => {
+  const decideWithRepair = async (stateMode: IslandStateMode | undefined): Promise<{ decision: Decision; actualMode?: string; actualSha?: string }> => {
     const first = await requestOnce(stateMode)
     try {
-      return { decision: parseDecision(first.text, stateMode), actualMode: first.stateMode }
+      return { decision: parseDecision(first.text, stateMode), actualMode: first.stateMode, actualSha: first.stateSha256 }
     } catch (error) {
       const repaired = await aiApi.completeOnce({
         ...request,
@@ -307,27 +311,31 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
         systemPrompt: systemPrompt + '\n上一次输出未通过校验。根据原始请求重新生成一条符合契约的调度结果。',
         userPrompt: JSON.stringify({ input: JSON.parse(userPrompt), validationError: (error as Error).message }),
       })
-      return { decision: parseDecision(repaired.text, stateMode), actualMode: repaired.stateMode }
+      return { decision: parseDecision(repaired.text, stateMode), actualMode: repaired.stateMode, actualSha: repaired.stateSha256 }
     }
   }
   try {
     let d: Decision
     let actualMode: string | undefined
+    let actualSha: string | undefined
     if (arm === 'enabled' && mode) {
       try {
         const result = await decideWithRepair(mode)
         d = result.decision
         actualMode = result.actualMode ?? mode
+        actualSha = result.actualSha
       } catch {
         recordIslandIntent({ source: model, label: `state:${mode} 回退`, confidence: 0, latencyMs: Math.round(performance.now() - started), stateMode: mode })
         const fallback = await decideWithRepair(undefined)
         d = fallback.decision
         actualMode = fallback.actualMode
+        actualSha = fallback.actualSha
       }
     } else {
       const baseline = await decideWithRepair(undefined)
       d = baseline.decision
       actualMode = baseline.actualMode
+      actualSha = baseline.actualSha
       if (arm === 'shadow' && mode) {
         // 影子：不驱动界面，只记录候选是否合法及 kind；失败不影响本轮。
         void (async () => {
@@ -340,6 +348,7 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
               confidence: 1,
               latencyMs: Math.round(performance.now() - shadowStarted),
               stateMode: shadow.actualMode ?? mode,
+              stateFingerprint: shadow.actualSha,
               shadowLabel: shadow.decision.kind,
               shadowValid: true,
             })
@@ -361,7 +370,7 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
       const oldest = [...decisionCache.entries()].sort((a, b) => a[1].expiresAt - b[1].expiresAt)[0]
       decisionCache.delete(oldest[0])
     }
-    recordIslandIntent({ source: model, label: d.kind, confidence: 1, latencyMs: Math.round(performance.now() - started), stateMode: actualMode })
+    recordIslandIntent({ source: model, label: d.kind, confidence: 1, latencyMs: Math.round(performance.now() - started), stateMode: actualMode, stateFingerprint: actualSha })
     lastDecisionLatencyMs = Math.round(performance.now() - started)
     return d
   } catch (error) {
