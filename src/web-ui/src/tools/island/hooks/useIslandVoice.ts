@@ -64,8 +64,8 @@ export function useIslandVoice(
     return cancel
   }, [visible])
   const duck = mode !== 'idle'
-  async function playLines(text: string, signal: AbortSignal, speaker: string) {
-    for (const line of speechLines(text)) {
+  async function playLines(text: string, signal: AbortSignal, speaker: string, fallback: IslandEmotion = 'neutral') {
+    for (const line of speechLines(text, fallback)) {
       signal.throwIfAborted()
       await playReply(line.text, signal, { speaker, rate: emotionRates[line.emotion], onStart: () => {
         setEmotion(line.emotion)
@@ -95,7 +95,7 @@ export function useIslandVoice(
     const controller = new AbortController()
     ackSession.current = controller
     const task = (async () => {
-      try { await playLines(text, controller.signal, persona.speaker) }
+      try { await playLines(text, controller.signal, persona.speaker, 'happy') }
       catch { /* filler is best-effort */ }
       finally { if (ackSession.current === controller) ackSession.current = null }
     })()
