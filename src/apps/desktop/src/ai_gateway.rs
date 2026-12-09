@@ -605,37 +605,17 @@ async fn chat_completions(req: &mut Request, res: &mut Response) {
         .map(|s| s.to_string());
     // 分模式初始 state：header 优先，其次 body.state_mode / body.extra_body.state_mode。
     // 非法值 → 400（绝不静默映射成别的模式）；只对本地 RWKV 生效；不支持工具轮。
-    let raw_state_mode = req
+    let header_state_mode = req
         .headers()
         .get("x-ai00-state-mode")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .or_else(|| {
-            body.get("state_mode")
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        })
-        .or_else(|| {
-            body.get("extra_body")
-                .and_then(|v| v.get("state_mode"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        });
-    let state_mode = match raw_state_mode.as_deref() {
-        None => None,
-        Some(raw) => match StateMode::parse(raw) {
-            Some(mode) => Some(mode),
-            None => {
-                res.status_code(StatusCode::BAD_REQUEST);
-                res.body(
-                    json!({"error": {"message": format!(
-                        "invalid state_mode '{raw}': expected zero/chat/dispatch/delegate/clarify"
-                    )}})
-                    .to_string(),
-                );
-                return;
-            }
-        },
+        .and_then(|v| v.to_str().ok());
+    let state_mode = match requested_state_mode(&body, header_state_mode) {
+        Ok(mode) => mode,
+        Err(message) => {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.body(json!({"error": {"message": message}}).to_string());
+            return;
+        }
     };
     if state_mode.is_some()
         && body
@@ -849,6 +829,31 @@ fn local_session_key(messages: &[Value]) -> String {
 // ---------------------------------------------------------------------------
 // 本地 RWKV 分支
 // ---------------------------------------------------------------------------
+
+/// 解析分模式初始 state（header 优先，其次 body / extra_body）。
+///
+/// 非法模式返回可读错误（入口必须回 400，绝不静默映射成其他模式）。
+fn requested_state_mode(body: &Value, header: Option<&str>) -> Result<Option<StateMode>, String> {
+    let raw = header
+        .map(str::to_string)
+        .or_else(|| {
+            body.get("state_mode")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            body.get("extra_body")
+                .and_then(|v| v.get("state_mode"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+    match raw {
+        None => Ok(None),
+        Some(raw) => StateMode::parse(&raw).map(Some).ok_or_else(|| {
+            format!("invalid state_mode '{raw}': expected zero/chat/dispatch/delegate/clarify")
+        }),
+    }
+}
 
 /// 本地 RWKV：OpenAI 请求 → RWKV prompt → pool_infer 流 → OpenAI SSE chunks。
 /// 零状态推理（session_id=None 全量 prefill，不写会话缓存）——带会话 id + 全量
@@ -4749,6 +4754,29 @@ fn sse_usage_cached(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn state_mode_parser_prefers_header_and_rejects_invalid() {
+        let body = json!({"state_mode": "dispatch"});
+        assert_eq!(
+            requested_state_mode(&body, Some("chat")).unwrap(),
+            Some(StateMode::Chat)
+        );
+        assert_eq!(
+            requested_state_mode(&body, None).unwrap(),
+            Some(StateMode::Dispatch)
+        );
+        let nested = json!({"extra_body": {"state_mode": "clarify"}});
+        assert_eq!(
+            requested_state_mode(&nested, None).unwrap(),
+            Some(StateMode::Clarify)
+        );
+        let bad = json!({"state_mode": "chatty"});
+        assert!(requested_state_mode(&bad, None)
+            .unwrap_err()
+            .contains("invalid state_mode"));
+        assert_eq!(requested_state_mode(&json!({}), None).unwrap(), None);
+    }
 
     /// 分模式请求固定 ChatML，即使单轮 system+user 也不走 Instruction 特例。
     #[test]
