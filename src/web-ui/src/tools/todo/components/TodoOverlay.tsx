@@ -16,6 +16,7 @@ import { listen } from '@tauri-apps/api/event';
 import { useTodoStore } from '../store/todoStore';
 import { useGrowthStore } from '../store/growthStore';
 import { useReminderTicker } from '../hooks/useReminderTicker';
+import { useProactiveNotifications } from '../hooks/useProactiveNotifications';
 import { XpKinds, type FocusSession, type TodoTask } from '../api/types';
 import { connectMux, deriveSessionRunState, dshApproval, dshSession, foldEvents, type DshMuxFrame, type DshSessionRunState } from '@/infrastructure/api/service-api/DshAPI';
 import { isApprovalAllowed } from '@/shared/agent-approval-rules';
@@ -1348,6 +1349,7 @@ export const TodoOverlay: React.FC = () => {
   }, [loaded, setAgentRunning, setAgentFailed, setAgentErrors, tasks]);
 
   useReminderTicker();
+  useProactiveNotifications();
 
   // 纯运行时宿主：UI 在独立「策」窗口（src/app/TodoWindowApp.tsx）
   return null;
