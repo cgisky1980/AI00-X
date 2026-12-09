@@ -160,6 +160,15 @@ async fn search_with_fallback(
     (Vec::new(), query.to_string())
 }
 
+/// 纯检索入口（不抓正文、不跑本地筛选）：供灵动岛快问快答等宿主侧
+/// 「先搜一眼再回答」的调用方复用。返回结果列表与实际生效的查询串。
+pub async fn search_web(
+    query: &str,
+    max_results: usize,
+) -> (Vec<ai00_x_core::websearch::SearchResultItem>, String) {
+    search_with_fallback(query, max_results.clamp(1, MAX_RESULTS_CAP)).await
+}
+
 /// web 有效信息提取主流程：搜索 → 并发抓取 → 并发本地筛选。
 pub async fn extract(query: &str, max_results: Option<usize>) -> Vec<PageExtract> {
     let max_results = max_results
@@ -886,6 +895,7 @@ async fn screen_page(query: &str, page: &FetchedPage, markdown: &str) -> Option<
             false,
             false,
             String::new(),
+            None,
         )
         .await?;
         let mut text = String::new();
@@ -1012,6 +1022,7 @@ async fn summarize_once(
         false,
         false,
         String::new(),
+        None,
     )
     .await
     .inspect_err(|e| maybe_lazy_init(e))?;

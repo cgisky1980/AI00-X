@@ -23,6 +23,7 @@ import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } 
 import { buildConversationHistory, buildLongTermMemoryPrompt, buildTopicPrompt, rollTopicSummary } from '../store/islandTopicContext'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
 import { recordIslandIntent } from '../store/islandDiagnostics'
+import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
 import { classifyIslandText, decideIslandRequest, directSearchQuery, realtimeInfoQuery, runIslandTurn, searchWeb, islandModel, fullLaunch, type Decision, type WebSearchResult } from '../store/islandDispatch'
 import { generateIslandAck } from '../store/islandAcks'
@@ -451,9 +452,20 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const png = await invoke<string>('island_capture_region', { ...window.rect })
         images.push({ type: 'image_url', image_url: { url: 'data:image/png;base64,' + png } })
       }
+      // 分模式 chat：无图片且实验开启时装载 chat state；失败回退一次无 mode。
+      const completeChat = async (request: Parameters<typeof aiApi.completeOnce>[0]) => {
+        const chatMode = images.length === 0 && stateArm('chat') === 'enabled' ? 'chat' : undefined
+        if (!chatMode) return aiApi.completeOnce(request)
+        try {
+          return await aiApi.completeOnce({ ...request, stateMode: chatMode })
+        } catch {
+          recordIslandIntent({ source: islandModel(), label: 'state:chat 回退', confidence: 0, stateMode: chatMode })
+          return aiApi.completeOnce(request)
+        }
+      }
       answer = vision && !images.length && !hasSelection ? '你指的是哪个窗口里的图？可以选窗口或附上截图。' : page && !documentText && !images.length && !hasSelection
         ? '我读不到当前网页的正文。可以截取网页或选中正文后再让我总结。'
-        : (await aiApi.completeOnce({
+        : (await completeChat({
         modelId: islandModel(),
         ...(search.length ? { timeoutSecs: 45 } : {}),
         userPrompt: images.length ? JSON.stringify([{ type: 'text', text: prompt }, ...images]) : prompt,

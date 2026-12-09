@@ -7,7 +7,10 @@
 //! (e.g. the member-chat window serves from a local HTTP origin and is not
 //! granted `core:event:allow-listen`), where event subscription is denied.
 
+use std::time::Duration;
+
 use crate::api::app_state::AppState;
+use ai00_x_core::infrastructure::ai::AIClientFactory;
 use ai00_x_core::util::types::message::Message as AIMessage;
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -18,6 +21,70 @@ fn default_model_id() -> String {
 
 fn default_timeout_secs() -> u64 {
     15
+}
+
+/// Ai00-S member token 过期（默认 15 分钟）时服务端返回 401。
+///
+/// 一次性调用没有别的路径替它刷新，必须自己识别后刷新重试。
+fn is_auth_failure(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("401") || lower.contains("unauthorized")
+}
+
+/// 单次调用；返回 `(文本, 实际模型标识)`。
+///
+/// `state_mode` 只对本地 RWKV（format = rwkv）生效：远端提供方没有分模式
+/// 初始 state，传给它只会污染请求体，这里直接忽略并记日志。
+async fn call_once(
+    factory: &AIClientFactory,
+    model_id: &str,
+    messages: Vec<AIMessage>,
+    timeout_secs: u64,
+    state_mode: Option<&str>,
+) -> Result<(String, String, Option<String>), String> {
+    let client = factory
+        .get_client_resolved(model_id)
+        .await
+        .map_err(|error| format!("Failed to create AI client: {}", error))?;
+    let is_local = client.config.format.eq_ignore_ascii_case("rwkv");
+    let effective_mode = match state_mode {
+        Some(raw) if is_local => {
+            crate::rwkv_llm::StateMode::parse(raw).ok_or_else(|| {
+                format!("invalid state_mode '{raw}'（允许 zero/chat/dispatch/delegate/clarify）")
+            })?;
+            Some(raw.to_string())
+        }
+        Some(_) => {
+            log::info!(
+                "[ai-once] state_mode ignored: resolved model '{}' is not local rwkv",
+                client.config.model
+            );
+            None
+        }
+        None => None,
+    };
+    let extra_body = match (
+        effective_mode.as_deref(),
+        client.config.custom_request_body.clone(),
+    ) {
+        (None, custom) => custom,
+        (Some(mode), Some(serde_json::Value::Object(mut map))) => {
+            map.insert("state_mode".to_string(), serde_json::json!(mode));
+            Some(serde_json::Value::Object(map))
+        }
+        (Some(mode), _) => Some(serde_json::json!({"state_mode": mode})),
+    };
+    let call = client.send_message_with_extra_body(messages, None, extra_body);
+    let response = tokio::time::timeout(Duration::from_secs(timeout_secs), call)
+        .await
+        .map_err(|_| format!("AI call timed out after {}s", timeout_secs))?
+        .map_err(|error| format!("AI call failed: {}", error))?;
+
+    Ok((
+        response.text.trim().to_string(),
+        format!("{} ({})", client.config.model, client.config.format),
+        effective_mode,
+    ))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -48,12 +115,20 @@ pub struct AiCompleteOnceRequest {
     /// Whole-call timeout in seconds so callers never hang.
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
+    /// 本地 RWKV 分模式初始 state（zero/chat/dispatch/delegate/clarify）。
+    /// 远端模型忽略（记录日志），非法值明确报错。
+    #[serde(default)]
+    pub state_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiCompleteOnceResponse {
     pub text: String,
+    /// 实际解析到的模型标识（诊断用）。
+    pub model: String,
+    /// 实际生效的 state_mode（远端/未传为 None）。
+    pub state_mode: Option<String>,
 }
 
 #[tauri::command]
@@ -65,11 +140,9 @@ pub async fn ai_complete_once(
         return Err("userPrompt is required".to_string());
     }
 
-    let client = state
-        .ai_client_factory
-        .get_client_resolved(&request.model_id)
-        .await
-        .map_err(|error| format!("Failed to create AI client: {}", error))?;
+    // 恢复登录态：灵动岛等轻量调用可能先于任何前端登录流程到达，
+    // AI00S_AUTH_TOKEN 是进程内存态——从 Vault 兜底恢复（幂等，已有则秒回）。
+    let _ = crate::auth::ensure_auth_synced().await;
 
     let mut messages: Vec<AIMessage> = Vec::new();
     let system_prompt = request
@@ -91,13 +164,45 @@ pub async fn ai_complete_once(
     );
     messages.push(AIMessage::user(request.user_prompt));
 
-    let call = client.send_message(messages, None);
-    let response = tokio::time::timeout(std::time::Duration::from_secs(request.timeout_secs), call)
-        .await
-        .map_err(|_| format!("AI call timed out after {}s", request.timeout_secs))?
-        .map_err(|error| format!("AI call failed: {}", error))?;
+    let factory = state.ai_client_factory.as_ref();
+    let mode = request.state_mode.as_deref();
+    let (text, model, effective_mode) = match call_once(
+        factory,
+        &request.model_id,
+        messages.clone(),
+        request.timeout_secs,
+        mode,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) if is_auth_failure(&error) => {
+            // access token 过期：刷新 member token 后重建 client 重试一次。
+            // 刷新失败也重试——vault 里可能已有别的会话刚写入的新 token
+            // （ensure_auth_synced 会把它同步进内存）。
+            let refreshed = crate::auth::refresh_auth_token_impl().await;
+            if refreshed.is_err() {
+                let _ = crate::auth::ensure_auth_synced().await;
+            }
+            log::info!(
+                "[ai-once] auth failure recovered (refresh={:?}), retrying once",
+                refreshed.is_ok()
+            );
+            call_once(
+                factory,
+                &request.model_id,
+                messages,
+                request.timeout_secs,
+                mode,
+            )
+            .await?
+        }
+        Err(error) => return Err(error),
+    };
 
     Ok(AiCompleteOnceResponse {
-        text: response.text.trim().to_string(),
+        text,
+        model,
+        state_mode: effective_mode,
     })
 }

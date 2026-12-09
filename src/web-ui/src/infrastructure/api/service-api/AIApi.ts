@@ -32,10 +32,19 @@ export interface AiCompleteOnceRequest {
   modelId?: string;
   /** Whole-call timeout in seconds (Rust-side enforced) */
   timeoutSecs?: number;
+  /**
+   * 本地 RWKV 分模式初始 state（zero/chat/dispatch/delegate/clarify）。
+   * 远端模型会被忽略；非法值明确报错。见 参考/灵动岛助手-RWKV分模式state-tuning 计划。
+   */
+  stateMode?: string;
 }
 
 export interface AiCompleteOnceResponse {
   text: string;
+  /** 实际解析到的模型标识（诊断用；旧后端可能缺省）。 */
+  model?: string;
+  /** 实际生效的 state_mode（远端/未传为空）。 */
+  stateMode?: string;
 }
 
 export interface RemoteModelInfo {

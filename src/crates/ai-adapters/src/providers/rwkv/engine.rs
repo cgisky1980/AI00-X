@@ -28,6 +28,33 @@ pub trait RwkvInferenceEngine: Send + Sync {
         frequency_penalty: f32,
     ) -> Result<String, String>;
 
+    /// 分模式初始 state 推理（灵动岛 state tuning）。默认忽略模式，退化为 `infer`；
+    /// 只有本地桌面引擎实现真正的 state 装载。
+    #[allow(clippy::too_many_arguments)]
+    async fn infer_with_state_mode(
+        &self,
+        prompt: String,
+        max_tokens: usize,
+        temperature: f32,
+        top_p: f32,
+        stop: Vec<String>,
+        presence_penalty: f32,
+        frequency_penalty: f32,
+        state_mode: Option<String>,
+    ) -> Result<String, String> {
+        let _ = state_mode;
+        self.infer(
+            prompt,
+            max_tokens,
+            temperature,
+            top_p,
+            stop,
+            presence_penalty,
+            frequency_penalty,
+        )
+        .await
+    }
+
     /// Candidate scoring (Jev-style: one forward pass, zero generated tokens):
     /// mean NLL per candidate, ascending (`rank = 0` is the best). `prompt` and
     /// every candidate are tokenized **verbatim** — no chat template — which is

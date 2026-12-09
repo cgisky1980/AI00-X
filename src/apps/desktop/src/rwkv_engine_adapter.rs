@@ -2,10 +2,37 @@ use ai00_x_ai_adapters::providers::rwkv::engine::{RwkvChoiceScore, RwkvInference
 use async_trait::async_trait;
 
 use crate::rwkv_llm;
+use crate::rwkv_llm::StateMode;
 
 fn bump_cancel_epoch() {
     let epoch = rwkv_llm::cancel_epoch();
     epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn parse_state_mode(raw: Option<String>) -> Result<Option<StateMode>, String> {
+    match raw {
+        None => Ok(None),
+        Some(raw) => StateMode::parse(&raw).map(Some).ok_or_else(|| {
+            format!("invalid state_mode '{raw}'（允许 zero/chat/dispatch/delegate/clarify）")
+        }),
+    }
+}
+
+async fn collect_infer(
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<rwkv_llm::InferenceEvent>,
+) -> Result<String, String> {
+    let mut text = String::new();
+    while let Some(event) = rx.recv().await {
+        match event {
+            rwkv_llm::InferenceEvent::Token(t) => text.push_str(&t),
+            rwkv_llm::InferenceEvent::Done { text: t, .. } => {
+                text = t;
+                break;
+            }
+            rwkv_llm::InferenceEvent::Error(e) => return Err(e),
+        }
+    }
+    Ok(text)
 }
 
 pub struct DesktopRwkvEngine;
@@ -22,7 +49,7 @@ impl RwkvInferenceEngine for DesktopRwkvEngine {
         presence_penalty: f32,
         frequency_penalty: f32,
     ) -> Result<String, String> {
-        let mut rx = rwkv_llm::pool_infer(
+        let rx = rwkv_llm::pool_infer(
             prompt,
             max_tokens,
             top_p,
@@ -38,21 +65,41 @@ impl RwkvInferenceEngine for DesktopRwkvEngine {
             false,
             false,
             String::new(),
+            None,
         )
         .await?;
+        collect_infer(rx).await
+    }
 
-        let mut text = String::new();
-        while let Some(event) = rx.recv().await {
-            match event {
-                rwkv_llm::InferenceEvent::Token(t) => text.push_str(&t),
-                rwkv_llm::InferenceEvent::Done { text: t, .. } => {
-                    text = t;
-                    break;
-                }
-                rwkv_llm::InferenceEvent::Error(e) => return Err(e),
-            }
-        }
-        Ok(text)
+    async fn infer_with_state_mode(
+        &self,
+        prompt: String,
+        max_tokens: usize,
+        _temperature: f32,
+        top_p: f32,
+        stop: Vec<String>,
+        presence_penalty: f32,
+        frequency_penalty: f32,
+        state_mode: Option<String>,
+    ) -> Result<String, String> {
+        let mode = parse_state_mode(state_mode)?;
+        let rx = rwkv_llm::pool_infer(
+            prompt,
+            max_tokens,
+            top_p,
+            50,
+            presence_penalty,
+            frequency_penalty,
+            0.99654026_f32,
+            Some(stop),
+            None,
+            false,
+            false,
+            String::new(),
+            mode,
+        )
+        .await?;
+        collect_infer(rx).await
     }
 
     fn cancel(&self) -> Result<(), String> {

@@ -32,7 +32,7 @@ use ai00_x_core::service::config::get_global_config_service;
 /// 实现在 core，纯函数可在 core 侧单测）。
 use ai00_x_core::util::tool_name::normalize_tool_name;
 
-use crate::rwkv_llm::{pool_infer, InferenceEvent};
+use crate::rwkv_llm::{pool_infer, InferenceEvent, StateMode};
 
 /// 逻辑模型 id（对 dsh provider UI 暴露）。
 pub const MODEL_AUTO: &str = "ai00-auto";
@@ -603,6 +603,52 @@ async fn chat_completions(req: &mut Request, res: &mut Response) {
         .get("x-ai00-session-id")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    // 分模式初始 state：header 优先，其次 body.state_mode / body.extra_body.state_mode。
+    // 非法值 → 400（绝不静默映射成别的模式）；只对本地 RWKV 生效；不支持工具轮。
+    let raw_state_mode = req
+        .headers()
+        .get("x-ai00-state-mode")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| {
+            body.get("state_mode")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            body.get("extra_body")
+                .and_then(|v| v.get("state_mode"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+    let state_mode = match raw_state_mode.as_deref() {
+        None => None,
+        Some(raw) => match StateMode::parse(raw) {
+            Some(mode) => Some(mode),
+            None => {
+                res.status_code(StatusCode::BAD_REQUEST);
+                res.body(
+                    json!({"error": {"message": format!(
+                        "invalid state_mode '{raw}': expected zero/chat/dispatch/delegate/clarify"
+                    )}})
+                    .to_string(),
+                );
+                return;
+            }
+        },
+    };
+    if state_mode.is_some()
+        && body
+            .get("tools")
+            .and_then(|v| v.as_array())
+            .is_some_and(|tools| !tools.is_empty())
+    {
+        res.status_code(StatusCode::BAD_REQUEST);
+        res.body(
+            json!({"error": {"message": "state_mode does not support tool calls"}}).to_string(),
+        );
+        return;
+    }
     let tool_rounds = body
         .get("messages")
         .and_then(|v| v.as_array())
@@ -614,12 +660,22 @@ async fn chat_completions(req: &mut Request, res: &mut Response) {
     if model.starts_with("local-model:") || model.starts_with("gguf-local:") {
         match crate::local_models::activate(&model).await {
             Ok(reference) if reference == MODEL_RWKV => {
-                if let Err(error) = local_rwkv_sse(body, res, usage.with_route("local")).await {
+                if let Err(error) =
+                    local_rwkv_sse(body, res, usage.with_route("local"), state_mode).await
+                {
                     res.status_code(StatusCode::BAD_GATEWAY);
                     res.body(json!({"error": {"message": error}}).to_string());
                 }
             }
             Ok(reference) => {
+                if state_mode.is_some() {
+                    res.status_code(StatusCode::BAD_REQUEST);
+                    res.body(
+                        json!({"error": {"message": "state_mode only applies to local RWKV"}})
+                            .to_string(),
+                    );
+                    return;
+                }
                 forward_to_ai00_salvo(body, res, &reference, usage.with_route("local")).await
             }
             Err(error) => {
@@ -674,8 +730,16 @@ async fn chat_completions(req: &mut Request, res: &mut Response) {
 
     if use_local {
         // 本地失败（引擎未就绪/推理错误，且发生在任何 SSE 字节写出之前）→
-        // 自动降级远程，请求不失败——aux 误路由无感
-        if let Err(error) = local_rwkv_sse(body.clone(), res, usage.with_route("local")).await {
+        // 自动降级远程，请求不失败——aux 误路由无感。分模式请求例外：state
+        // 装载失败必须把可区分错误交回调用方，由它决定一次无 mode 回退。
+        if let Err(error) =
+            local_rwkv_sse(body.clone(), res, usage.with_route("local"), state_mode).await
+        {
+            if state_mode.is_some() {
+                res.status_code(StatusCode::BAD_GATEWAY);
+                res.body(json!({"error": {"message": error}}).to_string());
+                return;
+            }
             log::warn!("[ai-gateway] local branch failed -> fallback to remote: {error}");
             forward_to_ai00_salvo(
                 body,
@@ -686,6 +750,13 @@ async fn chat_completions(req: &mut Request, res: &mut Response) {
             .await;
         }
     } else {
+        if state_mode.is_some() {
+            res.status_code(StatusCode::BAD_REQUEST);
+            res.body(
+                json!({"error": {"message": "state_mode only applies to local RWKV"}}).to_string(),
+            );
+            return;
+        }
         forward_to_ai00_salvo(body, res, &model, usage).await;
     }
 }
@@ -791,6 +862,7 @@ async fn local_rwkv_sse(
     body: Value,
     res: &mut Response,
     usage: GatewayUsage,
+    state_mode: Option<StateMode>,
 ) -> Result<(), String> {
     let messages = body
         .get("messages")
@@ -904,7 +976,11 @@ async fn local_rwkv_sse(
         .map(|v| v as usize)
         .unwrap_or_else(|| local_top_k(has_tools));
 
-    let prompt = openai_messages_to_rwkv_prompt(&messages, tools.as_deref());
+    // 分模式请求固定 ChatML（`System:/User:/Assistant: `）：与岛上训练数据同源，
+    // 且实测 3B 在 Instruction 形态下会自由续写、不出 JSON。零态/模式态共用
+    // 同一模板，A/B 才只差初始 state。
+    let prompt =
+        openai_messages_to_rwkv_prompt_ex(&messages, tools.as_deref(), state_mode.is_some());
     let is_instruction_format = prompt.starts_with("Instruction: ");
 
     let mut stop = rwkv_stop_sequences(is_instruction_format, has_tools);
@@ -940,6 +1016,7 @@ async fn local_rwkv_sse(
         stream,
         false,
         String::new(),
+        state_mode,
     )
     .await
     {
@@ -1100,6 +1177,7 @@ async fn local_rwkv_sse(
                     false,
                     false,
                     String::new(),
+                    None,
                 )
                 .await
                 {
@@ -1233,6 +1311,7 @@ async fn local_rwkv_sse(
                             false,
                             false,
                             String::new(),
+                            None,
                         )
                         .await
                         {
@@ -1589,6 +1668,7 @@ async fn local_tool_round(
         false,
         false,
         String::new(),
+        None,
     )
     .await
     .map_err(|e| {
@@ -2186,6 +2266,16 @@ fn clamp_prompt_body(body: &str) -> String {
 
 /// OpenAI 格式消息（role/content/tool_calls/tool_call_id）→ RWKV World/Instruction 格式。
 fn openai_messages_to_rwkv_prompt(messages: &[Value], tools: Option<&[Value]>) -> String {
+    openai_messages_to_rwkv_prompt_ex(messages, tools, false)
+}
+
+/// `force_chatml`：跳过单轮 Instruction 特例，固定渲染 `System/User/Assistant` 块。
+/// 分模式请求用它保证训练与推理模板同源（见计划 §3.3）。
+fn openai_messages_to_rwkv_prompt_ex(
+    messages: &[Value],
+    tools: Option<&[Value]>,
+    force_chatml: bool,
+) -> String {
     // 本地工人不需要引擎注入的 `working_directory`（人设已要求相对路径）。
     // 它的 schema 每轮都进 prefill，还会挤进 few-shot 示例；实测合成探针
     // （2 工具 read/write）4/4 成功，而真实工人（多出 working_directory）
@@ -2205,7 +2295,7 @@ fn openai_messages_to_rwkv_prompt(messages: &[Value], tools: Option<&[Value]>) -
     let has_tools = tools.is_some_and(|t| !t.is_empty());
 
     // 单轮抽取任务（恰好 system+user，无工具）→ 官方 Instruction 格式
-    if !has_tools && messages.len() == 2 {
+    if !has_tools && !force_chatml && messages.len() == 2 {
         let roles: Vec<&str> = messages
             .iter()
             .map(|m| m.get("role").and_then(|r| r.as_str()).unwrap_or(""))

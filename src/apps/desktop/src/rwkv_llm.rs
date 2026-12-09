@@ -18,7 +18,7 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 use tokio::sync::{mpsc, oneshot};
 
@@ -124,8 +124,55 @@ pub enum InferenceEvent {
         /// 记进 ai_usage 的 cachedPromptTokens，用于验证缓存命中率。
         cached_tokens: usize,
         stop_sequence: Option<String>,
+        /// 本次实际使用的模式（None = 未指定；Zero = 同模板零态基线）。
+        state_mode: Option<StateMode>,
+        /// 实际装载的 state 文件指纹（零态/未装载为 None）。
+        state_sha256: Option<String>,
     },
     Error(String),
+}
+
+/// 灵动岛分模式初始 state。
+///
+/// `Zero` 不是训练模式：它表示「与模式模板相同的提示词协议 + 零初始态」，
+/// 用于 A/B 的同模板基线；其余四类对应 `states/<mode>.safetensors`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum StateMode {
+    Zero,
+    Chat,
+    Dispatch,
+    Delegate,
+    Clarify,
+}
+
+impl StateMode {
+    /// 解析外部传入的模式串；非法值返回 None（调用方必须报错，不得静默映射）。
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "zero" => Some(Self::Zero),
+            "chat" => Some(Self::Chat),
+            "dispatch" => Some(Self::Dispatch),
+            "delegate" => Some(Self::Delegate),
+            "clarify" => Some(Self::Clarify),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Zero => "zero",
+            Self::Chat => "chat",
+            Self::Dispatch => "dispatch",
+            Self::Delegate => "delegate",
+            Self::Clarify => "clarify",
+        }
+    }
+
+    /// 是否有对应的 state 文件（Zero = 无文件，走零态）。
+    pub fn has_file(self) -> bool {
+        !matches!(self, Self::Zero)
+    }
 }
 
 /// 单个生成任务。生命周期：`pending` → `prefill_queue`（串行分块 prefill）
@@ -174,6 +221,12 @@ struct InferenceTask {
     hit_stop: Option<String>,
     /// 已判定结束、等待最后一次补喂（下一轮喂完即回写缓存并发 Done）。
     finish_pending: bool,
+    /// 显式指定的模式初始 state（None = 旧请求，零态、无文件）。
+    state_mode: Option<StateMode>,
+    /// 已装载的模式 state 指纹（装载成功后回填，Done 事件回传诊断）。
+    state_sha256: Option<String>,
+    /// 会话缓存隔离标识：模型 + 模式 state 指纹（零态请求用固定前缀）。
+    isolation: String,
     /// 进入 prefill 队列的时刻（用于观测 prefill 耗时，含排队等待）。
     queued_at: std::time::Instant,
     /// 提交时的取消代次（`rwkv_chat_stream_cancel` 递增）；落后即取消。
@@ -183,6 +236,8 @@ struct InferenceTask {
 struct InferenceTaskParams {
     queued_at: std::time::Instant,
     prompt: String,
+    /// 模式初始 state；None = 现有零态路径（缓存隔离仍按模型区分）。
+    state_mode: Option<StateMode>,
     max_tokens: usize,
     top_p: f32,
     top_k: usize,
@@ -228,8 +283,23 @@ enum PoolRequest {
         max_tokens: usize,
         reply: oneshot::Sender<Result<MeanHidden, String>>,
     },
+    /// 模式 state 诊断：报告四个模式文件的发现/装载/指纹状态。
+    StateStatus {
+        reply: oneshot::Sender<Result<Vec<ModeStateStatus>, String>>,
+    },
     /// VRAM manager eviction: unload the engine if idle (busy -> ignored).
     Evict,
+}
+
+/// 单个模式的 state 文件状态（`rwkv_state_status` 诊断用）。
+#[derive(Debug, Clone, Serialize)]
+pub struct ModeStateStatus {
+    pub mode: String,
+    pub path: String,
+    pub exists: bool,
+    pub loaded: bool,
+    pub sha256: Option<String>,
+    pub error: Option<String>,
 }
 
 /// mean-pooled 最后层 hidden 与参与池化的 token 数。
@@ -414,8 +484,21 @@ struct PoolEngine {
     eos_ids: Vec<u32>,
     /// 零初始状态缓存（新任务/无缓存任务重置 slot 用）。
     initial_state: Vec<f32>,
-    /// session_id → (已缓存 token 序列, RNN 状态)
-    session_states: HashMap<String, (Vec<u32>, Vec<f32>)>,
+    /// 当前模型文件路径（诊断与缓存隔离标识用）。
+    model_path: String,
+    /// 当前词表路径（指纹校验用）。
+    vocab_path: String,
+    /// 模式 state 文件目录（模型同目录 `states/`，可被环境变量覆盖）。
+    states_dir: PathBuf,
+    /// 部署端指纹（首次需要模式 state 时惰性计算并缓存）。
+    vocab_sha256: Option<String>,
+    model_sha256: Option<String>,
+    /// 已装载并通过校验的模式 state（按模式缓存，Arc 避免每请求拷贝）。
+    mode_states: HashMap<StateMode, std::sync::Arc<rwkv_rsv::state_io::ModeState>>,
+    /// 模式装载失败的缓存（避免坏文件每请求重读；诊断展示）。
+    mode_errors: HashMap<StateMode, String>,
+    /// session_id → (已缓存 token 序列, RNN 状态, 隔离标识)
+    session_states: HashMap<String, (Vec<u32>, Vec<f32>, String)>,
     /// 会话缓存的插入顺序（LRU 淘汰用；同一 key 更新时移到队尾）。
     session_order: VecDeque<String>,
     /// 专用分类状态（智能路由 prefill 用，与生成槽位隔离；仅主模型兼容回退时使用）。
@@ -919,6 +1002,39 @@ fn handle_request(
             let _ = reply.send(result);
             true
         }
+        PoolRequest::StateStatus { reply } => {
+            let Some(engine) = engine.as_mut() else {
+                let _ = reply.send(Err("LLM engine not initialized".to_string()));
+                return true;
+            };
+            // 空闲时顺便真实装载一次：诊断要给出实际指纹，而不是「文件存在」。
+            let mut rows = Vec::new();
+            for mode in [
+                StateMode::Chat,
+                StateMode::Dispatch,
+                StateMode::Delegate,
+                StateMode::Clarify,
+            ] {
+                let path = engine
+                    .states_dir
+                    .join(format!("{}.safetensors", mode.as_str()));
+                let exists = path.is_file();
+                if exists && !busy {
+                    let _ = engine.ensure_mode_state(mode);
+                }
+                let loaded = engine.mode_states.get(&mode);
+                rows.push(ModeStateStatus {
+                    mode: mode.as_str().to_string(),
+                    path: path.display().to_string(),
+                    exists,
+                    loaded: loaded.is_some(),
+                    sha256: loaded.map(|state| state.sha256.clone()),
+                    error: engine.mode_errors.get(&mode).cloned(),
+                });
+            }
+            let _ = reply.send(Ok(rows));
+            true
+        }
     }
 }
 
@@ -1121,6 +1237,21 @@ fn load_engine(model_path: &str, vocab_path: &str) -> Result<PoolEngine, String>
         use_batch_decode
     );
 
+    // 模式 state 默认从模型同目录 `states/` 发现；环境变量可覆盖（记录实际路径）。
+    let states_dir = std::env::var_os("AI00_X_RWKV_STATES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(&model_path)
+                .parent()
+                .map(|p| p.join("states"))
+                .unwrap_or_else(|| PathBuf::from("states"))
+        });
+    log::info!(
+        "[rwkv] mode states dir: {} (exists={})",
+        states_dir.display(),
+        states_dir.is_dir()
+    );
+
     Ok(PoolEngine {
         model,
         decode_state,
@@ -1132,11 +1263,87 @@ fn load_engine(model_path: &str, vocab_path: &str) -> Result<PoolEngine, String>
         tokenizer,
         eos_ids,
         initial_state,
+        model_path: model_path.to_string(),
+        vocab_path: vocab_path.to_string(),
+        states_dir,
+        vocab_sha256: None,
+        model_sha256: None,
+        mode_states: HashMap::new(),
+        mode_errors: HashMap::new(),
         session_states: HashMap::new(),
         session_order: VecDeque::new(),
         classify_state,
         batch_prefill_states: None,
     })
+}
+
+impl PoolEngine {
+    /// 惰性计算部署端模型/词表指纹（首次模式请求才付 3GB 哈希成本）。
+    fn ensure_deploy_hashes(&mut self) -> Result<(String, String), String> {
+        if self.vocab_sha256.is_none() {
+            self.vocab_sha256 = Some(
+                rwkv_rsv::state_io::sha256_file(Path::new(&self.vocab_path))
+                    .map_err(|e| format!("vocab sha256 failed: {e}"))?,
+            );
+        }
+        if self.model_sha256.is_none() {
+            self.model_sha256 = Some(
+                rwkv_rsv::state_io::sha256_file(Path::new(&self.model_path))
+                    .map_err(|e| format!("model sha256 failed: {e}"))?,
+            );
+        }
+        Ok((
+            self.vocab_sha256.clone().unwrap_or_default(),
+            self.model_sha256.clone().unwrap_or_default(),
+        ))
+    }
+
+    /// 装载并校验模式 state（按模式缓存；失败缓存错误，避免坏文件每请求重读）。
+    fn ensure_mode_state(
+        &mut self,
+        mode: StateMode,
+    ) -> Result<std::sync::Arc<rwkv_rsv::state_io::ModeState>, String> {
+        if let Some(state) = self.mode_states.get(&mode) {
+            return Ok(state.clone());
+        }
+        if let Some(error) = self.mode_errors.get(&mode) {
+            return Err(format!("state_mode_unavailable: {error}"));
+        }
+        let info = self.model.info();
+        let dims = rwkv_rsv::state_io::ModelDims {
+            n_layer: info.num_layer,
+            n_embd: info.num_emb,
+            n_head: info.num_head,
+            head_size: info.head_size,
+        };
+        let (vocab_sha, model_sha) = self.ensure_deploy_hashes()?;
+        let path = self
+            .states_dir
+            .join(format!("{}.safetensors", mode.as_str()));
+        let result =
+            rwkv_rsv::state_io::load_mode_state(&path, mode.as_str(), dims, &vocab_sha, &model_sha);
+        match result {
+            Ok(loaded) => {
+                log::info!(
+                    "[rwkv] mode state loaded: {} path={} sha256={} layers={}",
+                    loaded.metadata.mode,
+                    path.display(),
+                    loaded.sha256,
+                    loaded.metadata.n_layer
+                );
+                let arc = std::sync::Arc::new(loaded);
+                self.mode_states.insert(mode, arc.clone());
+                self.mode_errors.remove(&mode);
+                Ok(arc)
+            }
+            Err(error) => {
+                let message = format!("{}: {error}", path.display());
+                log::error!("[rwkv] mode state load failed: {message}");
+                self.mode_errors.insert(mode, message.clone());
+                Err(format!("state_mode_unavailable: {message}"))
+            }
+        }
+    }
 }
 
 /// 组装任务：prompt 清洗/编码、会话状态恢复（含前缀去重）、惩罚历史初始化。
@@ -1167,6 +1374,20 @@ fn prepare_task(
         .tokenizer
         .encode(prompt.as_bytes())
         .map_err(|e| e.to_string())?;
+    // 模式 state 在缓存查找前装载：缓存隔离标识必须绑定**实际装载的**指纹，
+    // 同 mode 换 checkpoint 后旧缓存不得命中。
+    let (state_mode, state_sha256, isolation) = match params.state_mode {
+        Some(mode) if mode.has_file() => {
+            let loaded = engine.ensure_mode_state(mode)?;
+            (
+                Some(mode),
+                Some(loaded.sha256.clone()),
+                format!("mode:{}:{}", mode.as_str(), loaded.sha256),
+            )
+        }
+        Some(mode) => (Some(mode), None, format!("zero:{}", engine.model_path)),
+        None => (None, None, format!("zero:{}", engine.model_path)),
+    };
     let mut input_tokens = prompt_tokens.clone();
     let mut base_tokens: Vec<u32> = Vec::new();
     let mut resume_state: Option<Vec<f32>> = None;
@@ -1188,7 +1409,10 @@ fn prepare_task(
             prompt_tokens.len()
         );
         let mut best: Option<(usize, Vec<u32>, Vec<f32>)> = None;
-        for (_key, (cached_toks, cached_state)) in engine.session_states.iter() {
+        for (_key, (cached_toks, cached_state, cached_isolation)) in engine.session_states.iter() {
+            if cached_isolation != &isolation {
+                continue;
+            }
             let Some(skip) =
                 ai00_x_core::util::prompt_cache::cache_extension(&prompt_tokens, cached_toks)
             else {
@@ -1271,6 +1495,9 @@ fn prepare_task(
         ended_by_stop: false,
         hit_stop: None,
         finish_pending: false,
+        state_mode,
+        state_sha256,
+        isolation,
         queued_at: params.queued_at,
         cancel_epoch: params.cancel_epoch,
     })
@@ -1300,10 +1527,18 @@ const SESSION_CACHE_REFRESH_MIN: usize = 128;
 /// 每条缓存用「来源 key + 自增序号」作 HashMap 键：查找是内容寻址的（遍历
 /// 所有条目按前缀匹配），键只用于淘汰顺序，不参与命中判断；这样多个工人/
 /// 连续回合的缓存互不覆盖。
-fn cache_session_state(engine: &mut PoolEngine, sid: String, tokens: Vec<u32>, state: Vec<f32>) {
+fn cache_session_state(
+    engine: &mut PoolEngine,
+    sid: String,
+    tokens: Vec<u32>,
+    state: Vec<f32>,
+    isolation: String,
+) {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let key = format!("{sid}#{}", SEQ.fetch_add(1, Ordering::Relaxed));
-    engine.session_states.insert(key.clone(), (tokens, state));
+    engine
+        .session_states
+        .insert(key.clone(), (tokens, state, isolation));
     engine.session_order.retain(|k| k != &key);
     engine.session_order.push_back(key);
     while engine.session_order.len() > SESSION_STATE_CAP {
@@ -1318,14 +1553,29 @@ fn cache_session_state(engine: &mut PoolEngine, sid: String, tokens: Vec<u32>, s
 fn prefill_step(task: &mut InferenceTask, engine: &mut PoolEngine) -> Result<bool, String> {
     let t_step = std::time::Instant::now();
     if task.prefill_cursor == 0 {
-        let start = task
-            .resume_state
-            .take()
-            .unwrap_or_else(|| engine.initial_state.clone());
+        // 起步态优先级：会话快照 > 模式 state > 零态。
+        // 只有「初始态」（模式/零态）需要复位 v_first 快照标志；会话快照保留
+        // 快照语义（v_first 属于上一 token，续写必须沿用）。
+        let mut start: Option<(Vec<f32>, bool)> = task.resume_state.take().map(|s| (s, false));
+        if start.is_none() {
+            match task.state_mode.filter(|mode| mode.has_file()) {
+                Some(mode) => {
+                    let loaded = engine.mode_states.get(&mode).cloned().ok_or_else(|| {
+                        format!("state_mode_unavailable: mode {} not loaded", mode.as_str())
+                    })?;
+                    start = Some((loaded.flat.clone(), true));
+                }
+                None => start = Some((engine.initial_state.clone(), true)),
+            }
+        }
+        let (data, is_initial) = start.expect("起步态必须存在");
         engine
             .model
-            .state_load(&engine.prefill_state, &start)
+            .state_load(&engine.prefill_state, &data)
             .map_err(|e| format!("failed to load prefill state: {}", e))?;
+        if is_initial {
+            engine.prefill_state.reset_v_first_flag();
+        }
         log::debug!(
             "[rwkv] prof prefill state_load {}ms (input={})",
             t_step.elapsed().as_millis(),
@@ -1366,7 +1616,8 @@ fn prefill_step(task: &mut InferenceTask, engine: &mut PoolEngine) -> Result<boo
                         let keep = task.input_tokens.len() - back;
                         let mut tokens = task.base_tokens.clone();
                         tokens.extend_from_slice(&task.input_tokens[..keep]);
-                        cache_session_state(engine, sid, tokens, st);
+                        let isolation = task.isolation.clone();
+                        cache_session_state(engine, sid, tokens, st, isolation);
                     }
                     let logits = engine
                         .model
@@ -1470,9 +1721,16 @@ fn form_batch_prefill(
     if width < 2 {
         return None;
     }
+    // 带模式 state 的任务不复用批量 prefill：批量路径以「零态起步」建组，
+    // 与模式初始态语义冲突（首版显式排除，见计划 §6.1）。
     let cand_lens: Vec<usize> = queue
         .iter()
-        .filter(|t| t.resume_state.is_none() && t.prefill_cursor == 0 && t.input_tokens.len() > 1)
+        .filter(|t| {
+            t.resume_state.is_none()
+                && t.prefill_cursor == 0
+                && t.input_tokens.len() > 1
+                && t.state_mode.map(|m| !m.has_file()).unwrap_or(true)
+        })
         .map(|t| t.input_tokens.len())
         .collect();
     if cand_lens.len() < 2 {
@@ -1524,6 +1782,7 @@ fn form_batch_prefill(
             && t.resume_state.is_none()
             && t.prefill_cursor == 0
             && t.input_tokens.len() > 1
+            && t.state_mode.map(|m| !m.has_file()).unwrap_or(true)
         {
             chosen.push(t);
         } else {
@@ -1647,7 +1906,8 @@ fn batch_prefill_step(
         if let Some(sid) = bt.task.session_id.clone() {
             let mut tokens = bt.task.base_tokens.clone();
             tokens.extend_from_slice(&bt.task.input_tokens[..point]);
-            cache_session_state(engine, sid, tokens, st);
+            let isolation = bt.task.isolation.clone();
+            cache_session_state(engine, sid, tokens, st, isolation);
         }
     }
     // ③ 组本轮块（停喂行给 1 个占位 token——`forward_seq_batch_chunk` 要求非空）
@@ -2004,6 +2264,8 @@ fn finalize_task(task: &mut InferenceTask, engine: &mut PoolEngine, _row: Option
         output_tokens: task.acc_ids.len(),
         cached_tokens: task.cached_tokens,
         stop_sequence: task.hit_stop.clone(),
+        state_mode: task.state_mode,
+        state_sha256: task.state_sha256.clone(),
     });
 }
 
@@ -2232,6 +2494,7 @@ pub async fn pool_infer(
     is_streaming: bool,
     is_vrm: bool,
     model_text: String,
+    state_mode: Option<StateMode>,
 ) -> Result<mpsc::UnboundedReceiver<InferenceEvent>, String> {
     // 所有送入本地模型的文本提示词唯一出口：格式检查 + 自动修复。
     // 规则实现位于 `rwkv-rsv::prompt_format`（引擎层默认能力，所有消费方共用）。
@@ -2297,6 +2560,7 @@ pub async fn pool_infer(
     let params = InferenceTaskParams {
         queued_at: std::time::Instant::now(),
         prompt,
+        state_mode,
         max_tokens,
         top_p,
         top_k,
@@ -3056,7 +3320,14 @@ pub async fn rwkv_chat(
     frequency_penalty: f32,
     penalty_decay: f32,
     _state_path: Option<String>,
+    state_mode: Option<String>,
 ) -> Result<ChatResult, String> {
+    let state_mode = match state_mode.as_deref() {
+        None => None,
+        Some(raw) => Some(StateMode::parse(raw).ok_or_else(|| {
+            format!("invalid state_mode '{raw}'（允许 zero/chat/dispatch/delegate/clarify）")
+        })?),
+    };
     let started = std::time::Instant::now();
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         let mut rx = pool_infer(
@@ -3072,6 +3343,7 @@ pub async fn rwkv_chat(
             false,
             false,
             String::new(),
+            state_mode,
         )
         .await?;
 
@@ -3136,7 +3408,14 @@ pub async fn rwkv_chat_stream(
     _state_path: Option<String>,
     session_id: Option<String>,
     model_text: Option<String>,
+    state_mode: Option<String>,
 ) -> Result<String, String> {
+    let state_mode = match state_mode.as_deref() {
+        None => None,
+        Some(raw) => Some(StateMode::parse(raw).ok_or_else(|| {
+            format!("invalid state_mode '{raw}'（允许 zero/chat/dispatch/delegate/clarify）")
+        })?),
+    };
     // Lazy-init: ensure LLM engine is started before inference.
     // Frontend may not call init_llm_engine explicitly, so we auto-start here.
     if !is_llm_initialized() {
@@ -3179,6 +3458,7 @@ pub async fn rwkv_chat_stream(
         true,
         true,
         model_text.unwrap_or_default(),
+        state_mode,
     )
     .await?;
 
@@ -3249,6 +3529,21 @@ pub async fn rwkv_clear_session_cache(session_id: String) -> Result<bool, String
             Ok(true)
         }
         None => Ok(false),
+    }
+}
+
+/// 模式 state 诊断：四个模式的发现/装载/实际指纹（桌面实机验收用）。
+#[tauri::command]
+pub async fn rwkv_state_status() -> Result<Vec<ModeStateStatus>, String> {
+    let pool = get_inference_pool().ok_or("inference pool not started")?;
+    let (reply_tx, reply_rx) = oneshot::channel::<Result<Vec<ModeStateStatus>, String>>();
+    pool.tx
+        .send(PoolRequest::StateStatus { reply: reply_tx })
+        .map_err(|e| format!("failed to send state status request: {e}"))?;
+    match tokio::time::timeout(Duration::from_secs(60), reply_rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("state status reply channel closed".to_string()),
+        Err(_) => Err("state status request timed out after 60s".to_string()),
     }
 }
 

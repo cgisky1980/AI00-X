@@ -82,6 +82,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     true,
                     false,
                     String::new(),
+                    None,
                 )
                 .await?;
                 streams.push(rx);

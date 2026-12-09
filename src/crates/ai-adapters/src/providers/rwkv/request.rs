@@ -30,7 +30,7 @@ pub async fn send_stream(
     client: &AIClient,
     messages: Vec<Message>,
     tools: Option<Vec<ToolDefinition>>,
-    _extra_body: Option<serde_json::Value>,
+    extra_body: Option<serde_json::Value>,
     _max_tries: usize,
 ) -> Result<StreamResponse> {
     let engine = get_rwkv_engine().ok_or_else(|| anyhow!("RWKV engine not registered"))?;
@@ -39,7 +39,14 @@ pub async fn send_stream(
         return Err(anyhow!("RWKV engine not initialized"));
     }
 
-    let prompt = messages_to_prompt(&messages, tools.as_deref());
+    // 分模式请求：固定 ChatML 模板（与岛上训练数据同源），模式串交给引擎校验；
+    // 非法值必须显式失败，不得静默按零态跑。
+    let state_mode = extra_body
+        .as_ref()
+        .and_then(|body| body.get("state_mode"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    let prompt = messages_to_prompt_ex(&messages, tools.as_deref(), state_mode.is_some());
     // Single-turn extraction tasks render as the official Instruction format
     // (see messages_to_prompt). Their response is compact structured output;
     // any role marker the model invents AFTER the answer is runaway
@@ -77,7 +84,7 @@ pub async fn send_stream(
     }
 
     let mut full_text = engine
-        .infer(
+        .infer_with_state_mode(
             prompt,
             max_tokens,
             temperature,
@@ -85,6 +92,7 @@ pub async fn send_stream(
             stop,
             presence_penalty,
             frequency_penalty,
+            state_mode,
         )
         .await
         .map_err(|e| anyhow!("RWKV engine error: {}", e))?;
@@ -204,7 +212,19 @@ fn find_matching_json_end(json_start: &str) -> Option<usize> {
     None
 }
 
+/// 测试用便捷入口（生产路径走 `messages_to_prompt_ex`）。
+#[cfg(test)]
 fn messages_to_prompt(messages: &[Message], tools: Option<&[ToolDefinition]>) -> String {
+    messages_to_prompt_ex(messages, tools, false)
+}
+
+/// `force_chatml`：跳过单轮 Instruction 特例，固定 `System/User/Assistant` 块
+/// （分模式 state 请求用，保证训练/推理模板同源）。
+fn messages_to_prompt_ex(
+    messages: &[Message],
+    tools: Option<&[ToolDefinition]>,
+    force_chatml: bool,
+) -> String {
     // RWKV official prompt guidelines (RWKV-wiki "Prompting Format
     // Guidelines"): RWKV is an RNN variant and is ORDER-SENSITIVE.
     //
@@ -215,7 +235,8 @@ fn messages_to_prompt(messages: &[Message], tools: Option<&[ToolDefinition]>) ->
     //
     // Multi-turn conversations keep the System/User/Assistant World format
     // (RWKV-7 chat template).
-    if tools.is_none()
+    if !force_chatml
+        && tools.is_none()
         && messages.len() == 2
         && messages[0].role == "system"
         && messages[1].role == "user"

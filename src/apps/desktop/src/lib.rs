@@ -612,6 +612,7 @@ pub async fn run() {
             crate::rwkv_llm::rwkv_chat_stream,
             crate::rwkv_llm::rwkv_chat_stream_cancel,
             crate::rwkv_llm::rwkv_choose_cmd,
+            crate::rwkv_llm::rwkv_state_status,
             crate::rwkv_llm::rwkv_clear_session_cache,
             crate::rwkv_llm::rwkv_get_default_paths,
             crate::rwkv_llm::list_rwkv_models,

@@ -8,6 +8,12 @@ export interface IslandIntentDiagnostic {
   label: string
   confidence: number
   latencyMs?: number
+  /** 实际生效的分模式 state（诊断归档；未传/远端为空）。 */
+  stateMode?: string
+  /** 影子臂的 kind（仅 shadow 诊断记录）。 */
+  shadowLabel?: string
+  /** 影子臂是否通过合法性与 kind 校验。 */
+  shadowValid?: boolean
   at: number
 }
 
