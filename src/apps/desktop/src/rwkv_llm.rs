@@ -105,7 +105,7 @@ fn batch_length_spread() -> usize {
 /// state 文件 metadata 绑定训练时的协议；协议一变（模板、情绪、语言契约），
 /// 旧 state 必须重新训练/验收。此处显式拒绝，避免旧 state 静默跑在新 prompt 上。
 const EXPECTED_PROTOCOL_SHA256: &str =
-    "34e19818566706c8eb20ad8c8a90c0ae3dacfec8c38e7ffac146c4aea1a27df8";
+    "d14f2bb16346add3c60af83f111ae8b53f07aa6db7396472ef3579202609f4f4";
 
 /// 分模式请求是否在首个完整 JSON 对象后停止（`AI00_X_RWKV_JSON_STOP=0` 关闭；
 /// 默认开启）。读一次即缓存，A/B 须重启进程换档。
