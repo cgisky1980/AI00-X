@@ -483,6 +483,22 @@ fn clear_mode_state_fingerprints() {
     }
 }
 
+/// 模式 state 文件的轻量指纹（大小 + 修改时间）：运行期补回文件或换 checkpoint
+/// 时据此失效缓存，避免每请求重读 20MB。
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct StateFileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn state_file_stamp(path: &Path) -> Option<StateFileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(StateFileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
 /// 推理引擎全部状态（仅 pool 线程访问，无锁）。
 struct PoolEngine {
     model: GpuModel,
@@ -516,8 +532,10 @@ struct PoolEngine {
     model_sha256: Option<String>,
     /// 已装载并通过校验的模式 state（按模式缓存，Arc 避免每请求拷贝）。
     mode_states: HashMap<StateMode, std::sync::Arc<rwkv_rsv::state_io::ModeState>>,
-    /// 模式装载失败的缓存（避免坏文件每请求重读；诊断展示）。
-    mode_errors: HashMap<StateMode, String>,
+    /// 已装载态对应的文件戳；文件变化（补回/换 checkpoint）时失效重载。
+    mode_state_stamps: HashMap<StateMode, Option<StateFileStamp>>,
+    /// 模式装载失败的缓存 `(错误, 出错时的文件戳)`；文件戳变化后重试（诊断展示）。
+    mode_errors: HashMap<StateMode, (String, Option<StateFileStamp>)>,
     /// session_id → (已缓存 token 序列, RNN 状态, 隔离标识)
     session_states: HashMap<String, (Vec<u32>, Vec<f32>, String)>,
     /// 会话缓存的插入顺序（LRU 淘汰用；同一 key 更新时移到队尾）。
@@ -1043,8 +1061,17 @@ fn handle_request(
                     .states_dir
                     .join(format!("{}.safetensors", mode.as_str()));
                 let exists = path.is_file();
-                if exists && !busy {
-                    let _ = engine.ensure_mode_state(mode);
+                if !busy {
+                    if exists {
+                        let _ = engine.ensure_mode_state(mode);
+                    } else {
+                        // 文件已移除：丢弃旧装载态与指纹，诊断不得虚报 loaded。
+                        engine.mode_states.remove(&mode);
+                        engine.mode_state_stamps.remove(&mode);
+                        if let Ok(mut map) = mode_state_shas().write() {
+                            map.remove(&mode);
+                        }
+                    }
                 }
                 let loaded = engine.mode_states.get(&mode);
                 rows.push(ModeStateStatus {
@@ -1053,7 +1080,10 @@ fn handle_request(
                     exists,
                     loaded: loaded.is_some(),
                     sha256: loaded.map(|state| state.sha256.clone()),
-                    error: engine.mode_errors.get(&mode).cloned(),
+                    error: engine
+                        .mode_errors
+                        .get(&mode)
+                        .map(|(message, _)| message.clone()),
                 });
             }
             let _ = reply.send(Ok(rows));
@@ -1293,6 +1323,7 @@ fn load_engine(model_path: &str, vocab_path: &str) -> Result<PoolEngine, String>
         vocab_sha256: None,
         model_sha256: None,
         mode_states: HashMap::new(),
+        mode_state_stamps: HashMap::new(),
         mode_errors: HashMap::new(),
         session_states: HashMap::new(),
         session_order: VecDeque::new(),
@@ -1322,16 +1353,35 @@ impl PoolEngine {
         ))
     }
 
-    /// 装载并校验模式 state（按模式缓存；失败缓存错误，避免坏文件每请求重读）。
+    /// 装载并校验模式 state（按模式缓存；文件戳变化时重新装载或重试）。
+    /// 缺文件属于可恢复状态：补回文件后下一次请求必须能装载成功。
     fn ensure_mode_state(
         &mut self,
         mode: StateMode,
     ) -> Result<std::sync::Arc<rwkv_rsv::state_io::ModeState>, String> {
+        let path = self
+            .states_dir
+            .join(format!("{}.safetensors", mode.as_str()));
+        let stamp = state_file_stamp(&path);
         if let Some(state) = self.mode_states.get(&mode) {
-            return Ok(state.clone());
+            if self.mode_state_stamps.get(&mode) == Some(&stamp) {
+                return Ok(state.clone());
+            }
+            log::info!(
+                "[rwkv] mode state file changed, reloading: {}",
+                path.display()
+            );
+            self.mode_states.remove(&mode);
+            self.mode_state_stamps.remove(&mode);
+            if let Ok(mut map) = mode_state_shas().write() {
+                map.remove(&mode);
+            }
         }
-        if let Some(error) = self.mode_errors.get(&mode) {
-            return Err(format!("state_mode_unavailable: {error}"));
+        if let Some((error, cached_stamp)) = self.mode_errors.get(&mode) {
+            if *cached_stamp == stamp {
+                return Err(format!("state_mode_unavailable: {error}"));
+            }
+            self.mode_errors.remove(&mode);
         }
         let info = self.model.info();
         let dims = rwkv_rsv::state_io::ModelDims {
@@ -1341,9 +1391,6 @@ impl PoolEngine {
             head_size: info.head_size,
         };
         let (vocab_sha, model_sha) = self.ensure_deploy_hashes()?;
-        let path = self
-            .states_dir
-            .join(format!("{}.safetensors", mode.as_str()));
         let result =
             rwkv_rsv::state_io::load_mode_state(&path, mode.as_str(), dims, &vocab_sha, &model_sha);
         match result {
@@ -1360,13 +1407,14 @@ impl PoolEngine {
                 }
                 let arc = std::sync::Arc::new(loaded);
                 self.mode_states.insert(mode, arc.clone());
+                self.mode_state_stamps.insert(mode, stamp);
                 self.mode_errors.remove(&mode);
                 Ok(arc)
             }
             Err(error) => {
                 let message = format!("{}: {error}", path.display());
                 log::error!("[rwkv] mode state load failed: {message}");
-                self.mode_errors.insert(mode, message.clone());
+                self.mode_errors.insert(mode, (message.clone(), stamp));
                 Err(format!("state_mode_unavailable: {message}"))
             }
         }
