@@ -2312,8 +2312,7 @@ fn match_stop(buffer: &str, stops: &[String]) -> Option<String> {
 /// 返回文本中第一个括号配平 JSON 对象的结束字节位置（跳过字符串内的括号）。
 ///
 /// 分模式请求在生成阶段用它停止；实现与评测脚本 `first_json_object` 同口径。
-fn first_json_object_end(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
+fn first_json_object_end(text: &str) -> Option<usize> {    let bytes = text.as_bytes();
     let mut search = 0;
     while let Some(rel) = text[search..].find('{') {
         let start = search + rel;
@@ -2352,6 +2351,17 @@ fn first_json_object_end(text: &str) -> Option<usize> {
     None
 }
 
+/// 协议 v3 围栏停止判定：对象完整且文本以结束围栏 ``` 收尾时返回截断字节位。
+///
+/// 保留完整围栏文本（前端 `parseDecision` 剥离）；尾部空白一并截掉。
+fn fence_end(text: &str) -> Option<usize> {
+    if first_json_object_end(text).is_some() && text.trim_end().ends_with("```") {
+        Some(text.trim_end().len())
+    } else {
+        None
+    }
+}
+
 /// 采样后处理：stop 串判定 + 流式增量发射 + 结束判定。
 fn post_sample(engine: &PoolEngine, task: &mut InferenceTask) {
     if task.acc_ids.len() == 1 && std::env::var("PREFILL_TRACE").as_deref() == Ok("1") {
@@ -2383,11 +2393,10 @@ fn post_sample(engine: &PoolEngine, task: &mut InferenceTask) {
     if (task.fence_stop || task.json_stop) && task.json_stop_end.is_none() {
         if let Ok(decoded) = engine.tokenizer.decode(&task.acc_ids) {
             let text = String::from_utf8_lossy(&decoded);
-            if task.fence_stop
-                && first_json_object_end(&text).is_some()
-                && text.trim_end().ends_with("```")
-            {
-                task.json_stop_end = Some(text.trim_end().len());
+            if task.fence_stop {
+                if let Some(end) = fence_end(&text) {
+                    task.json_stop_end = Some(end);
+                }
             } else if task.json_stop {
                 if let Some(end) = first_json_object_end(&text) {
                     task.json_stop_end = Some(end);
@@ -3875,5 +3884,22 @@ mod json_stop_tests {
     fn returns_none_for_incomplete_or_missing_object() {
         assert_eq!(first_json_object_end("{\"kind\":\"search\""), None);
         assert_eq!(first_json_object_end("没有 JSON"), None);
+    }
+
+    #[test]
+    fn fence_end_requires_complete_object_and_close_fence() {
+        let closed = "```json\n{\"kind\":\"qa\",\"steps\":[]}\n```";
+        assert_eq!(fence_end(closed), Some(closed.len()));
+        // 尾部空白截掉但保留围栏
+        let trailing = "```json\n{\"kind\":\"qa\"}\n```\n";
+        assert_eq!(fence_end(trailing), Some(trailing.trim_end().len()));
+        // 对象完整但没有闭栏：不停止（让上层走 max/eos）
+        assert_eq!(fence_end("```json\n{\"kind\":\"qa\"}"), None);
+        // 闭栏不完整
+        assert_eq!(fence_end("```json\n{\"kind\":\"qa\"}\n``"), None);
+        // 闭栏后还有解释
+        assert_eq!(fence_end("```json\n{\"kind\":\"qa\"}\n```解释"), None);
+        // 裸 JSON（v2 形态）不触发围栏停止
+        assert_eq!(fence_end("{\"kind\":\"qa\",\"steps\":[]}"), None);
     }
 }
