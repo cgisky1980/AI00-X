@@ -30,6 +30,8 @@ struct Outcome {
     mode: Option<StateMode>,
     sha: Option<String>,
     cached_tokens: usize,
+    /// 从提交到首个流式 token 的时延（含排队、state 装载与 prefill）。
+    ttft_ms: u128,
 }
 
 async fn run(prompt: &str, mode: Option<StateMode>, session: &str) -> Result<Outcome, String> {
@@ -37,6 +39,7 @@ async fn run(prompt: &str, mode: Option<StateMode>, session: &str) -> Result<Out
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(8);
+    let started = std::time::Instant::now();
     let mut rx = rwkv_llm::pool_infer(
         prompt.to_string(),
         max_tokens,
@@ -53,9 +56,14 @@ async fn run(prompt: &str, mode: Option<StateMode>, session: &str) -> Result<Out
         mode,
     )
     .await?;
+    let mut ttft_ms = None;
     while let Some(event) = rx.recv().await {
         match event {
-            InferenceEvent::Token(_) => {}
+            InferenceEvent::Token(_) => {
+                if ttft_ms.is_none() {
+                    ttft_ms = Some(started.elapsed().as_millis());
+                }
+            }
             InferenceEvent::Done {
                 text,
                 cached_tokens,
@@ -68,6 +76,7 @@ async fn run(prompt: &str, mode: Option<StateMode>, session: &str) -> Result<Out
                     mode: state_mode,
                     sha: state_sha256,
                     cached_tokens,
+                    ttft_ms: ttft_ms.unwrap_or(started.elapsed().as_millis()),
                 });
             }
             InferenceEvent::Error(error) => return Err(error),
@@ -144,9 +153,10 @@ async fn main() -> Result<(), String> {
         "restored-load",
         first.mode == Some(StateMode::Dispatch) && first.sha.is_some(),
         format!(
-            "mode={:?} sha={:?} text={}",
+            "mode={:?} sha={:?} ttft_ms={} text={}",
             first.mode,
             first.sha,
+            first.ttft_ms,
             first.text.chars().take(120).collect::<String>()
         ),
     ));
@@ -169,7 +179,10 @@ async fn main() -> Result<(), String> {
     checks.push((
         "same-fingerprint-cache",
         cached.cached_tokens > 0,
-        format!("cached_tokens={}", cached.cached_tokens),
+        format!(
+            "cached_tokens={} ttft_ms={}",
+            cached.cached_tokens, cached.ttft_ms
+        ),
     ));
 
     // 4) 换 checkpoint B → 指纹变化，旧缓存不命中
