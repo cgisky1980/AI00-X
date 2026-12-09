@@ -4750,6 +4750,26 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// 分模式请求固定 ChatML，即使单轮 system+user 也不走 Instruction 特例。
+    #[test]
+    fn state_mode_forces_chatml_for_single_turn() {
+        let messages = vec![
+            json!({"role": "system", "content": "SYS"}),
+            json!({"role": "user", "content": "{\"text\":\"hi\"}"}),
+        ];
+        let prompt = openai_messages_to_rwkv_prompt_ex(&messages, None, true);
+        assert_eq!(
+            prompt,
+            "System: SYS\n\nUser: {\"text\":\"hi\"}\n\nAssistant: "
+        );
+        // 未指定 state_mode 时保持现行 Instruction 特例（零回归）。
+        let plain = openai_messages_to_rwkv_prompt_ex(&messages, None, false);
+        assert_eq!(
+            plain,
+            "Instruction: SYS\n\nInput: {\"text\":\"hi\"}\n\nResponse: "
+        );
+    }
+
     /// 工具参数两类确定性修复：arguments 被再序列化一层、值用全角引号。
     #[test]
     fn tool_arguments_repairs_double_encoding_and_fullwidth_quotes() {

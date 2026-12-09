@@ -567,6 +567,42 @@ mod tests {
     }
 
     #[test]
+    fn state_mode_forces_chatml_even_for_single_turn() {
+        // 分模式请求必须与岛上训练数据同模板：即使只有 system+user，也不能走
+        // Instruction 特例。导出器（Python）按同一字符串生成训练段。
+        let msgs = vec![
+            Message {
+                role: "system".to_string(),
+                content: Some("SYS".to_string()),
+                reasoning_content: None,
+                thinking_signature: None,
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+                tool_image_attachments: None,
+                is_error: Some(false),
+            },
+            Message {
+                role: "user".to_string(),
+                content: Some("{\"text\":\"hi\"}".to_string()),
+                reasoning_content: None,
+                thinking_signature: None,
+                tool_calls: None,
+                tool_call_id: None,
+                name: None,
+                tool_image_attachments: None,
+                is_error: Some(false),
+            },
+        ];
+        let prompt = messages_to_prompt_ex(&msgs, None::<&[ToolDefinition]>, true);
+        assert_eq!(
+            prompt,
+            "System: SYS\n\nUser: {\"text\":\"hi\"}\n\nAssistant: "
+        );
+        assert!(!prompt.starts_with("Instruction:"));
+    }
+
+    #[test]
     fn truncate_at_role_marker_trims_runaway_continuation() {
         // Real-world failure: model finished the insight then hallucinated a
         // new System block with NO newline separator — engine stops can't fire.
