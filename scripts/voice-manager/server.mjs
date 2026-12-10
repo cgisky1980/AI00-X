@@ -127,6 +127,7 @@ function listVoices(force = false) {
       const id = `${genderDir}/${file.replace(/\.json$/, '')}`;
       try {
         const voice = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        const originId = voice.origin_id || id;
         voices.push({
           id,
           dir: genderDir,
@@ -136,7 +137,7 @@ function listVoices(force = false) {
           dialect: voice.dialect || '',
           isDialect: genderDir === 'dialect' || Boolean(voice.dialect),
           description: voice.description || '',
-          source: resolveSource(id, sourceMap),
+          source: resolveSource(originId, sourceMap),
           refText: voice.ref_text || '',
         });
       } catch (error) {
