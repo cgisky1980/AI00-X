@@ -8,7 +8,8 @@ export function renderChatUser(context: string, utterance: string): string {
 }
 import rules from './chatStateRules.json'
 
-export function renderChatSystem(name: string, address: string, tone: string, detail: string, custom = '') {
-  return [`你是${rules.identity}，名字是「${name}」，称呼用户为「${address}」。`,
-    `语气：${tone}；回答详略：${detail}。`, custom.trim(), rules.rules].filter(Boolean).join('\n')
+export function renderChatSystem(name: string, address: string, tone: string, detail: string, custom = '', template = rules.defaultTemplate) {
+  const fields: Record<string, string> = { identity: rules.identity, name, address, tone: tone === '默认' ? '简洁' : tone, detail }
+  const fill = (line: string) => line.replace(/\{(\w+)\}/g, (_, key: string) => fields[key])
+  return [fill(rules.identityLine), fill(rules.styleLine), custom, template, rules.rules].map(line => line.trim()).filter(Boolean).join('\n')
 }

@@ -473,7 +473,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           const response = await aiApi.completeOnce({
             ...request, stateMode: chatMode, history: [],
             systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', p.detail || '简短',
-              [p.customPersona, p.templates.chat].filter(Boolean).join('\n')),
+              p.customPersona, p.templates.chat),
             userPrompt: renderChatUser(context, requestText),
           })
           if (response.stateMode) {

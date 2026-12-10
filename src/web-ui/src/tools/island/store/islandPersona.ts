@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import chatStateRules from './chatStateRules.json'
 
 /**
  * 灵动岛助手人设（localStorage 键 ai00-x:island-persona）。
@@ -36,7 +37,7 @@ export const DEFAULT_ISLAND_PERSONA: IslandPersonaConfig = {
   speak: true,
   speaker: 'Serena',
   templates: {
-    chat: '使用当前人设，先给结论，再补充必要说明。',
+    chat: chatStateRules.defaultTemplate,
     question: '忠实原题朗读，不改写、不扩写选项。',
     progress: '只引用真实任务状态，不编造未发生的步骤。',
     action: '简短回执，保持原回执语义。',
