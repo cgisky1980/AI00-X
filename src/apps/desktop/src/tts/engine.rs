@@ -195,6 +195,7 @@ pub struct SpeakerInfo {
     pub name: Option<String>,
     pub gender: Option<String>,
     pub age: Option<String>,
+    pub description: Option<String>,
 }
 
 /// Main TTS Engine Struct
@@ -259,6 +260,7 @@ pub fn scan_preset_speakers(dir: impl AsRef<Path>) -> Vec<SpeakerInfo> {
                     name: voice.name,
                     gender: voice.gender,
                     age: voice.age,
+                    description: voice.description,
                 });
             }
         } else if path.extension().and_then(|s| s.to_str()) == Some("json") {
@@ -273,6 +275,7 @@ pub fn scan_preset_speakers(dir: impl AsRef<Path>) -> Vec<SpeakerInfo> {
                     name: voice.name,
                     gender: voice.gender,
                     age: voice.age,
+                    description: voice.description,
                 });
             }
         }
@@ -431,6 +434,7 @@ impl TtsEngine {
                 name: v.name.clone(),
                 gender: v.gender.clone(),
                 age: v.age.clone(),
+                description: v.description.clone(),
             })
             .collect()
     }
@@ -547,9 +551,9 @@ impl TtsEngine {
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("unknown");
                             let id = format!("{}/{}", dir_name, stem);
-                            let mut v = voice;
-                            v.audio_codes.clear();
-                            self.speakers.insert(id, v);
+                            // 保留 audio_codes：完整克隆提示词（参考音频 + ref_text + embedding）
+                            // 才能保留口音/语流；清空后会退化成只学音色（build_core）。
+                            self.speakers.insert(id, voice);
                         }
                     }
                 }
@@ -560,9 +564,8 @@ impl TtsEngine {
                         .and_then(|s| s.to_str())
                         .unwrap_or("unknown")
                         .to_string();
-                    let mut v = voice;
-                    v.audio_codes.clear();
-                    self.speakers.insert(id, v);
+                    // 保留 audio_codes，避免退化成仅音色克隆。
+                    self.speakers.insert(id, voice);
                 }
             }
         }
@@ -584,7 +587,7 @@ impl TtsEngine {
             }
         }
         // Final fallback to the default preset speaker
-        self.speakers.get("female/0024").unwrap_or_else(|| {
+        self.speakers.get("female_youth/0024").unwrap_or_else(|| {
             // Panic if even the default is missing and cache is empty
             self.speakers
                 .values()
@@ -820,6 +823,12 @@ impl TtsEngine {
         // 第0层是语义码本，token 0-99 和 617 是静音相关特征
         const SEMANTIC_SILENT_THRESHOLD: i32 = 100;
         const EXTRA_SEMANTIC_SILENT_TOKENS: [i32; 1] = [617];
+        // 连续静音处理（移植自 qwen3-tts-rust）：先逐步惩罚静音 token，再强制提前结束
+        const SILENT_PENALTY_THRESHOLD: usize = 4; // 连续 4 帧后开始惩罚
+        const SILENT_PENALTY_MAX_FRAMES: usize = 8; // 连续 8 帧后极大惩罚
+        const SILENT_PENALTY_VALUE: f32 = 2.0;
+        const MAX_SILENT_FRAMES: usize = 15; // 连续 15 帧（约 1.2 秒）强制停止
+        let mut consecutive_silent_frames: usize = 0;
         // 第1-15层是声学码本，低索引token代表低能量/静音
         const ACOUSTIC_SILENT_THRESHOLD: i32 = 50;
         // 声学层静音比例阈值：超过这个比例的声学层是静音才判定为声学静音
@@ -918,11 +927,18 @@ impl TtsEngine {
                 0
             };
 
-            // 禁用惩罚机制，只保留检测和中断
-            // 惩罚机制可能导致模型进入异常路径，生成循环噪音
-            let penalty = 0.0;
-            let _force_normal = false;
-            let _penalty_active = false;
+            // 静音 token 惩罚：连续静音过多时逐步加大，避免模型陷入静音/重复循环
+            let silent_penalty = if consecutive_silent_frames >= SILENT_PENALTY_THRESHOLD {
+                if consecutive_silent_frames >= SILENT_PENALTY_MAX_FRAMES {
+                    100.0
+                } else {
+                    SILENT_PENALTY_VALUE
+                        * (1.0
+                            + (consecutive_silent_frames - SILENT_PENALTY_THRESHOLD) as f32 * 0.5)
+                }
+            } else {
+                0.0
+            };
 
             let code_0 = talker_sampler.sample_with_silent_penalty(
                 &self.talker_ctx,
@@ -930,7 +946,7 @@ impl TtsEngine {
                 Some(0),
                 Some(2048),
                 Some(&allow_tokens),
-                penalty,
+                silent_penalty,
                 SEMANTIC_SILENT_THRESHOLD as usize,
                 Some(&EXTRA_SEMANTIC_SILENT_TOKENS),
                 Some(&talker_history),
@@ -942,6 +958,21 @@ impl TtsEngine {
             if code_0 == 2150 || code_0 == 151673 {
                 println!("\n    EOS detected at step {} (code_0={})", step, code_0);
                 break;
+            }
+
+            let is_semantic_silent = code_0 < SEMANTIC_SILENT_THRESHOLD
+                || EXTRA_SEMANTIC_SILENT_TOKENS.contains(&code_0);
+            if is_semantic_silent {
+                consecutive_silent_frames += 1;
+                if consecutive_silent_frames >= MAX_SILENT_FRAMES {
+                    println!(
+                        "\n    Early stop: {} consecutive silent frames detected",
+                        consecutive_silent_frames
+                    );
+                    break;
+                }
+            } else {
+                consecutive_silent_frames = 0;
             }
 
             all_codes.push(code_0);
@@ -1022,8 +1053,7 @@ impl TtsEngine {
 
             // 多层联合静音/噪音检测
             // 语义层静音：第0层是静音token
-            let semantic_silent = code_0 < SEMANTIC_SILENT_THRESHOLD
-                || EXTRA_SEMANTIC_SILENT_TOKENS.contains(&code_0);
+            let semantic_silent = is_semantic_silent;
             // 声学层静音：统计第1-15层中静音token的比例
             let acoustic_silent_count = acoustic_codes
                 .iter()

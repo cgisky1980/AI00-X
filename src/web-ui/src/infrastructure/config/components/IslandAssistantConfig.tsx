@@ -10,8 +10,19 @@ import { islandModelKey } from '@/tools/island/store/islandDispatch';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { Edit2, Eye, EyeOff, Play, RefreshCw, Square, Trash2 } from 'lucide-react';
-import { Alert, Button, IconButton, Input, Select, Switch, Textarea } from '@/component-library';
+import { Edit2, Eye, EyeOff, Heart, Play, RefreshCw, Square, Trash2 } from 'lucide-react';
+import { Alert, Button, IconButton, Input, Select, Switch, Textarea, Tooltip } from '@/component-library';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '@ai00-x/design-system/web';
 import {
   ConfigPageContent,
   ConfigPageHeader,
@@ -53,7 +64,311 @@ import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../too
 import type { SpeakerInfo } from '../../../tools/vrm/types';
 import './IslandAssistantConfig.scss';
 
-const FALLBACK_SPEAKERS: SpeakerInfo[] = [{ id: 'female/0024', name: '云静姝', gender: 'female', age: 'thirties' }];
+const FALLBACK_SPEAKERS: SpeakerInfo[] = [{ id: 'female_youth/0024', name: '0024', gender: 'female', age: 'youth' }];
+
+type VoiceAgeKey = 'child' | 'youth' | 'mid' | 'old';
+
+const VOICE_AGES: VoiceAgeKey[] = ['child', 'youth', 'mid', 'old'];
+const VOICE_GENDERS = ['female', 'male', 'unknown', 'dialect'] as const;
+const VOICE_FAVORITES_KEY = 'ai00-x:voice-favorites';
+
+function normalizeVoiceAge(age: string | null): VoiceAgeKey | null {
+  if (age === 'teens') return 'youth';
+  return age === 'child' || age === 'youth' || age === 'mid' || age === 'old' ? age : null;
+}
+
+function voiceNumber(id: string): string {
+  const stem = id.split('/')[1] ?? id;
+  const parts = stem.split('__');
+  return parts[parts.length - 1] ?? stem;
+}
+
+function readVoiceFavorites(): Set<string> {
+  try {
+    const raw = localStorage.getItem(VOICE_FAVORITES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+interface VoiceSubgroup {
+  key: string;
+  label: string;
+  voices: SpeakerInfo[];
+}
+
+interface VoiceGroup {
+  gender: (typeof VOICE_GENDERS)[number];
+  label: string;
+  count: number;
+  subgroups: VoiceSubgroup[];
+}
+
+function buildVoiceGroups(speakers: SpeakerInfo[], t: (key: string) => string): VoiceGroup[] {
+  const map = new Map<string, Map<string, SpeakerInfo[]>>();
+  for (const speaker of speakers) {
+    const dir = speaker.id.includes('/') ? speaker.id.split('/')[0] : 'unknown';
+    let gender = 'unknown';
+    let subKey = 'unknown';
+    if (dir === 'dialect') {
+      gender = 'dialect';
+      subKey = speaker.name?.includes('-') ? speaker.name.split('-')[0] : 'dialect';
+    } else {
+      const split = dir.indexOf('_');
+      if (split > 0) {
+        gender = dir.slice(0, split);
+        subKey = dir.slice(split + 1);
+      } else {
+        gender = dir;
+      }
+    }
+    subKey = subKey === 'teens' ? 'youth' : subKey;
+    if (!map.has(gender)) map.set(gender, new Map());
+    const ageMap = map.get(gender);
+    if (!ageMap) continue;
+    if (!ageMap.has(subKey)) ageMap.set(subKey, []);
+    ageMap.get(subKey)?.push(speaker);
+  }
+
+  const groups: VoiceGroup[] = [];
+  for (const gender of VOICE_GENDERS) {
+    const ageMap = map.get(gender);
+    if (!ageMap) continue;
+    const subgroups: VoiceSubgroup[] = [];
+    for (const [key, voices] of ageMap) {
+      const age = normalizeVoiceAge(key);
+      const label =
+        gender === 'dialect'
+          ? key === 'dialect'
+            ? t('islandAssistant.speech.groups.dialect')
+            : key
+          : age
+            ? t(`islandAssistant.speech.ages.${age}`)
+            : t('islandAssistant.speech.groups.unknown');
+      voices.sort((a, b) => {
+        const na = Number(voiceNumber(a.id));
+        const nb = Number(voiceNumber(b.id));
+        if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+        return (a.name || a.id).localeCompare(b.name || b.id);
+      });
+      subgroups.push({ key, label, voices });
+    }
+    if (gender === 'dialect') {
+      subgroups.sort((a, b) => b.voices.length - a.voices.length || a.label.localeCompare(b.label));
+    } else {
+      subgroups.sort((a, b) => {
+        const ia = VOICE_AGES.indexOf(normalizeVoiceAge(a.key) ?? 'mid');
+        const ib = VOICE_AGES.indexOf(normalizeVoiceAge(b.key) ?? 'mid');
+        return ia - ib;
+      });
+    }
+    groups.push({
+      gender,
+      label: t(`islandAssistant.speech.groups.${gender}`),
+      count: subgroups.reduce((sum, group) => sum + group.voices.length, 0),
+      subgroups,
+    });
+  }
+  return groups;
+}
+
+const SpeakerPicker: React.FC<{
+  speakers: SpeakerInfo[];
+  value: string;
+  playingId?: string | null;
+  onChange: (id: string) => void;
+  onPreview: (id: string) => void;
+  onStopPreview: () => void;
+}> = ({ speakers, value, playingId, onChange, onPreview, onStopPreview }) => {
+  const { t } = useTranslation('settings');
+  const [favorites, setFavorites] = useState<Set<string>>(readVoiceFavorites);
+  const [query, setQuery] = useState('');
+  const current = speakers.find((speaker) => speaker.id === value);
+
+  const toggleFavorite = (id: string) => {
+    setFavorites((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      try {
+        localStorage.setItem(VOICE_FAVORITES_KEY, JSON.stringify([...next]));
+      } catch {
+        // localStorage 不可用时仅保留当前会话内的收藏。
+      }
+      return next;
+    });
+  };
+
+  const groups = useMemo(() => buildVoiceGroups(speakers, t), [speakers, t]);
+  const favoriteVoices = useMemo(
+    () => speakers.filter((speaker) => favorites.has(speaker.id)),
+    [speakers, favorites],
+  );
+  const normalizedQuery = query.trim().toLowerCase();
+  const results = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return speakers
+      .filter((speaker) =>
+        `${speaker.name ?? ''} ${speaker.id}`.toLowerCase().includes(normalizedQuery),
+      )
+      .slice(0, 120);
+  }, [speakers, normalizedQuery]);
+
+  const groupHint = (speaker: SpeakerInfo) => {
+    const dir = speaker.id.split('/')[0] ?? '';
+    if (dir === 'dialect') return `#${voiceNumber(speaker.id)}`;
+    const split = dir.indexOf('_');
+    const gender = split > 0 ? dir.slice(0, split) : 'unknown';
+    const age = normalizeVoiceAge(split > 0 ? dir.slice(split + 1) : null);
+    const genderLabel = t(`islandAssistant.speech.groups.${gender}`);
+    return age ? `${genderLabel}·${t(`islandAssistant.speech.ages.${age}`)}` : genderLabel;
+  };
+
+  const renderVoice = (speaker: SpeakerInfo, hint?: string) => {
+    const favorite = favorites.has(speaker.id);
+    const playing = playingId === speaker.id;
+    const label = speaker.name || speaker.id;
+    const description = speaker.description?.trim();
+    return (
+      <DropdownMenuItem
+        key={speaker.id}
+        className={`voice-picker__item${speaker.id === value ? ' voice-picker__item--active' : ''}`}
+        onSelect={(event) => {
+          if ((event.target as HTMLElement).closest('[data-voice-favorite], [data-voice-play]')) return;
+          event.preventDefault();
+          onChange(speaker.id);
+        }}
+      >
+        <button
+          type="button"
+          data-voice-play
+          className={`voice-picker__play${playing ? ' voice-picker__play--active' : ''}`}
+          aria-label={t(
+            playing ? 'islandAssistant.speech.stop' : 'islandAssistant.speech.preview',
+          )}
+          onPointerDown={(event) => event.stopPropagation()}
+          onPointerUp={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (playing) onStopPreview();
+            else onPreview(speaker.id);
+          }}
+        >
+          {playing ? (
+            <span className="voice-picker__eq" aria-hidden>
+              <i />
+              <i />
+              <i />
+            </span>
+          ) : (
+            <Play size={12} />
+          )}
+        </button>
+        {description ? (
+          <Tooltip content={description} placement="right" followCursor>
+            <span className="voice-picker__label">{label}</span>
+          </Tooltip>
+        ) : (
+          <span className="voice-picker__label">{label}</span>
+        )}
+        {hint && <span className="voice-picker__hint">{hint}</span>}
+        <button
+          type="button"
+          data-voice-favorite
+          className={`voice-picker__fav${favorite ? ' voice-picker__fav--active' : ''}`}
+          aria-label={t(
+            favorite ? 'islandAssistant.speech.unfavorite' : 'islandAssistant.speech.favorite',
+          )}
+          onPointerDown={(event) => event.stopPropagation()}
+          onPointerUp={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            toggleFavorite(speaker.id);
+          }}
+        >
+          <Heart size={13} fill={favorite ? 'currentColor' : 'none'} />
+        </button>
+      </DropdownMenuItem>
+    );
+  };
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="secondary" size="small" className="voice-picker__trigger">
+          <span className="voice-picker__current">
+            {current?.name || value || t('islandAssistant.speech.select')}
+            {current?.id.startsWith('dialect/') ? ` #${voiceNumber(current.id)}` : ''}
+          </span>
+          <span className="voice-picker__chevron">▾</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent className="voice-picker__menu" align="start" sideOffset={4}>
+        <div className="voice-picker__search" onKeyDown={(event) => event.stopPropagation()}>
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t('islandAssistant.speech.searchPlaceholder')}
+            aria-label={t('islandAssistant.speech.searchPlaceholder')}
+          />
+        </div>
+        <DropdownMenuSeparator />
+        {normalizedQuery ? (
+          results.length > 0 ? (
+            results.map((speaker) => renderVoice(speaker, groupHint(speaker)))
+          ) : (
+            <DropdownMenuLabel>{t('islandAssistant.speech.noResults')}</DropdownMenuLabel>
+          )
+        ) : (
+          <>
+            {favoriteVoices.length > 0 && (
+              <>
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    ♥ {t('islandAssistant.speech.favorites')} · {favoriteVoices.length}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="voice-picker__menu">
+                    {favoriteVoices.map((speaker) => renderVoice(speaker, groupHint(speaker)))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+                <DropdownMenuSeparator />
+              </>
+            )}
+            {groups.map((group) => (
+              <DropdownMenuSub key={group.gender}>
+                <DropdownMenuSubTrigger>
+                  {group.label} · {group.count}
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="voice-picker__menu">
+                  {group.subgroups.map((subgroup) => (
+                    <DropdownMenuSub key={subgroup.key}>
+                      <DropdownMenuSubTrigger>
+                        {subgroup.label} · {subgroup.voices.length}
+                      </DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent className="voice-picker__menu">
+                        {subgroup.voices.map((speaker) =>
+                          renderVoice(
+                            speaker,
+                            group.gender === 'dialect' ? `#${voiceNumber(speaker.id)}` : undefined,
+                          ),
+                        )}
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            ))}
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+};
 
 // 与 chat state 训练口径一致：14 种性格（默认=简洁）。旧值「温和/干练」
 // 由 islandPersona 的 normalizeChatTone 迁移到「温柔/简洁」。
@@ -97,6 +412,7 @@ export const IslandAssistantPage: React.FC = () => {
   };
   const [resetConfirm, setResetConfirm] = useState(false);
   const [previewing, setPreviewing] = useState(false);
+  const [previewingSpeaker, setPreviewingSpeaker] = useState<string | null>(null);
   const previewRef = useRef<AbortController | null>(null);
   const [aliases, setAliases] = useState<AliasEntry[]>([]);
   const [learning, setLearning] = useState<LearningEvent[]>([]);
@@ -190,6 +506,7 @@ export const IslandAssistantPage: React.FC = () => {
     const controller = new AbortController();
     previewRef.current = controller;
     setPreviewing(true);
+    setPreviewingSpeaker(speaker);
     const text = t('islandAssistant.speech.previewText', {
       name: persona.name || DEFAULT_ISLAND_PERSONA.name,
       address: persona.address || DEFAULT_ISLAND_PERSONA.address,
@@ -197,7 +514,10 @@ export const IslandAssistantPage: React.FC = () => {
     void playReply(text, controller.signal, { speaker })
       .catch(() => undefined)
       .finally(() => {
-        if (previewRef.current === controller) setPreviewing(false);
+        if (previewRef.current === controller) {
+          setPreviewing(false);
+          setPreviewingSpeaker(null);
+        }
       });
   };
 
@@ -206,6 +526,7 @@ export const IslandAssistantPage: React.FC = () => {
   const handleStopPreview = () => {
     previewRef.current?.abort();
     setPreviewing(false);
+    setPreviewingSpeaker(null);
   };
 
   const handleForgetAlias = async (alias: AliasEntry) => {
@@ -300,39 +621,6 @@ export const IslandAssistantPage: React.FC = () => {
     value,
     label: t(`islandAssistant.persona.tones.${TONE_LABEL_KEYS[value]}`),
   }));
-  // 音色按 preset_speakers 目录分组：female / male / unknown，组标题可折叠。
-  const speakerOptions = useMemo(() => {
-    const dirs = [
-      { dir: 'female', label: t('islandAssistant.speech.groups.female') },
-      { dir: 'male', label: t('islandAssistant.speech.groups.male') },
-      { dir: 'unknown', label: t('islandAssistant.speech.groups.unknown') },
-      { dir: 'dialect', label: t('islandAssistant.speech.groups.dialect') },
-    ];
-    const byDir = new Map<string, SpeakerInfo[]>();
-    for (const speaker of speakers) {
-      const dir = speaker.id.includes('/') ? speaker.id.split('/')[0] : 'unknown';
-      const list = byDir.get(dir) ?? [];
-      list.push(speaker);
-      byDir.set(dir, list);
-    }
-    const options: Array<{ value: string; label: string; group?: string }> = [];
-    for (const { dir, label } of dirs) {
-      const list = byDir.get(dir);
-      if (!list?.length) continue;
-      const group = `${label} · ${list.length}`;
-      for (const speaker of list) {
-        options.push({ value: speaker.id, label: speaker.name || speaker.id, group });
-      }
-    }
-    for (const [dir, list] of byDir) {
-      if (dirs.some((item) => item.dir === dir)) continue;
-      const group = `${dir} · ${list.length}`;
-      for (const speaker of list) {
-        options.push({ value: speaker.id, label: speaker.name || speaker.id, group });
-      }
-    }
-    return options;
-  }, [speakers, t]);
   const recentLearning = [...learning].sort((a, b) => b.at - a.at).slice(0, 10);
 
   return (
@@ -421,17 +709,16 @@ export const IslandAssistantPage: React.FC = () => {
           </ConfigPageRow>
           <ConfigPageRow label={t('islandAssistant.speech.speaker')}>
             <div className="ai00-x-island-assistant-config__inline">
-              <Select
-                options={speakerOptions}
+              <SpeakerPicker
+                speakers={speakers}
                 value={persona.speaker}
-                searchable
-                collapsibleGroups
-                keepOpenOnSelect
-                onChange={(value) => {
-                  const speaker = String(value);
+                playingId={previewingSpeaker}
+                onChange={(speaker) => {
                   updatePersona({ speaker });
                   previewSpeaker(speaker);
                 }}
+                onPreview={previewSpeaker}
+                onStopPreview={handleStopPreview}
               />
               {previewing ? (
                 <Button variant="secondary" size="small" onClick={handleStopPreview}>

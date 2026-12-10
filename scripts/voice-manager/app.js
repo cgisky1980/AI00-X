@@ -1,14 +1,38 @@
 const AGE_LABELS = {
   child: '儿童',
-  teens: '少年',
-  twenties: '20+',
-  thirties: '30+',
-  fourties: '40+',
-  fifties: '50+',
-  sixties: '60+',
-  seventies: '70+',
-  eighties: '80+',
+  youth: '青少年',
+  mid: '中年',
+  old: '老年',
 };
+
+const AGE_ORDER = ['child', 'youth', 'mid', 'old'];
+
+const TIMBRE_WORDS = [
+  '甜美', '明亮', '清脆', '柔和', '细腻', '低沉', '浑厚', '沙哑', '磁性',
+  '温暖', '自然', '高音调', '鼻音', '清晰', '空灵', '醇厚', '清亮', '慵懒',
+];
+const EMOTION_WORDS = [
+  '平静', '愉快', '热情', '兴奋', '温柔', '严肃', '庄重', '活泼', '悲伤',
+  '愤怒', '冷静', '自信', '亲切', '好奇', '欢快', '真诚', '坚定', '戏谑',
+];
+
+const FAVORITES_KEY = 'ai00-voice-favorites';
+
+function normalizeAge(age) {
+  return age === 'teens' ? 'youth' : age;
+}
+
+function readFavorites() {
+  try {
+    const raw = localStorage.getItem(FAVORITES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+const favorites = readFavorites();
 
 const GENDER_LABELS = {
   female: '女声',
@@ -19,6 +43,7 @@ const GENDER_LABELS = {
 const state = {
   voices: [],
   gender: 'all',
+  age: 'all',
   query: '',
   playingId: null,
   mode: 'qwen',
@@ -30,11 +55,16 @@ const els = {
   empty: document.getElementById('empty'),
   search: document.getElementById('search'),
   tabs: document.getElementById('tabs'),
+  ages: document.getElementById('ages'),
   modes: document.getElementById('modes'),
   ttsStatus: document.getElementById('tts-status'),
   refresh: document.getElementById('refresh'),
   toast: document.getElementById('toast'),
   audio: document.getElementById('player'),
+  favCount: document.getElementById('fav-count'),
+  ageBars: document.getElementById('age-bars'),
+  genderBars: document.getElementById('gender-bars'),
+  wordBars: document.getElementById('word-bars'),
 };
 
 let objectUrl = null;
@@ -57,12 +87,15 @@ function toast(message) {
 }
 
 function matches(voice) {
-  if (state.gender === 'dialect') {
+  if (state.gender === 'favorite') {
+    if (!favorites.has(voice.id)) return false;
+  } else if (state.gender === 'dialect') {
     if (!voice.isDialect) return false;
   } else {
     if (voice.isDialect) return false;
     if (state.gender !== 'all' && voice.gender !== state.gender) return false;
   }
+  if (state.age !== 'all' && normalizeAge(voice.age) !== state.age) return false;
   const query = state.query.trim().toLowerCase();
   if (!query) return true;
   return (
@@ -71,6 +104,27 @@ function matches(voice) {
     (voice.description || '').toLowerCase().includes(query) ||
     (voice.refText || '').toLowerCase().includes(query)
   );
+}
+
+function saveFavorites() {
+  try {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([...favorites]));
+  } catch {
+    // localStorage 不可用时忽略。
+  }
+}
+
+function updateFavCount() {
+  if (els.favCount) els.favCount.textContent = String(favorites.size);
+}
+
+function toggleFavorite(id, button) {
+  if (favorites.has(id)) favorites.delete(id);
+  else favorites.add(id);
+  saveFavorites();
+  if (button) button.classList.toggle('voice__fav--active', favorites.has(id));
+  updateFavCount();
+  if (state.gender === 'favorite') render();
 }
 
 function setPlaying(id) {
@@ -163,14 +217,26 @@ function buildCard(voice) {
   id.className = 'voice__id';
   id.textContent = voice.id;
   title.append(name, id);
-  top.append(title);
+  const fav = document.createElement('button');
+  fav.type = 'button';
+  fav.className = `voice__fav${favorites.has(voice.id) ? ' voice__fav--active' : ''}`;
+  fav.textContent = '♥';
+  fav.title = favorites.has(voice.id) ? '取消收藏' : '收藏';
+  fav.setAttribute('aria-label', fav.title);
+  fav.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleFavorite(voice.id, fav);
+    fav.title = favorites.has(voice.id) ? '取消收藏' : '收藏';
+    fav.setAttribute('aria-label', fav.title);
+  });
+  top.append(title, fav);
   card.append(top);
 
   const badges = document.createElement('div');
   badges.className = 'voice__badges';
   const badgeTexts = [
     GENDER_LABELS[voice.gender] || voice.gender,
-    AGE_LABELS[voice.age] || voice.age,
+    AGE_LABELS[normalizeAge(voice.age)] || voice.age,
     voice.isDialect ? '方言' : '',
     voice.dialect || '',
   ].filter(Boolean);
@@ -232,6 +298,57 @@ function buildCard(voice) {
   return card;
 }
 
+function renderBars(container, rows) {
+  if (!container) return;
+  const max = Math.max(1, ...rows.map((row) => row.count));
+  const fragment = document.createDocumentFragment();
+  for (const row of rows) {
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    const label = document.createElement('span');
+    label.className = 'bar__label';
+    label.textContent = row.label;
+    const track = document.createElement('span');
+    track.className = 'bar__track';
+    const fill = document.createElement('span');
+    fill.className = 'bar__fill';
+    fill.style.width = `${Math.round((row.count / max) * 100)}%`;
+    track.append(fill);
+    const count = document.createElement('span');
+    count.className = 'bar__count';
+    count.textContent = String(row.count);
+    bar.append(label, track, count);
+    fragment.append(bar);
+  }
+  container.replaceChildren(fragment);
+}
+
+function renderStats(visible) {
+  const ages = AGE_ORDER.map((age) => ({
+    label: AGE_LABELS[age],
+    count: visible.filter((voice) => normalizeAge(voice.age) === age).length,
+  }));
+  renderBars(els.ageBars, ages);
+
+  const genders = [
+    { label: '女声', count: visible.filter((voice) => !voice.isDialect && voice.gender === 'female').length },
+    { label: '男声', count: visible.filter((voice) => !voice.isDialect && voice.gender === 'male').length },
+    { label: '其他', count: visible.filter((voice) => !voice.isDialect && !['female', 'male'].includes(voice.gender)).length },
+    { label: '方言', count: visible.filter((voice) => voice.isDialect).length },
+  ];
+  renderBars(els.genderBars, genders);
+
+  const words = [...TIMBRE_WORDS, ...EMOTION_WORDS]
+    .map((word) => ({
+      label: word,
+      count: visible.filter((voice) => (voice.description || '').includes(word)).length,
+    }))
+    .filter((row) => row.count > 0)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 10);
+  renderBars(els.wordBars, words);
+}
+
 function render() {
   const visible = state.voices.filter(matches);
   const fragment = document.createDocumentFragment();
@@ -239,6 +356,8 @@ function render() {
   els.grid.replaceChildren(fragment);
   els.empty.hidden = visible.length > 0;
   els.count.textContent = `显示 ${visible.length} / ${state.voices.length}`;
+  updateFavCount();
+  renderStats(visible);
 }
 
 async function load() {
@@ -265,6 +384,16 @@ els.tabs.addEventListener('click', (event) => {
   if (!button) return;
   state.gender = button.dataset.gender;
   for (const tab of els.tabs.querySelectorAll('.tab')) {
+    tab.classList.toggle('tab--active', tab === button);
+  }
+  render();
+});
+
+els.ages?.addEventListener('click', (event) => {
+  const button = event.target.closest('.tab');
+  if (!button) return;
+  state.age = button.dataset.age;
+  for (const tab of els.ages.querySelectorAll('.tab')) {
     tab.classList.toggle('tab--active', tab === button);
   }
   render();

@@ -37,7 +37,7 @@ export const DEFAULT_ISLAND_PERSONA: IslandPersonaConfig = {
   customPersona: '',
   speak: true,
   // preset_speakers 默认音色（speakers_cloned 的「云静姝」）。
-  speaker: 'female/0024',
+  speaker: 'female_youth/0024',
   templates: {
     chat: chatStateRules.defaultTemplate,
     question: '忠实原题朗读，不改写、不扩写选项。',
@@ -51,16 +51,26 @@ const EVENT = 'ai00-x:island-persona-changed'
 
 /** 旧内置音色 id（已随 preset_speakers 换库移除）迁移到新的默认音色。 */
 const LEGACY_SPEAKERS: Record<string, string> = {
-  Serena: 'female/0024',
-  serena: 'female/0024',
-  vivian: 'female/0024',
-  aiden: 'female/0024',
-  dylan: 'female/0024',
-  eric: 'female/0024',
-  ono_anna: 'female/0024',
-  ryan: 'female/0024',
-  sohee: 'female/0024',
-  uncle_fu: 'female/0024',
+  'female/0024': 'female_youth/0024',
+  Serena: 'female_youth/0024',
+  serena: 'female_youth/0024',
+  vivian: 'female_youth/0024',
+  aiden: 'female_youth/0024',
+  dylan: 'female_youth/0024',
+  eric: 'female_youth/0024',
+  ono_anna: 'female_youth/0024',
+  ryan: 'female_youth/0024',
+  sohee: 'female_youth/0024',
+  uncle_fu: 'female_youth/0024',
+}
+
+function migrateSpeaker(id: string): string {
+  const legacy = LEGACY_SPEAKERS[id];
+  if (legacy) return legacy;
+  // 少年/青年合并：旧的 *_teens/xxxx 迁移到 *_youth/xxxx。
+  const [dir, stem] = id.split('/');
+  if (dir?.endsWith('_teens') && stem) return `${dir.slice(0, -'_teens'.length)}_youth/${stem}`;
+  return id;
 }
 
 function normalize(raw: unknown): IslandPersonaConfig {
@@ -74,7 +84,7 @@ function normalize(raw: unknown): IslandPersonaConfig {
     // 回答详略不再作为设置项；chat state 固定用训练默认「简短」，
     // 用户在对话里说「展开讲/就说结论」即可临时改变。
     detail: '简短',
-    speaker: LEGACY_SPEAKERS[value.speaker ?? ''] ?? (value.speaker || DEFAULT_ISLAND_PERSONA.speaker),
+    speaker: migrateSpeaker(value.speaker || DEFAULT_ISLAND_PERSONA.speaker),
     templates: { ...DEFAULT_ISLAND_PERSONA.templates, ...(value.templates ?? {}) },
   }
 }

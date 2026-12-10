@@ -6,8 +6,13 @@
 - 鼠标悬停卡片显示完整描述与参考文本。
 - 「移入备份」把 JSON 移到 `preset_speakers_backup/<时间戳>/<gender>/`，可手动恢复。
 - 描述由 MOSS-Audio-4B 批量生成：**以 MOSS 判断的性别/年龄为准**，写入 VoiceFile 的
-  `gender` / `age`；同时输出 `dialect` 字段（无/粤语/台湾腔/…），方言音色集中到
-  `preset_speakers/dialect/`。描述只含音色、语速、情绪、口音，不含内容或“适合场景”。
+  `gender` / `age`；年龄只有 4 档：`child` 儿童 / `youth` 青少年 / `mid` 中年 /
+  `old` 老年（少年与青年已合并）。同时输出 `dialect` 字段，方言音色集中到
+  `preset_speakers/dialect/`，名称统一为 `xx口音-性别`（如 `台湾口音-女`）；
+  非方言音色的 `name` 就是编号。描述只含音色、语速、情绪、口音，不含内容或
+  “适合…场景”。
+- 页面支持 ♥ 收藏（localStorage），可按收藏筛选；顶部图表按当前筛选展示年龄、
+  性别/方言分布和描述高频词。
 
 ## 启动
 
@@ -48,8 +53,12 @@ cd C:\work\ai00-tts\qwen3-tts-rust\target\release
 - 进度：`.ai00-x-dev/models/tts/voice-descriptions-progress.json`，断点续跑。
 - 已删除的音色会跳过，不会重建 JSON。
 - `--organize` 会移动文件：方言 → `preset_speakers/dialect/<原目录>__<id>.json`；
-  MOSS 判定性别与原目录不符 → 对应 `female/male/unknown` 目录。整理后需重启
-  音色管理服务（重建 flat 目录）和 qwen TTS 服务。
+  其余 → `preset_speakers/<gender>_<age>/<id>.json`（如 `female_child`、
+  `male_youth`、`unknown_mid`）。MOSS 判定性别/年龄与原目录不符的会一并归位，
+  文件内写入 `origin_id` 便于回查源音频。整理后需重启音色管理服务（重建 flat 目录）
+  和 qwen TTS 服务。
+- `--finalize`：合并青少年档、统一方言名称 `xx口音-性别`（两个「小鬼子」角色归入
+  `日本口音-男`）、非方言名称改为目录内唯一编号。编号冲突时分配 9001+。
 
 ## 注意
 

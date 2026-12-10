@@ -13,6 +13,7 @@
  * 只监听 127.0.0.1；无第三方依赖。
  */
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +30,9 @@ const SOURCE_ROOTS = [
   'C:/work/rwkv-tts2/参考项目/800+克隆必备音色素材合集',
 ];
 const QWEN_TTS_URL = process.env.QWEN_TTS_URL || 'http://127.0.0.1:3000';
-const PREVIEW_TEXT = '你好，我是灵，很高兴见到你。';
+const PREVIEW_TEXT = '你好，我是灵，很高兴见到你。今天想聊点什么？我可以陪你聊天，也可以帮你查资料、做点有趣的事。';
+// 文案变化时自动换缓存文件，避免继续播放旧文案的缓存。
+const PREVIEW_VERSION = crypto.createHash('sha1').update(PREVIEW_TEXT).digest('hex').slice(0, 8);
 const PORT = 8791;
 
 const MIME = {
@@ -97,7 +100,7 @@ async function ttsAvailable() {
 /** 用 qwen3_tts_server 按克隆音色合成试听 wav，并缓存。 */
 async function synthesizePreview(id) {
   const flatId = id.replace('/', '__');
-  const cacheFile = path.join(PREVIEW_DIR, `${flatId}.wav`);
+  const cacheFile = path.join(PREVIEW_DIR, `${flatId}-${PREVIEW_VERSION}.wav`);
   if (fs.existsSync(cacheFile)) return fs.readFileSync(cacheFile);
   const response = await fetch(`${QWEN_TTS_URL}/api/tts`, {
     method: 'POST',
@@ -261,11 +264,14 @@ async function handle(req, res) {
       fs.mkdirSync(targetDir, { recursive: true });
       const target = path.join(targetDir, `${stem}.json`);
       fs.renameSync(source, target);
-      for (const file of [
-        path.join(FLAT_DIR, `${gender}__${stem}.json`),
-        path.join(PREVIEW_DIR, `${gender}__${stem}.wav`),
-      ]) {
-        if (fs.existsSync(file)) fs.rmSync(file);
+      const flatJson = path.join(FLAT_DIR, `${gender}__${stem}.json`);
+      if (fs.existsSync(flatJson)) fs.rmSync(flatJson);
+      if (fs.existsSync(PREVIEW_DIR)) {
+        for (const file of fs.readdirSync(PREVIEW_DIR)) {
+          if (file.startsWith(`${gender}__${stem}`) && file.endsWith('.wav')) {
+            fs.rmSync(path.join(PREVIEW_DIR, file));
+          }
+        }
       }
       cache.at = 0;
       sendJson(res, 200, { ok: true, movedTo: path.relative(CLIENT_DIR, target) });

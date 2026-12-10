@@ -165,13 +165,26 @@
       "speaker": "Voice",
       "preview": "Preview",
       "stop": "Stop",
-      "previewText": "Hi, I'm {{name}}. How can I help?",
+      "previewText": "Hi, I'm {{name}}. It's great to see you. What would you like to talk about today? I can chat with you, look things up, or help with something fun.",
       "desktopOnly": "Preview requires the desktop app.",
+      "select": "Select voice",
+      "searchPlaceholder": "Search number, dialect or folder",
+      "noResults": "No matching voices",
+      "favorite": "Favorite",
+      "unfavorite": "Remove from favorites",
+      "favorites": "Favorites",
       "groups": {
         "female": "Female",
         "male": "Male",
         "unknown": "Other",
         "dialect": "Dialect"
+      },
+      "ages": {
+        "child": "Child",
+        "teens": "Teen",
+        "youth": "Youth",
+        "mid": "Middle-aged",
+        "old": "Elderly"
       }
     },
     "templates": {

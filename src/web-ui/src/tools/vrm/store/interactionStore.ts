@@ -96,7 +96,7 @@ interface InteractionActions {
 export const useInteractionStore = create<InteractionState & InteractionActions>((set, get) => ({
   speakers: [],
   // 与 islandPersona 默认音色保持一致（preset_speakers 的「云静姝」）。
-  selectedSpeaker: 'female/0024',
+  selectedSpeaker: 'female_youth/0024',
   voiceIndicatorMode: 'idle',
   voicePosition: { x: -1000, y: -1000 },
   chargeProgress: 0,
@@ -192,7 +192,7 @@ export const useInteractionStore = create<InteractionState & InteractionActions>
         const currentSpeaker = get().selectedSpeaker
         const ids = speakerList.map((s) => s.id)
         if (speakerList.length > 0 && !ids.includes(currentSpeaker)) {
-          set({ selectedSpeaker: ids.includes('female/0024') ? 'female/0024' : speakerList[0].id })
+          set({ selectedSpeaker: ids.includes('female_youth/0024') ? 'female_youth/0024' : speakerList[0].id })
         }
       } catch (e) {
         console.error('[InteractionStore] Failed to load speakers:', e)

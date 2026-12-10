@@ -19,10 +19,18 @@
         <input id="search" class="search" type="search" placeholder="搜索名字 / 描述 / 参考文本" autocomplete="off" />
         <div class="tabs" id="tabs">
           <button type="button" class="tab tab--active" data-gender="all">全部</button>
+          <button type="button" class="tab" data-gender="favorite">♥ 收藏 <span id="fav-count">0</span></button>
           <button type="button" class="tab" data-gender="female">女声</button>
           <button type="button" class="tab" data-gender="male">男声</button>
           <button type="button" class="tab" data-gender="unknown">其他</button>
           <button type="button" class="tab" data-gender="dialect">方言</button>
+        </div>
+        <div class="tabs" id="ages">
+          <button type="button" class="tab tab--active" data-age="all">全部年龄</button>
+          <button type="button" class="tab" data-age="child">儿童</button>
+          <button type="button" class="tab" data-age="youth">青少年</button>
+          <button type="button" class="tab" data-age="mid">中年</button>
+          <button type="button" class="tab" data-age="old">老年</button>
         </div>
         <div class="tabs" id="modes">
           <button type="button" class="tab tab--active" data-mode="qwen">Qwen 合成</button>
@@ -32,6 +40,21 @@
       <p id="tts-status" class="notice notice--warn" hidden></p>
       <p class="notice">试听默认用 Qwen 按参考音色合成（首次约 2-3 秒，之后走缓存）；描述打标使用原始参考音频。删除会把音色 JSON 移到 <code>preset_speakers_backup/&lt;时间戳&gt;/</code>，重启客户端后生效。</p>
     </header>
+
+    <section class="stats" id="stats">
+      <div class="stat">
+        <h3>年龄分布</h3>
+        <div class="bars" id="age-bars"></div>
+      </div>
+      <div class="stat">
+        <h3>性别 / 方言</h3>
+        <div class="bars" id="gender-bars"></div>
+      </div>
+      <div class="stat">
+        <h3>描述高频词</h3>
+        <div class="bars" id="word-bars"></div>
+      </div>
+    </section>
 
     <main id="grid" class="grid" aria-live="polite"></main>
     <div id="empty" class="empty" hidden>没有匹配的音色</div>

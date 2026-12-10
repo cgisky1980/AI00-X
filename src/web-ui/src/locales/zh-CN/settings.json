@@ -165,13 +165,26 @@
       "speaker": "音色",
       "preview": "试听",
       "stop": "停止",
-      "previewText": "你好，我是{{name}}，有什么可以帮你？",
+      "previewText": "你好，我是{{name}}，很高兴见到你。今天想聊点什么？我可以陪你聊天，也可以帮你查资料、做点有趣的事。",
       "desktopOnly": "试听需要在桌面端使用。",
+      "select": "选择音色",
+      "searchPlaceholder": "搜索编号、方言或目录",
+      "noResults": "没有匹配的音色",
+      "favorite": "收藏",
+      "unfavorite": "取消收藏",
+      "favorites": "收藏",
       "groups": {
         "female": "女声",
         "male": "男声",
         "unknown": "其他",
         "dialect": "方言"
+      },
+      "ages": {
+        "child": "儿童",
+        "teens": "青少年",
+        "youth": "青少年",
+        "mid": "中年",
+        "old": "老年"
       }
     },
     "templates": {

@@ -36,7 +36,7 @@ pub struct AudioChunk {
 }
 
 fn default_speaker() -> String {
-    "female/0024".to_string()
+    "female_youth/0024".to_string()
 }
 
 #[derive(Clone, Serialize, Debug)]

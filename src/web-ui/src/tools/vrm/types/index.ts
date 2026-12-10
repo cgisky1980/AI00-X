@@ -29,6 +29,7 @@ export interface SpeakerInfo {
   name: string | null
   gender: string | null
   age: string | null
+  description?: string | null
 }
 
 export interface VoiceActionSegment {
