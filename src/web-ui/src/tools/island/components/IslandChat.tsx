@@ -44,6 +44,17 @@ import {
 } from '../store/islandCua'
 
 
+/** 本地 3B 不适合长 JSON；搜索资料压成 3 条纯文本，避免超时/复读。 */
+function compactSearchText(pages: WebSearchResult[], limit = 3): string {
+  if (!pages.length) return '';
+  return pages.slice(0, limit).map((item, index) => {
+    const title = (item.title || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const snippet = (item.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    const meta = [item.source || item.url, item.publishedAt].filter(Boolean).join('，');
+    return `${index + 1}. ${title}${meta ? `（${meta}）` : ''}\n   ${snippet}`;
+  }).join('\n');
+}
+
 /** 「这次/本次/当前」类选择只属于当前题，绝不写长期偏好。 */
 const EPHEMERAL_RE = /这次|本次|当前|这一回/
 /** 明确的长期偏好指令；只有「记住/记一下…」才是用户显式授权。 */
@@ -430,15 +441,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const paths = [...new Set(materials.flatMap(item => item.files ?? []))]
       const fileContents = paths.length ? await invoke<string[]>('island_read_attachments', { paths }) : []
       const materialText = [
-        ...(search.length ? [JSON.stringify({
-          检索结果: search.map(item => ({
-            标题: item.title,
-            网址: item.url,
-            摘要: item.snippet,
-            来源: item.source,
-            发布时间: item.publishedAt,
-          })),
-        })] : []),
+        ...(search.length ? [`搜索结果：\n${compactSearchText(search)}`] : []),
         ...materials.map(item => JSON.stringify({ 来源: item.label, 窗口: item.window?.title, 文件夹: item.folder, 路径: item.files, 选区: item.selection })),
         ...fileContents,
         ...(documentText ? [JSON.stringify({ 当前网页正文: documentText })] : []),
@@ -453,6 +456,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const completeChat = async (request: Parameters<typeof aiApi.completeOnce>[0]) => {
         const chatMode = images.length === 0 && stateArm('chat') === 'enabled' ? 'chat' : undefined
         if (!chatMode) return aiApi.completeOnce(request)
+        let fallbackRequest: Parameters<typeof aiApi.completeOnce>[0] | undefined
         try {
           const summary = useIslandTopicStore.getState().getTopic(topicId ?? '')?.summary
           const longTerm = [relevantSummary(summary, memoryQuery), memory].filter(Boolean).join('\n')
@@ -461,7 +465,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             ...(history?.length ? ['最近四轮对话：', ...history.map(m => `${m.role === 'user' ? '用户' : '助手'}：${m.content}`)] : []),
             ...(longTerm ? ['长期对话相关摘要：', longTerm] : []),
             materialText,
-          ].filter(Boolean).join('\n')
+          ].filter(Boolean).join('\n').slice(0, 3000)
           const p = getIslandPersona()
           // chat state 的训练口径：只带身份/名字/称呼/语气/详略、默认回答模板与
           // 输出协议；不注入长篇自定义人设或自定义模板（见 PLAN 第八节第 2 条）。
@@ -472,6 +476,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', p.detail || '简短'),
             userPrompt: renderChatUser(context, requestText),
           }
+          fallbackRequest = { ...singleTurn, stateMode: undefined, modelId: 'rwkv-local' }
           const response = await aiApi.completeOnce(singleTurn)
           if (response.stateMode) {
             recordIslandIntent({
@@ -491,9 +496,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               let pages: WebSearchResult[]
               try { pages = await searchWeb(call.query) } catch { pages = [] }
               if (!pages.length) return { ...response, text: '这次没有查到可确认的结果。[calm]' }
-              const results = pages.map(item => ({ 标题: item.title, 网址: item.url, 摘要: item.snippet,
-                来源: item.source || item.url, 发布时间: item.publishedAt || '' }))
-              const evidence = '<tool_result status="ok">' + JSON.stringify({ query: call.query, results }) + '</tool_result>'
+              const evidence = '搜索结果：\n' + compactSearchText(pages)
               try {
                 const next = await aiApi.completeOnce({ ...singleTurn, userPrompt: renderChatUser(context + '\n' + evidence, requestText) })
                 if (next.text.trim() && !readChatSearch(next.text)) return next
@@ -507,7 +510,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           return response
         } catch {
           recordIslandIntent({ source: 'rwkv-local', label: 'state:chat 回退', confidence: 0, stateMode: chatMode })
-          return aiApi.completeOnce({ ...request, modelId: 'rwkv-local' })
+          // 回退也用紧凑的 singleTurn，避免整段 JSON 资料让本地 3B 超时。
+          return aiApi.completeOnce(fallbackRequest ?? { ...request, modelId: 'rwkv-local' })
         }
       }
       answer = page && !documentText && !images.length && !hasSelection
