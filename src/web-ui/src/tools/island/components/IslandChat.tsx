@@ -499,8 +499,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               const results = pages.map(item => ({ 标题: item.title, 网址: item.url, 摘要: item.snippet,
                 来源: item.source || item.url, 发布时间: item.publishedAt || '' }))
               const evidence = '<tool_result status="ok">' + JSON.stringify({ query: call.query, results }) + '</tool_result>'
-              const next = await aiApi.completeOnce({ ...singleTurn, userPrompt: renderChatUser(context + '\n' + evidence, requestText) })
-              return next.text.includes('<tool_call>') ? { ...next, text: '现有资料还不足以确认。[calm]' } : next
+              try {
+                const next = await aiApi.completeOnce({ ...singleTurn, userPrompt: renderChatUser(context + '\n' + evidence, requestText) })
+                if (next.text.trim() && !readChatSearch(next.text)) return next
+              } catch {
+                // Search already ran. A failed synthesis must not retry without its evidence.
+              }
+              return { ...response, text: '查到了搜索结果，但这次没能整理出可靠的回答。[calm]' }
             }
             if (call) return { ...response, text: '现有资料还不足以确认。[calm]' }
           }

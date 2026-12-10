@@ -11,7 +11,7 @@ import rules from './chatStateRules.json'
 export function readChatSearch(text: string) {
   const start = text.indexOf('<tool_call>')
   if (start < 0) {
-    if (/(?:^|[。！？\s])\[(?:tool_call|tool_result|web_search|searching)(?:[:_\s\]]|$)|<\/?tool_result\b/i.test(text))
+    if (/\[(?:\/?tool_call|tool_result|web_search|searching)(?:[:_\s\]>]|$)|<\/?tool_result\b/i.test(text))
       throw new Error('Unexpected chat tool markup')
     return undefined
   }
