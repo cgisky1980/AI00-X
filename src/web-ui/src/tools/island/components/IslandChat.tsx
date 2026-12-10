@@ -22,6 +22,7 @@ import { updateTicket, useConcierge } from '../store/conciergeStore'
 import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
 import { buildConversationHistory, buildLongTermMemoryPrompt, buildTopicPrompt, rollTopicSummary } from '../store/islandTopicContext'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
+import { renderChatUser } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
@@ -418,11 +419,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     let answer: string
     let retry = false
     try {
-      const systemPrompt = [
+      const background = [
         buildTopicPrompt(topicId),
         await buildLongTermMemoryPrompt(topicId),
-        buildPersonaPrompt(getIslandPersona(), 'chat'),
       ].filter(Boolean).join('\n\n')
+      const persona = buildPersonaPrompt(getIslandPersona(), 'chat')
+      const systemPrompt = [background, persona].filter(Boolean).join('\n\n')
       const requestText = outcome.desk.messages.at(-2)?.text ?? ''
       const page = isPageSummary(requestText)
       const window = materials.filter(item => item.window?.processId).at(-1)?.window
@@ -432,8 +434,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const hasSelection = materials.some(item => item.selection?.trim())
       const paths = [...new Set(materials.flatMap(item => item.files ?? []))]
       const fileContents = paths.length ? await invoke<string[]>('island_read_attachments', { paths }) : []
-      const prompt = [
-        requestText,
+      const materialText = [
         ...(search.length ? [JSON.stringify({
           检索结果: search.map(item => ({
             标题: item.title,
@@ -447,6 +448,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         ...fileContents,
         ...(documentText ? [JSON.stringify({ 当前网页正文: documentText })] : []),
       ].join('\n\n')
+      const prompt = [requestText, materialText].filter(Boolean).join('\n\n')
       const images = materials.flatMap(item => item.image ? [{ type: 'image_url', image_url: { url: item.image } }] : []).slice(-4)
       if (vision && !images.length && window?.rect) {
         const png = await invoke<string>('island_capture_region', { ...window.rect })
@@ -457,7 +459,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const chatMode = images.length === 0 && stateArm('chat') === 'enabled' ? 'chat' : undefined
         if (!chatMode) return aiApi.completeOnce(request)
         try {
-          const response = await aiApi.completeOnce({ ...request, stateMode: chatMode })
+          const context = [
+            ...(history?.length ? ['历史对话：', ...history.map(m => `${m.role === 'user' ? '用户' : '助手'}：${m.content}`)] : []),
+            background, materialText,
+          ].filter(Boolean).join('\n')
+          const response = await aiApi.completeOnce({
+            ...request, stateMode: chatMode, history: [],
+            systemPrompt: [persona, emotionPrompt, 'User 开头的资料块由程序填写，闭合后是当前用户原话。只生成本轮回答。'].join('\n'),
+            userPrompt: renderChatUser(context, requestText),
+          })
           if (response.stateMode) {
             recordIslandIntent({
               source: islandModel(),
