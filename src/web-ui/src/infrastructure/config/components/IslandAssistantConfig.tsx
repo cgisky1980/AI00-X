@@ -7,7 +7,7 @@
  */
 import { ModelSelector } from '@/shared/components/ModelSelector';
 import { islandModelKey } from '@/tools/island/store/islandDispatch';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { Edit2, Eye, EyeOff, Play, RefreshCw, Square, Trash2 } from 'lucide-react';
@@ -181,7 +181,7 @@ export const IslandAssistantPage: React.FC = () => {
     flashMessage(t('islandAssistant.actions.resetDone'));
   };
 
-  const handlePreview = () => {
+  const previewSpeaker = (speaker: string) => {
     if (!isTauri()) {
       flashMessage(t('islandAssistant.speech.desktopOnly'));
       return;
@@ -194,12 +194,14 @@ export const IslandAssistantPage: React.FC = () => {
       name: persona.name || DEFAULT_ISLAND_PERSONA.name,
       address: persona.address || DEFAULT_ISLAND_PERSONA.address,
     });
-    void playReply(text, controller.signal, { speaker: persona.speaker })
+    void playReply(text, controller.signal, { speaker })
       .catch(() => undefined)
       .finally(() => {
         if (previewRef.current === controller) setPreviewing(false);
       });
   };
+
+  const handlePreview = () => previewSpeaker(persona.speaker);
 
   const handleStopPreview = () => {
     previewRef.current?.abort();
@@ -298,10 +300,38 @@ export const IslandAssistantPage: React.FC = () => {
     value,
     label: t(`islandAssistant.persona.tones.${TONE_LABEL_KEYS[value]}`),
   }));
-  const speakerOptions = speakers.map((speaker) => ({
-    value: speaker.id,
-    label: speaker.name || speaker.id,
-  }));
+  // 音色按 preset_speakers 目录分组：female / male / unknown，组标题可折叠。
+  const speakerOptions = useMemo(() => {
+    const dirs = [
+      { dir: 'female', label: t('islandAssistant.speech.groups.female') },
+      { dir: 'male', label: t('islandAssistant.speech.groups.male') },
+      { dir: 'unknown', label: t('islandAssistant.speech.groups.unknown') },
+    ];
+    const byDir = new Map<string, SpeakerInfo[]>();
+    for (const speaker of speakers) {
+      const dir = speaker.id.includes('/') ? speaker.id.split('/')[0] : 'unknown';
+      const list = byDir.get(dir) ?? [];
+      list.push(speaker);
+      byDir.set(dir, list);
+    }
+    const options: Array<{ value: string; label: string; group?: string }> = [];
+    for (const { dir, label } of dirs) {
+      const list = byDir.get(dir);
+      if (!list?.length) continue;
+      const group = `${label} · ${list.length}`;
+      for (const speaker of list) {
+        options.push({ value: speaker.id, label: speaker.name || speaker.id, group });
+      }
+    }
+    for (const [dir, list] of byDir) {
+      if (dirs.some((item) => item.dir === dir)) continue;
+      const group = `${dir} · ${list.length}`;
+      for (const speaker of list) {
+        options.push({ value: speaker.id, label: speaker.name || speaker.id, group });
+      }
+    }
+    return options;
+  }, [speakers, t]);
   const recentLearning = [...learning].sort((a, b) => b.at - a.at).slice(0, 10);
 
   return (
@@ -394,7 +424,13 @@ export const IslandAssistantPage: React.FC = () => {
                 options={speakerOptions}
                 value={persona.speaker}
                 searchable
-                onChange={(value) => updatePersona({ speaker: String(value) })}
+                collapsibleGroups
+                keepOpenOnSelect
+                onChange={(value) => {
+                  const speaker = String(value);
+                  updatePersona({ speaker });
+                  previewSpeaker(speaker);
+                }}
               />
               {previewing ? (
                 <Button variant="secondary" size="small" onClick={handleStopPreview}>

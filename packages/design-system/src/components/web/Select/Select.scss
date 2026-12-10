@@ -502,6 +502,32 @@ html:not([data-theme-type='light']) {
     text-transform: uppercase;
     letter-spacing: 0.5px;
     margin-bottom: var(--size-gap-1);
+
+    &--toggle {
+      display: flex;
+      align-items: center;
+      gap: var(--size-gap-1);
+      width: 100%;
+      background: transparent;
+      border: none;
+      border-radius: 3px;
+      cursor: pointer;
+      text-align: left;
+      transition: all var(--motion-fast) var(--easing-standard);
+
+      &:hover {
+        background: var(--element-bg-subtle);
+        color: var(--color-text-primary);
+      }
+    }
+  }
+
+  &__group-label-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   &__empty {

@@ -138,8 +138,19 @@
       "customPlaceholder": "e.g. Be direct and lead with the conclusion.",
       "tones": {
         "concise": "Concise",
+        "tsundere": "Tsundere",
         "gentle": "Gentle",
-        "crisp": "Crisp"
+        "lively": "Lively",
+        "aloof": "Aloof",
+        "scheming": "Scheming",
+        "airhead": "Airhead",
+        "sharpTongue": "Sharp-tongued",
+        "energetic": "Energetic",
+        "lazy": "Laid-back",
+        "playful": "Playful",
+        "loyal": "Loyal",
+        "intellectual": "Intellectual",
+        "healing": "Healing"
       },
       "details": {
         "short": "Short",
@@ -155,7 +166,12 @@
       "preview": "Preview",
       "stop": "Stop",
       "previewText": "Hi, I'm {{name}}. How can I help?",
-      "desktopOnly": "Preview requires the desktop app."
+      "desktopOnly": "Preview requires the desktop app.",
+      "groups": {
+        "female": "Female",
+        "male": "Male",
+        "unknown": "Other"
+      }
     },
     "templates": {
       "title": "Templates",

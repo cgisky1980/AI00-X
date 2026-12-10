@@ -3,6 +3,7 @@
  */
 
 import React, { useState, useRef, useEffect, useMemo, useCallback, useId } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { label as tLabel } from '../../../lib/labels';
 import './Select.scss';
 
@@ -39,6 +40,10 @@ export interface SelectProps {
   className?: string;
   placement?: 'bottom' | 'top';
   autoClose?: boolean;
+  /** 单选：选中后保持下拉打开（用于连续试听/切换）。 */
+  keepOpenOnSelect?: boolean;
+  /** 分组：组标题可点击展开/收起；搜索时自动展开。 */
+  collapsibleGroups?: boolean;
   allowCustomValue?: boolean;
   customValueHint?: string;
   onOpenChange?: (isOpen: boolean) => void;
@@ -68,6 +73,8 @@ export const Select: React.FC<SelectProps> = ({
   className = '',
   placement = 'bottom',
   autoClose = false,
+  keepOpenOnSelect = false,
+  collapsibleGroups = false,
   allowCustomValue = false,
   customValueHint,
   onOpenChange,
@@ -85,6 +92,12 @@ export const Select: React.FC<SelectProps> = ({
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  // 可折叠分组的收起集合；展开状态 = 不在集合中（或正在搜索）。
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const optionsRef = useRef(options);
+  const selectedValueRef = useRef(selectedValue);
+  optionsRef.current = options;
+  selectedValueRef.current = selectedValue;
   const hasMountedRef = useRef(false);
   
   const selectRef = useRef<HTMLDivElement>(null);
@@ -101,6 +114,45 @@ export const Select: React.FC<SelectProps> = ({
       setSelectedValue(value);
     }
   }, [value]);
+
+  // 打开时：折叠所有分组，仅展开当前选中项所在组；搜索时由渲染逻辑强制展开。
+  useEffect(() => {
+    if (!isOpen || !collapsibleGroups) return;
+    const groups = new Set(
+      optionsRef.current.filter((opt) => opt.group).map((opt) => opt.group as string),
+    );
+    const selected = optionsRef.current.find((opt) => opt.value === selectedValueRef.current);
+    if (selected?.group) groups.delete(selected.group);
+    setCollapsedGroups(groups);
+  }, [isOpen, collapsibleGroups]);
+
+  const isGroupExpanded = useCallback(
+    (groupName: string) => !collapsibleGroups || Boolean(searchQuery.trim()) || !collapsedGroups.has(groupName),
+    [collapsibleGroups, searchQuery, collapsedGroups],
+  );
+
+  const toggleGroup = useCallback((groupName: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupName)) next.delete(groupName);
+      else next.add(groupName);
+      return next;
+    });
+  }, []);
+
+  // 键盘移动高亮到折叠组内时，自动展开该组，保证元素存在且可滚动到。
+  const revealGroup = useCallback(
+    (option?: SelectOption) => {
+      if (!collapsibleGroups || !option?.group) return;
+      setCollapsedGroups((prev) => {
+        if (!prev.has(option.group as string)) return prev;
+        const next = new Set(prev);
+        next.delete(option.group as string);
+        return next;
+      });
+    },
+    [collapsibleGroups],
+  );
 
   const filteredOptions = useMemo(() => {
     if (!searchQuery || !searchable) return options;
@@ -168,12 +220,14 @@ export const Select: React.FC<SelectProps> = ({
       newValue = option.value;
       setSelectedValue(newValue);
       onChange?.(newValue);
-      setIsOpen(false);
-      setSearchQuery('');
+      if (!keepOpenOnSelect) {
+        setIsOpen(false);
+        setSearchQuery('');
+      }
     }
     
     setHighlightedIndex(-1);
-  }, [selectedValue, multiple, onChange, autoClose]);
+  }, [selectedValue, multiple, onChange, autoClose, keepOpenOnSelect]);
 
   const handleSelectAll = useCallback(() => {
     if (!multiple) return;
@@ -249,9 +303,9 @@ export const Select: React.FC<SelectProps> = ({
         if (!isOpen) {
           setIsOpen(true);
         } else {
-          setHighlightedIndex(prev => 
-            prev < filteredOptions.length - 1 ? prev + 1 : prev
-          );
+          const next = highlightedIndex < filteredOptions.length - 1 ? highlightedIndex + 1 : highlightedIndex;
+          revealGroup(filteredOptions[next]);
+          setHighlightedIndex(next);
         }
         break;
         
@@ -259,7 +313,9 @@ export const Select: React.FC<SelectProps> = ({
         e.preventDefault();
         isKeyboardNavigation.current = true;
         if (isOpen) {
-          setHighlightedIndex(prev => prev > 0 ? prev - 1 : 0);
+          const next = highlightedIndex > 0 ? highlightedIndex - 1 : 0;
+          revealGroup(filteredOptions[next]);
+          setHighlightedIndex(next);
         }
         break;
         
@@ -272,7 +328,7 @@ export const Select: React.FC<SelectProps> = ({
         }
         break;
     }
-  }, [disabled, isOpen, highlightedIndex, filteredOptions, handleSelect, allowCustomValue, multiple, searchQuery, handleCustomValueSubmit]);
+  }, [disabled, isOpen, highlightedIndex, filteredOptions, handleSelect, allowCustomValue, multiple, searchQuery, handleCustomValueSubmit, revealGroup]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -559,14 +615,29 @@ export const Select: React.FC<SelectProps> = ({
                 {groupedOptions.ungrouped.map((option) =>
                   renderOptionItem(option, filteredOptions.indexOf(option))
                 )}
-                {Object.entries(groupedOptions.groups).map(([groupName, groupOptions]) => (
-                  <div key={groupName} className="select__group">
-                    <div className="select__group-label">{groupName}</div>
-                    {groupOptions.map((option) =>
-                      renderOptionItem(option, filteredOptions.indexOf(option))
-                    )}
-                  </div>
-                ))}
+                {Object.entries(groupedOptions.groups).map(([groupName, groupOptions]) => {
+                  const expanded = isGroupExpanded(groupName);
+                  return (
+                    <div key={groupName} className="select__group">
+                      {collapsibleGroups ? (
+                        <button
+                          type="button"
+                          className="select__group-label select__group-label--toggle"
+                          aria-expanded={expanded}
+                          onClick={() => toggleGroup(groupName)}
+                        >
+                          {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                          <span className="select__group-label-text">{groupName}</span>
+                        </button>
+                      ) : (
+                        <div className="select__group-label">{groupName}</div>
+                      )}
+                      {expanded && groupOptions.map((option) =>
+                        renderOptionItem(option, filteredOptions.indexOf(option))
+                      )}
+                    </div>
+                  );
+                })}
               </>
             ) : (
               <>
