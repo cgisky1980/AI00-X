@@ -8,6 +8,18 @@ export function renderChatUser(context: string, utterance: string): string {
 }
 import rules from './chatStateRules.json'
 
+export function readChatSearch(text: string) {
+  const start = text.indexOf('<tool_call>')
+  if (start < 0) return undefined
+  const match = /^<tool_call>([\s\S]+?)<\/tool_call>\s*$/.exec(text.slice(start))
+  if (!match) throw new Error('Incomplete chat search call')
+  const call = JSON.parse(match[1])
+  const query = call?.arguments?.query
+  if (call?.name !== 'web_search' || typeof query !== 'string' || !query.trim())
+    throw new Error('Invalid chat search call')
+  return { acknowledgement: text.slice(0, start).trim(), query: query.trim() }
+}
+
 export function renderChatSystem(name: string, address: string, tone: string, detail: string, custom = '', template = rules.defaultTemplate) {
   const fields: Record<string, string> = { identity: rules.identity, name, address, tone: tone === '默认' ? '简洁' : tone, detail }
   const fill = (line: string) => line.replace(/\{(\w+)\}/g, (_, key: string) => fields[key])

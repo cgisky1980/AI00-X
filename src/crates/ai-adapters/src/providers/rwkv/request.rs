@@ -46,6 +46,7 @@ pub async fn send_stream(
         .and_then(|body| body.get("state_mode"))
         .and_then(|value| value.as_str())
         .map(str::to_string);
+    let island_chat = state_mode.as_deref() == Some("chat") && tools.is_none();
     let prompt = messages_to_prompt_ex(&messages, tools.as_deref(), state_mode.is_some());
     // Single-turn extraction tasks render as the official Instruction format
     // (see messages_to_prompt). Their response is compact structured output;
@@ -90,6 +91,9 @@ pub async fn send_stream(
         stop.push("\n\n".to_string());
     }
 
+    if island_chat && custom_stop.is_none() {
+        stop.extend(["\nUser:".to_owned(), "</tool_call>".to_owned()]);
+    }
     let mut full_text = engine
         .infer_with_state_mode(
             prompt,
@@ -120,7 +124,7 @@ pub async fn send_stream(
 
     let (tx, rx) = mpsc::unbounded_channel();
 
-    if let Some(tool_call) = try_extract_tool_call(&full_text) {
+    if let Some(tool_call) = (!island_chat).then(|| try_extract_tool_call(&full_text)).flatten() {
         debug!(
             "RWKV tool call extracted: name={:?}, id={:?}",
             tool_call.name, tool_call.id

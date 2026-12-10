@@ -22,7 +22,7 @@ import { updateTicket, useConcierge } from '../store/conciergeStore'
 import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
 import { buildConversationHistory, buildLongTermMemoryPrompt, buildTopicPrompt, relevantSummary, rollTopicSummary } from '../store/islandTopicContext'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
-import { renderChatSystem, renderChatUser } from '../store/islandSingleTurn'
+import { readChatSearch, renderChatSystem, renderChatUser } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
@@ -470,12 +470,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             materialText,
           ].filter(Boolean).join('\n')
           const p = getIslandPersona()
-          const response = await aiApi.completeOnce({
+          const singleTurn = {
             ...request, stateMode: chatMode, history: [],
             systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', p.detail || '简短',
               p.customPersona, p.templates.chat),
             userPrompt: renderChatUser(context, requestText),
-          })
+          }
+          const response = await aiApi.completeOnce(singleTurn)
           if (response.stateMode) {
             recordIslandIntent({
               source: islandModel(),
@@ -484,6 +485,24 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               stateMode: response.stateMode,
               stateFingerprint: response.stateSha256,
             })
+            const call = readChatSearch(response.text)
+            if (call && !search.length) {
+              const ack = call.acknowledgement || '我查一下。[calm]'
+              if (topicId) {
+                const caption = speechLines(ack).map(line => line.text).join(' ')
+                appendTopic(topicId, { role: 'assistant', source, kind: 'progress', text: caption })
+                if (useIslandTopicStore.getState().currentTopicId === topicId) void speak.current(ack)
+              }
+              let pages: WebSearchResult[]
+              try { pages = await searchWeb(call.query) } catch { pages = [] }
+              if (!pages.length) return { ...response, text: '这次没有查到可确认的结果。[calm]' }
+              const results = pages.map(item => ({ 标题: item.title, 网址: item.url, 摘要: item.snippet,
+                来源: item.source || item.url, 发布时间: item.publishedAt || '' }))
+              const evidence = '<tool_result status="ok">' + JSON.stringify({ query: call.query, results }) + '</tool_result>'
+              const next = await aiApi.completeOnce({ ...singleTurn, userPrompt: renderChatUser(context + '\n' + evidence, requestText) })
+              return next.text.includes('<tool_call>') ? { ...next, text: '现有资料还不足以确认。[calm]' } : next
+            }
+            if (call) return { ...response, text: '现有资料还不足以确认。[calm]' }
           }
           return response
         } catch {

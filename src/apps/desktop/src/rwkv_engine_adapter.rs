@@ -25,8 +25,11 @@ async fn collect_infer(
     while let Some(event) = rx.recv().await {
         match event {
             rwkv_llm::InferenceEvent::Token(t) => text.push_str(&t),
-            rwkv_llm::InferenceEvent::Done { text: t, .. } => {
+            rwkv_llm::InferenceEvent::Done { text: t, stop_sequence, state_mode, .. } => {
                 text = t;
+                if state_mode == Some(StateMode::Chat) && stop_sequence.as_deref() == Some("</tool_call>") {
+                    text.push_str("</tool_call>");
+                }
                 break;
             }
             rwkv_llm::InferenceEvent::Error(e) => return Err(e),
