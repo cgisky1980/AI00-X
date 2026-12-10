@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN" data-skin="soot-lime" data-theme="dark" data-theme-type="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>音色管理</title>
+    <link rel="stylesheet" href="/design/tokens.css" />
+    <link rel="stylesheet" href="/design/skins.css" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="bar__head">
+        <h1>音色管理</h1>
+        <span id="count" class="muted">加载中…</span>
+      </div>
+      <div class="bar__filters">
+        <input id="search" class="search" type="search" placeholder="搜索名字 / 描述 / 参考文本" autocomplete="off" />
+        <div class="tabs" id="tabs">
+          <button type="button" class="tab tab--active" data-gender="all">全部</button>
+          <button type="button" class="tab" data-gender="female">女声</button>
+          <button type="button" class="tab" data-gender="male">男声</button>
+          <button type="button" class="tab" data-gender="unknown">其他</button>
+        </div>
+        <div class="tabs" id="modes">
+          <button type="button" class="tab tab--active" data-mode="qwen">Qwen 合成</button>
+          <button type="button" class="tab" data-mode="source">原声</button>
+        </div>
+      </div>
+      <p id="tts-status" class="notice notice--warn" hidden></p>
+      <p class="notice">试听默认用 Qwen 按参考音色合成（首次约 2-3 秒，之后走缓存）；描述打标使用原始参考音频。删除会把音色 JSON 移到 <code>preset_speakers_backup/&lt;时间戳&gt;/</code>，重启客户端后生效。</p>
+    </header>
+
+    <main id="grid" class="grid" aria-live="polite"></main>
+    <div id="empty" class="empty" hidden>没有匹配的音色</div>
+    <div id="toast" class="toast" hidden></div>
+    <audio id="player" preload="none"></audio>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

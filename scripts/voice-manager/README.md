@@ -1,0 +1,51 @@
+# 音色管理工具（独立 Web 页）
+
+浏览器里管理 `preset_speakers` 的 954 个克隆音色：试听、看描述、移到备份。
+
+- 试听默认用 **Qwen3-TTS 按克隆音色合成**（qwen3_tts_server），也可切「原声」听原始参考 wav。
+- 鼠标悬停卡片显示完整描述与参考文本。
+- 「移入备份」把 JSON 移到 `preset_speakers_backup/<时间戳>/<gender>/`，可手动恢复。
+- 描述由 MOSS-Audio-4B 批量生成，写入 VoiceFile 的 `description`（原始参考音频打标）。
+
+## 启动
+
+### 1. Qwen TTS 合成服务（试听用）
+
+`qwen3_tts_server` 只支持扁平 speakers 目录，音色管理服务启动时会自动在
+`preset_speakers_flat/` 建硬链接。启动顺序：先起音色管理服务（生成 flat 视图），
+再起 TTS 服务。
+
+```powershell
+# 终端 A：音色管理（会重建 flat 目录）
+node scripts/voice-manager/server.mjs
+# → http://127.0.0.1:8791/
+
+# 终端 B：Qwen TTS（用 client 的 q4km 模型 + flat 音色目录）
+cd C:\work\ai00-tts\qwen3-tts-rust\target\release
+.\qwen3_tts_server.exe --model-dir "C:\work\ai00-tts\qwen3-tts-rust\models" `
+  --quant q4km `
+  --speakers-dir "C:\work\ai00-x-dev\client\.ai00-x-dev\models\tts\preset_speakers_flat" `
+  --port 3000
+```
+
+试听 wav 会缓存在 `.ai00-x-dev/models/tts/voice_previews/<gender>__<id>.wav`，
+第二次播放直接走缓存。TTS 未启动时页面顶部会提示。
+
+### 2. 批量生成音色描述（MOSS-Audio-4B）
+
+```powershell
+& "C:\work\music-flamingo\.venv\Scripts\python.exe" scripts/voice-manager/describe_moss.py
+# 可选：--limit 20 / --ids female/0001,male/0002 / --force
+```
+
+- 模型：`C:\work\weights\MOSS-Audio-4B-Instruct`；每条约 2-5 秒。
+- 推理代码：`moss_audio_ref/`（来自 `C:\work\musicdl\references\moss-audio`，
+  Apache-2.0，已打 transformers 5.x 兼容补丁）。
+- 进度：`.ai00-x-dev/models/tts/voice-descriptions-progress.json`，断点续跑。
+- 已删除的音色会跳过，不会重建 JSON。
+
+## 注意
+
+- 删除只移动 JSON；客户端内存里有缓存，**重启客户端**后列表才更新。
+- qwen TTS 服务在启动时加载 flat 目录；新增音色后需重启它。
+- 两种推理都会占 GPU：MOSS 约 9.8GB，Qwen TTS 另占一部分；避免同时再跑大模型。
