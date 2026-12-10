@@ -32,6 +32,7 @@ const els = {
   tabs: document.getElementById('tabs'),
   modes: document.getElementById('modes'),
   ttsStatus: document.getElementById('tts-status'),
+  refresh: document.getElementById('refresh'),
   toast: document.getElementById('toast'),
   audio: document.getElementById('player'),
 };
@@ -258,8 +259,7 @@ els.tabs.addEventListener('click', (event) => {
   render();
 });
 
-els.modes.addEventListener('click', (event) => {
-  const button = event.target.closest('.tab');
+els.modes.addEventListener('click', (event) => {  const button = event.target.closest('.tab');
   if (!button) return;
   state.mode = button.dataset.mode;
   for (const tab of els.modes.querySelectorAll('.tab')) {
@@ -291,6 +291,11 @@ els.audio.addEventListener('error', () => {
   setPlaying(null);
   releaseUrl();
   if (els.audio.src) toast('音频加载失败');
+});
+
+els.refresh.addEventListener('click', () => {
+  load();
+  checkStatus();
 });
 
 load();

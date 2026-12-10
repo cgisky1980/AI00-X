@@ -52,6 +52,23 @@ body {
   color: var(--color-text-muted);
 }
 
+.refresh {
+  margin-left: auto;
+  padding: var(--spacing-1) var(--spacing-3);
+  background: transparent;
+  color: var(--color-text-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-base);
+  font: inherit;
+  cursor: pointer;
+}
+
+.refresh:hover {
+  color: var(--color-text-primary);
+  border-color: var(--border-strong);
+  background: var(--element-bg-subtle);
+}
+
 .search {
   flex: 1 1 18rem;
   min-width: 12rem;
