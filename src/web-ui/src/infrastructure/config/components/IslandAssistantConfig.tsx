@@ -53,10 +53,27 @@ import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../too
 import type { SpeakerInfo } from '../../../tools/vrm/types';
 import './IslandAssistantConfig.scss';
 
-const FALLBACK_SPEAKERS: SpeakerInfo[] = [{ id: 'Serena', name: 'Serena', gender: null, age: null }];
+const FALLBACK_SPEAKERS: SpeakerInfo[] = [{ id: 'female/0024', name: '云静姝', gender: 'female', age: 'thirties' }];
 
-const TONE_VALUES = ['简洁', '温和', '干练'] as const;
-const DETAIL_VALUES = ['简短', '适中', '详细'] as const;
+// 与 chat state 训练口径一致：14 种性格（默认=简洁）。旧值「温和/干练」
+// 由 islandPersona 的 normalizeChatTone 迁移到「温柔/简洁」。
+const TONE_VALUES = ['简洁', '傲娇', '温柔', '活泼', '高冷', '腹黑', '天然呆', '毒舌', '元气', '慵懒', '调皮', '忠诚', '知性', '治愈'] as const;
+const TONE_LABEL_KEYS: Record<(typeof TONE_VALUES)[number], string> = {
+  简洁: 'concise',
+  傲娇: 'tsundere',
+  温柔: 'gentle',
+  活泼: 'lively',
+  高冷: 'aloof',
+  腹黑: 'scheming',
+  天然呆: 'airhead',
+  毒舌: 'sharpTongue',
+  元气: 'energetic',
+  慵懒: 'lazy',
+  调皮: 'playful',
+  忠诚: 'loyal',
+  知性: 'intellectual',
+  治愈: 'healing',
+};
 
 type TemplateKind = IslandPersonaKind;
 
@@ -279,11 +296,7 @@ export const IslandAssistantPage: React.FC = () => {
 
   const toneOptions = TONE_VALUES.map((value) => ({
     value,
-    label: t(`islandAssistant.persona.tones.${value === '简洁' ? 'concise' : value === '温和' ? 'gentle' : 'crisp'}`),
-  }));
-  const detailOptions = DETAIL_VALUES.map((value) => ({
-    value,
-    label: t(`islandAssistant.persona.details.${value === '简短' ? 'short' : value === '适中' ? 'medium' : 'long'}`),
+    label: t(`islandAssistant.persona.tones.${TONE_LABEL_KEYS[value]}`),
   }));
   const speakerOptions = speakers.map((speaker) => ({
     value: speaker.id,
@@ -356,13 +369,6 @@ export const IslandAssistantPage: React.FC = () => {
               onChange={(value) => updatePersona({ tone: String(value) })}
             />
           </ConfigPageRow>
-          <ConfigPageRow label={t('islandAssistant.persona.detail')}>
-            <Select
-              options={detailOptions}
-              value={persona.detail}
-              onChange={(value) => updatePersona({ detail: String(value) })}
-            />
-          </ConfigPageRow>
           <ConfigPageRow label={t('islandAssistant.persona.custom')} multiline>
             <Textarea
               value={persona.customPersona}
@@ -387,6 +393,7 @@ export const IslandAssistantPage: React.FC = () => {
               <Select
                 options={speakerOptions}
                 value={persona.speaker}
+                searchable
                 onChange={(value) => updatePersona({ speaker: String(value) })}
               />
               {previewing ? (

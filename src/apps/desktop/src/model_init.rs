@@ -1048,7 +1048,24 @@ pub async fn init_embedding_engine() -> Result<(), String> {
 pub fn get_speakers(
     state: tauri::State<'_, crate::api::app_state::AppState>,
 ) -> Vec<crate::tts::SpeakerInfo> {
-    state.speakers.read().unwrap().clone()
+    let cached = state.speakers.read().map(|s| s.clone()).unwrap_or_default();
+    if !cached.is_empty() {
+        return cached;
+    }
+
+    // TTS 引擎尚未初始化（懒加载）时，直接从 preset_speakers 目录扫描元数据，
+    // 设置页打开即可看到完整音色列表，无需先合成一次语音。
+    let list = crate::tts::scan_preset_speakers(
+        runtime::get_models_dir()
+            .join("tts")
+            .join("preset_speakers"),
+    );
+    if !list.is_empty() {
+        if let Ok(mut speakers) = state.speakers.write() {
+            *speakers = list.clone();
+        }
+    }
+    list
 }
 
 /// Ensure TTS engine is initialized. If it was dropped due to idle timeout,

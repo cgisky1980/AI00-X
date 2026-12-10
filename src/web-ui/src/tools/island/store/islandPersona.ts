@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import chatStateRules from './chatStateRules.json'
+import { normalizeChatDetail, normalizeChatTone } from './islandSingleTurn'
 
 /**
  * 灵动岛助手人设（localStorage 键 ai00-x:island-persona）。
@@ -35,7 +36,8 @@ export const DEFAULT_ISLAND_PERSONA: IslandPersonaConfig = {
   detail: '简短',
   customPersona: '',
   speak: true,
-  speaker: 'Serena',
+  // preset_speakers 默认音色（speakers_cloned 的「云静姝」）。
+  speaker: 'female/0024',
   templates: {
     chat: chatStateRules.defaultTemplate,
     question: '忠实原题朗读，不改写、不扩写选项。',
@@ -47,12 +49,32 @@ export const DEFAULT_ISLAND_PERSONA: IslandPersonaConfig = {
 const KEY = 'ai00-x:island-persona'
 const EVENT = 'ai00-x:island-persona-changed'
 
+/** 旧内置音色 id（已随 preset_speakers 换库移除）迁移到新的默认音色。 */
+const LEGACY_SPEAKERS: Record<string, string> = {
+  Serena: 'female/0024',
+  serena: 'female/0024',
+  vivian: 'female/0024',
+  aiden: 'female/0024',
+  dylan: 'female/0024',
+  eric: 'female/0024',
+  ono_anna: 'female/0024',
+  ryan: 'female/0024',
+  sohee: 'female/0024',
+  uncle_fu: 'female/0024',
+}
+
 function normalize(raw: unknown): IslandPersonaConfig {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_ISLAND_PERSONA, templates: { ...DEFAULT_ISLAND_PERSONA.templates } }
   const value = raw as Partial<IslandPersonaConfig>
   return {
     ...DEFAULT_ISLAND_PERSONA,
     ...value,
+    // 旧设置（温和/干练/默认）迁移到训练口径，避免设置页下拉出现空值。
+    tone: normalizeChatTone(value.tone || DEFAULT_ISLAND_PERSONA.tone),
+    // 回答详略不再作为设置项；chat state 固定用训练默认「简短」，
+    // 用户在对话里说「展开讲/就说结论」即可临时改变。
+    detail: '简短',
+    speaker: LEGACY_SPEAKERS[value.speaker ?? ''] ?? (value.speaker || DEFAULT_ISLAND_PERSONA.speaker),
     templates: { ...DEFAULT_ISLAND_PERSONA.templates, ...(value.templates ?? {}) },
   }
 }
@@ -106,10 +128,16 @@ const TEMPLATE_LABELS: Record<IslandPersonaKind, string> = {
 
 /** 生成 system prompt 片段：人设 + 对应场景模板。 */
 export function buildPersonaPrompt(persona: IslandPersonaConfig, kind: IslandPersonaKind): string {
-  const lines = [
-    `你是灵动岛助手「${persona.name || DEFAULT_ISLAND_PERSONA.name}」，称呼用户为「${persona.address || DEFAULT_ISLAND_PERSONA.address}」。`,
-    `语气：${persona.tone || DEFAULT_ISLAND_PERSONA.tone}；回答详略：${persona.detail || DEFAULT_ISLAND_PERSONA.detail}。`,
-  ]
+  const name = persona.name || DEFAULT_ISLAND_PERSONA.name
+  const address = persona.address || DEFAULT_ISLAND_PERSONA.address
+  const identity = chatStateRules.identityLine
+    .replace('{identity}', chatStateRules.identity)
+    .replace('{name}', name)
+    .replace('{address}', address)
+  const style = chatStateRules.styleLine
+    .replace('{tone}', normalizeChatTone(persona.tone || DEFAULT_ISLAND_PERSONA.tone))
+    .replace('{detail}', normalizeChatDetail(persona.detail || DEFAULT_ISLAND_PERSONA.detail))
+  const lines = [identity, style]
   if (persona.customPersona.trim()) lines.push(`人设补充：${persona.customPersona.trim()}`)
   // 当前场景模板优先，其余三类一并给出，避免跨场景调用丢规则。
   const order: IslandPersonaKind[] = [

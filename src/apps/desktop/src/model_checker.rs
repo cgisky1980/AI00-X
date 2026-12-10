@@ -192,6 +192,12 @@ impl ModelChecker {
                 component.models.len()
             );
             for (model_name, remote_info) in &component.models {
+                // 内置音色已换成本地 speakers_cloned 库（954 个），不再跟远端
+                // manifest 同步旧的 preset_speakers 默认音色，否则每次启动都会
+                // 把删掉的旧音色重新下载回来。
+                if remote_info.url.starts_with("tts/preset_speakers/") {
+                    continue;
+                }
                 let local_path = models_dir.join(&remote_info.url);
                 let cached_hash = cached_manifest.as_ref().and_then(|cm| {
                     cm.components

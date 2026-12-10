@@ -223,6 +223,64 @@ pub struct TtsEngine {
     sampler_config: SamplerConfig,
 }
 
+/// 扫描 preset_speakers 目录，只读取音色元数据，不加载 TTS 模型。
+/// 目录结构与 `TtsEngine::load_speakers` 一致：flat `*.json` 或 `{gender}/*.json`。
+pub fn scan_preset_speakers(dir: impl AsRef<Path>) -> Vec<SpeakerInfo> {
+    let dir = dir.as_ref();
+    let mut list = Vec::new();
+
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return list;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let dir_name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown");
+            let Ok(sub_entries) = std::fs::read_dir(&path) else {
+                continue;
+            };
+            for sub_entry in sub_entries.flatten() {
+                let sub_path = sub_entry.path();
+                if sub_path.extension().and_then(|s| s.to_str()) != Some("json") {
+                    continue;
+                }
+                let Ok(voice) = VoiceFile::load(&sub_path) else {
+                    continue;
+                };
+                let stem = sub_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("unknown");
+                list.push(SpeakerInfo {
+                    id: format!("{}/{}", dir_name, stem),
+                    name: voice.name,
+                    gender: voice.gender,
+                    age: voice.age,
+                });
+            }
+        } else if path.extension().and_then(|s| s.to_str()) == Some("json") {
+            if let Ok(voice) = VoiceFile::load(&path) {
+                let id = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("unknown")
+                    .to_string();
+                list.push(SpeakerInfo {
+                    id,
+                    name: voice.name,
+                    gender: voice.gender,
+                    age: voice.age,
+                });
+            }
+        }
+    }
+    list.sort_by(|a, b| a.id.cmp(&b.id));
+    list
+}
+
 impl TtsEngine {
     /// Initialize the TTS Engine from the specified model directory.
     ///
@@ -512,7 +570,7 @@ impl TtsEngine {
         Ok(())
     }
 
-    /// Get a speaker by ID or name, with fallback to "vivian".
+    /// Get a speaker by ID or name, with fallback to the built-in default voice.
     pub fn get_speaker(&self, id_or_name: &str) -> &VoiceFile {
         if let Some(v) = self.speakers.get(id_or_name) {
             return v;
@@ -525,9 +583,9 @@ impl TtsEngine {
                 }
             }
         }
-        // Final fallback to vivian
-        self.speakers.get("vivian").unwrap_or_else(|| {
-            // Panic if even vivian is missing and cache is empty
+        // Final fallback to the default preset speaker
+        self.speakers.get("female/0024").unwrap_or_else(|| {
+            // Panic if even the default is missing and cache is empty
             self.speakers
                 .values()
                 .next()
