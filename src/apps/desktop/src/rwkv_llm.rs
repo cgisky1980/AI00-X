@@ -234,6 +234,7 @@ struct InferenceTask {
     cached_tokens: usize,
     session_id: Option<String>,
     max_tokens: usize,
+    temperature: f32,
     top_p: f32,
     top_k: usize,
     presence_penalty: f32,
@@ -1587,6 +1588,7 @@ fn prepare_task(
         hist.drain(..drop);
     }
 
+    let chat = state_mode == Some(StateMode::Chat);
     Ok(InferenceTask {
         prompt_tokens,
         input_tokens,
@@ -1601,16 +1603,17 @@ fn prepare_task(
         } else {
             params.max_tokens
         },
-        top_p: params.top_p.clamp(0.0, 1.0),
+        temperature: if chat { 0.3 } else { 1.0 },
+        top_p: if chat { 0.95 } else { params.top_p.clamp(0.0, 1.0) },
         // top_k=0（调用方未指定）→ 50：CUDA 采样 kernel 快速路径上限 MAXK=50，
         // >50 会落入「逐候选全词表归约」的兜底慢路径。实测（64 token，同机）：
         // top_k 1/8/32/50 均约 29-31ms/token，top_k=128 涨到 ~70ms/token——
         // 本地工具轮此前按 128 走，每轮白付 2-4s。与 rwkv_engine_adapter 口径一致。
         // （top_p<1 时改走 top_k=0 的 top-p 候选路径实测同样 ~30ms/token，无额外收益，故不特判。）
-        top_k: if params.top_k == 0 { 50 } else { params.top_k },
-        presence_penalty: params.presence_penalty,
-        frequency_penalty: params.frequency_penalty,
-        penalty_decay: if params.penalty_decay == 0.0 {
+        top_k: if chat || params.top_k == 0 { 50 } else { params.top_k },
+        presence_penalty: if chat { 0.0 } else { params.presence_penalty },
+        frequency_penalty: if chat { 0.5 } else { params.frequency_penalty },
+        penalty_decay: if chat || params.penalty_decay == 0.0 {
             0.99654026
         } else {
             params.penalty_decay
@@ -2164,6 +2167,7 @@ fn join_decode_group(
         .ok_or_else(|| "prefill 未产出 logits".to_string())?;
     let id = sample_token(
         &logits,
+        task.temperature,
         task.top_p,
         task.top_k,
         &task.hist,
@@ -2220,7 +2224,7 @@ fn decode_step(tasks: &mut [Option<InferenceTask>], engine: &mut PoolEngine) -> 
             toks.push(vec![t.feed_token]);
             hist_len.push(t.hist.len() as u32);
             sp.push(SamplerParams {
-                temperature: 1.0,
+                temperature: t.temperature,
                 top_k: t.top_k as u32,
                 top_p: t.top_p,
                 seed: t.seed,
@@ -2251,6 +2255,7 @@ fn decode_step(tasks: &mut [Option<InferenceTask>], engine: &mut PoolEngine) -> 
                 .map_err(|e| format!("decode failed: {}", e))?;
             out.push(sample_token(
                 &logits,
+                t.temperature,
                 t.top_p,
                 t.top_k,
                 &t.hist,
@@ -2599,6 +2604,7 @@ fn migrate_slot(engine: &mut PoolEngine, from: usize, to: usize) {
 #[allow(clippy::too_many_arguments)]
 fn sample_token(
     logits: &[f32],
+    temperature: f32,
     top_p: f32,
     top_k: usize,
     hist: &[u32],
@@ -2618,6 +2624,11 @@ fn sample_token(
         for (id, count) in counts {
             let penalty = presence_penalty + frequency_penalty * (count as f32).powf(penalty_decay);
             logits[id as usize] -= penalty;
+        }
+    }
+    if temperature != 1.0 {
+        for logit in &mut logits {
+            *logit /= temperature;
         }
     }
     let probs = softmax(&logits);
