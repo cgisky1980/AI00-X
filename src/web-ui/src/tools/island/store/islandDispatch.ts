@@ -37,12 +37,39 @@ export {
 export async function searchWeb(query: string, maxResults = 5): Promise<WebSearchResult[]> {
   if (!isTauri()) return []
   const base = import.meta.env.DEV ? 'http://127.0.0.1:2100' : window.location.origin
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Ai00-Internal-Token': await getAi00sInternalToken(),
+  }
+  // 优先走本地模型整理过的 web_extract（返回每页摘要文本）；失败再回退原始搜索。
+  try {
+    const response = await fetch(`${base}/ai00-internal/web/extract`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ query, max_results: maxResults }),
+      signal: AbortSignal.timeout(60000),
+    })
+    if (response.ok) {
+      const data = await response.json() as {
+        pages?: Array<{ title?: string; url?: string; summary?: string; degraded?: boolean }>
+      }
+      const pages = (data.pages ?? [])
+        // degraded = 本地模型没整理成功、退回原始正文；这种不如直接用干净 snippet。
+        .filter(page => page && !page.degraded && typeof page.url === 'string' && page.url.length > 0)
+        .map(page => ({
+          title: page.title || page.url || '',
+          url: page.url as string,
+          snippet: page.summary || '',
+          source: page.url as string,
+        }))
+      if (pages.length) return pages
+    }
+  } catch {
+    // 本地整理超时/失败：继续用原始检索兜底。
+  }
   const response = await fetch(`${base}/ai00-internal/web/search`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Ai00-Internal-Token': await getAi00sInternalToken(),
-    },
+    headers,
     body: JSON.stringify({ query, max_results: maxResults }),
   })
   if (!response.ok) throw new Error(`web search failed: ${response.status}`)

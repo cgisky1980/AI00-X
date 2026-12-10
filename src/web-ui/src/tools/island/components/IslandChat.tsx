@@ -50,7 +50,7 @@ function compactSearchText(pages: WebSearchResult[], limit = 3): string {
   return pages.slice(0, limit).map((item, index) => {
     const title = (item.title || '').replace(/\s+/g, ' ').trim().slice(0, 60);
     const snippet = (item.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 140);
-    const meta = [item.source || item.url, item.publishedAt].filter(Boolean).join('，');
+    const meta = [item.source || item.url, item.publishedAt].filter(Boolean).join('，').slice(0, 80);
     return `${index + 1}. ${title}${meta ? `（${meta}）` : ''}\n   ${snippet}`;
   }).join('\n');
 }
@@ -441,7 +441,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const paths = [...new Set(materials.flatMap(item => item.files ?? []))]
       const fileContents = paths.length ? await invoke<string[]>('island_read_attachments', { paths }) : []
       const materialText = [
-        ...(search.length ? [`搜索结果：\n${compactSearchText(search)}`] : []),
+        ...(search.length ? [`<tool_result status="ok">\n${compactSearchText(search)}\n</tool_result>`] : []),
         ...materials.map(item => JSON.stringify({ 来源: item.label, 窗口: item.window?.title, 文件夹: item.folder, 路径: item.files, 选区: item.selection })),
         ...fileContents,
         ...(documentText ? [JSON.stringify({ 当前网页正文: documentText })] : []),
@@ -496,7 +496,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               let pages: WebSearchResult[]
               try { pages = await searchWeb(call.query) } catch { pages = [] }
               if (!pages.length) return { ...response, text: '这次没有查到可确认的结果。[calm]' }
-              const evidence = '搜索结果：\n' + compactSearchText(pages)
+              const evidence = `<tool_result status="ok">\n${compactSearchText(pages)}\n</tool_result>`
               try {
                 const next = await aiApi.completeOnce({ ...singleTurn, userPrompt: renderChatUser(context + '\n' + evidence, requestText) })
                 if (next.text.trim() && !readChatSearch(next.text)) return next
