@@ -609,6 +609,24 @@ mod tests {
         assert!(!prompt.starts_with("Instruction:"));
     }
 
+    /// Replay captured desktop requests against independently exported training prefixes.
+    #[test]
+    #[ignore = "requires CHAT_STATE_FIXTURES from the data generation workspace"]
+    fn replay_single_turn_chat_prefixes() {
+        let fixtures = std::fs::read_to_string(std::env::var("CHAT_STATE_FIXTURES").unwrap()).unwrap();
+        let mut count = 0;
+        for line in fixtures.lines() {
+            let row: serde_json::Value = serde_json::from_str(line).unwrap();
+            let msgs = vec![
+                Message::system(row["system"].as_str().unwrap().to_owned()),
+                Message::user(row["user"].as_str().unwrap().to_owned()),
+            ];
+            assert_eq!(messages_to_prompt_ex(&msgs, None, true), row["expected"].as_str().unwrap());
+            count += 1;
+        }
+        assert!(count > 0);
+    }
+
     #[test]
     fn truncate_at_role_marker_trims_runaway_continuation() {
         // Real-world failure: model finished the insight then hallucinated a

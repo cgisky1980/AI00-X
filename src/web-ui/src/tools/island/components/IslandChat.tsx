@@ -22,7 +22,7 @@ import { updateTicket, useConcierge } from '../store/conciergeStore'
 import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
 import { buildConversationHistory, buildLongTermMemoryPrompt, buildTopicPrompt, rollTopicSummary } from '../store/islandTopicContext'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
-import { renderChatUser } from '../store/islandSingleTurn'
+import { renderChatSystem, renderChatUser } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
@@ -460,12 +460,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         if (!chatMode) return aiApi.completeOnce(request)
         try {
           const context = [
+            `当前时间：${new Date().toLocaleString('zh-CN')} ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
             ...(history?.length ? ['历史对话：', ...history.map(m => `${m.role === 'user' ? '用户' : '助手'}：${m.content}`)] : []),
             background, materialText,
           ].filter(Boolean).join('\n')
+          const p = getIslandPersona()
           const response = await aiApi.completeOnce({
             ...request, stateMode: chatMode, history: [],
-            systemPrompt: [persona, emotionPrompt, 'User 开头的资料块由程序填写，闭合后是当前用户原话。只生成本轮回答。'].join('\n'),
+            systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', p.detail || '简短',
+              [p.customPersona, p.templates.chat].filter(Boolean).join('\n')),
             userPrompt: renderChatUser(context, requestText),
           })
           if (response.stateMode) {
