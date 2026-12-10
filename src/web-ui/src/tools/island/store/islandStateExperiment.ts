@@ -23,7 +23,7 @@ export const islandStateModes: IslandStateMode[] = ['chat', 'dispatch', 'delegat
 
 const KEY = 'ai00-x:island-state-experiment:v1'
 
-const defaults: IslandStateModes = { chat: 'off', dispatch: 'off', delegate: 'off', clarify: 'off' }
+const defaults: IslandStateModes = { chat: 'enabled', dispatch: 'enabled', delegate: 'off', clarify: 'off' }
 
 const arms: IslandStateArm[] = ['off', 'shadow', 'enabled']
 
