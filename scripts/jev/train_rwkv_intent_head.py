@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-LABELS = ("qa", "vision", "desktop", "navigate", "delegate", "followup", "projects", "tasks", "clarify")
+from build_rwkv_intent_features import LABELS
 JEV_BASELINE = {"v1": {"correct": 228, "count": 270, "accuracy": 0.844}, "v1v2": {"correct": 230, "count": 270, "accuracy": 0.852}}
 
 

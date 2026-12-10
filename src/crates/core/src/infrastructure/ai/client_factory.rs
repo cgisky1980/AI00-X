@@ -111,6 +111,17 @@ impl AIClientFactory {
         let global_config: crate::service::config::GlobalConfig =
             self.config_service.get_config(None).await?;
         let resolved_model_id = match model_id {
+            "image_understanding" => {
+                let reference = global_config.ai.default_models.image_understanding.as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| anyhow!("请在设置中选择远端图片理解模型"))?;
+                let id = Self::resolve_model_reference_in_config(&global_config, reference)
+                    .ok_or_else(|| anyhow!("图片理解模型配置无效"))?;
+                if id == "rwkv-local" || id.starts_with("gguf-local:") {
+                    return Err(anyhow!("图片理解需要选择远端 API 模型"));
+                }
+                id
+            }
             "primary" => Self::resolve_model_selection_in_config(&global_config, "primary")
                 .ok_or_else(|| anyhow!("Primary model not configured or invalid"))?,
             "fast" => Self::resolve_model_selection_in_config(&global_config, "fast").ok_or_else(

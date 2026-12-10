@@ -15,8 +15,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::rwkv_llm;
 
-pub const LABELS: [&str; 9] = [
+const LEGACY_LABELS: [&str; 9] = [
     "qa", "vision", "desktop", "navigate", "delegate", "followup", "projects", "tasks", "clarify",
+];
+pub const LABELS: [&str; 8] = [
+    "qa", "desktop", "navigate", "delegate", "followup", "projects", "tasks", "clarify",
 ];
 const PROMPT_PREFIX: &str = "System: Classify the user's request for the desktop assistant. Use any supplied context.\n\nUser: ";
 const PROMPT_SUFFIX: &str = "\n\nAssistant: {\"label\": \"";
@@ -111,15 +114,10 @@ fn load_head() -> Result<std::sync::Arc<Head>, String> {
     let shape_ok = file.kind == "linear"
         && file.mean.len() == HIDDEN_DIM
         && file.scale.len() == HIDDEN_DIM
-        && file.weight.len() == LABELS.len()
+        && file.weight.len() == file.labels.len()
         && file.weight.iter().all(|row| row.len() == HIDDEN_DIM)
-        && file.bias.len() == LABELS.len()
-        && file.labels.len() == LABELS.len()
-        && file
-            .labels
-            .iter()
-            .zip(LABELS)
-            .all(|(stored, label)| stored == label);
+        && file.bias.len() == file.labels.len()
+        && (file.labels == LABELS || file.labels == LEGACY_LABELS);
     if !shape_ok {
         return Err("意图头维度或标签与 RWKV 3B 不匹配".to_string());
     }
@@ -190,20 +188,23 @@ pub async fn classify_island(payload: &str) -> Result<IntentGuess, String> {
     if !logits.iter().all(|x| x.is_finite()) {
         return Err("意图分类 logits 非法".to_string());
     }
-    let probabilities = softmax(&mut logits);
+    let mut probabilities = softmax(&mut logits);
+    if head.labels.len() == LEGACY_LABELS.len() {
+        let image_qa = probabilities.remove(1);
+        probabilities[0] += image_qa;
+    }
     let (top, _) = probabilities
         .iter()
         .enumerate()
         .max_by(|left, right| left.1.total_cmp(right.1))
         .ok_or("意图分类无输出")?;
-    let probabilities: BTreeMap<_, _> = head
-        .labels
-        .iter()
-        .cloned()
+    let probabilities: BTreeMap<_, _> = LABELS
+        .map(String::from)
+        .into_iter()
         .zip(probabilities)
         .collect();
     let guess = IntentGuess {
-        label: head.labels[top].clone(),
+        label: LABELS[top].into(),
         probabilities,
         source: "rwkv-text".to_string(),
         latency_ms: started.elapsed().as_millis() as u64,

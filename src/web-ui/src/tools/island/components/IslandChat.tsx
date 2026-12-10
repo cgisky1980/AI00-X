@@ -452,7 +452,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       ].join('\n\n')
       const prompt = [requestText, materialText].filter(Boolean).join('\n\n')
       const images = materials.flatMap(item => item.image ? [{ type: 'image_url', image_url: { url: item.image } }] : []).slice(-4)
-      if (vision && !images.length && window?.rect) {
+      if ((vision || page) && !images.length && !documentText && !hasSelection && window?.rect) {
         const png = await invoke<string>('island_capture_region', { ...window.rect })
         images.push({ type: 'image_url', image_url: { url: 'data:image/png;base64,' + png } })
       }
@@ -515,10 +515,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           return aiApi.completeOnce(request)
         }
       }
-      answer = vision && !images.length && !hasSelection ? '你指的是哪个窗口里的图？可以选窗口或附上截图。' : page && !documentText && !images.length && !hasSelection
+      answer = page && !documentText && !images.length && !hasSelection
         ? '我读不到当前网页的正文。可以截取网页或选中正文后再让我总结。'
         : (await completeChat({
-        modelId: islandModel(),
+        modelId: images.length ? 'image_understanding' : islandModel(),
         ...(search.length ? { timeoutSecs: 45 } : {}),
         userPrompt: images.length ? JSON.stringify([{ type: 'text', text: prompt }, ...images]) : prompt,
         systemPrompt: [

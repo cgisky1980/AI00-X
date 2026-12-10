@@ -20,7 +20,7 @@ import argparse
 import json
 from pathlib import Path
 
-LABELS = ("qa", "vision", "desktop", "navigate", "delegate", "followup", "projects", "tasks", "clarify")
+LABELS = ("qa", "desktop", "navigate", "delegate", "followup", "projects", "tasks", "clarify")
 CONTEXT_KEYS = ("materials", "history", "linkedTaskIds", "projects", "tasks", "workbenches")
 PROMPTS = {
     "base": {
@@ -33,7 +33,7 @@ PROMPTS = {
     },
     "labels": {
         "prefix": (
-            "系统：判断桌面助手的请求类型。九类定义：qa 问答，vision 识图，desktop 桌面操作，"
+            "系统：判断桌面助手的请求类型。八类定义：qa 问答，desktop 桌面操作，"
             "navigate 只访问网址，delegate 新建委托，followup 继续已有委托，"
             "projects 查询项目，tasks 查询任务，clarify 需要澄清。"
             "结合原文、附件、历史和候选项目任务。\n用户："
@@ -48,7 +48,7 @@ PROMPTS = {
     "bare-cue": {"prefix": "", "suffix": "\n类型："},
     "labels-cue": {
         "prefix": (
-            "系统：判断桌面助手的请求类型。九类定义：qa 问答，vision 识图，desktop 桌面操作，"
+            "系统：判断桌面助手的请求类型。八类定义：qa 问答，desktop 桌面操作，"
             "navigate 只访问网址，delegate 新建委托，followup 继续已有委托，"
             "projects 查询项目，tasks 查询任务，clarify 需要澄清。"
             "结合原文、附件、历史和候选项目任务。\n用户："
@@ -69,7 +69,7 @@ PROMPTS = {
     },
     "spec-labels": {
         "prefix": (
-            "System: 判断桌面助手的请求类型。九类定义：qa 问答，vision 识图，desktop 桌面操作，"
+            "System: 判断桌面助手的请求类型。八类定义：qa 问答，desktop 桌面操作，"
             "navigate 只访问网址，delegate 新建委托，followup 继续已有委托，"
             "projects 查询项目，tasks 查询任务，clarify 需要澄清。"
             "结合原文、附件、历史和候选项目任务。\n\nUser: "
@@ -80,8 +80,8 @@ PROMPTS = {
     "spec-instruction": {
         "prefix": (
             "System: 判断桌面助手的请求类型，结合原文、附件、历史和候选项目任务。\n\n"
-            "Instruction: 从 qa、vision、desktop、navigate、delegate、followup、projects、tasks、clarify "
-            "九类中选择一个。\n\nInput: "
+            "Instruction: 从 qa、desktop、navigate、delegate、followup、projects、tasks、clarify "
+            "八类中选择一个。\n\nInput: "
         ),
         "suffix": "\n\nResponse:",
     },
@@ -158,6 +158,7 @@ def main():
         ("eval-en-ja", external, "kind"),
     ]
     for name, rows, label_key in datasets:
+        rows = [row for row in rows if row[label_key] != "vision"]
         emit_labels(rows, label_key, args.out, name)
         for prompt_name in args.prompts.split(","):
             emit(rows, label_key, args.out, name, prompt_name.strip())
