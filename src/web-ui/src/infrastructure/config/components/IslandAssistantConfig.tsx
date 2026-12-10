@@ -306,6 +306,7 @@ export const IslandAssistantPage: React.FC = () => {
       { dir: 'female', label: t('islandAssistant.speech.groups.female') },
       { dir: 'male', label: t('islandAssistant.speech.groups.male') },
       { dir: 'unknown', label: t('islandAssistant.speech.groups.unknown') },
+      { dir: 'dialect', label: t('islandAssistant.speech.groups.dialect') },
     ];
     const byDir = new Map<string, SpeakerInfo[]>();
     for (const speaker of speakers) {

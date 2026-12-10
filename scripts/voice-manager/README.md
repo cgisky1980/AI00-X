@@ -5,7 +5,9 @@
 - 试听默认用 **Qwen3-TTS 按克隆音色合成**（qwen3_tts_server），也可切「原声」听原始参考 wav。
 - 鼠标悬停卡片显示完整描述与参考文本。
 - 「移入备份」把 JSON 移到 `preset_speakers_backup/<时间戳>/<gender>/`，可手动恢复。
-- 描述由 MOSS-Audio-4B 批量生成，写入 VoiceFile 的 `description`（原始参考音频打标）。
+- 描述由 MOSS-Audio-4B 批量生成：**以 MOSS 判断的性别/年龄为准**，写入 VoiceFile 的
+  `gender` / `age`；同时输出 `dialect` 字段（无/粤语/台湾腔/…），方言音色集中到
+  `preset_speakers/dialect/`。描述只含音色、语速、情绪、口音，不含内容或“适合场景”。
 
 ## 启动
 
@@ -35,7 +37,9 @@ cd C:\work\ai00-tts\qwen3-tts-rust\target\release
 
 ```powershell
 & "C:\work\music-flamingo\.venv\Scripts\python.exe" scripts/voice-manager/describe_moss.py
-# 可选：--limit 20 / --ids female/0001,male/0002 / --force
+# 可选：--limit 20 / --ids female/0001,male/0002 / --force / --fix-content
+# 生成完成后按 MOSS 结果整理目录（方言/性别）：
+& "C:\work\music-flamingo\.venv\Scripts\python.exe" scripts/voice-manager/describe_moss.py --organize
 ```
 
 - 模型：`C:\work\weights\MOSS-Audio-4B-Instruct`；每条约 2-5 秒。
@@ -43,6 +47,9 @@ cd C:\work\ai00-tts\qwen3-tts-rust\target\release
   Apache-2.0，已打 transformers 5.x 兼容补丁）。
 - 进度：`.ai00-x-dev/models/tts/voice-descriptions-progress.json`，断点续跑。
 - 已删除的音色会跳过，不会重建 JSON。
+- `--organize` 会移动文件：方言 → `preset_speakers/dialect/<原目录>__<id>.json`；
+  MOSS 判定性别与原目录不符 → 对应 `female/male/unknown` 目录。整理后需重启
+  音色管理服务（重建 flat 目录）和 qwen TTS 服务。
 
 ## 注意
 

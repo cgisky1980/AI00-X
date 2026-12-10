@@ -57,7 +57,12 @@ function toast(message) {
 }
 
 function matches(voice) {
-  if (state.gender !== 'all' && voice.gender !== state.gender) return false;
+  if (state.gender === 'dialect') {
+    if (!voice.isDialect) return false;
+  } else {
+    if (voice.isDialect) return false;
+    if (state.gender !== 'all' && voice.gender !== state.gender) return false;
+  }
   const query = state.query.trim().toLowerCase();
   if (!query) return true;
   return (
@@ -163,7 +168,13 @@ function buildCard(voice) {
 
   const badges = document.createElement('div');
   badges.className = 'voice__badges';
-  for (const text of [GENDER_LABELS[voice.gender] || voice.gender, AGE_LABELS[voice.age] || voice.age].filter(Boolean)) {
+  const badgeTexts = [
+    GENDER_LABELS[voice.gender] || voice.gender,
+    AGE_LABELS[voice.age] || voice.age,
+    voice.isDialect ? '方言' : '',
+    voice.dialect || '',
+  ].filter(Boolean);
+  for (const text of badgeTexts) {
     const badge = document.createElement('span');
     badge.className = 'badge';
     badge.textContent = text;

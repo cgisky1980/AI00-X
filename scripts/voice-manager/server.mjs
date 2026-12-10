@@ -129,9 +129,12 @@ function listVoices(force = false) {
         const voice = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
         voices.push({
           id,
+          dir: genderDir,
           name: voice.name || id,
           gender: voice.gender || genderDir,
           age: voice.age || '',
+          dialect: voice.dialect || '',
+          isDialect: genderDir === 'dialect' || Boolean(voice.dialect),
           description: voice.description || '',
           source: resolveSource(id, sourceMap),
           refText: voice.ref_text || '',

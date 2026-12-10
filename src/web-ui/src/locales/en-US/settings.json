@@ -170,7 +170,8 @@
       "groups": {
         "female": "Female",
         "male": "Male",
-        "unknown": "Other"
+        "unknown": "Other",
+        "dialect": "Dialect"
       }
     },
     "templates": {

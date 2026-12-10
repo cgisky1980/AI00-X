@@ -170,7 +170,8 @@
       "groups": {
         "female": "女声",
         "male": "男声",
-        "unknown": "其他"
+        "unknown": "其他",
+        "dialect": "方言"
       }
     },
     "templates": {
