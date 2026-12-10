@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('@/infrastructure/api/service-api/AIApi', () => ({ aiApi: {} }))
-vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({}))
+vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({ listWorkbenchEntries: () => [] }))
 vi.mock('@/agent/orchestrator/delegation', () => ({}))
 vi.mock('@/infrastructure/api/aiMemoryApi', () => ({}))
 vi.mock('../src/tools/island/store/islandTopicStore', () => ({}))
