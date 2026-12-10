@@ -73,13 +73,13 @@ function scoreMemoryRelevance(mem: AIMemory, taskText: string): number {
  * 按任务相关性挑记忆：命中分 > 0 的按分降序取前 max 条；
  * 相关的不足 2 条时按原顺序补足（保底核心记忆不被相关性算法饿死）。
  */
-export function selectRelevantMemories(mems: AIMemory[], taskText: string): AIMemory[] {
+export function selectRelevantMemories(mems: AIMemory[], taskText: string, fillUnmatched = true): AIMemory[] {
   const hay = taskText.slice(0, RELEVANCE_HAYSTACK_CHARS);
   const scored = mems
     .map(m => ({ m, s: scoreMemoryRelevance(m, hay) }))
     .sort((a, b) => b.s - a.s);
   const picked = scored.filter(x => x.s > 0).slice(0, MEMORY_MAX_ITEMS);
-  if (picked.length < 2) {
+  if (fillUnmatched && picked.length < 2) {
     for (const x of scored.filter(x => x.s === 0)) {
       if (picked.length >= 2) break;
       picked.push(x);

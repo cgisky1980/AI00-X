@@ -5,8 +5,10 @@ import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
 import { stripIslandToolCalls } from './islandEmotion'
 
-const RECENT_MESSAGES = 12
-const SUMMARY_THRESHOLD = 24
+function recentStart(messages: { role: string }[]) {
+  const starts = messages.flatMap((m, i) => m.role === 'user' ? [i] : [])
+  return starts.at(-4) ?? starts[0] ?? messages.length
+}
 const MESSAGE_LIMIT = 200
 const TRANSCRIPT_LIMIT = 40
 
@@ -27,13 +29,13 @@ function linkedTaskTitles(topic: IslandTopic) {
 }
 
 export function buildConversationHistory(topic?: IslandTopic): NonNullable<AiCompleteOnceRequest['history']> {
-  return (topic?.messages ?? [])
+  const messages = (topic?.messages ?? [])
     .filter(message => message.kind === 'chat' && message.source !== '系统' && message.text.trim())
     .flatMap(({ role, text }) => {
       const content = truncate(role === 'assistant' ? stripIslandToolCalls(text) : text, 2000)
       return role === 'system' || !content ? [] : [{ role, content }]
     })
-    .slice(-RECENT_MESSAGES)
+  return messages.slice(recentStart(messages))
 }
 
 /** 普通回答的背景资料。会话消息通过独立的 role 字段传给模型。 */
@@ -52,7 +54,7 @@ export function buildTopicPrompt(topicId?: string): string | undefined {
  * 长期偏好片段：只读已启用记忆，按当前话题文本挑最多 3 条相关项。
  * 读取失败不阻断回答。
  */
-export async function buildLongTermMemoryPrompt(topicId?: string): Promise<string | undefined> {
+export async function buildLongTermMemoryPrompt(topicId?: string, query = ''): Promise<string | undefined> {
   const topic = useIslandTopicStore.getState().getTopic(topicId)
   if (!topic) return undefined
   try {
@@ -63,10 +65,9 @@ export async function buildLongTermMemoryPrompt(topicId?: string): Promise<strin
       topic.summary,
       ...topic.messages.slice(-6).map(message => message.text),
     ].filter(Boolean).join('\n')
-    const picked = selectRelevantMemories(enabled, haystack).slice(0, 3)
+    const picked = selectRelevantMemories(enabled, query || haystack, false).slice(0, 3)
     if (!picked.length) return undefined
     return [
-      '长期偏好（来源：灵动岛/AI 记忆）：',
       ...picked.map(memory => `- ${memory.title}：${memory.content}`),
     ].join('\n')
   } catch {
@@ -91,20 +92,27 @@ function fallbackSummary(topic: IslandTopic, earlier: IslandTopic['messages']) {
 const rolling = new Set<string>()
 
 const SUMMARY_PROMPT = [
-  '你是对话摘要器。把较早的对话压缩成一份能继续聊天的摘要，只保留目标、已决定事项、关联任务与可回溯要点。',
-  '不要编造。按四行输出：',
-  '目标：…',
-  '已决定事项：…',
-  '关联任务：…',
-  '可回溯摘要：…',
+  '将较早对话压缩成可单独检索的事实，每行一条。保留用户明确说过的偏好、约定、改口、时间与适用范围。',
+  '区分用户陈述与助手建议。合并重复事实，用更新的明确说法替代旧说法。不要编造。',
 ].join('\n')
 
-/** 消息超过 24 条时异步滚动摘要；失败用截断拼接兜底，不阻塞当前回复。 */
+export function relevantSummary(summary: string | undefined, query: string) {
+  const terms = new Set(query.toLowerCase().match(/[a-z0-9]{2,}/g) ?? [])
+  for (const match of query.matchAll(/(?=([\u3400-\u9fff]{2}))/g)) terms.add(match[1])
+  return (summary ?? '').split(/\n| \/ /).map(line => ({
+    line, score: [...terms].filter(term => line.toLowerCase().includes(term)).length,
+  })).filter(item => item.score > 0).sort((a, b) => b.score - a.score)
+    .slice(0, 3).map(item => item.line).join('\n')
+}
+
+/** 超出最近四轮的对话异步进入滚动摘要。 */
 export async function rollTopicSummary(topicId: string, modelId = 'primary'): Promise<void> {
   if (rolling.has(topicId)) return
   const topic = useIslandTopicStore.getState().getTopic(topicId)
-  if (!topic || topic.messages.length <= SUMMARY_THRESHOLD) return
-  const earlier = topic.messages.slice(0, Math.max(0, topic.messages.length - RECENT_MESSAGES))
+  if (!topic) return
+  const chat = topic.messages.filter(m => m.kind === 'chat' && m.source !== '系统' && m.role !== 'system' && m.text.trim())
+  const earlier = chat.slice(0, recentStart(chat))
+    .map(m => ({ ...m, text: m.role === 'assistant' ? stripIslandToolCalls(m.text) : m.text }))
   if (!earlier.length) return
   rolling.add(topicId)
   try {
@@ -118,7 +126,7 @@ export async function rollTopicSummary(topicId: string, modelId = 'primary'): Pr
       `已有摘要：${topic.summary || '无'}`,
       `已决定事项：${topic.decisions.length ? topic.decisions.join('；') : '暂无'}`,
       `关联任务：${tasks.length ? tasks.join('；') : '暂无'}`,
-      '较早对话：',
+      '较早对话（区分用户亲口陈述和助手建议，保留改口及有效期）：',
       transcript,
     ].join('\n')
     const response = await aiApi.completeOnce({

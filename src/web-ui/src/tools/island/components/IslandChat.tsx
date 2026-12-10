@@ -20,7 +20,7 @@ import {
 } from '../store/concierge'
 import { updateTicket, useConcierge } from '../store/conciergeStore'
 import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
-import { buildConversationHistory, buildLongTermMemoryPrompt, buildTopicPrompt, rollTopicSummary } from '../store/islandTopicContext'
+import { buildConversationHistory, buildLongTermMemoryPrompt, buildTopicPrompt, relevantSummary, rollTopicSummary } from '../store/islandTopicContext'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
 import { renderChatSystem, renderChatUser } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
@@ -419,13 +419,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     let answer: string
     let retry = false
     try {
+      const requestText = outcome.desk.messages.at(-2)?.text ?? ''
+      const memoryQuery = [requestText, ...(history ?? []).slice(-2).map(m => m.content)].join('\n')
+      const memory = await buildLongTermMemoryPrompt(topicId, memoryQuery)
       const background = [
         buildTopicPrompt(topicId),
-        await buildLongTermMemoryPrompt(topicId),
+        memory,
       ].filter(Boolean).join('\n\n')
       const persona = buildPersonaPrompt(getIslandPersona(), 'chat')
       const systemPrompt = [background, persona].filter(Boolean).join('\n\n')
-      const requestText = outcome.desk.messages.at(-2)?.text ?? ''
       const page = isPageSummary(requestText)
       const window = materials.filter(item => item.window?.processId).at(-1)?.window
       const documentText = page && window?.processId
@@ -459,10 +461,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const chatMode = images.length === 0 && stateArm('chat') === 'enabled' ? 'chat' : undefined
         if (!chatMode) return aiApi.completeOnce(request)
         try {
+          const summary = useIslandTopicStore.getState().getTopic(topicId ?? '')?.summary
+          const longTerm = [relevantSummary(summary, memoryQuery), memory].filter(Boolean).join('\n')
           const context = [
             `当前时间：${new Date().toLocaleString('zh-CN')} ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
-            ...(history?.length ? ['历史对话：', ...history.map(m => `${m.role === 'user' ? '用户' : '助手'}：${m.content}`)] : []),
-            background, materialText,
+            ...(history?.length ? ['最近四轮对话：', ...history.map(m => `${m.role === 'user' ? '用户' : '助手'}：${m.content}`)] : []),
+            ...(longTerm ? ['长期对话相关摘要：', longTerm] : []),
+            materialText,
           ].filter(Boolean).join('\n')
           const p = getIslandPersona()
           const response = await aiApi.completeOnce({
