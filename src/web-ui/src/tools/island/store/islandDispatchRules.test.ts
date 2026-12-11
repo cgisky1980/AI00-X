@@ -47,6 +47,12 @@ describe('baiduNavigation 确定性导航', () => {
     expect(url.searchParams.get('wd')).toBe('今日金价')
   })
 
+  it('「搜索下 X」不把「下」带进词条', () => {
+    const decision = baiduNavigation('打开百度，搜索下今日金价。')
+    expect(decision?.kind).toBe('navigate')
+    expect(new URL(decision!.url!).searchParams.get('wd')).toBe('今日金价')
+  })
+
   it('普通事实查询不触发导航', () => {
     expect(baiduNavigation('帮我查一下北京天气')).toBeUndefined()
   })

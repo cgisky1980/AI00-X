@@ -35,7 +35,7 @@ export function realtimeInfoQuery(text: string, hasMaterials = false): string | 
 /** 确定性百度导航；返回结构是 `Decision` 的 navigate 子集。 */
 export function baiduNavigation(text: string): { kind: 'navigate'; url: string; steps: string[] } | undefined {
   const phrase = text.trim().replace(/^(?:请)?(?:帮我)?/, '').replace(/[。！!]+$/, '')
-  const match = /^(?:打开浏览器[，,、\s]*(?:然后|再)?\s*)?(?:打开|访问|浏览|用|在)?百度(?:[，,、\s]*(?:然后|再)?\s*(?:搜索|搜一下|查一下)(?:一下)?\s*[“「"]?([^”」"。，,；;！？]{1,100})[”」"]?)?$/.exec(phrase)
+  const match = /^(?:打开浏览器[，,、\s]*(?:然后|再)?\s*)?(?:打开|访问|浏览|用|在)?百度(?:[，,、\s]*(?:然后|再)?\s*(?:搜索|搜一下|查一下|查询)\s*(?:一下|下)?\s*[“「"]?([^”」"。，,；;！？]{1,100})[”」"]?)?$/.exec(phrase)
   if (!match || (match[1] && /然后|并且|接着/.test(match[1]))) return
   let query = match[1]?.trim()
   if (query && /^(?:[A-Z]\s+)+[A-Z]$/.test(query)) query = query.replace(/\s+/g, '')
