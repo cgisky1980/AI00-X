@@ -260,7 +260,7 @@
 .voice-picker__eq {
   display: inline-flex;
   align-items: flex-end;
-  gap: 2px;
+  gap: calc(var(--spacing-1) / 2);
   width: $size-gap-3;
   height: $size-gap-3;
 }
