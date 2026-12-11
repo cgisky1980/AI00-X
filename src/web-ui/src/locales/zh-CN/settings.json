@@ -275,6 +275,13 @@
       "title": "最近意图",
       "description": "最多保留 20 条，只记录来源/标签/置信度/延迟，不保存转写原文。",
       "empty": "还没有记录。说一句话后回来刷新。"
+    },
+    "context": {
+      "title": "最近上下文注入",
+      "description": "每轮记录各层字符数、命中记忆数与截断层，不保存对话原文。",
+      "empty": "还没有记录。发一轮对话后回来刷新。",
+      "memories": "记忆 {{count}} 条",
+      "truncated": "截断：{{tiers}}"
     }
   },
   "clickEffect": {

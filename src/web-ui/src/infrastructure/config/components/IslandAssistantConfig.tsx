@@ -61,6 +61,7 @@ import {
 } from '../../api/aiMemoryApi';
 import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
+import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
 import type { SpeakerInfo } from '../../../tools/vrm/types';
 import './IslandAssistantConfig.scss';
 
@@ -932,11 +933,13 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const [tts, setTts] = useState<Availability>('checking');
   const [mic, setMic] = useState<Availability>('checking');
   const [intents, setIntents] = useState<IslandIntentDiagnostic[]>([]);
+  const [contextLog, setContextLog] = useState<IslandContextLogEntry[]>([]);
   const [refreshing, setRefreshing] = useState(false);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
     setIntents(readIslandDiagnostics());
+    setContextLog(readContextLog());
 
     try {
       setJev(isTauri() ? await invoke<JevStatus>('jev_status') : null);
@@ -1041,6 +1044,32 @@ export const IslandDiagnosticsPage: React.FC = () => {
                   </span>
                   <span className="ai00-x-island-assistant-config__mono">
                     {typeof intent.latencyMs === 'number' ? `${Math.round(intent.latencyMs)} ms` : '—'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </ConfigPageSection>
+
+        <ConfigPageSection title={t('islandDiagnostics.context.title')} description={t('islandDiagnostics.context.description')}>
+          {contextLog.length === 0 ? (
+            <div className="ai00-x-island-assistant-config__empty">{t('islandDiagnostics.context.empty')}</div>
+          ) : (
+            <div className="ai00-x-island-assistant-config__diagnostics-list">
+              {contextLog.slice().reverse().map((entry, index) => (
+                <div className="ai00-x-island-assistant-config__diagnostics-row" key={`${entry.at}-${index}`}>
+                  <span className="ai00-x-island-assistant-config__mono">
+                    {new Date(entry.at).toLocaleTimeString()}
+                  </span>
+                  <span className="ai00-x-island-assistant-config__mono">
+                    P0 {entry.p0} · P1 {entry.p1} · P2 {entry.p2} · P3 {entry.p3}
+                  </span>
+                  <span>{t('islandDiagnostics.context.memories', { count: entry.memories.length })}</span>
+                  <span className="ai00-x-island-assistant-config__mono">{entry.total}/{entry.budget}</span>
+                  <span className="ai00-x-island-assistant-config__item-title">
+                    {entry.truncated.length
+                      ? t('islandDiagnostics.context.truncated', { tiers: entry.truncated.join('/') })
+                      : ''}
                   </span>
                 </div>
               ))}

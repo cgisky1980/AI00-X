@@ -275,6 +275,13 @@
       "title": "Recent intents",
       "description": "Up to 20 entries. Only source/label/confidence/latency are stored, never the transcript.",
       "empty": "No records yet. Say something and refresh."
+    },
+    "context": {
+      "title": "Recent context",
+      "description": "Per-turn tier sizes, recalled memories and truncation. Conversation text is not stored.",
+      "empty": "No records yet. Send a message and refresh.",
+      "memories": "{{count}} memories",
+      "truncated": "Truncated: {{tiers}}"
     }
   },
   "clickEffect": {

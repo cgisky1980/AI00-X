@@ -20,7 +20,9 @@ import {
 } from '../store/concierge'
 import { updateTicket, useConcierge } from '../store/conciergeStore'
 import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
-import { buildConversationHistory, buildLongTermMemoryPrompt, buildTopicPrompt, relevantSummary, rollTopicSummary } from '../store/islandTopicContext'
+import { buildConversationHistory, buildTopicPrompt, rollTopicSummary } from '../store/islandTopicContext'
+import { buildTurnContext, fitChars } from '../store/islandContext'
+import { recordContextBuild } from '../store/islandContextLog'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
 import { readChatSearch, renderChatSystem, renderChatUser, renderToolResult } from '../store/islandSingleTurn'
 import { readBrowserPage, type BrowserPage } from '../store/browserContext'
@@ -462,12 +464,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     let retry = false
     try {
       const requestText = outcome.desk.messages.at(-2)?.text ?? ''
-      const memoryQuery = [requestText, ...(history ?? []).slice(-2).map(m => m.content)].join('\n')
-      const memory = await buildLongTermMemoryPrompt(topicId, memoryQuery)
-      const background = [
-        buildTopicPrompt(topicId),
-        memory,
-      ].filter(Boolean).join('\n\n')
+      const pendingSlot = pendingTool.current
+      // 记忆管理层：固定预算装配 P0–P3；工具资料在下面单独拼，互不挤占。
+      const turnContext = await buildTurnContext({
+        topicId,
+        utterance: requestText,
+        history,
+        slots: pendingSlot ? { pendingTool: `${pendingSlot.kind === 'navigate' ? '导航' : '搜索'}（等待参数）` } : undefined,
+      })
+      const background = [buildTopicPrompt(topicId), turnContext.memoryText].filter(Boolean).join('\n\n')
       const persona = buildPersonaPrompt(getIslandPersona(), 'chat')
       const systemPrompt = [background, persona].filter(Boolean).join('\n\n')
       const page = isPageSummary(requestText)
@@ -478,14 +483,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const hasSelection = materials.some(item => item.selection?.trim())
       const paths = [...new Set(materials.flatMap(item => item.files ?? []))]
       const fileContents = paths.length ? await invoke<string[]>('island_read_attachments', { paths }) : []
-      const currentPage = readBrowserPage()
       const materialText = [
         ...(searchPages.length
           ? [renderToolResult('search', search!.status, compactSearchText(searchPages))]
           : search
             ? [renderToolResult('search', search.status, search.error ? `检索失败：${search.error}` : '没有拿到检索结果。')]
             : []),
-        ...(currentPage ? [`当前浏览页面：${currentPage.url}`] : []),
         ...materials.map(item => JSON.stringify({ 来源: item.label, 窗口: item.window?.title, 文件夹: item.folder, 路径: item.files, 选区: item.selection })),
         ...fileContents,
         ...(documentText ? [JSON.stringify({ 当前网页正文: documentText })] : []),
@@ -502,14 +505,23 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         if (!chatMode) return aiApi.completeOnce(request)
         let fallbackRequest: Parameters<typeof aiApi.completeOnce>[0] | undefined
         try {
-          const summary = useIslandTopicStore.getState().getTopic(topicId ?? '')?.summary
-          const longTerm = [relevantSummary(summary, memoryQuery), memory].filter(Boolean).join('\n')
-          const context = [
-            `当前时间：${new Date().toLocaleString('zh-CN')} ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
-            ...(history?.length ? ['最近四轮对话：', ...history.map(m => `${m.role === 'user' ? '用户' : '助手'}：${m.content}`)] : []),
-            ...(longTerm ? ['长期对话相关摘要：', longTerm] : []),
-            materialText,
-          ].filter(Boolean).join('\n').slice(0, 3000)
+          // 工具资料使用独立预算，保证 <tool_result> 不会被整体截断切掉。
+          const material = materialText ? fitChars(materialText, 1200) : { text: '', truncated: false }
+          const context = [turnContext.text, material.text].filter(Boolean).join('\n\n')
+          recordContextBuild({
+            topicId,
+            budget: turnContext.stats.budget,
+            total: Array.from(context).length,
+            p0: turnContext.stats.p0.chars,
+            p1: turnContext.stats.p1.chars,
+            p2: turnContext.stats.p2.chars,
+            p3: turnContext.stats.p3.chars,
+            memories: turnContext.stats.memoryIds,
+            truncated: [
+              ...(['p0', 'p1', 'p2', 'p3'] as const).filter(tier => turnContext.stats[tier].truncated),
+              ...(material.truncated ? ['material'] : []),
+            ],
+          })
           const p = getIslandPersona()
           // chat state 的训练口径：只带身份/名字/称呼/语气/详略、默认回答模板与
           // 输出协议；不注入长篇自定义人设或自定义模板（见 PLAN 第八节第 2 条）。
