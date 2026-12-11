@@ -28,14 +28,23 @@ export interface WebSearchResult {
   publishedAt?: string | null
 }
 
+/** 工具结果统一四态：ok 完整、partial 可用但不完整、failed 失败、timeout 超时。 */
+export type ToolStatus = 'ok' | 'partial' | 'failed' | 'timeout'
+
+export interface SearchOutcome {
+  status: ToolStatus
+  results: WebSearchResult[]
+  error?: string
+}
+
 /** 显式「搜索/查一下」快路径与时效兜底、导航规则已提取到纯函数模块。 */
 export {
   baiduNavigation, directSearchQuery, navigationUrl, realtimeInfoQuery,
 } from './islandDispatchRules'
 
 /** 宿主侧纯检索（不抓正文）：灵动岛快问快答先搜再答。 */
-export async function searchWeb(query: string, maxResults = 5): Promise<WebSearchResult[]> {
-  if (!isTauri()) return []
+export async function searchWeb(query: string, maxResults = 5): Promise<SearchOutcome> {
+  if (!isTauri()) return { status: 'failed', results: [], error: '仅桌面端可用' }
   const base = import.meta.env.DEV ? 'http://127.0.0.1:2100' : window.location.origin
   const headers = {
     'Content-Type': 'application/json',
@@ -53,28 +62,43 @@ export async function searchWeb(query: string, maxResults = 5): Promise<WebSearc
       const data = await response.json() as {
         pages?: Array<{ title?: string; url?: string; summary?: string; degraded?: boolean }>
       }
-      const pages = (data.pages ?? [])
-        // degraded = 本地模型没整理成功、退回原始正文；这种不如直接用干净 snippet。
-        .filter(page => page && !page.degraded && typeof page.url === 'string' && page.url.length > 0)
-        .map(page => ({
-          title: page.title || page.url || '',
-          url: page.url as string,
-          snippet: page.summary || '',
-          source: page.url as string,
-        }))
-      if (pages.length) return pages
+      const all = data.pages ?? []
+      const mapped = (page: { title?: string; url?: string; summary?: string }) => ({
+        title: page.title || page.url || '',
+        url: page.url as string,
+        snippet: page.summary || '',
+        source: page.url as string,
+      })
+      // degraded = 本地模型没整理成功、退回原始正文。整理成功的摘要太薄时
+      // （实测金价页只剩 23 字），宁可把原始正文一起给，也别让回答无据可依。
+      const usable = all.filter(page => page && !page.degraded && typeof page.url === 'string' && page.url.length > 0).map(mapped)
+      const degraded = all.filter(page => page && page.degraded && typeof page.url === 'string' && page.url.length > 0).map(mapped)
+      const usableChars = usable.reduce((sum, page) => sum + page.snippet.trim().length, 0)
+      if (usable.length && usableChars >= 80) {
+        return { status: usable.length === all.length ? 'ok' : 'partial', results: usable }
+      }
+      if (degraded.length) return { status: 'partial', results: [...usable, ...degraded].slice(0, maxResults) }
     }
   } catch {
     // 本地整理超时/失败：继续用原始检索兜底。
   }
-  const response = await fetch(`${base}/ai00-internal/web/search`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ query, max_results: maxResults }),
-  })
-  if (!response.ok) throw new Error(`web search failed: ${response.status}`)
-  const data = await response.json() as { results?: WebSearchResult[] }
-  return (data.results ?? []).filter(item => item && typeof item.url === 'string' && item.url.length > 0)
+  try {
+    const response = await fetch(`${base}/ai00-internal/web/search`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ query, max_results: maxResults }),
+    })
+    if (!response.ok) return { status: 'failed', results: [], error: `web search failed: ${response.status}` }
+    const data = await response.json() as { results?: WebSearchResult[] }
+    const results = (data.results ?? []).filter(item => item && typeof item.url === 'string' && item.url.length > 0)
+    // 没有本地整理、只剩原始 snippet：结果可用但标 partial，让回答知道资料不完整。
+    return results.length
+      ? { status: 'partial', results }
+      : { status: 'failed', results: [], error: '没有检索到结果' }
+  } catch (error) {
+    const timeout = /timeout|aborted/i.test(String(error))
+    return { status: timeout ? 'timeout' : 'failed', results: [], error: String(error) }
+  }
 }
 
 const kinds = ['qa', 'vision', 'search', 'desktop', 'navigate', 'delegate', 'followup', 'projects', 'tasks', 'clarify'] as const
@@ -86,20 +110,13 @@ interface TextIntent {
   latency_ms: number
 }
 
-export async function classifyIslandText(text: string, topic: IslandTopic | undefined, materials: string[]): Promise<TextIntent | undefined> {
+export async function classifyIslandText(text: string): Promise<TextIntent | undefined> {
   if (!isTauri()) return
-  const history = topic?.messages.filter(message => message.kind === 'chat').slice(-8).map(message => [message.role, message.text.slice(0, 400)])
-  const data = useTodoStore.getState().data
-  const projects = data.projects.slice(0, 20).map(({ id, name }) => ({ id, name }))
-  const tasks = data.tasks.filter(task => task.origin === 'workbench' && !task.archivedAt && !task.completedAt)
-    .slice(0, 20).map(({ id, title, projectId, workbenchId }) => ({ id, title, projectId, workbenchId }))
   try {
+    // 线性头的训练集是纯文本、零上下文（history/materials/projects/tasks 均为 0 条）。
+    // 追加任何候选清单都会偏离训练分布：实测只加 1 个项目就把问候从 qa 0.75 翻成 navigate 0.83。
     const guess = await invoke<TextIntent | null>('jev_classify_island', {
-      request: { payload: JSON.stringify({
-        text, ...(materials.length ? { materials } : {}), ...(history?.length ? { history } : {}),
-        ...(topic?.linkedTaskIds.length ? { linkedTaskIds: topic.linkedTaskIds } : {}),
-        ...(projects.length ? { projects } : {}), ...(tasks.length ? { tasks } : {}),
-      }) },
+      request: { payload: JSON.stringify({ text }) },
     })
     if (guess) {
       recordIslandIntent({ source: 'rwkv-text', label: guess.label, confidence: guess.probabilities[guess.label] ?? 0, latencyMs: guess.latency_ms })
@@ -218,13 +235,28 @@ export function takeDecisionLatency(): number | undefined {
   return value
 }
 
-export async function decideIslandRequest(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[], model: string): Promise<Decision> {
+/** 确定性导航：百度指令、附件里的唯一链接、原话里的显式 URL/裸域名。 */
+export function deterministicNavigation(text: string, materials: string[] = []): Decision | undefined {
   const navigation = baiduNavigation(text)
   if (navigation) return navigation
-  const attachedUrls = [...new Set(materials.filter(value => /^https?:\/\/[^\s]+$/i.test(value)).map(value => navigationUrl(value, '')).filter(Boolean))]
+  const attachedUrls = [...new Set(materials
+    .filter(value => /^https?:\/\/[^\s]+$/i.test(value))
+    .map(value => navigationUrl(value, ''))
+    .filter((value): value is string => !!value))]
   if (attachedUrls.length === 1 && /^(?:嗯[，,。\s]*)?(?:请|帮我|请帮我)?(?:打开|访问|浏览)(?:一下)?(?:这个|该|附件中?的|粘贴的)(?:网址|网站|链接|地址)?(?:[，,。\s]+(?:这个|该)(?:网址|网站|链接|地址)是[\w\s]+)?[。！!\s]*$/.test(text.trim())) {
     return { kind: 'navigate', url: attachedUrls[0], steps: [] }
   }
+  const explicit = /https?:\/\/[^\s，。！？、“”<>]+/i.exec(text)?.[0]
+  const explicitUrl = explicit ? navigationUrl(explicit, text) : undefined
+  if (explicitUrl && /(?:打开|访问|浏览|进入|看看)/.test(text)) return { kind: 'navigate', url: explicitUrl, steps: [] }
+  const bare = /(?:打开|访问|浏览|进入)\s*(?:一下)?\s*((?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s，。！？、“”<>]*)?)/i.exec(text)
+  const bareUrl = bare ? navigationUrl(bare[1], text) : undefined
+  if (bareUrl) return { kind: 'navigate', url: bareUrl, steps: [] }
+}
+
+export async function decideIslandRequest(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[], model: string): Promise<Decision> {
+  const navigation = deterministicNavigation(text, materials)
+  if (navigation) return navigation
   await initWorkbenchRegistry()
   if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
   const { projects, tasks } = useTodoStore.getState().data
