@@ -50,12 +50,16 @@ pub struct ChatSampling {
 }
 
 const CHAT_SAMPLING_DEFAULT: ChatSampling = ChatSampling {
-    // 2026-12-12 对齐官方推理参数：temp 1.0 / top_p 0.6（配 top_k 50）/
-    // top_k 50 / presence 1.0 / frequency 0.1 / decay 0.99。
-    temperature: 1.0,
+    // 2026-12-12 对齐官方推理参数：temp 0.5 / top_p 0.6（配 top_k 50）/
+    // top_k 50 / presence 1.0 / frequency 0.5 / decay 0.99。
+    // 温度取 0.5：g1n-v9 state 在 dev150 上 temp 1.0 有 22% 行冒出训练集外
+    // 情绪标签（{{sleepy}} 等），0.5 降到 6.7%，工具命中 65%。
+    // freq 0.5：官方 0.1 在 explore 探针上出现「带，带，带…」30 连发复读，
+    // 0.5 即消失且语句保持自然。
+    temperature: 0.5,
     top_p: 0.6,
     top_k: 50,
-    frequency_penalty: 0.1,
+    frequency_penalty: 0.5,
 };
 
 static CHAT_SAMPLING: RwLock<Option<ChatSampling>> = RwLock::new(None);
