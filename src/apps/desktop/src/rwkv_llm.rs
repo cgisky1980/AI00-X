@@ -50,13 +50,12 @@ pub struct ChatSampling {
 }
 
 const CHAT_SAMPLING_DEFAULT: ChatSampling = ChatSampling {
-    temperature: 0.3,
-    // 2026-12-11 评测（12 题 × 3 轮，A/B 对比）：top_p 0.95→0.9 + frequency 0.5→0.8
-    // 把复读/超长从 1/35 降到 0/34，dup4 0.026→0.016，均延迟 1882→1251ms；
-    // 情绪标签命中率基本不变。温度与 top_k 保持已验证基线的 0.3 / 50。
-    top_p: 0.9,
+    // 2026-12-12 对齐官方推理参数：temp 1.0 / top_p 0.6（配 top_k 50）/
+    // top_k 50 / presence 1.0 / frequency 0.1 / decay 0.99。
+    temperature: 1.0,
+    top_p: 0.6,
     top_k: 50,
-    frequency_penalty: 0.8,
+    frequency_penalty: 0.1,
 };
 
 static CHAT_SAMPLING: RwLock<Option<ChatSampling>> = RwLock::new(None);
@@ -1664,13 +1663,15 @@ fn prepare_task(
         } else {
             params.top_k
         },
-        presence_penalty: if chat { 0.0 } else { params.presence_penalty },
+        presence_penalty: if chat { 1.0 } else { params.presence_penalty },
         frequency_penalty: if chat {
             sampling.frequency_penalty.clamp(0.0, 2.0)
         } else {
             params.frequency_penalty
         },
-        penalty_decay: if chat || params.penalty_decay == 0.0 {
+        penalty_decay: if chat {
+            0.99
+        } else if params.penalty_decay == 0.0 {
             0.99654026
         } else {
             params.penalty_decay
