@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  baiduNavigation, deterministicIntentGuard, directSearchQuery, navigationUrl, realtimeInfoQuery,
+  baiduNavigation, deterministicIntentGuard, directSearchQuery, historyNavigationUrl, navigationUrl, realtimeInfoQuery,
 } from './islandDispatchRules'
 
 describe('deterministicIntentGuard 意图守卫', () => {
@@ -26,6 +26,33 @@ describe('deterministicIntentGuard 意图守卫', () => {
     expect(deterministicIntentGuard('看看新官网这个项目。')).toBeUndefined()
   })
 
+  it('任务状态/位置与桌面文件操作改判', () => {
+    expect(deterministicIntentGuard('昨天那项接着做了吗？')?.label).toBe('tasks')
+    expect(deterministicIntentGuard('我刚刚批过的那项在哪里？')?.label).toBe('tasks')
+    expect(deterministicIntentGuard('去下载文件夹，把选中的文件改名为样张。')?.label).toBe('desktop')
+    expect(deterministicIntentGuard('把最近下载的测试文件复制到桌面。')?.label).toBe('desktop')
+    expect(deterministicIntentGuard('把这个任务的交付格式换成 Markdown。')?.label).toBe('followup')
+    expect(deterministicIntentGuard('帮我把昨天的入职清单加一栏“负责人”。')?.label).toBe('followup')
+    expect(deterministicIntentGuard('把原有的培训海报改成双色版。')?.label).toBe('followup')
+    expect(deterministicIntentGuard('把图片改成黑白。', true)).toBeUndefined()
+  })
+})
+
+describe('historyNavigationUrl 历史链接召回', () => {
+  it('指代网址时取历史里最近的链接', () => {
+    expect(historyNavigationUrl('回到刚才说的那个网址。', [
+      { role: 'assistant', content: '旧地址 https://old.example.com/a' },
+      { role: 'assistant', content: '资料入口是 https://example.org/resources' },
+    ])).toBe('https://example.org/resources')
+  })
+
+  it('没有指代或历史里没有链接时不召回', () => {
+    expect(historyNavigationUrl('今天天气怎么样', [{ role: 'assistant', content: 'https://example.com' }])).toBeUndefined()
+    expect(historyNavigationUrl('打开那个内部网站。', [])).toBeUndefined()
+  })
+})
+
+describe('deterministicIntentGuard 边界', () => {
   it('真实操作、带材料识图与生成请求不拦', () => {
     expect(deterministicIntentGuard('打开百度')).toBeUndefined()
     expect(deterministicIntentGuard('帮我查一下北京天气')).toBeUndefined()

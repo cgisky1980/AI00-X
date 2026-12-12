@@ -49,7 +49,7 @@ export function baiduNavigation(text: string): { kind: 'navigate'; url: string; 
  * 只覆盖固定句式，未命中一律交给模型；顺序 = 知识问答优先，其次实体查询。
  * 对应 270 条评测集的错题分析（qa 疑问句、项目/任务/委托交叉、示例请求）。
  */
-export type GuardedIntent = 'qa' | 'tasks' | 'projects'
+export type GuardedIntent = 'qa' | 'desktop' | 'followup' | 'tasks' | 'projects'
 
 const HOWTO_RE = /怎么|如何|怎样/
 const REQUEST_RE = /(?:帮我|请你|麻烦你|替我|给我).{0,6}(?:打开|操作|设置|调整|切换|复制|移动|删除|创建|新建|生成|制作|做|写|查|搜|安装|卸载)/
@@ -67,6 +67,13 @@ const TASK_COUNT_RE = /几项任务|几个任务/
 const COMMISSION_RE = /委托.{0,10}(?:哪些|哪几个|有没有|显示|列出|找找|所有|几个)|(?:有哪些|哪几个|有没有|显示|列出|找找|所有|几个).{0,10}委托/
 const PROJECT_LIST_RE = /(?:所有|全部|列出|显示|看看|有哪些|哪些|多少个?|几个|拉一下|拉取).{0,6}项目|项目.{0,6}(?:总数|名称|简介|列表|多少个?|有多少)|有没有.{0,8}叫.{0,8}项目/
 const FOLLOWUP_CUE_RE = /继续|接着|沿用|照旧|原来|之前|上次|上一次|原计划/
+const STATUS_RE = /做了吗|完成了吗|做完了吗|好了吗|做到哪|进行到哪/
+const STATUS_OBJ_RE = /那项|这项|任务|委托|事项|项目/
+const WHERE_RE = /(?:那项|这项|那个任务|这个任务).{0,8}(?:在哪里|在哪|哪儿)/
+const FILE_OP_RE = /改名|重命名|复制到|移动到|另存|删除/
+const FILE_OBJ_RE = /文件|文件夹|桌面|下载/
+const FORMAT_RE = /换成|改成|改为|加一栏|加一行|增加一栏/
+const FORMAT_OBJ_RE = /任务|那项|这项|原有|清单/
 
 export function deterministicIntentGuard(text: string, hasMaterials = false): { label: GuardedIntent; rule: string } | undefined {
   const input = text.trim()
@@ -79,7 +86,23 @@ export function deterministicIntentGuard(text: string, hasMaterials = false): { 
   if (!hasMaterials && DEFINE_RE.test(input) && !ENTITY_RE.test(input)) return { label: 'qa', rule: 'define' }
   if ((PROJECT_TASK_RE.test(input) || TASK_COUNT_RE.test(input)) && !TASK_ACTION_RE.test(input) && !FOLLOWUP_CUE_RE.test(input)) return { label: 'tasks', rule: 'project-task' }
   if (COMMISSION_RE.test(input)) return { label: 'tasks', rule: 'commission' }
+  if (STATUS_RE.test(input) && STATUS_OBJ_RE.test(input)) return { label: 'tasks', rule: 'task-status' }
+  if (WHERE_RE.test(input)) return { label: 'tasks', rule: 'task-where' }
+  if (FILE_OP_RE.test(input) && FILE_OBJ_RE.test(input) && !/网页|链接|网址/.test(input)) return { label: 'desktop', rule: 'file-op' }
+  if (!hasMaterials && FORMAT_RE.test(input) && FORMAT_OBJ_RE.test(input)) return { label: 'followup', rule: 'format' }
   if (PROJECT_LIST_RE.test(input) && !/任务|委托/.test(input) && !/这个项目|那个项目|该项目/.test(input)) return { label: 'projects', rule: 'project-list' }
+}
+
+/** 「回到刚才的网址」：从对话历史里取最近一个 http(s) 链接。 */
+const RECALL_URL_RE = /(?:刚才|上次|之前|那个|这个).{0,6}(?:网址|链接|网站|页面)|回到.{0,4}(?:网址|链接|网站|页面)/
+const URL_RE = /https?:\/\/[^\s，。！？、“”<>]+/i
+
+export function historyNavigationUrl(text: string, history: { role: string; content: string }[]): string | undefined {
+  if (!RECALL_URL_RE.test(text)) return
+  for (const message of [...history].reverse()) {
+    const match = message.content.match(URL_RE)
+    if (match) return match[0]
+  }
 }
 
 /** 导航 URL 规范化：请求内显式 URL 优先，口述百度回退，仅接受 http(s)。 */

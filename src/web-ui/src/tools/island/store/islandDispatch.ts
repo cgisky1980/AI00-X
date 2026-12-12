@@ -41,7 +41,7 @@ export interface SearchOutcome {
 
 /** 显式「搜索/查一下」快路径与时效兜底、导航规则、意图守卫已提取到纯函数模块。 */
 export {
-  baiduNavigation, deterministicIntentGuard, directSearchQuery, navigationUrl, realtimeInfoQuery,
+  baiduNavigation, deterministicIntentGuard, directSearchQuery, historyNavigationUrl, navigationUrl, realtimeInfoQuery,
 } from './islandDispatchRules'
 
 /** 宿主侧纯检索（不抓正文）：灵动岛快问快答先搜再答。 */
