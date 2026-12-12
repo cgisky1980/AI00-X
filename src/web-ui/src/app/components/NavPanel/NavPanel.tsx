@@ -135,7 +135,7 @@ const NavPanel: React.FC<NavPanelProps> = ({ className = '', compact = false }) 
   ].filter(Boolean).join(' ');
 
   return (
-    <nav className={`ai00-x-nav-panel ${className}`} aria-label={t('nav.aria.mainNav')}>
+    <nav className={`ai00-x-nav-panel ${className}`} data-part-bg="nav" aria-label={t('nav.aria.mainNav')}>
       <div className="ai00-x-nav-panel__search-section" ref={searchTriggerRef}>
         <div className="ai00-x-nav-panel__search-input-wrap">
           <Search size={13} className="ai00-x-nav-panel__search-input-icon" />

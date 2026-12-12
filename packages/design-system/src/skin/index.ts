@@ -2,3 +2,4 @@
 export * from './core';
 export type * from './core';
 export { builtinSkins, DEFAULT_SKIN_ID } from '../skins';
+export { TEMPLATE_ASSETS, resolveTemplateAsset } from '../template-assets';

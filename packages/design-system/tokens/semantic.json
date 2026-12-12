@@ -127,7 +127,7 @@
       }
     },
     "brand": {
-      "$description": "品牌签名·朱砂印（规范 2.1/2.5）：不随 hue 联动（印章永远是朱的），一屏一处。对比度验证（WCAG）：朱砂对 L1/L3 墨阶 6.67/6.35（正文✓）；CTA 文字用深墨 seal-foreground 6.67 ✓（纸白字仅 2.63 不达标，v0.3 修订）",
+      "$description": "品牌签名与高亮笔（规范 1.2/5.4）：seal 为一屏一处高亮笔（--skin-mark），glyph 为灵印字形色（--skin-signature，随当前皮肤主题主色 accent 联动）。",
       "seal": {
         "$value": "var(--skin-mark)",
         "$type": "color"

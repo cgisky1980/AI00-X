@@ -1,0 +1,68 @@
+{
+  "format": 3,
+  "id": "celadon-nocturne",
+  "name": "青瓷夜话 · 暗",
+  "author": "Ai00-X Atelier",
+  "description": "宋瓷夜色与建筑静谧感：深玉墨底色、温润玉白文字与青瓷翡翠交互，侧栏辅以冰裂纹肌理，欢迎舞台呈现青瓷水波光晕。",
+  "source": "Ai00-X Template System v2.0（celadon-nocturne）",
+  "mode": "dark",
+  "seeds": {
+    "bg": "#0c1211",
+    "surface": "#141d1b",
+    "ink": "#edf2ef",
+    "muted": "#869893",
+    "accent": "#78d6b8",
+    "accentInk": "#091410",
+    "mark": "#f08a5d",
+    "markInk": "#180c07"
+  },
+  "type": {
+    "display": "geist",
+    "text": "geist",
+    "mono": "geist-mono"
+  },
+  "shape": {
+    "radius": "round",
+    "buttons": "solid"
+  },
+  "motion": "full",
+  "surfaces": {
+    "app": {
+      "gradient": "radial-gradient(115% 80% at 86% 6%, rgba(120, 214, 184, 0.08) 0%, transparent 58%)",
+      "opacity": 1
+    },
+    "shell": {
+      "image": "assets/templates/celadon-nocturne/celadon-craquelure.svg",
+      "size": "180px 180px",
+      "repeat": "repeat",
+      "opacity": 0.25
+    },
+    "nav": {
+      "image": "assets/templates/celadon-nocturne/celadon-craquelure.svg",
+      "gradient": "linear-gradient(180deg, rgba(120, 214, 184, 0.04) 0%, transparent 48%)",
+      "size": "180px 180px",
+      "repeat": "repeat",
+      "opacity": 0.24
+    },
+    "welcome": {
+      "image": "assets/templates/celadon-nocturne/ripples-jade.svg",
+      "size": "cover",
+      "position": "right bottom",
+      "repeat": "no-repeat",
+      "opacity": 0.72,
+      "scrim": "radial-gradient(circle at 38% 42%, rgba(12, 18, 17, 0.35) 0%, rgba(12, 18, 17, 0.72) 100%)"
+    },
+    "composer": {
+      "gradient": "linear-gradient(180deg, rgba(120, 214, 184, 0.06) 0%, transparent 65%)",
+      "opacity": 1
+    },
+    "card": {
+      "gradient": "linear-gradient(145deg, rgba(237, 242, 239, 0.03) 0%, transparent 55%)",
+      "opacity": 1
+    },
+    "modal": {
+      "gradient": "radial-gradient(90% 60% at 15% 0%, rgba(120, 214, 184, 0.07) 0%, transparent 60%)",
+      "opacity": 1
+    }
+  }
+}

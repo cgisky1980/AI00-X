@@ -1,0 +1,72 @@
+{
+  "format": 3,
+  "id": "alabaster-studio",
+  "name": "雪花石膏 · 亮",
+  "author": "Ai00-X Atelier",
+  "description": "日光美术馆与出版物美学：温润宣石白纸面、深松烟墨与博物馆青绿交互，辅以亚麻纸纹与建筑拱门光影。",
+  "source": "Ai00-X Template System v2.0（alabaster-studio）",
+  "mode": "light",
+  "seeds": {
+    "bg": "#f5f2eb",
+    "surface": "#ebe6dc",
+    "ink": "#1a1917",
+    "muted": "#5e5a52",
+    "accent": "#1d5c4e",
+    "accentInk": "#f5f2eb",
+    "mark": "#b53d24",
+    "markInk": "#f5f2eb"
+  },
+  "type": {
+    "display": "system-serif",
+    "text": "geist",
+    "mono": "geist-mono"
+  },
+  "shape": {
+    "radius": "round",
+    "buttons": "solid"
+  },
+  "motion": "full",
+  "surfaces": {
+    "app": {
+      "gradient": "radial-gradient(110% 75% at 88% 4%, rgba(200, 75, 49, 0.06) 0%, transparent 55%)",
+      "opacity": 1
+    },
+    "shell": {
+      "image": "assets/templates/alabaster-studio/linen-paper.svg",
+      "size": "160px 160px",
+      "repeat": "repeat",
+      "opacity": 0.26
+    },
+    "nav": {
+      "image": "assets/templates/alabaster-studio/linen-paper.svg",
+      "gradient": "linear-gradient(180deg, rgba(29, 92, 78, 0.035) 0%, transparent 45%)",
+      "size": "160px 160px",
+      "repeat": "repeat",
+      "opacity": 0.25
+    },
+    "welcome": {
+      "image": "assets/templates/alabaster-studio/welcome-arches.svg",
+      "size": "cover",
+      "position": "right bottom",
+      "repeat": "no-repeat",
+      "opacity": 0.78,
+      "scrim": "radial-gradient(circle at 38% 45%, rgba(245, 242, 235, 0.72) 0%, rgba(245, 242, 235, 0.25) 100%)"
+    },
+    "composer": {
+      "image": "assets/templates/alabaster-studio/card-sheen.svg",
+      "size": "cover",
+      "repeat": "no-repeat",
+      "opacity": 0.28
+    },
+    "card": {
+      "image": "assets/templates/alabaster-studio/card-sheen.svg",
+      "size": "cover",
+      "repeat": "no-repeat",
+      "opacity": 0.26
+    },
+    "modal": {
+      "gradient": "radial-gradient(95% 65% at 12% 0%, rgba(29, 92, 78, 0.05) 0%, transparent 58%)",
+      "opacity": 1
+    }
+  }
+}

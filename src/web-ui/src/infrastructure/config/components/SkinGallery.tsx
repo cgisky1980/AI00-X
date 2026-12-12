@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { Check, Download, Pencil, Plus, Trash2, Upload } from 'lucide-react';
 import { Button, IconButton } from '@/component-library';
 import { themeService, useTheme } from '@/infrastructure/theme';
-import { completeSeeds, parseSkin, type Skin } from '@ai00-x/design-system/skin';
+import { completeSeeds, parseSkin, resolveTemplateAsset, type Skin } from '@ai00-x/design-system/skin';
 import { SkinEditor } from './SkinEditor';
 
 export function SkinGallery() {
@@ -56,6 +56,9 @@ export function SkinGallery() {
           const s = completeSeeds(skin.seeds, skin.mode);
           const builtin = themeService.isBuiltinSkin(skin.id);
           const active = skin.id === skinId;
+          const welcomeCfg = skin.surfaces?.welcome ?? skin.surfaces?.app;
+          const welcomeImg = welcomeCfg?.image ? `url("${resolveTemplateAsset(welcomeCfg.image)}")` : undefined;
+          const welcomeBg = [welcomeCfg?.gradient, welcomeImg].filter(Boolean).join(', ') || undefined;
           return (
             <div key={skin.id} className={`skin-gallery__card${active ? ' is-active' : ''}`}>
               <button
@@ -66,6 +69,18 @@ export function SkinGallery() {
                 onClick={() => void setSkin(skin.id)}
               >
                 <span className="skin-gallery__swatch" style={{ backgroundColor: s.bg, color: s.ink }} aria-hidden>
+                  {welcomeBg ? (
+                    <span
+                      className="skin-gallery__swatch-backdrop"
+                      style={{
+                        backgroundImage: welcomeBg,
+                        backgroundSize: welcomeCfg?.size ?? 'cover',
+                        backgroundPosition: welcomeCfg?.position ?? 'center',
+                        backgroundRepeat: welcomeCfg?.repeat ?? 'no-repeat',
+                        opacity: welcomeCfg?.opacity ?? 0.6,
+                      }}
+                    />
+                  ) : null}
                   <span className="skin-gallery__swatch-panel" style={{ backgroundColor: s.surface }}>
                     <span className="skin-gallery__swatch-line" style={{ backgroundColor: s.ink }} />
                     <span className="skin-gallery__swatch-line skin-gallery__swatch-line--short" style={{ backgroundColor: s.muted }} />

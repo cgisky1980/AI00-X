@@ -1,0 +1,119 @@
+/* ============================================================
+ * @ai00-x/design-system · 部件背景与材质层（Template System v2.0）
+ *
+ * 约定：
+ *   1. 通过 data-part-bg="<slot>" 挂载到部件宿主容器（app/shell/nav/welcome/card/composer/modal）。
+ *   2. 图片与遮罩全部绘制在 ::before 伪元素上（z-index: -1，pointer-events: none），
+ *      不污染子元素 opacity，也不与 background-color 冲突。
+ *   3. 灵动岛（DynamicIsland）豁免，保持固定黑底 chrome。
+ *   4. prefers-contrast: more 时自动隐藏装饰性背景图，保障极端对比度可读性。
+ * ============================================================ */
+
+[data-part-bg] {
+  position: relative;
+  isolation: isolate;
+}
+
+[data-part-bg]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background-image: var(--_part-img, none);
+  background-size: var(--_part-size, cover);
+  background-position: var(--_part-pos, center);
+  background-repeat: var(--_part-repeat, no-repeat);
+  opacity: var(--_part-opacity, 0);
+  mix-blend-mode: var(--_part-blend, normal);
+  transition: opacity var(--motion-duration-base, 0.3s) ease;
+}
+
+[data-part-bg]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--_part-scrim, none);
+}
+
+[data-part-bg='app'] {
+  --_part-img: var(--part-app-bg-image, none);
+  --_part-size: var(--part-app-bg-size, cover);
+  --_part-pos: var(--part-app-bg-position, center);
+  --_part-repeat: var(--part-app-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-app-bg-opacity, 0);
+  --_part-scrim: var(--part-app-scrim, none);
+  --_part-blend: var(--part-app-blend, normal);
+}
+
+[data-part-bg='shell'] {
+  --_part-img: var(--part-shell-bg-image, none);
+  --_part-size: var(--part-shell-bg-size, cover);
+  --_part-pos: var(--part-shell-bg-position, center);
+  --_part-repeat: var(--part-shell-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-shell-bg-opacity, 0);
+  --_part-scrim: var(--part-shell-scrim, none);
+  --_part-blend: var(--part-shell-blend, normal);
+}
+
+[data-part-bg='nav'] {
+  --_part-img: var(--part-nav-bg-image, none);
+  --_part-size: var(--part-nav-bg-size, cover);
+  --_part-pos: var(--part-nav-bg-position, center);
+  --_part-repeat: var(--part-nav-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-nav-bg-opacity, 0);
+  --_part-scrim: var(--part-nav-scrim, none);
+  --_part-blend: var(--part-nav-blend, normal);
+}
+
+[data-part-bg='welcome'] {
+  --_part-img: var(--part-welcome-bg-image, none);
+  --_part-size: var(--part-welcome-bg-size, cover);
+  --_part-pos: var(--part-welcome-bg-position, center);
+  --_part-repeat: var(--part-welcome-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-welcome-bg-opacity, 0);
+  --_part-scrim: var(--part-welcome-scrim, none);
+  --_part-blend: var(--part-welcome-blend, normal);
+}
+
+[data-part-bg='card'] {
+  --_part-img: var(--part-card-bg-image, none);
+  --_part-size: var(--part-card-bg-size, cover);
+  --_part-pos: var(--part-card-bg-position, center);
+  --_part-repeat: var(--part-card-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-card-bg-opacity, 0);
+  --_part-scrim: var(--part-card-scrim, none);
+  --_part-blend: var(--part-card-blend, normal);
+}
+
+[data-part-bg='composer'] {
+  --_part-img: var(--part-composer-bg-image, none);
+  --_part-size: var(--part-composer-bg-size, cover);
+  --_part-pos: var(--part-composer-bg-position, center);
+  --_part-repeat: var(--part-composer-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-composer-bg-opacity, 0);
+  --_part-scrim: var(--part-composer-scrim, none);
+  --_part-blend: var(--part-composer-blend, normal);
+}
+
+[data-part-bg='modal'] {
+  --_part-img: var(--part-modal-bg-image, none);
+  --_part-size: var(--part-modal-bg-size, cover);
+  --_part-pos: var(--part-modal-bg-position, center);
+  --_part-repeat: var(--part-modal-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-modal-bg-opacity, 0);
+  --_part-scrim: var(--part-modal-scrim, none);
+  --_part-blend: var(--part-modal-blend, normal);
+}
+
+@media (prefers-contrast: more) {
+  [data-part-bg]::before,
+  [data-part-bg]::after {
+    opacity: 0 !important;
+    background: none !important;
+  }
+}

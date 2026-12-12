@@ -1,19 +1,41 @@
 /** The local RWKV chat state sees one user turn, including on a follow-up. */
 export function renderChatUser(context: string, utterance: string): string {
-  const escape = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\n+/g, '\n').replace(/\n+$/, '')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const normalize = (text: string) => text.replace(/\r\n?/g, '\n').replace(/\n+/g, '\n').replace(/\n+$/, '')
     .replace(/^(System|User|Assistant):/gm, '$1：')
-  const body = escape(context)
+  const escape = (text: string) => normalize(text)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  // 上下文里的 ```json 工具结果必须保持原样（URL 里的 & 不能被转义），只拦角色标记；
+  // 用户原话仍做 HTML 转义，避免把用户输入当成协议标记。
+  const body = normalize(context)
   return `<context>\n${body ? body + '\n' : ''}</context>\n${escape(utterance)}`
 }
 import rules from './chatStateRules.json'
-import type { ToolStatus } from './islandDispatch'
+import type { ToolStatus, WebSearchResult } from './islandDispatch'
 
-/** 工具统一出口：结果一律以纯文本进 <tool_result>，再由 renderChatUser 包进 <context>。 */
+const fenceJson = (value: unknown) => '```json\n' + String(JSON.stringify(value)).replace(/```/g, "'''") + '\n```'
+
+/** 通用工具出口：任务回执等统一成 ```json 围栏（tool/status/body）。 */
 export function renderToolResult(tool: string, status: ToolStatus, body: string, attrs: Record<string, string> = {}): string {
-  const meta = Object.entries({ tool, status, ...attrs })
-    .map(([key, value]) => `${key}="${value.replace(/"/g, '&quot;')}"`).join(' ')
-  return `<tool_result ${meta}>\n${body.trim()}\n</tool_result>`
+  return fenceJson({ tool, status, ...attrs, body: body.trim() })
+}
+
+/**
+ * 搜索工具结果：统一围栏 JSON，训练/推理同源：
+ * ```json
+ * {"tool":"search","status":"ok","query":"…","results":[…]}
+ * ```
+ * 训练集没有 `failed`，归入 timeout；最多 3 条、字段截断控制长度。
+ */
+export function renderSearchResult(query: string, status: ToolStatus, pages: WebSearchResult[]): string {
+  const results = pages.slice(0, 3).map(item => ({
+    标题: (item.title || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+    网址: (item.url || '').slice(0, 120),
+    摘要: (item.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    来源: (item.source || item.url || '').slice(0, 60),
+    发布时间: item.publishedAt || '',
+  }))
+  const mapped = status === 'failed' ? 'timeout' : status
+  return fenceJson({ tool: 'search', status: mapped, query, results })
 }
 
 export function readChatSearch(text: string) {

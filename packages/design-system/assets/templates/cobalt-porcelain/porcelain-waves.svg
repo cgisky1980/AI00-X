@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" fill="none">
+  <defs>
+    <radialGradient id="cp-glaze" cx="80%" cy="24%" r="58%">
+      <stop offset="0%" stop-color="#dbeafe" stop-opacity="0.55" />
+      <stop offset="55%" stop-color="#1e40af" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#f6f7f9" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="cp-wave" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e40af" stop-opacity="0.24" />
+      <stop offset="65%" stop-color="#9a4608" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#111827" stop-opacity="0.06" />
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="800" fill="url(#cp-glaze)" />
+  <g stroke="url(#cp-wave)" stroke-width="1.15">
+    <path d="M 520 800 A 260 260 0 0 1 1040 800" />
+    <path d="M 620 800 A 160 160 0 0 1 940 800" stroke-opacity="0.65" />
+    <path d="M 760 800 A 340 340 0 0 1 1200 540" stroke-dasharray="4 6" stroke-opacity="0.45" />
+    <path d="M 100 660 C 360 560, 620 710, 1180 480" stroke-opacity="0.3" />
+    <path d="M 180 730 C 440 640, 700 760, 1200 560" stroke-opacity="0.2" />
+  </g>
+  <circle cx="780" cy="540" r="3" fill="#1e40af" fill-opacity="0.42" />
+  <circle cx="960" cy="640" r="2.5" fill="#9a4608" fill-opacity="0.42" />
+</svg>

@@ -96,7 +96,7 @@ const WelcomeScene: React.FC = () => {
   }, [t]);
 
   return (
-    <div className="welcome-scene">
+    <div className="welcome-scene" data-part-bg="welcome">
       <div className="welcome-scene__content">
         <div className="welcome-scene__greeting ds-brush-reveal">
           <BrandMark variant="seal" size={56} />

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" fill="none">
+  <defs>
+    <radialGradient id="sb-sun" cx="80%" cy="22%" r="60%">
+      <stop offset="0%" stop-color="#dfe7d6" stop-opacity="0.65" />
+      <stop offset="55%" stop-color="#7c2d3e" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#f3f5f0" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="sb-stem" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b5c14" stop-opacity="0.26" />
+      <stop offset="60%" stop-color="#7c2d3e" stop-opacity="0.20" />
+      <stop offset="100%" stop-color="#171e16" stop-opacity="0.06" />
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="800" fill="url(#sb-sun)" />
+  <g stroke="url(#sb-stem)" stroke-width="1.2">
+    <path d="M 960 800 C 940 580, 990 360, 1120 180" />
+    <path d="M 982 540 C 860 490, 810 410, 850 320 C 920 350, 965 440, 982 540 Z" stroke-opacity="0.55" />
+    <path d="M 1018 420 C 1110 380, 1160 300, 1130 220 C 1065 250, 1030 330, 1018 420 Z" stroke-opacity="0.45" />
+    <path d="M 966 660 C 820 620, 740 550, 750 450 C 840 480, 920 570, 966 660 Z" stroke-opacity="0.4" />
+    <circle cx="960" cy="480" r="240" stroke-dasharray="3 7" stroke-opacity="0.3" />
+  </g>
+  <circle cx="1120" cy="180" r="3" fill="#7c2d3e" fill-opacity="0.45" />
+</svg>

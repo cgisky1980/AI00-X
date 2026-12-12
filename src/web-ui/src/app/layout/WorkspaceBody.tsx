@@ -45,8 +45,11 @@ const WorkspaceBody: React.FC<WorkspaceBodyProps> = ({
   const isFullWindow = FULL_WINDOW_SCENES.has(activeTabId);
 
   return (
-    <div className={`ai00-x-workspace-body${isEntering ? ' is-entering' : ''}${isExiting ? ' is-exiting' : ''}${isFullWindow ? ' is-full-window-scene' : ''} ${className}`}>
-      <div className="ai00-x-workspace-body__title-bar-row" data-tauri-drag-region>
+    <div
+      className={`ai00-x-workspace-body${isEntering ? ' is-entering' : ''}${isExiting ? ' is-exiting' : ''}${isFullWindow ? ' is-full-window-scene' : ''} ${className}`}
+      data-part-bg="app"
+    >
+      <div className="ai00-x-workspace-body__title-bar-row" data-part-bg="shell" data-tauri-drag-region>
         <NavBar isCollapsed={isNavCollapsed} onExpandNav={toggleLeftPanel} />
       </div>
 

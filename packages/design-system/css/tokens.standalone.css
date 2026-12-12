@@ -1,4 +1,4 @@
-/* @ai00-x/design-system standalone — AUTO-GENERATED（tokens + 内置皮肤 + 动效 + 组件，单文件内联用；字体请另行引入） */
+/* @ai00-x/design-system standalone — AUTO-GENERATED（tokens + 内置模板 + 部件层 + 动效 + 组件，单文件内联用；字体请另行引入） */
 /* ============================================================
  * @ai00-x/design-system tokens — AUTO-GENERATED（pnpm build 产物，勿手改）
  * 源：tokens/{primitives,semantic,aliases}.json
@@ -387,64 +387,26 @@
   --nav-font-size-5xl: var(--font-size-5xl);
 }
 
-/* ============================================================
- * @ai00-x/design-system 内置皮肤 — AUTO-GENERATED（勿手改）
- * 源：skins/*.ai00skin.json（taste-skill 发牌生成）｜ 默认：soot-lime
- * 每个皮肤一个块（format 2 单档），color-scheme 由皮肤自带 mode 决定
- * ============================================================ */
-/* ---- 煤黑青柠 · 暗（soot-lime） ---- */
-:where(:root), html[data-skin='soot-lime'] {
+/* ---- 黑曜画廊 · 暗（obsidian-atelier） ---- */
+:where(:root), html[data-skin='obsidian-atelier'] {
   color-scheme: dark;
-  --skin-bg: #0f0f0f;
-  --skin-surface: #1a1a1a;
-  --skin-ink: #ffffff;
-  --skin-muted: #8f8f8f;
-  --skin-accent: #dafa9c;
-  --skin-accent-ink: #0f0f0f;
-  --skin-mark: #dafa9c;
-  --skin-mark-ink: #0f0f0f;
-  --skin-signature: #dafa9c;
+  --skin-bg: #0e0f12;
+  --skin-surface: #17181d;
+  --skin-ink: #f3f1ec;
+  --skin-muted: #92949e;
+  --skin-accent: #e2b76b;
+  --skin-accent-ink: #12110e;
+  --skin-mark: #ff6b4a;
+  --skin-mark-ink: #120d0b;
+  --skin-signature: #e2b76b;
   --skin-success: #4ade80;
   --skin-warning: #fbbf24;
   --skin-error: #f87171;
   --skin-info: #7dd3fc;
-  --skin-deep: #080808;
-  --skin-high: #282828;
-  --skin-scene: #131313;
-  --skin-scrim: #080808c7;
-  --skin-shadow: #00000080;
-  --skin-font-display: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
-  --skin-font-text: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
-  --skin-font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', monospace;
-  --skin-button-radius: 4px;
-  --skin-radius-sm: 3px;
-  --skin-radius-base: 4px;
-  --skin-radius-lg: 6px;
-  --skin-radius-xl: 8px;
-  --skin-radius-2xl: 10px;
-  --skin-radius-3xl: 14px;
-}
-
-/* ---- 石墨信号橙 · 暗（graphite-orange） ---- */
-html[data-skin='graphite-orange'] {
-  color-scheme: dark;
-  --skin-bg: #18191b;
-  --skin-surface: #222427;
-  --skin-ink: #eff0f1;
-  --skin-muted: #9c9ea3;
-  --skin-accent: #ff4a1f;
-  --skin-accent-ink: #18191b;
-  --skin-mark: #ff4a1f;
-  --skin-mark-ink: #18191b;
-  --skin-signature: #ff4a1f;
-  --skin-success: #4ade80;
-  --skin-warning: #fbbf24;
-  --skin-error: #f87171;
-  --skin-info: #7dd3fc;
-  --skin-deep: #101113;
-  --skin-high: #313336;
-  --skin-scene: #1c1d20;
-  --skin-scrim: #101113c7;
+  --skin-deep: #07080a;
+  --skin-high: #25262b;
+  --skin-scene: #121316;
+  --skin-scrim: #07080ac7;
   --skin-shadow: #00000080;
   --skin-font-display: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
   --skin-font-text: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
@@ -456,29 +418,78 @@ html[data-skin='graphite-orange'] {
   --skin-radius-xl: 16px;
   --skin-radius-2xl: 20px;
   --skin-radius-3xl: 28px;
+  --part-app-bg-image: radial-gradient(120% 80% at 85% 0%, rgba(226, 183, 107, 0.08) 0%, transparent 58%);
+  --part-app-bg-size: cover;
+  --part-app-bg-position: center;
+  --part-app-bg-repeat: no-repeat;
+  --part-app-bg-opacity: 1;
+  --part-app-scrim: none;
+  --part-app-blend: normal;
+  --part-shell-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22160%22%20height%3D%22160%22%20viewBox%3D%220%200%20160%20160%22%20fill%3D%22none%22%3E%20%3Cfilter%20id%3D%22oa-noise%22%3E%20%3CfeTurbulence%20type%3D%22fractalNoise%22%20baseFrequency%3D%220.85%22%20numOctaves%3D%223%22%20stitchTiles%3D%22stitch%22%20%2F%3E%20%3CfeColorMatrix%20type%3D%22matrix%22%20values%3D%220%200%200%200%200.95%200%200%200%200%200.94%200%200%200%200%200.92%200%200%200%200.16%200%22%20%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D%22160%22%20height%3D%22160%22%20filter%3D%22url(%23oa-noise)%22%20%2F%3E%20%3Cpath%20d%3D%22M0%2080%20H160%20M80%200%20V160%22%20stroke%3D%22%23e2b76b%22%20stroke-opacity%3D%220.08%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-shell-bg-size: 160px 160px;
+  --part-shell-bg-position: center;
+  --part-shell-bg-repeat: repeat;
+  --part-shell-bg-opacity: 0.25;
+  --part-shell-scrim: none;
+  --part-shell-blend: normal;
+  --part-nav-bg-image: linear-gradient(180deg, rgba(226, 183, 107, 0.04) 0%, transparent 45%), url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22160%22%20height%3D%22160%22%20viewBox%3D%220%200%20160%20160%22%20fill%3D%22none%22%3E%20%3Cfilter%20id%3D%22oa-noise%22%3E%20%3CfeTurbulence%20type%3D%22fractalNoise%22%20baseFrequency%3D%220.85%22%20numOctaves%3D%223%22%20stitchTiles%3D%22stitch%22%20%2F%3E%20%3CfeColorMatrix%20type%3D%22matrix%22%20values%3D%220%200%200%200%200.95%200%200%200%200%200.94%200%200%200%200%200.92%200%200%200%200.16%200%22%20%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D%22160%22%20height%3D%22160%22%20filter%3D%22url(%23oa-noise)%22%20%2F%3E%20%3Cpath%20d%3D%22M0%2080%20H160%20M80%200%20V160%22%20stroke%3D%22%23e2b76b%22%20stroke-opacity%3D%220.08%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-nav-bg-size: 160px 160px;
+  --part-nav-bg-position: center;
+  --part-nav-bg-repeat: repeat;
+  --part-nav-bg-opacity: 0.24;
+  --part-nav-scrim: none;
+  --part-nav-blend: normal;
+  --part-welcome-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201200%20800%22%20fill%3D%22none%22%3E%20%3Cdefs%3E%20%3CradialGradient%20id%3D%22oa-glow%22%20cx%3D%2278%25%22%20cy%3D%2272%25%22%20r%3D%2255%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23e2b76b%22%20stop-opacity%3D%220.22%22%20%2F%3E%20%3Cstop%20offset%3D%2255%25%22%20stop-color%3D%22%23e2b76b%22%20stop-opacity%3D%220.06%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%230e0f12%22%20stop-opacity%3D%220%22%20%2F%3E%20%3C%2FradialGradient%3E%20%3ClinearGradient%20id%3D%22oa-line%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23e2b76b%22%20stop-opacity%3D%220.08%22%20%2F%3E%20%3Cstop%20offset%3D%2250%25%22%20stop-color%3D%22%23e2b76b%22%20stop-opacity%3D%220.38%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23f3f1ec%22%20stop-opacity%3D%220.12%22%20%2F%3E%20%3C%2FlinearGradient%3E%20%3Cpattern%20id%3D%22oa-grid%22%20width%3D%2260%22%20height%3D%2260%22%20patternUnits%3D%22userSpaceOnUse%22%3E%20%3Cpath%20d%3D%22M%2060%200%20L%200%200%200%2060%22%20stroke%3D%22%23f3f1ec%22%20stroke-opacity%3D%220.045%22%20stroke-width%3D%220.75%22%20%2F%3E%20%3C%2Fpattern%3E%20%3C%2Fdefs%3E%20%3Crect%20width%3D%221200%22%20height%3D%22800%22%20fill%3D%22url(%23oa-grid)%22%20%2F%3E%20%3Crect%20width%3D%221200%22%20height%3D%22800%22%20fill%3D%22url(%23oa-glow)%22%20%2F%3E%20%3Cg%20stroke%3D%22url(%23oa-line)%22%20stroke-width%3D%221%22%3E%20%3Ccircle%20cx%3D%22940%22%20cy%3D%22610%22%20r%3D%22140%22%20%2F%3E%20%3Ccircle%20cx%3D%22940%22%20cy%3D%22610%22%20r%3D%22230%22%20stroke-dasharray%3D%224%206%22%20%2F%3E%20%3Ccircle%20cx%3D%22940%22%20cy%3D%22610%22%20r%3D%22340%22%20stroke-opacity%3D%220.6%22%20%2F%3E%20%3Ccircle%20cx%3D%22940%22%20cy%3D%22610%22%20r%3D%22470%22%20stroke-opacity%3D%220.35%22%20stroke-dasharray%3D%222%208%22%20%2F%3E%20%3Cpath%20d%3D%22M%20180%20760%20C%20390%20610%2C%20590%20420%2C%201140%20160%22%20stroke-opacity%3D%220.45%22%20%2F%3E%20%3Cpath%20d%3D%22M%20280%20800%20C%20510%20620%2C%20700%20480%2C%201200%20260%22%20stroke-opacity%3D%220.28%22%20%2F%3E%20%3Cpath%20d%3D%22M%20520%20800%20C%20680%20650%2C%20840%20540%2C%201200%20390%22%20stroke-opacity%3D%220.22%22%20%2F%3E%20%3Cline%20x1%3D%22940%22%20y1%3D%2280%22%20x2%3D%22940%22%20y2%3D%22780%22%20stroke-opacity%3D%220.14%22%20%2F%3E%20%3Cline%20x1%3D%22360%22%20y1%3D%22610%22%20x2%3D%221180%22%20y2%3D%22610%22%20stroke-opacity%3D%220.14%22%20%2F%3E%20%3C%2Fg%3E%20%3Cg%20fill%3D%22%23e2b76b%22%20fill-opacity%3D%220.55%22%3E%20%3Ccircle%20cx%3D%22940%22%20cy%3D%22610%22%20r%3D%223%22%20%2F%3E%20%3Ccircle%20cx%3D%22710%22%20cy%3D%22610%22%20r%3D%222%22%20%2F%3E%20%3Ccircle%20cx%3D%22940%22%20cy%3D%22380%22%20r%3D%222%22%20%2F%3E%20%3Ccircle%20cx%3D%221039%22%20cy%3D%22511%22%20r%3D%222.5%22%20%2F%3E%20%3C%2Fg%3E%20%3C%2Fsvg%3E");
+  --part-welcome-bg-size: cover;
+  --part-welcome-bg-position: right bottom;
+  --part-welcome-bg-repeat: no-repeat;
+  --part-welcome-bg-opacity: 0.72;
+  --part-welcome-scrim: radial-gradient(circle at 38% 42%, rgba(14, 15, 18, 0.35) 0%, rgba(14, 15, 18, 0.72) 100%);
+  --part-welcome-blend: normal;
+  --part-card-bg-image: linear-gradient(145deg, rgba(255, 255, 255, 0.03) 0%, transparent 55%);
+  --part-card-bg-size: cover;
+  --part-card-bg-position: center;
+  --part-card-bg-repeat: no-repeat;
+  --part-card-bg-opacity: 1;
+  --part-card-scrim: none;
+  --part-card-blend: normal;
+  --part-composer-bg-image: linear-gradient(180deg, rgba(226, 183, 107, 0.05) 0%, transparent 65%), url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22240%22%20height%3D%22120%22%20viewBox%3D%220%200%20240%20120%22%20fill%3D%22none%22%3E%20%3Cdefs%3E%20%3Cpattern%20id%3D%22oa-cgrid%22%20width%3D%2224%22%20height%3D%2224%22%20patternUnits%3D%22userSpaceOnUse%22%3E%20%3Cpath%20d%3D%22M%2024%200%20L%200%200%200%2024%22%20stroke%3D%22%23e2b76b%22%20stroke-opacity%3D%220.09%22%20stroke-width%3D%220.6%22%20%2F%3E%20%3C%2Fpattern%3E%20%3C%2Fdefs%3E%20%3Crect%20width%3D%22240%22%20height%3D%22120%22%20fill%3D%22url(%23oa-cgrid)%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-composer-bg-size: 240px 120px;
+  --part-composer-bg-position: center;
+  --part-composer-bg-repeat: repeat;
+  --part-composer-bg-opacity: 0.26;
+  --part-composer-scrim: none;
+  --part-composer-blend: normal;
+  --part-modal-bg-image: radial-gradient(90% 60% at 15% 0%, rgba(226, 183, 107, 0.07) 0%, transparent 60%);
+  --part-modal-bg-size: cover;
+  --part-modal-bg-position: center;
+  --part-modal-bg-repeat: no-repeat;
+  --part-modal-bg-opacity: 1;
+  --part-modal-scrim: none;
+  --part-modal-blend: normal;
 }
 
-/* ---- 纸上青 · 亮（teal-paper） ---- */
-html[data-skin='teal-paper'] {
-  color-scheme: light;
-  --skin-bg: #f7f9f8;
-  --skin-surface: #ebf0ee;
-  --skin-ink: #06525c;
-  --skin-muted: #2f737d;
-  --skin-accent: #06525c;
-  --skin-accent-ink: #f7f9f8;
-  --skin-mark: #06525c;
-  --skin-mark-ink: #f7f9f8;
-  --skin-signature: #06525c;
-  --skin-success: #15803d;
-  --skin-warning: #a16207;
-  --skin-error: #b91c1c;
-  --skin-info: #0369a1;
-  --skin-deep: #e1e6e4;
-  --skin-high: #fcfdfc;
-  --skin-scene: #eff3f1;
-  --skin-scrim: #06525c59;
-  --skin-shadow: #06525c1f;
+/* ---- 青瓷夜话 · 暗（celadon-nocturne） ---- */
+html[data-skin='celadon-nocturne'] {
+  color-scheme: dark;
+  --skin-bg: #0c1211;
+  --skin-surface: #141d1b;
+  --skin-ink: #edf2ef;
+  --skin-muted: #869893;
+  --skin-accent: #78d6b8;
+  --skin-accent-ink: #091410;
+  --skin-mark: #f08a5d;
+  --skin-mark-ink: #180c07;
+  --skin-signature: #78d6b8;
+  --skin-success: #4ade80;
+  --skin-warning: #fbbf24;
+  --skin-error: #f87171;
+  --skin-info: #7dd3fc;
+  --skin-deep: #060a0a;
+  --skin-high: #222b29;
+  --skin-scene: #0f1615;
+  --skin-scrim: #060a0ac7;
+  --skin-shadow: #00000080;
   --skin-font-display: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
   --skin-font-text: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
   --skin-font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', monospace;
@@ -489,6 +500,503 @@ html[data-skin='teal-paper'] {
   --skin-radius-xl: 20px;
   --skin-radius-2xl: 24px;
   --skin-radius-3xl: 32px;
+  --part-app-bg-image: radial-gradient(115% 80% at 86% 6%, rgba(120, 214, 184, 0.08) 0%, transparent 58%);
+  --part-app-bg-size: cover;
+  --part-app-bg-position: center;
+  --part-app-bg-repeat: no-repeat;
+  --part-app-bg-opacity: 1;
+  --part-app-scrim: none;
+  --part-app-blend: normal;
+  --part-shell-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22180%22%20height%3D%22180%22%20viewBox%3D%220%200%20180%20180%22%20fill%3D%22none%22%3E%20%3Cg%20stroke%3D%22%2378d6b8%22%20stroke-opacity%3D%220.12%22%20stroke-width%3D%220.6%22%3E%20%3Cpath%20d%3D%22M0%2036%20L64%2078%20L142%2022%20L180%2044%22%20%2F%3E%20%3Cpath%20d%3D%22M64%2078%20L92%20148%20L180%20126%22%20%2F%3E%20%3Cpath%20d%3D%22M0%20132%20L48%20112%20L92%20148%22%20%2F%3E%20%3Cpath%20d%3D%22M142%2022%20L128%2096%20L180%2084%22%20%2F%3E%20%3C%2Fg%3E%20%3Cpath%20d%3D%22M0%2090%20H180%20M90%200%20V180%22%20stroke%3D%22%23edf2ef%22%20stroke-opacity%3D%220.035%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-shell-bg-size: 180px 180px;
+  --part-shell-bg-position: center;
+  --part-shell-bg-repeat: repeat;
+  --part-shell-bg-opacity: 0.25;
+  --part-shell-scrim: none;
+  --part-shell-blend: normal;
+  --part-nav-bg-image: linear-gradient(180deg, rgba(120, 214, 184, 0.04) 0%, transparent 48%), url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22180%22%20height%3D%22180%22%20viewBox%3D%220%200%20180%20180%22%20fill%3D%22none%22%3E%20%3Cg%20stroke%3D%22%2378d6b8%22%20stroke-opacity%3D%220.12%22%20stroke-width%3D%220.6%22%3E%20%3Cpath%20d%3D%22M0%2036%20L64%2078%20L142%2022%20L180%2044%22%20%2F%3E%20%3Cpath%20d%3D%22M64%2078%20L92%20148%20L180%20126%22%20%2F%3E%20%3Cpath%20d%3D%22M0%20132%20L48%20112%20L92%20148%22%20%2F%3E%20%3Cpath%20d%3D%22M142%2022%20L128%2096%20L180%2084%22%20%2F%3E%20%3C%2Fg%3E%20%3Cpath%20d%3D%22M0%2090%20H180%20M90%200%20V180%22%20stroke%3D%22%23edf2ef%22%20stroke-opacity%3D%220.035%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-nav-bg-size: 180px 180px;
+  --part-nav-bg-position: center;
+  --part-nav-bg-repeat: repeat;
+  --part-nav-bg-opacity: 0.24;
+  --part-nav-scrim: none;
+  --part-nav-blend: normal;
+  --part-welcome-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201200%20800%22%20fill%3D%22none%22%3E%20%3Cdefs%3E%20%3CradialGradient%20id%3D%22cn-mist%22%20cx%3D%2276%25%22%20cy%3D%2268%25%22%20r%3D%2258%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%2378d6b8%22%20stop-opacity%3D%220.18%22%20%2F%3E%20%3Cstop%20offset%3D%2255%25%22%20stop-color%3D%22%2378d6b8%22%20stop-opacity%3D%220.05%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%230c1211%22%20stop-opacity%3D%220%22%20%2F%3E%20%3C%2FradialGradient%3E%20%3ClinearGradient%20id%3D%22cn-arc%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%2378d6b8%22%20stop-opacity%3D%220.08%22%20%2F%3E%20%3Cstop%20offset%3D%2255%25%22%20stop-color%3D%22%2378d6b8%22%20stop-opacity%3D%220.34%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23edf2ef%22%20stop-opacity%3D%220.12%22%20%2F%3E%20%3C%2FlinearGradient%3E%20%3C%2Fdefs%3E%20%3Crect%20width%3D%221200%22%20height%3D%22800%22%20fill%3D%22url(%23cn-mist)%22%20%2F%3E%20%3Cg%20stroke%3D%22url(%23cn-arc)%22%20stroke-width%3D%221%22%3E%20%3Cellipse%20cx%3D%22920%22%20cy%3D%22600%22%20rx%3D%22220%22%20ry%3D%22120%22%20%2F%3E%20%3Cellipse%20cx%3D%22920%22%20cy%3D%22600%22%20rx%3D%22340%22%20ry%3D%22185%22%20stroke-opacity%3D%220.65%22%20stroke-dasharray%3D%225%207%22%20%2F%3E%20%3Cellipse%20cx%3D%22920%22%20cy%3D%22600%22%20rx%3D%22480%22%20ry%3D%22260%22%20stroke-opacity%3D%220.35%22%20%2F%3E%20%3Cpath%20d%3D%22M%20120%20740%20Q%20480%20560%2C%20820%20680%20T%201200%20460%22%20stroke-opacity%3D%220.32%22%20%2F%3E%20%3Cpath%20d%3D%22M%20240%20800%20Q%20560%20630%2C%20880%20730%20T%201200%20540%22%20stroke-opacity%3D%220.2%22%20%2F%3E%20%3C%2Fg%3E%20%3Ccircle%20cx%3D%22920%22%20cy%3D%22600%22%20r%3D%223%22%20fill%3D%22%2378d6b8%22%20fill-opacity%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-welcome-bg-size: cover;
+  --part-welcome-bg-position: right bottom;
+  --part-welcome-bg-repeat: no-repeat;
+  --part-welcome-bg-opacity: 0.72;
+  --part-welcome-scrim: radial-gradient(circle at 38% 42%, rgba(12, 18, 17, 0.35) 0%, rgba(12, 18, 17, 0.72) 100%);
+  --part-welcome-blend: normal;
+  --part-card-bg-image: linear-gradient(145deg, rgba(237, 242, 239, 0.03) 0%, transparent 55%);
+  --part-card-bg-size: cover;
+  --part-card-bg-position: center;
+  --part-card-bg-repeat: no-repeat;
+  --part-card-bg-opacity: 1;
+  --part-card-scrim: none;
+  --part-card-blend: normal;
+  --part-composer-bg-image: linear-gradient(180deg, rgba(120, 214, 184, 0.06) 0%, transparent 65%);
+  --part-composer-bg-size: cover;
+  --part-composer-bg-position: center;
+  --part-composer-bg-repeat: no-repeat;
+  --part-composer-bg-opacity: 1;
+  --part-composer-scrim: none;
+  --part-composer-blend: normal;
+  --part-modal-bg-image: radial-gradient(90% 60% at 15% 0%, rgba(120, 214, 184, 0.07) 0%, transparent 60%);
+  --part-modal-bg-size: cover;
+  --part-modal-bg-position: center;
+  --part-modal-bg-repeat: no-repeat;
+  --part-modal-bg-opacity: 1;
+  --part-modal-scrim: none;
+  --part-modal-blend: normal;
+}
+
+/* ---- 朱砂黑胶 · 暗（vermilion-vinyl） ---- */
+html[data-skin='vermilion-vinyl'] {
+  color-scheme: dark;
+  --skin-bg: #120f0e;
+  --skin-surface: #1c1715;
+  --skin-ink: #f5efe8;
+  --skin-muted: #a3968e;
+  --skin-accent: #ff6e4a;
+  --skin-accent-ink: #140b08;
+  --skin-mark: #f2c14e;
+  --skin-mark-ink: #141005;
+  --skin-signature: #ff6e4a;
+  --skin-success: #4ade80;
+  --skin-warning: #fbbf24;
+  --skin-error: #f87171;
+  --skin-info: #7dd3fc;
+  --skin-deep: #0a0807;
+  --skin-high: #2a2523;
+  --skin-scene: #161211;
+  --skin-scrim: #0a0807c7;
+  --skin-shadow: #00000080;
+  --skin-font-display: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
+  --skin-font-text: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
+  --skin-font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', monospace;
+  --skin-button-radius: 4px;
+  --skin-radius-sm: 3px;
+  --skin-radius-base: 4px;
+  --skin-radius-lg: 6px;
+  --skin-radius-xl: 8px;
+  --skin-radius-2xl: 10px;
+  --skin-radius-3xl: 14px;
+  --part-app-bg-image: radial-gradient(120% 80% at 84% 2%, rgba(255, 110, 74, 0.08) 0%, transparent 56%);
+  --part-app-bg-size: cover;
+  --part-app-bg-position: center;
+  --part-app-bg-repeat: no-repeat;
+  --part-app-bg-opacity: 1;
+  --part-app-scrim: none;
+  --part-app-blend: normal;
+  --part-shell-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22160%22%20height%3D%22160%22%20viewBox%3D%220%200%20160%20160%22%20fill%3D%22none%22%3E%20%3Cg%20stroke%3D%22%23f5efe8%22%20stroke-opacity%3D%220.06%22%20stroke-width%3D%220.6%22%3E%20%3Cline%20x1%3D%220%22%20y1%3D%2212%22%20x2%3D%22160%22%20y2%3D%2212%22%20%2F%3E%20%3Cline%20x1%3D%220%22%20y1%3D%2236%22%20x2%3D%22160%22%20y2%3D%2236%22%20%2F%3E%20%3Cline%20x1%3D%220%22%20y1%3D%2268%22%20x2%3D%22160%22%20y2%3D%2268%22%20%2F%3E%20%3Cline%20x1%3D%220%22%20y1%3D%2296%22%20x2%3D%22160%22%20y2%3D%2296%22%20%2F%3E%20%3Cline%20x1%3D%220%22%20y1%3D%22124%22%20x2%3D%22160%22%20y2%3D%22124%22%20%2F%3E%20%3Cline%20x1%3D%220%22%20y1%3D%22148%22%20x2%3D%22160%22%20y2%3D%22148%22%20%2F%3E%20%3C%2Fg%3E%20%3Cpath%20d%3D%22M%2020%200%20V%20160%20M%20100%200%20V%20160%22%20stroke%3D%22%23ff6e4a%22%20stroke-opacity%3D%220.05%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-shell-bg-size: 160px 160px;
+  --part-shell-bg-position: center;
+  --part-shell-bg-repeat: repeat;
+  --part-shell-bg-opacity: 0.26;
+  --part-shell-scrim: none;
+  --part-shell-blend: normal;
+  --part-nav-bg-image: linear-gradient(180deg, rgba(255, 110, 74, 0.04) 0%, transparent 45%), url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22160%22%20height%3D%22160%22%20viewBox%3D%220%200%20160%20160%22%20fill%3D%22none%22%3E%20%3Cg%20stroke%3D%22%23f5efe8%22%20stroke-opacity%3D%220.06%22%20stroke-width%3D%220.6%22%3E%20%3Cline%20x1%3D%220%22%20y1%3D%2212%22%20x2%3D%22160%22%20y2%3D%2212%22%20%2F%3E%20%3Cline%20x1%3D%220%22%20y1%3D%2236%22%20x2%3D%22160%22%20y2%3D%2236%22%20%2F%3E%20%3Cline%20x1%3D%220%22%20y1%3D%2268%22%20x2%3D%22160%22%20y2%3D%2268%22%20%2F%3E%20%3Cline%20x1%3D%220%22%20y1%3D%2296%22%20x2%3D%22160%22%20y2%3D%2296%22%20%2F%3E%20%3Cline%20x1%3D%220%22%20y1%3D%22124%22%20x2%3D%22160%22%20y2%3D%22124%22%20%2F%3E%20%3Cline%20x1%3D%220%22%20y1%3D%22148%22%20x2%3D%22160%22%20y2%3D%22148%22%20%2F%3E%20%3C%2Fg%3E%20%3Cpath%20d%3D%22M%2020%200%20V%20160%20M%20100%200%20V%20160%22%20stroke%3D%22%23ff6e4a%22%20stroke-opacity%3D%220.05%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-nav-bg-size: 160px 160px;
+  --part-nav-bg-position: center;
+  --part-nav-bg-repeat: repeat;
+  --part-nav-bg-opacity: 0.24;
+  --part-nav-scrim: none;
+  --part-nav-blend: normal;
+  --part-welcome-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201200%20800%22%20fill%3D%22none%22%3E%20%3Cdefs%3E%20%3CradialGradient%20id%3D%22vv-glow%22%20cx%3D%2280%25%22%20cy%3D%2274%25%22%20r%3D%2255%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23ff6e4a%22%20stop-opacity%3D%220.20%22%20%2F%3E%20%3Cstop%20offset%3D%2250%25%22%20stop-color%3D%22%23f2c14e%22%20stop-opacity%3D%220.06%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23120f0e%22%20stop-opacity%3D%220%22%20%2F%3E%20%3C%2FradialGradient%3E%20%3ClinearGradient%20id%3D%22vv-ring%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23f2c14e%22%20stop-opacity%3D%220.16%22%20%2F%3E%20%3Cstop%20offset%3D%2250%25%22%20stop-color%3D%22%23ff6e4a%22%20stop-opacity%3D%220.34%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23f5efe8%22%20stop-opacity%3D%220.08%22%20%2F%3E%20%3C%2FlinearGradient%3E%20%3C%2Fdefs%3E%20%3Crect%20width%3D%221200%22%20height%3D%22800%22%20fill%3D%22url(%23vv-glow)%22%20%2F%3E%20%3Cg%20stroke%3D%22url(%23vv-ring)%22%20stroke-width%3D%220.9%22%3E%20%3Ccircle%20cx%3D%22960%22%20cy%3D%22600%22%20r%3D%2295%22%20%2F%3E%20%3Ccircle%20cx%3D%22960%22%20cy%3D%22600%22%20r%3D%22145%22%20stroke-opacity%3D%220.7%22%20%2F%3E%20%3Ccircle%20cx%3D%22960%22%20cy%3D%22600%22%20r%3D%22205%22%20stroke-opacity%3D%220.55%22%20stroke-dasharray%3D%2210%204%22%20%2F%3E%20%3Ccircle%20cx%3D%22960%22%20cy%3D%22600%22%20r%3D%22275%22%20stroke-opacity%3D%220.45%22%20%2F%3E%20%3Ccircle%20cx%3D%22960%22%20cy%3D%22600%22%20r%3D%22355%22%20stroke-opacity%3D%220.3%22%20%2F%3E%20%3Ccircle%20cx%3D%22960%22%20cy%3D%22600%22%20r%3D%22445%22%20stroke-opacity%3D%220.22%22%20stroke-dasharray%3D%223%206%22%20%2F%3E%20%3Cline%20x1%3D%22680%22%20y1%3D%22200%22%20x2%3D%22880%22%20y2%3D%22540%22%20stroke%3D%22%23f2c14e%22%20stroke-opacity%3D%220.28%22%20stroke-width%3D%221.2%22%20%2F%3E%20%3C%2Fg%3E%20%3Ccircle%20cx%3D%22960%22%20cy%3D%22600%22%20r%3D%224%22%20fill%3D%22%23ff6e4a%22%20fill-opacity%3D%220.6%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-welcome-bg-size: cover;
+  --part-welcome-bg-position: right bottom;
+  --part-welcome-bg-repeat: no-repeat;
+  --part-welcome-bg-opacity: 0.72;
+  --part-welcome-scrim: radial-gradient(circle at 38% 42%, rgba(18, 15, 14, 0.35) 0%, rgba(18, 15, 14, 0.74) 100%);
+  --part-welcome-blend: normal;
+  --part-card-bg-image: linear-gradient(145deg, rgba(245, 239, 232, 0.03) 0%, transparent 55%);
+  --part-card-bg-size: cover;
+  --part-card-bg-position: center;
+  --part-card-bg-repeat: no-repeat;
+  --part-card-bg-opacity: 1;
+  --part-card-scrim: none;
+  --part-card-blend: normal;
+  --part-composer-bg-image: linear-gradient(180deg, rgba(242, 193, 78, 0.05) 0%, transparent 60%);
+  --part-composer-bg-size: cover;
+  --part-composer-bg-position: center;
+  --part-composer-bg-repeat: no-repeat;
+  --part-composer-bg-opacity: 1;
+  --part-composer-scrim: none;
+  --part-composer-blend: normal;
+  --part-modal-bg-image: radial-gradient(90% 60% at 15% 0%, rgba(255, 110, 74, 0.07) 0%, transparent 60%);
+  --part-modal-bg-size: cover;
+  --part-modal-bg-position: center;
+  --part-modal-bg-repeat: no-repeat;
+  --part-modal-bg-opacity: 1;
+  --part-modal-scrim: none;
+  --part-modal-blend: normal;
+}
+
+/* ---- 雪花石膏 · 亮（alabaster-studio） ---- */
+html[data-skin='alabaster-studio'] {
+  color-scheme: light;
+  --skin-bg: #f5f2eb;
+  --skin-surface: #ebe6dc;
+  --skin-ink: #1a1917;
+  --skin-muted: #5e5a52;
+  --skin-accent: #1d5c4e;
+  --skin-accent-ink: #f5f2eb;
+  --skin-mark: #b53d24;
+  --skin-mark-ink: #f5f2eb;
+  --skin-signature: #1d5c4e;
+  --skin-success: #15803d;
+  --skin-warning: #a16207;
+  --skin-error: #b91c1c;
+  --skin-info: #0369a1;
+  --skin-deep: #e1dcd2;
+  --skin-high: #fcfbfa;
+  --skin-scene: #eeeae0;
+  --skin-scrim: #1a191759;
+  --skin-shadow: #1a19171f;
+  --skin-font-display: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', Georgia, serif;
+  --skin-font-text: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
+  --skin-font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', monospace;
+  --skin-button-radius: 10px;
+  --skin-radius-sm: 8px;
+  --skin-radius-base: 10px;
+  --skin-radius-lg: 16px;
+  --skin-radius-xl: 20px;
+  --skin-radius-2xl: 24px;
+  --skin-radius-3xl: 32px;
+  --part-app-bg-image: radial-gradient(110% 75% at 88% 4%, rgba(200, 75, 49, 0.06) 0%, transparent 55%);
+  --part-app-bg-size: cover;
+  --part-app-bg-position: center;
+  --part-app-bg-repeat: no-repeat;
+  --part-app-bg-opacity: 1;
+  --part-app-scrim: none;
+  --part-app-blend: normal;
+  --part-shell-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22160%22%20height%3D%22160%22%20viewBox%3D%220%200%20160%20160%22%20fill%3D%22none%22%3E%20%3Cfilter%20id%3D%22as-noise%22%3E%20%3CfeTurbulence%20type%3D%22fractalNoise%22%20baseFrequency%3D%220.75%22%20numOctaves%3D%223%22%20stitchTiles%3D%22stitch%22%20%2F%3E%20%3CfeColorMatrix%20type%3D%22matrix%22%20values%3D%220%200%200%200%200.12%200%200%200%200%200.11%200%200%200%200%200.09%200%200%200%200.12%200%22%20%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D%22160%22%20height%3D%22160%22%20filter%3D%22url(%23as-noise)%22%20%2F%3E%20%3Cpath%20d%3D%22M0%2040%20H160%20M0%20120%20H160%22%20stroke%3D%22%231d5c4e%22%20stroke-opacity%3D%220.06%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-shell-bg-size: 160px 160px;
+  --part-shell-bg-position: center;
+  --part-shell-bg-repeat: repeat;
+  --part-shell-bg-opacity: 0.26;
+  --part-shell-scrim: none;
+  --part-shell-blend: normal;
+  --part-nav-bg-image: linear-gradient(180deg, rgba(29, 92, 78, 0.035) 0%, transparent 45%), url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22160%22%20height%3D%22160%22%20viewBox%3D%220%200%20160%20160%22%20fill%3D%22none%22%3E%20%3Cfilter%20id%3D%22as-noise%22%3E%20%3CfeTurbulence%20type%3D%22fractalNoise%22%20baseFrequency%3D%220.75%22%20numOctaves%3D%223%22%20stitchTiles%3D%22stitch%22%20%2F%3E%20%3CfeColorMatrix%20type%3D%22matrix%22%20values%3D%220%200%200%200%200.12%200%200%200%200%200.11%200%200%200%200%200.09%200%200%200%200.12%200%22%20%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D%22160%22%20height%3D%22160%22%20filter%3D%22url(%23as-noise)%22%20%2F%3E%20%3Cpath%20d%3D%22M0%2040%20H160%20M0%20120%20H160%22%20stroke%3D%22%231d5c4e%22%20stroke-opacity%3D%220.06%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-nav-bg-size: 160px 160px;
+  --part-nav-bg-position: center;
+  --part-nav-bg-repeat: repeat;
+  --part-nav-bg-opacity: 0.25;
+  --part-nav-scrim: none;
+  --part-nav-blend: normal;
+  --part-welcome-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201200%20800%22%20fill%3D%22none%22%3E%20%3Cdefs%3E%20%3CradialGradient%20id%3D%22as-sun%22%20cx%3D%2282%25%22%20cy%3D%2222%25%22%20r%3D%2260%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23e8d8be%22%20stop-opacity%3D%220.55%22%20%2F%3E%20%3Cstop%20offset%3D%2250%25%22%20stop-color%3D%22%23d4cbb8%22%20stop-opacity%3D%220.18%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23f5f2eb%22%20stop-opacity%3D%220%22%20%2F%3E%20%3C%2FradialGradient%3E%20%3ClinearGradient%20id%3D%22as-arch%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%231d5c4e%22%20stop-opacity%3D%220.26%22%20%2F%3E%20%3Cstop%20offset%3D%2260%25%22%20stop-color%3D%22%23c84b31%22%20stop-opacity%3D%220.16%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%231a1917%22%20stop-opacity%3D%220.06%22%20%2F%3E%20%3C%2FlinearGradient%3E%20%3Cpattern%20id%3D%22as-grid%22%20width%3D%2272%22%20height%3D%2272%22%20patternUnits%3D%22userSpaceOnUse%22%3E%20%3Cpath%20d%3D%22M%2072%200%20L%200%200%200%2072%22%20stroke%3D%22%231a1917%22%20stroke-opacity%3D%220.04%22%20stroke-width%3D%220.75%22%20%2F%3E%20%3C%2Fpattern%3E%20%3C%2Fdefs%3E%20%3Crect%20width%3D%221200%22%20height%3D%22800%22%20fill%3D%22url(%23as-grid)%22%20%2F%3E%20%3Crect%20width%3D%221200%22%20height%3D%22800%22%20fill%3D%22url(%23as-sun)%22%20%2F%3E%20%3Cg%20stroke%3D%22url(%23as-arch)%22%20stroke-width%3D%221.2%22%3E%20%3Cpath%20d%3D%22M%20760%20800%20V%20390%20A%20180%20180%200%200%201%201120%20390%20V%20800%22%20%2F%3E%20%3Cpath%20d%3D%22M%20820%20800%20V%20420%20A%20120%20120%200%200%201%201060%20420%20V%20800%22%20stroke-opacity%3D%220.55%22%20%2F%3E%20%3Ccircle%20cx%3D%22940%22%20cy%3D%22390%22%20r%3D%22240%22%20stroke-dasharray%3D%223%207%22%20stroke-opacity%3D%220.45%22%20%2F%3E%20%3Cpath%20d%3D%22M%20140%20680%20Q%20460%20520%2C%20740%20660%20T%201180%20540%22%20stroke-opacity%3D%220.35%22%20%2F%3E%20%3Cpath%20d%3D%22M%2080%20740%20Q%20420%20590%2C%20720%20710%20T%201160%20610%22%20stroke-opacity%3D%220.22%22%20%2F%3E%20%3C%2Fg%3E%20%3Cg%20fill%3D%22%23c84b31%22%20fill-opacity%3D%220.42%22%3E%20%3Ccircle%20cx%3D%22940%22%20cy%3D%22210%22%20r%3D%223%22%20%2F%3E%20%3Ccircle%20cx%3D%22760%22%20cy%3D%22390%22%20r%3D%222.5%22%20%2F%3E%20%3Ccircle%20cx%3D%221120%22%20cy%3D%22390%22%20r%3D%222.5%22%20%2F%3E%20%3C%2Fg%3E%20%3C%2Fsvg%3E");
+  --part-welcome-bg-size: cover;
+  --part-welcome-bg-position: right bottom;
+  --part-welcome-bg-repeat: no-repeat;
+  --part-welcome-bg-opacity: 0.78;
+  --part-welcome-scrim: radial-gradient(circle at 38% 45%, rgba(245, 242, 235, 0.72) 0%, rgba(245, 242, 235, 0.25) 100%);
+  --part-welcome-blend: normal;
+  --part-card-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22240%22%20height%3D%22120%22%20viewBox%3D%220%200%20240%20120%22%20fill%3D%22none%22%3E%20%3Cdefs%3E%20%3ClinearGradient%20id%3D%22as-sheen%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23ffffff%22%20stop-opacity%3D%220.45%22%20%2F%3E%20%3Cstop%20offset%3D%2255%25%22%20stop-color%3D%22%23f5f2eb%22%20stop-opacity%3D%220.08%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%231d5c4e%22%20stop-opacity%3D%220.05%22%20%2F%3E%20%3C%2FlinearGradient%3E%20%3C%2Fdefs%3E%20%3Crect%20width%3D%22240%22%20height%3D%22120%22%20fill%3D%22url(%23as-sheen)%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-card-bg-size: cover;
+  --part-card-bg-position: center;
+  --part-card-bg-repeat: no-repeat;
+  --part-card-bg-opacity: 0.26;
+  --part-card-scrim: none;
+  --part-card-blend: normal;
+  --part-composer-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22240%22%20height%3D%22120%22%20viewBox%3D%220%200%20240%20120%22%20fill%3D%22none%22%3E%20%3Cdefs%3E%20%3ClinearGradient%20id%3D%22as-sheen%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23ffffff%22%20stop-opacity%3D%220.45%22%20%2F%3E%20%3Cstop%20offset%3D%2255%25%22%20stop-color%3D%22%23f5f2eb%22%20stop-opacity%3D%220.08%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%231d5c4e%22%20stop-opacity%3D%220.05%22%20%2F%3E%20%3C%2FlinearGradient%3E%20%3C%2Fdefs%3E%20%3Crect%20width%3D%22240%22%20height%3D%22120%22%20fill%3D%22url(%23as-sheen)%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-composer-bg-size: cover;
+  --part-composer-bg-position: center;
+  --part-composer-bg-repeat: no-repeat;
+  --part-composer-bg-opacity: 0.28;
+  --part-composer-scrim: none;
+  --part-composer-blend: normal;
+  --part-modal-bg-image: radial-gradient(95% 65% at 12% 0%, rgba(29, 92, 78, 0.05) 0%, transparent 58%);
+  --part-modal-bg-size: cover;
+  --part-modal-bg-position: center;
+  --part-modal-bg-repeat: no-repeat;
+  --part-modal-bg-opacity: 1;
+  --part-modal-scrim: none;
+  --part-modal-blend: normal;
+}
+
+/* ---- 霁蓝青花 · 亮（cobalt-porcelain） ---- */
+html[data-skin='cobalt-porcelain'] {
+  color-scheme: light;
+  --skin-bg: #f6f7f9;
+  --skin-surface: #eaeef3;
+  --skin-ink: #111827;
+  --skin-muted: #4e5d73;
+  --skin-accent: #1e40af;
+  --skin-accent-ink: #f6f7f9;
+  --skin-mark: #9a4608;
+  --skin-mark-ink: #f6f7f9;
+  --skin-signature: #1e40af;
+  --skin-success: #15803d;
+  --skin-warning: #a16207;
+  --skin-error: #b91c1c;
+  --skin-info: #0369a1;
+  --skin-deep: #e0e4e9;
+  --skin-high: #fcfcfd;
+  --skin-scene: #eef1f5;
+  --skin-scrim: #11182759;
+  --skin-shadow: #1118271f;
+  --skin-font-display: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
+  --skin-font-text: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
+  --skin-font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', monospace;
+  --skin-button-radius: 8px;
+  --skin-radius-sm: 6px;
+  --skin-radius-base: 8px;
+  --skin-radius-lg: 12px;
+  --skin-radius-xl: 16px;
+  --skin-radius-2xl: 20px;
+  --skin-radius-3xl: 28px;
+  --part-app-bg-image: radial-gradient(110% 75% at 88% 4%, rgba(30, 64, 175, 0.06) 0%, transparent 56%);
+  --part-app-bg-size: cover;
+  --part-app-bg-position: center;
+  --part-app-bg-repeat: no-repeat;
+  --part-app-bg-opacity: 1;
+  --part-app-scrim: none;
+  --part-app-blend: normal;
+  --part-shell-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22160%22%20height%3D%22160%22%20viewBox%3D%220%200%20160%20160%22%20fill%3D%22none%22%3E%20%3Cg%20fill%3D%22%231e40af%22%20fill-opacity%3D%220.06%22%3E%20%3Ccircle%20cx%3D%2224%22%20cy%3D%2228%22%20r%3D%221%22%20%2F%3E%20%3Ccircle%20cx%3D%2288%22%20cy%3D%2252%22%20r%3D%220.8%22%20%2F%3E%20%3Ccircle%20cx%3D%22136%22%20cy%3D%2218%22%20r%3D%221%22%20%2F%3E%20%3Ccircle%20cx%3D%2248%22%20cy%3D%22116%22%20r%3D%220.9%22%20%2F%3E%20%3Ccircle%20cx%3D%22118%22%20cy%3D%22134%22%20r%3D%221%22%20%2F%3E%20%3C%2Fg%3E%20%3Cpath%20d%3D%22M%200%2080%20H%20160%20M%2080%200%20V%20160%22%20stroke%3D%22%231e40af%22%20stroke-opacity%3D%220.045%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-shell-bg-size: 160px 160px;
+  --part-shell-bg-position: center;
+  --part-shell-bg-repeat: repeat;
+  --part-shell-bg-opacity: 0.26;
+  --part-shell-scrim: none;
+  --part-shell-blend: normal;
+  --part-nav-bg-image: linear-gradient(180deg, rgba(30, 64, 175, 0.035) 0%, transparent 45%), url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22160%22%20height%3D%22160%22%20viewBox%3D%220%200%20160%20160%22%20fill%3D%22none%22%3E%20%3Cg%20fill%3D%22%231e40af%22%20fill-opacity%3D%220.06%22%3E%20%3Ccircle%20cx%3D%2224%22%20cy%3D%2228%22%20r%3D%221%22%20%2F%3E%20%3Ccircle%20cx%3D%2288%22%20cy%3D%2252%22%20r%3D%220.8%22%20%2F%3E%20%3Ccircle%20cx%3D%22136%22%20cy%3D%2218%22%20r%3D%221%22%20%2F%3E%20%3Ccircle%20cx%3D%2248%22%20cy%3D%22116%22%20r%3D%220.9%22%20%2F%3E%20%3Ccircle%20cx%3D%22118%22%20cy%3D%22134%22%20r%3D%221%22%20%2F%3E%20%3C%2Fg%3E%20%3Cpath%20d%3D%22M%200%2080%20H%20160%20M%2080%200%20V%20160%22%20stroke%3D%22%231e40af%22%20stroke-opacity%3D%220.045%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-nav-bg-size: 160px 160px;
+  --part-nav-bg-position: center;
+  --part-nav-bg-repeat: repeat;
+  --part-nav-bg-opacity: 0.25;
+  --part-nav-scrim: none;
+  --part-nav-blend: normal;
+  --part-welcome-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201200%20800%22%20fill%3D%22none%22%3E%20%3Cdefs%3E%20%3CradialGradient%20id%3D%22cp-glaze%22%20cx%3D%2280%25%22%20cy%3D%2224%25%22%20r%3D%2258%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23dbeafe%22%20stop-opacity%3D%220.55%22%20%2F%3E%20%3Cstop%20offset%3D%2255%25%22%20stop-color%3D%22%231e40af%22%20stop-opacity%3D%220.06%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23f6f7f9%22%20stop-opacity%3D%220%22%20%2F%3E%20%3C%2FradialGradient%3E%20%3ClinearGradient%20id%3D%22cp-wave%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%231e40af%22%20stop-opacity%3D%220.24%22%20%2F%3E%20%3Cstop%20offset%3D%2265%25%22%20stop-color%3D%22%239a4608%22%20stop-opacity%3D%220.14%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23111827%22%20stop-opacity%3D%220.06%22%20%2F%3E%20%3C%2FlinearGradient%3E%20%3C%2Fdefs%3E%20%3Crect%20width%3D%221200%22%20height%3D%22800%22%20fill%3D%22url(%23cp-glaze)%22%20%2F%3E%20%3Cg%20stroke%3D%22url(%23cp-wave)%22%20stroke-width%3D%221.15%22%3E%20%3Cpath%20d%3D%22M%20520%20800%20A%20260%20260%200%200%201%201040%20800%22%20%2F%3E%20%3Cpath%20d%3D%22M%20620%20800%20A%20160%20160%200%200%201%20940%20800%22%20stroke-opacity%3D%220.65%22%20%2F%3E%20%3Cpath%20d%3D%22M%20760%20800%20A%20340%20340%200%200%201%201200%20540%22%20stroke-dasharray%3D%224%206%22%20stroke-opacity%3D%220.45%22%20%2F%3E%20%3Cpath%20d%3D%22M%20100%20660%20C%20360%20560%2C%20620%20710%2C%201180%20480%22%20stroke-opacity%3D%220.3%22%20%2F%3E%20%3Cpath%20d%3D%22M%20180%20730%20C%20440%20640%2C%20700%20760%2C%201200%20560%22%20stroke-opacity%3D%220.2%22%20%2F%3E%20%3C%2Fg%3E%20%3Ccircle%20cx%3D%22780%22%20cy%3D%22540%22%20r%3D%223%22%20fill%3D%22%231e40af%22%20fill-opacity%3D%220.42%22%20%2F%3E%20%3Ccircle%20cx%3D%22960%22%20cy%3D%22640%22%20r%3D%222.5%22%20fill%3D%22%239a4608%22%20fill-opacity%3D%220.42%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-welcome-bg-size: cover;
+  --part-welcome-bg-position: right bottom;
+  --part-welcome-bg-repeat: no-repeat;
+  --part-welcome-bg-opacity: 0.78;
+  --part-welcome-scrim: radial-gradient(circle at 38% 45%, rgba(246, 247, 249, 0.74) 0%, rgba(246, 247, 249, 0.25) 100%);
+  --part-welcome-blend: normal;
+  --part-card-bg-image: linear-gradient(145deg, rgba(255, 255, 255, 0.45) 0%, transparent 55%);
+  --part-card-bg-size: cover;
+  --part-card-bg-position: center;
+  --part-card-bg-repeat: no-repeat;
+  --part-card-bg-opacity: 1;
+  --part-card-scrim: none;
+  --part-card-blend: normal;
+  --part-composer-bg-image: linear-gradient(180deg, rgba(30, 64, 175, 0.04) 0%, transparent 60%);
+  --part-composer-bg-size: cover;
+  --part-composer-bg-position: center;
+  --part-composer-bg-repeat: no-repeat;
+  --part-composer-bg-opacity: 1;
+  --part-composer-scrim: none;
+  --part-composer-blend: normal;
+  --part-modal-bg-image: radial-gradient(95% 65% at 12% 0%, rgba(30, 64, 175, 0.05) 0%, transparent 58%);
+  --part-modal-bg-size: cover;
+  --part-modal-bg-position: center;
+  --part-modal-bg-repeat: no-repeat;
+  --part-modal-bg-opacity: 1;
+  --part-modal-scrim: none;
+  --part-modal-blend: normal;
+}
+
+/* ---- 鼠尾草诗集 · 亮（sage-botanical） ---- */
+html[data-skin='sage-botanical'] {
+  color-scheme: light;
+  --skin-bg: #f3f5f0;
+  --skin-surface: #e6ebe1;
+  --skin-ink: #171e16;
+  --skin-muted: #525e4f;
+  --skin-accent: #7c2d3e;
+  --skin-accent-ink: #f3f5f0;
+  --skin-mark: #3b5c14;
+  --skin-mark-ink: #f3f5f0;
+  --skin-signature: #7c2d3e;
+  --skin-success: #15803d;
+  --skin-warning: #a16207;
+  --skin-error: #b91c1c;
+  --skin-info: #0369a1;
+  --skin-deep: #dce1d7;
+  --skin-high: #fbfcfa;
+  --skin-scene: #eaeee5;
+  --skin-scrim: #171e1659;
+  --skin-shadow: #171e161f;
+  --skin-font-display: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', Georgia, serif;
+  --skin-font-text: 'Geist Variable', 'Geist', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', system-ui, sans-serif;
+  --skin-font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', 'Hiragino Sans GB', monospace;
+  --skin-button-radius: 10px;
+  --skin-radius-sm: 8px;
+  --skin-radius-base: 10px;
+  --skin-radius-lg: 16px;
+  --skin-radius-xl: 20px;
+  --skin-radius-2xl: 24px;
+  --skin-radius-3xl: 32px;
+  --part-app-bg-image: radial-gradient(110% 75% at 88% 4%, rgba(124, 45, 62, 0.055) 0%, transparent 55%);
+  --part-app-bg-size: cover;
+  --part-app-bg-position: center;
+  --part-app-bg-repeat: no-repeat;
+  --part-app-bg-opacity: 1;
+  --part-app-scrim: none;
+  --part-app-blend: normal;
+  --part-shell-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22160%22%20height%3D%22160%22%20viewBox%3D%220%200%20160%20160%22%20fill%3D%22none%22%3E%20%3Cfilter%20id%3D%22sb-noise%22%3E%20%3CfeTurbulence%20type%3D%22fractalNoise%22%20baseFrequency%3D%220.7%22%20numOctaves%3D%222%22%20stitchTiles%3D%22stitch%22%20%2F%3E%20%3CfeColorMatrix%20type%3D%22matrix%22%20values%3D%220%200%200%200%200.14%200%200%200%200%200.18%200%200%200%200%200.12%200%200%200%200.11%200%22%20%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D%22160%22%20height%3D%22160%22%20filter%3D%22url(%23sb-noise)%22%20%2F%3E%20%3Cpath%20d%3D%22M%200%2054%20Q%2080%2048%2C%20160%2054%20M%200%20114%20Q%2080%20120%2C%20160%20114%22%20stroke%3D%22%233b5c14%22%20stroke-opacity%3D%220.06%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-shell-bg-size: 160px 160px;
+  --part-shell-bg-position: center;
+  --part-shell-bg-repeat: repeat;
+  --part-shell-bg-opacity: 0.26;
+  --part-shell-scrim: none;
+  --part-shell-blend: normal;
+  --part-nav-bg-image: linear-gradient(180deg, rgba(59, 92, 20, 0.035) 0%, transparent 45%), url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22160%22%20height%3D%22160%22%20viewBox%3D%220%200%20160%20160%22%20fill%3D%22none%22%3E%20%3Cfilter%20id%3D%22sb-noise%22%3E%20%3CfeTurbulence%20type%3D%22fractalNoise%22%20baseFrequency%3D%220.7%22%20numOctaves%3D%222%22%20stitchTiles%3D%22stitch%22%20%2F%3E%20%3CfeColorMatrix%20type%3D%22matrix%22%20values%3D%220%200%200%200%200.14%200%200%200%200%200.18%200%200%200%200%200.12%200%200%200%200.11%200%22%20%2F%3E%20%3C%2Ffilter%3E%20%3Crect%20width%3D%22160%22%20height%3D%22160%22%20filter%3D%22url(%23sb-noise)%22%20%2F%3E%20%3Cpath%20d%3D%22M%200%2054%20Q%2080%2048%2C%20160%2054%20M%200%20114%20Q%2080%20120%2C%20160%20114%22%20stroke%3D%22%233b5c14%22%20stroke-opacity%3D%220.06%22%20stroke-width%3D%220.5%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-nav-bg-size: 160px 160px;
+  --part-nav-bg-position: center;
+  --part-nav-bg-repeat: repeat;
+  --part-nav-bg-opacity: 0.25;
+  --part-nav-scrim: none;
+  --part-nav-blend: normal;
+  --part-welcome-bg-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201200%20800%22%20fill%3D%22none%22%3E%20%3Cdefs%3E%20%3CradialGradient%20id%3D%22sb-sun%22%20cx%3D%2280%25%22%20cy%3D%2222%25%22%20r%3D%2260%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%23dfe7d6%22%20stop-opacity%3D%220.65%22%20%2F%3E%20%3Cstop%20offset%3D%2255%25%22%20stop-color%3D%22%237c2d3e%22%20stop-opacity%3D%220.05%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23f3f5f0%22%20stop-opacity%3D%220%22%20%2F%3E%20%3C%2FradialGradient%3E%20%3ClinearGradient%20id%3D%22sb-stem%22%20x1%3D%220%25%22%20y1%3D%220%25%22%20x2%3D%22100%25%22%20y2%3D%22100%25%22%3E%20%3Cstop%20offset%3D%220%25%22%20stop-color%3D%22%233b5c14%22%20stop-opacity%3D%220.26%22%20%2F%3E%20%3Cstop%20offset%3D%2260%25%22%20stop-color%3D%22%237c2d3e%22%20stop-opacity%3D%220.20%22%20%2F%3E%20%3Cstop%20offset%3D%22100%25%22%20stop-color%3D%22%23171e16%22%20stop-opacity%3D%220.06%22%20%2F%3E%20%3C%2FlinearGradient%3E%20%3C%2Fdefs%3E%20%3Crect%20width%3D%221200%22%20height%3D%22800%22%20fill%3D%22url(%23sb-sun)%22%20%2F%3E%20%3Cg%20stroke%3D%22url(%23sb-stem)%22%20stroke-width%3D%221.2%22%3E%20%3Cpath%20d%3D%22M%20960%20800%20C%20940%20580%2C%20990%20360%2C%201120%20180%22%20%2F%3E%20%3Cpath%20d%3D%22M%20982%20540%20C%20860%20490%2C%20810%20410%2C%20850%20320%20C%20920%20350%2C%20965%20440%2C%20982%20540%20Z%22%20stroke-opacity%3D%220.55%22%20%2F%3E%20%3Cpath%20d%3D%22M%201018%20420%20C%201110%20380%2C%201160%20300%2C%201130%20220%20C%201065%20250%2C%201030%20330%2C%201018%20420%20Z%22%20stroke-opacity%3D%220.45%22%20%2F%3E%20%3Cpath%20d%3D%22M%20966%20660%20C%20820%20620%2C%20740%20550%2C%20750%20450%20C%20840%20480%2C%20920%20570%2C%20966%20660%20Z%22%20stroke-opacity%3D%220.4%22%20%2F%3E%20%3Ccircle%20cx%3D%22960%22%20cy%3D%22480%22%20r%3D%22240%22%20stroke-dasharray%3D%223%207%22%20stroke-opacity%3D%220.3%22%20%2F%3E%20%3C%2Fg%3E%20%3Ccircle%20cx%3D%221120%22%20cy%3D%22180%22%20r%3D%223%22%20fill%3D%22%237c2d3e%22%20fill-opacity%3D%220.45%22%20%2F%3E%20%3C%2Fsvg%3E");
+  --part-welcome-bg-size: cover;
+  --part-welcome-bg-position: right bottom;
+  --part-welcome-bg-repeat: no-repeat;
+  --part-welcome-bg-opacity: 0.78;
+  --part-welcome-scrim: radial-gradient(circle at 38% 45%, rgba(243, 245, 240, 0.74) 0%, rgba(243, 245, 240, 0.25) 100%);
+  --part-welcome-blend: normal;
+  --part-card-bg-image: linear-gradient(145deg, rgba(255, 255, 255, 0.45) 0%, transparent 55%);
+  --part-card-bg-size: cover;
+  --part-card-bg-position: center;
+  --part-card-bg-repeat: no-repeat;
+  --part-card-bg-opacity: 1;
+  --part-card-scrim: none;
+  --part-card-blend: normal;
+  --part-composer-bg-image: linear-gradient(180deg, rgba(124, 45, 62, 0.04) 0%, transparent 60%);
+  --part-composer-bg-size: cover;
+  --part-composer-bg-position: center;
+  --part-composer-bg-repeat: no-repeat;
+  --part-composer-bg-opacity: 1;
+  --part-composer-scrim: none;
+  --part-composer-blend: normal;
+  --part-modal-bg-image: radial-gradient(95% 65% at 12% 0%, rgba(124, 45, 62, 0.05) 0%, transparent 58%);
+  --part-modal-bg-size: cover;
+  --part-modal-bg-position: center;
+  --part-modal-bg-repeat: no-repeat;
+  --part-modal-bg-opacity: 1;
+  --part-modal-scrim: none;
+  --part-modal-blend: normal;
+}
+
+/* ============================================================
+ * @ai00-x/design-system · 部件背景与材质层（Template System v2.0）
+ *
+ * 约定：
+ *   1. 通过 data-part-bg="<slot>" 挂载到部件宿主容器（app/shell/nav/welcome/card/composer/modal）。
+ *   2. 图片与遮罩全部绘制在 ::before 伪元素上（z-index: -1，pointer-events: none），
+ *      不污染子元素 opacity，也不与 background-color 冲突。
+ *   3. 灵动岛（DynamicIsland）豁免，保持固定黑底 chrome。
+ *   4. prefers-contrast: more 时自动隐藏装饰性背景图，保障极端对比度可读性。
+ * ============================================================ */
+
+[data-part-bg] {
+  position: relative;
+  isolation: isolate;
+}
+
+[data-part-bg]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background-image: var(--_part-img, none);
+  background-size: var(--_part-size, cover);
+  background-position: var(--_part-pos, center);
+  background-repeat: var(--_part-repeat, no-repeat);
+  opacity: var(--_part-opacity, 0);
+  mix-blend-mode: var(--_part-blend, normal);
+  transition: opacity var(--motion-duration-base, 0.3s) ease;
+}
+
+[data-part-bg]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--_part-scrim, none);
+}
+
+[data-part-bg='app'] {
+  --_part-img: var(--part-app-bg-image, none);
+  --_part-size: var(--part-app-bg-size, cover);
+  --_part-pos: var(--part-app-bg-position, center);
+  --_part-repeat: var(--part-app-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-app-bg-opacity, 0);
+  --_part-scrim: var(--part-app-scrim, none);
+  --_part-blend: var(--part-app-blend, normal);
+}
+
+[data-part-bg='shell'] {
+  --_part-img: var(--part-shell-bg-image, none);
+  --_part-size: var(--part-shell-bg-size, cover);
+  --_part-pos: var(--part-shell-bg-position, center);
+  --_part-repeat: var(--part-shell-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-shell-bg-opacity, 0);
+  --_part-scrim: var(--part-shell-scrim, none);
+  --_part-blend: var(--part-shell-blend, normal);
+}
+
+[data-part-bg='nav'] {
+  --_part-img: var(--part-nav-bg-image, none);
+  --_part-size: var(--part-nav-bg-size, cover);
+  --_part-pos: var(--part-nav-bg-position, center);
+  --_part-repeat: var(--part-nav-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-nav-bg-opacity, 0);
+  --_part-scrim: var(--part-nav-scrim, none);
+  --_part-blend: var(--part-nav-blend, normal);
+}
+
+[data-part-bg='welcome'] {
+  --_part-img: var(--part-welcome-bg-image, none);
+  --_part-size: var(--part-welcome-bg-size, cover);
+  --_part-pos: var(--part-welcome-bg-position, center);
+  --_part-repeat: var(--part-welcome-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-welcome-bg-opacity, 0);
+  --_part-scrim: var(--part-welcome-scrim, none);
+  --_part-blend: var(--part-welcome-blend, normal);
+}
+
+[data-part-bg='card'] {
+  --_part-img: var(--part-card-bg-image, none);
+  --_part-size: var(--part-card-bg-size, cover);
+  --_part-pos: var(--part-card-bg-position, center);
+  --_part-repeat: var(--part-card-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-card-bg-opacity, 0);
+  --_part-scrim: var(--part-card-scrim, none);
+  --_part-blend: var(--part-card-blend, normal);
+}
+
+[data-part-bg='composer'] {
+  --_part-img: var(--part-composer-bg-image, none);
+  --_part-size: var(--part-composer-bg-size, cover);
+  --_part-pos: var(--part-composer-bg-position, center);
+  --_part-repeat: var(--part-composer-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-composer-bg-opacity, 0);
+  --_part-scrim: var(--part-composer-scrim, none);
+  --_part-blend: var(--part-composer-blend, normal);
+}
+
+[data-part-bg='modal'] {
+  --_part-img: var(--part-modal-bg-image, none);
+  --_part-size: var(--part-modal-bg-size, cover);
+  --_part-pos: var(--part-modal-bg-position, center);
+  --_part-repeat: var(--part-modal-bg-repeat, no-repeat);
+  --_part-opacity: var(--part-modal-bg-opacity, 0);
+  --_part-scrim: var(--part-modal-scrim, none);
+  --_part-blend: var(--part-modal-blend, normal);
+}
+
+@media (prefers-contrast: more) {
+  [data-part-bg]::before,
+  [data-part-bg]::after {
+    opacity: 0 !important;
+    background: none !important;
+  }
 }
 
 /* ============================================================

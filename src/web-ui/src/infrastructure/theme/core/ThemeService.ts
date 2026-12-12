@@ -29,11 +29,18 @@ import {
   checkSkin,
   DEFAULT_SKIN_ID,
   parseSkin,
+  resolveTemplateAsset,
   skinAttributes,
   skinCss,
   type Skin,
   type SkinMode,
 } from '@ai00-x/design-system/skin';
+
+const LEGACY_SKIN_ALIAS: Record<string, string> = {
+  'soot-lime': 'obsidian-atelier',
+  'graphite-orange': 'obsidian-atelier',
+  'teal-paper': 'alabaster-studio',
+};
 
 const log = createLogger('ThemeService');
 
@@ -156,15 +163,20 @@ export class ThemeService {
    * 旧版本的 ThemesConfig 没有 skin 字段，选择只存在于镜像里 —— 不自愈就会每次启动先落默认皮肤。
    */
   private async loadSkinSelection(fallbackMode: SkinMode): Promise<string> {
+    const normalizeId = (raw: unknown): string | null => {
+      if (typeof raw !== 'string') return null;
+      const mapped = LEGACY_SKIN_ALIAS[raw] ?? raw;
+      return this.hasSkin(mapped) ? mapped : null;
+    };
     let configured: string | null = null;
     try {
       const raw = await configAPI.getConfig('themes.skin', { skipRetryOnNotFound: true });
-      if (typeof raw === 'string' && this.hasSkin(raw)) configured = raw;
+      configured = normalizeId(raw);
     } catch (_error) {
       /* 未设置 */
     }
     const mirror = readMirror(SKIN_STORAGE_KEY);
-    const recovered = !configured && mirror && this.hasSkin(mirror) ? mirror : null;
+    const recovered = !configured ? normalizeId(mirror) : null;
     const selected = configured ?? recovered ?? defaultSkinForMode(fallbackMode);
     if (selected !== configured) {
       if (recovered) log.info('Recovered skin selection from localStorage mirror', { id: recovered });
@@ -369,7 +381,7 @@ export class ThemeService {
         style.id = USER_SKIN_STYLE_ID;
         document.head.appendChild(style);
       }
-      style.textContent = skinCss(skin, `html[data-skin='${skin.id}']`);
+      style.textContent = skinCss(skin, `html[data-skin='${skin.id}']`, { resolveAsset: resolveTemplateAsset });
     } else if (style) {
       style.remove();
     }

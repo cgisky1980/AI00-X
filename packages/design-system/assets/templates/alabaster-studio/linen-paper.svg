@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160" fill="none">
+  <filter id="as-noise">
+    <feTurbulence type="fractalNoise" baseFrequency="0.75" numOctaves="3" stitchTiles="stitch" />
+    <feColorMatrix type="matrix" values="0 0 0 0 0.12  0 0 0 0 0.11  0 0 0 0 0.09  0 0 0 0.12 0" />
+  </filter>
+  <rect width="160" height="160" filter="url(#as-noise)" />
+  <path d="M0 40 H160 M0 120 H160" stroke="#1d5c4e" stroke-opacity="0.06" stroke-width="0.5" />
+</svg>

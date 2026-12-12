@@ -124,7 +124,10 @@ pub async fn send_stream(
 
     let (tx, rx) = mpsc::unbounded_channel();
 
-    if let Some(tool_call) = (!island_chat).then(|| try_extract_tool_call(&full_text)).flatten() {
+    if let Some(tool_call) = (!island_chat)
+        .then(|| try_extract_tool_call(&full_text))
+        .flatten()
+    {
         debug!(
             "RWKV tool call extracted: name={:?}, id={:?}",
             tool_call.name, tool_call.id
@@ -617,7 +620,8 @@ mod tests {
     #[test]
     #[ignore = "requires CHAT_STATE_FIXTURES from the data generation workspace"]
     fn replay_single_turn_chat_prefixes() {
-        let fixtures = std::fs::read_to_string(std::env::var("CHAT_STATE_FIXTURES").unwrap()).unwrap();
+        let fixtures =
+            std::fs::read_to_string(std::env::var("CHAT_STATE_FIXTURES").unwrap()).unwrap();
         let mut count = 0;
         for line in fixtures.lines() {
             let row: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -625,7 +629,10 @@ mod tests {
                 Message::system(row["system"].as_str().unwrap().to_owned()),
                 Message::user(row["user"].as_str().unwrap().to_owned()),
             ];
-            assert_eq!(messages_to_prompt_ex(&msgs, None, true), row["expected"].as_str().unwrap());
+            assert_eq!(
+                messages_to_prompt_ex(&msgs, None, true),
+                row["expected"].as_str().unwrap()
+            );
             count += 1;
         }
         assert!(count > 0);

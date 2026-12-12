@@ -24,7 +24,8 @@
     "build": "node scripts/build-tokens.mjs && node scripts/check-skins.mjs",
     "brand:icons": "node scripts/generate-brand-icons.mjs",
     "type-check": "tsc --noEmit",
-    "skin:taste": "node scripts/skin-from-taste.mjs"
+    "skin:taste": "node scripts/skin-from-taste.mjs",
+    "template:new": "node scripts/new-template.mjs"
   },
   "sideEffects": [
     "*.css"

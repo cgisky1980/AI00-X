@@ -16,13 +16,13 @@
 
 const INSPECTOR_SCRIPT_BODY = /* js */ `
 (function () {
-  if (window.__ai00-x_inspector_active) {
-    window.__ai00-x_inspector_cancel && window.__ai00-x_inspector_cancel();
+  if (window['__ai00-x_inspector_active']) {
+    window['__ai00-x_inspector_cancel'] && window['__ai00-x_inspector_cancel']();
     return;
   }
-  window.__ai00-x_inspector_active = true;
+  window['__ai00-x_inspector_active'] = true;
 
-  var LABEL = window.__ai00-x_inspector_label || '';
+  var LABEL = window['__ai00-x_inspector_label'] || '';
   var EVENT_SELECTED = 'browser-inspector-element-selected-' + LABEL;
   var EVENT_CANCELLED = 'browser-inspector-cancelled-' + LABEL;
 
@@ -150,9 +150,9 @@ const INSPECTOR_SCRIPT_BODY = /* js */ `
     document.removeEventListener('keydown', onKeyDown, true);
     try { overlay.parentNode && overlay.parentNode.removeChild(overlay); } catch (e) {}
     try { tooltip.parentNode && tooltip.parentNode.removeChild(tooltip); } catch (e) {}
-    delete window.__ai00-x_inspector_active;
-    delete window.__ai00-x_inspector_cancel;
-    delete window.__ai00-x_inspector_label;
+    delete window['__ai00-x_inspector_active'];
+    delete window['__ai00-x_inspector_cancel'];
+    delete window['__ai00-x_inspector_label'];
   }
 
   // ── event handlers ────────────────────────────────────────────────────────
@@ -193,7 +193,7 @@ const INSPECTOR_SCRIPT_BODY = /* js */ `
     }
   }
 
-  window.__ai00-x_inspector_cancel = function () {
+  window['__ai00-x_inspector_cancel'] = function () {
     emitTauri(EVENT_CANCELLED, null);
     cleanup();
   };
@@ -211,31 +211,60 @@ const INSPECTOR_SCRIPT_BODY = /* js */ `
  */
 export function createInspectorScript(webviewLabel: string): string {
   // Inject the label as a global before the IIFE runs.
-  return `window.__ai00-x_inspector_label = ${JSON.stringify(webviewLabel)};\n${INSPECTOR_SCRIPT_BODY}`;
+  return `window['__ai00-x_inspector_label'] = ${JSON.stringify(webviewLabel)};\n${INSPECTOR_SCRIPT_BODY}`;
 }
 
 /** Script to cancel an active inspector session without triggering a selection. */
 export const CANCEL_INSPECTOR_SCRIPT =
-  `if (window.__ai00-x_inspector_cancel) { window.__ai00-x_inspector_cancel(); }`;
+  `if (window['__ai00-x_inspector_cancel']) { window['__ai00-x_inspector_cancel'](); }`;
 
 /**
- * Script injected into the webview to intercept `target="_blank"` link clicks
- * and navigate in-place instead (Tauri webviews cannot open new windows).
- * Re-injected after every page load since full navigations destroy JS state.
+ * Script injected into every browser page to turn `target="_blank"` /
+ * `window.open` into Ai00-X browser tabs.
+ *
+ * The embedded page already has a permitted `plugin:event|emit` channel, so we
+ * emit `browser:popup` and let the browser shell append a tab. This avoids the
+ * native opener path (and its ACL errors) entirely. Re-injected after every
+ * page load since full navigations destroy JS state.
  */
 export const BLANK_TARGET_INTERCEPT_SCRIPT = `(function(){
-  if(window.__ai00-x_blank_intercept){return;}
-  window.__ai00-x_blank_intercept=true;
-  document.addEventListener('click',function(e){
-    var el=e.target;
+  if(window['__ai00-x_blank_intercept']){return;}
+  window['__ai00-x_blank_intercept']=true;
+  function emit(url){
+    if(!url||!/^https?:/i.test(url))return false;
+    try{
+      var internals=window.__TAURI_INTERNALS__;
+      if(!internals||typeof internals.invoke!=='function')return false;
+      internals.invoke('plugin:event|emit',{event:'browser:popup',payload:{url:url}}).catch(function(){});
+      return true;
+    }catch(e){return false;}
+  }
+  function blankHref(el){
     while(el&&el.tagName!=='A'){el=el.parentElement;}
-    if(!el)return;
-    var t=(el.getAttribute('target')||'').toLowerCase();
-    if(t==='_blank'){
-      e.preventDefault();
-      e.stopPropagation();
-      var href=el.href;
-      if(href){location.href=href;}
-    }
+    if(!el)return '';
+    return (el.getAttribute('target')||'').toLowerCase()==='_blank'?el.href:'';
+  }
+  function onClick(e){
+    var href=blankHref(e.target);
+    if(!href)return;
+    e.preventDefault();
+    e.stopPropagation();
+    if(!emit(href))location.href=href;
+  }
+  document.addEventListener('click',onClick,true);
+  document.addEventListener('auxclick',function(e){
+    if(e.button===1)onClick(e);
   },true);
+  document.addEventListener('submit',function(e){
+    var form=e.target;
+    if(!form||(form.getAttribute('target')||'').toLowerCase()!=='_blank')return;
+    if(emit(form.action))e.preventDefault();
+  },true);
+  var nativeOpen=window.open;
+  window.open=function(url){
+    var target='';
+    try{target=url?new URL(url,location.href).href:'';}catch(e){}
+    if(emit(target))return {closed:false,focus:function(){},blur:function(){},close:function(){this.closed=true;},postMessage:function(){},location:{href:target}};
+    return nativeOpen.apply(window,arguments);
+  };
 })()`;

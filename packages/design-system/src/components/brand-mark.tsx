@@ -9,7 +9,7 @@
  *
  * 变体（单色印，无框无底）：
  *   ink（默认） currentColor——主题自适应，日常场景
- *   seal        皮肤签名色字形（--color-brand-glyph：高亮笔色，对比不足时回落交互色）——门面仪式，一屏一处
+ *   seal        皮肤签名色字形（--color-brand-glyph：随当前皮肤主题主色 accent 变化，对比不足时回落高亮笔 mark）——门面仪式，一屏一处
  *   inverse     底色字形（--color-bg-base）——放在交互色/墨色实体块上
  *   line        同 ink 字形，muted 色——装饰水印
  *   lockup      seal 缩小 + Ai00-X wordmark 横排

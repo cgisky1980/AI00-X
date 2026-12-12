@@ -43,6 +43,16 @@ async function evalWebview(label: string, script: string): Promise<void> {
   await invoke('browser_webview_eval', { request: { label, script } });
 }
 
+/** Install the native fallback for popups the page script cannot intercept. */
+async function installPopupFallback(label: string): Promise<void> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('browser_watch_popups', { request: { label } });
+  } catch (error) {
+    log.warn('Native popup fallback unavailable', error);
+  }
+}
+
 type BrowserHolderWindowHandle = {
   close: () => Promise<void>;
   hide: () => Promise<void>;
@@ -263,17 +273,25 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl, taskI
       }
 
       const label = webviewLabelRef.current;
-      await evalWebview(label, BLANK_TARGET_INTERCEPT_SCRIPT);
+      await installPopupFallback(label);
+      // The page may still be loading; the poll below retries injection.
+      void evalWebview(label, BLANK_TARGET_INTERCEPT_SCRIPT).catch(() => {});
 
       const { invoke } = await import('@tauri-apps/api/core');
+      let injectTick = 0;
       urlPollTimerRef.current = setInterval(() => {
         invoke<string>('browser_get_url', { request: { label } })
           .then((url) => {
-            if (url && url !== currentUrlRef.current) {
+            const changed = !!url && url !== currentUrlRef.current;
+            if (changed) {
               currentUrlRef.current = url;
               setInputValue(url);
               setCurrentUrl(url);
               setError(null);
+            }
+            // Some sites reload the same URL, which wipes the injected script
+            // without changing browser_get_url; keep re-arming it periodically.
+            if (changed || injectTick++ % 3 === 0) {
               evalWebview(label, BLANK_TARGET_INTERCEPT_SCRIPT).catch(() => {});
             }
           })
@@ -332,7 +350,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl, taskI
         })
         .catch((e) => log.warn('Close browser panel webview on deactivate failed', e));
     }
-  }, [closeWebview, ensureHolderWindow, loadUrl, shouldShowWebview, syncWebviewBounds, isTauri]);
+  }, [closeWebview, ensureHolderWindow, isTauri, loadUrl, shouldShowWebview, syncWebviewBounds, taskId]);
 
   // ResizeObserver + window resize → sync bounds
   useEffect(() => {

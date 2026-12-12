@@ -13,7 +13,7 @@ import { checkSkin, skinVars } from '../src/skin/core.js';
 
 const pkgRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const fail = [];
-for (const f of ['css/tokens.css', 'css/skins.css', 'css/index.css', 'css/fonts.css', 'src/skins.ts'])
+for (const f of ['css/tokens.css', 'css/skins.css', 'css/parts.css', 'css/index.css', 'css/fonts.css', 'src/skins.ts', 'src/template-assets.ts'])
   if (!existsSync(join(pkgRoot, f))) fail.push(`缺少产物 ${f}`);
 
 const tokensCss = readFileSync(join(pkgRoot, 'css', 'tokens.css'), 'utf8');
@@ -26,6 +26,11 @@ let warns = 0;
 for (const skin of skins) {
   const vars = skinVars(skin);
   for (const v of used) if (!(v in vars)) fail.push(`${skin.id}/${skin.mode} 未给出 ${v}`);
+  for (const [slot, cfg] of Object.entries(skin.surfaces ?? {})) {
+    if (cfg?.image && cfg.image.startsWith('assets/') && !existsSync(join(pkgRoot, cfg.image))) {
+      fail.push(`${skin.id} 部件 ${slot} 引用的图片不存在: ${cfg.image}`);
+    }
+  }
   for (const i of checkSkin(skin)) {
     const line = `${skin.id}/${i.mode} ${i.label} ${i.ratio.toFixed(2)} < ${i.min}`;
     if (i.level === 'error') fail.push(line);

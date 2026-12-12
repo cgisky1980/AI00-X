@@ -38,6 +38,42 @@ macro_rules! debug_print {
 }
 
 const MAX_SLOTS: usize = 16;
+
+/// chat 模式的采样参数。默认是已验证配方；调试/评测可通过
+/// `set_chat_sampling` 临时覆盖（进程重启回到默认）。
+#[derive(Debug, Clone, Copy)]
+pub struct ChatSampling {
+    pub temperature: f32,
+    pub top_p: f32,
+    pub top_k: usize,
+    pub frequency_penalty: f32,
+}
+
+const CHAT_SAMPLING_DEFAULT: ChatSampling = ChatSampling {
+    temperature: 0.3,
+    // 2026-12-11 评测（12 题 × 3 轮，A/B 对比）：top_p 0.95→0.9 + frequency 0.5→0.8
+    // 把复读/超长从 1/35 降到 0/34，dup4 0.026→0.016，均延迟 1882→1251ms；
+    // 情绪标签命中率基本不变。温度与 top_k 保持已验证基线的 0.3 / 50。
+    top_p: 0.9,
+    top_k: 50,
+    frequency_penalty: 0.8,
+};
+
+static CHAT_SAMPLING: RwLock<Option<ChatSampling>> = RwLock::new(None);
+
+pub fn set_chat_sampling(value: ChatSampling) {
+    if let Ok(mut slot) = CHAT_SAMPLING.write() {
+        *slot = Some(value);
+    }
+}
+
+fn chat_sampling() -> ChatSampling {
+    CHAT_SAMPLING
+        .read()
+        .ok()
+        .and_then(|slot| *slot)
+        .unwrap_or(CHAT_SAMPLING_DEFAULT)
+}
 /// 批量 prefill 的最大批宽：队列里凑够 ≥2 个「无缓存命中」任务即按行并批。
 ///
 /// 并发墙钟：串行 prefill 的 4 路 ~5k token 请求是 4×1.8s ≈ 7.5s，并批后 ≈5.3s
@@ -1589,6 +1625,7 @@ fn prepare_task(
     }
 
     let chat = state_mode == Some(StateMode::Chat);
+    let sampling = chat_sampling();
     Ok(InferenceTask {
         prompt_tokens,
         input_tokens,
@@ -1603,16 +1640,36 @@ fn prepare_task(
         } else {
             params.max_tokens
         },
-        temperature: if chat { 0.3 } else { 1.0 },
-        top_p: if chat { 0.95 } else { params.top_p.clamp(0.0, 1.0) },
+        // 本地一律低温：chat 与非 chat（工具规划/摘要/浏览器代理）都给 0.3。
+        // 之前非 chat 用 1.0，对 JSON 和摘要太散；工具轮的确定性仍由 top_k=1 贪心保证。
+        temperature: if chat {
+            sampling.temperature.clamp(0.01, 2.0)
+        } else {
+            0.3
+        },
+        top_p: if chat {
+            sampling.top_p.clamp(0.01, 1.0)
+        } else {
+            params.top_p.clamp(0.0, 1.0)
+        },
         // top_k=0（调用方未指定）→ 50：CUDA 采样 kernel 快速路径上限 MAXK=50，
         // >50 会落入「逐候选全词表归约」的兜底慢路径。实测（64 token，同机）：
         // top_k 1/8/32/50 均约 29-31ms/token，top_k=128 涨到 ~70ms/token——
         // 本地工具轮此前按 128 走，每轮白付 2-4s。与 rwkv_engine_adapter 口径一致。
         // （top_p<1 时改走 top_k=0 的 top-p 候选路径实测同样 ~30ms/token，无额外收益，故不特判。）
-        top_k: if chat || params.top_k == 0 { 50 } else { params.top_k },
+        top_k: if chat {
+            sampling.top_k.min(50)
+        } else if params.top_k == 0 {
+            50
+        } else {
+            params.top_k
+        },
         presence_penalty: if chat { 0.0 } else { params.presence_penalty },
-        frequency_penalty: if chat { 0.5 } else { params.frequency_penalty },
+        frequency_penalty: if chat {
+            sampling.frequency_penalty.clamp(0.0, 2.0)
+        } else {
+            params.frequency_penalty
+        },
         penalty_decay: if chat || params.penalty_decay == 0.0 {
             0.99654026
         } else {
@@ -1630,8 +1687,11 @@ fn prepare_task(
         steps_done: 0,
         ended_by_stop: false,
         hit_stop: None,
-        json_stop: state_mode.is_some() && !state_mode_fence_stop() && state_mode_json_stop(),
-        fence_stop: state_mode.is_some() && state_mode_fence_stop(),
+        json_stop: !chat
+            && state_mode.is_some()
+            && !state_mode_fence_stop()
+            && state_mode_json_stop(),
+        fence_stop: !chat && state_mode.is_some() && state_mode_fence_stop(),
         json_stop_end: None,
         finish_pending: false,
         state_mode,
@@ -2249,10 +2309,18 @@ fn decode_step(tasks: &mut [Option<InferenceTask>], engine: &mut PoolEngine) -> 
         let mut out = Vec::with_capacity(n);
         for (row, slot) in tasks.iter_mut().enumerate() {
             let t = slot.as_mut().ok_or("decode_step: 活跃前缀存在空洞")?;
-            let logits = engine
-                .model
-                .forward_with_state(&mut engine.slot_states[row], &[t.feed_token])
-                .map_err(|e| format!("decode failed: {}", e))?;
+            // chat 专用路径固定 sequence 内核：batch decode 在 chat state 上
+            // 数值不一致，会退化为重复/乱码。其他模式保持原 batch/串行选择。
+            let logits = if t.state_mode == Some(StateMode::Chat) {
+                engine
+                    .model
+                    .forward_seq_with_state(&mut engine.slot_states[row], &[t.feed_token])
+            } else {
+                engine
+                    .model
+                    .forward_with_state(&mut engine.slot_states[row], &[t.feed_token])
+            }
+            .map_err(|e| format!("decode failed: {}", e))?;
             out.push(sample_token(
                 &logits,
                 t.temperature,
@@ -2298,14 +2366,13 @@ fn decode_step(tasks: &mut [Option<InferenceTask>], engine: &mut PoolEngine) -> 
 /// 角色标记（`User:` / `Assistant:` 等，均以 `:` 结尾）用 `contains`：3B 的
 /// 单个 token 可能一次吐出 `User:(请续写…` 这样的长片段，缓冲结尾不等于
 /// `User:`，旧 `ends_with` 判定把角色标记漏进正文（2026-11-25 s3/s8 实录）。
-/// 其余 stop（`\n\n`、`\n``` `）保持 `ends_with`——工具轮的闭合围栏就是这么判的，
-/// 改成 contains 会把开头围栏当结束（整轮工具调用为空）。
+/// 空行和工具闭标签也可能落在 token 中间。围栏仍只匹配后缀，避免命中开栏。
 fn match_stop(buffer: &str, stops: &[String]) -> Option<String> {
     stops
         .iter()
         .find(|s| {
             !s.is_empty()
-                && if s.ends_with(':') {
+                && if s.ends_with(':') || matches!(s.as_str(), "\n\n" | "</tool_call>") {
                     buffer.contains(s.as_str())
                 } else {
                     buffer.ends_with(s.as_str())
@@ -2317,7 +2384,8 @@ fn match_stop(buffer: &str, stops: &[String]) -> Option<String> {
 /// 返回文本中第一个括号配平 JSON 对象的结束字节位置（跳过字符串内的括号）。
 ///
 /// 分模式请求在生成阶段用它停止；实现与评测脚本 `first_json_object` 同口径。
-fn first_json_object_end(text: &str) -> Option<usize> {    let bytes = text.as_bytes();
+fn first_json_object_end(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
     let mut search = 0;
     while let Some(rel) = text[search..].find('{') {
         let start = search + rel;
@@ -2464,7 +2532,11 @@ fn finalize_task(task: &mut InferenceTask, engine: &mut PoolEngine, _row: Option
         .map(|d| String::from_utf8_lossy(&d).to_string())
         .unwrap_or_default();
     if let Some(ref seq) = task.hit_stop {
-        if let Some(pos) = text.rfind(seq.as_str()) {
+        let pos = match seq.as_str() {
+            "\n\n" | "</tool_call>" => text.find(seq.as_str()),
+            _ => text.rfind(seq.as_str()),
+        };
+        if let Some(pos) = pos {
             text.truncate(pos);
         }
     }
@@ -3854,19 +3926,28 @@ mod special_marker_tests {
         let stops = vec!["\n\nUser:".to_string(), "User:".to_string()];
         assert_eq!(
             match_stop("正文\n\nUser:(请续写第3版", &stops).as_deref(),
-            Some("User:")
+            Some("\n\nUser:")
         );
         assert_eq!(match_stop("正文\n\nUser", &stops), None);
         assert_eq!(match_stop("正文里的 Users 很多", &stops), None);
     }
 
-    /// 非角色 stop（围栏 / 空行）仍只认结尾：开头围栏不能被当结束。
+    /// 围栏不能命中开头；chat 分隔符后带有多余字节时仍然停止。
     #[test]
     fn stop_non_role_only_matches_suffix() {
         let stops = vec!["\n```".to_string(), "\n\n".to_string()];
         assert_eq!(match_stop("\n```json", &stops), None);
         assert_eq!(match_stop("正文\n```", &stops).as_deref(), Some("\n```"));
         assert_eq!(match_stop("正文\n\n", &stops).as_deref(), Some("\n\n"));
+        assert_eq!(
+            match_stop("正文\n\n下一句", &stops).as_deref(),
+            Some("\n\n")
+        );
+        let tool = vec!["</tool_call>".to_string()];
+        assert_eq!(
+            match_stop("{}</tool_call>多余", &tool).as_deref(),
+            Some("</tool_call>")
+        );
     }
 }
 

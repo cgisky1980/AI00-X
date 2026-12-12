@@ -108,9 +108,64 @@ html[data-motion='full'] .island-limbs {
     stroke: var(--gesture-ink);
     stroke-width: calc(var(--size-gap-2) + var(--gesture-outline));
     stroke-linecap: round;
+    stroke-linejoin: round;
   }
-  &[data-level='3'] &__arm { stroke-width: calc(var(--size-gap-2) * 1.125); }
-  &__inside { --gesture-ink: color-mix(in srgb, var(--gesture-rim) 32%, var(--color-bg-primary)); }
+  &__hand-finger {
+    fill: none;
+    stroke: var(--gesture-ink);
+    stroke-width: calc(var(--size-gap-1) * 1.15 + var(--gesture-outline));
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  &__foot {
+    fill: none;
+    stroke: var(--gesture-ink);
+    stroke-width: calc(var(--size-gap-2) * 0.9 + var(--gesture-outline));
+    stroke-linecap: round;
+  }
+  &__hand-pad, &__foot-pad {
+    fill: var(--gesture-ink);
+    stroke: none;
+  }
+  &[data-level='3'] &__arm { stroke-width: calc(var(--size-gap-2) * 1.35); }
+  &[data-level='3'] &__hand-finger { stroke-width: calc(var(--size-gap-1) * 1.45); }
+  &[data-level='3'] &__foot { stroke-width: calc(var(--size-gap-2) * 1.15); }
+  &__inside {
+    --gesture-ink: color-mix(in srgb, var(--gesture-rim) 34%, var(--color-bg-primary));
+  }
+  &__fx {
+    fill: none;
+    stroke: var(--island-accent);
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    &--sparkle {
+      fill: var(--skin-warning);
+      stroke: none;
+    }
+    &--steam {
+      stroke: var(--color-text-secondary);
+      stroke-width: 1.4;
+    }
+    &--float {
+      fill: color-mix(in srgb, var(--island-accent) 28%, transparent);
+      stroke: var(--island-accent);
+      stroke-width: 1.2;
+    }
+    &--notes {
+      fill: var(--skin-warning);
+      stroke: var(--skin-warning);
+      stroke-width: 1.4;
+    }
+    &--confetti {
+      fill: var(--skin-error);
+      stroke: none;
+      rect:nth-child(even), circle:nth-child(even) { fill: var(--island-accent); }
+    }
+    &--pulse {
+      stroke: var(--skin-error);
+      stroke-width: 1.6;
+    }
+  }
   &__prop {
     color: var(--skin-info);
     fill: color-mix(in srgb, currentColor 42%, var(--color-text-primary));
@@ -152,11 +207,17 @@ html[data-motion='full'] .island-limbs {
   }
 }
 
-html[data-motion='reduced'] .island-limbs path {
+html[data-motion='reduced'] .island-limbs path,
+html[data-motion='reduced'] .island-character,
+html[data-motion='reduced'] .island-gesture-preview__stage {
   transition: none;
+  transform: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  html:not([data-motion='full']) .island-limbs path {
+  html:not([data-motion='full']) .island-limbs path,
+  html:not([data-motion='full']) .island-character,
+  html:not([data-motion='full']) .island-gesture-preview__stage {
     transition: none;
+    transform: none;
   }
 }

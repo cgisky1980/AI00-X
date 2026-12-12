@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" fill="none">
+  <defs>
+    <radialGradient id="vv-glow" cx="80%" cy="74%" r="55%">
+      <stop offset="0%" stop-color="#ff6e4a" stop-opacity="0.20" />
+      <stop offset="50%" stop-color="#f2c14e" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#120f0e" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="vv-ring" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f2c14e" stop-opacity="0.16" />
+      <stop offset="50%" stop-color="#ff6e4a" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#f5efe8" stop-opacity="0.08" />
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="800" fill="url(#vv-glow)" />
+  <g stroke="url(#vv-ring)" stroke-width="0.9">
+    <circle cx="960" cy="600" r="95" />
+    <circle cx="960" cy="600" r="145" stroke-opacity="0.7" />
+    <circle cx="960" cy="600" r="205" stroke-opacity="0.55" stroke-dasharray="10 4" />
+    <circle cx="960" cy="600" r="275" stroke-opacity="0.45" />
+    <circle cx="960" cy="600" r="355" stroke-opacity="0.3" />
+    <circle cx="960" cy="600" r="445" stroke-opacity="0.22" stroke-dasharray="3 6" />
+    <line x1="680" y1="200" x2="880" y2="540" stroke="#f2c14e" stroke-opacity="0.28" stroke-width="1.2" />
+  </g>
+  <circle cx="960" cy="600" r="4" fill="#ff6e4a" fill-opacity="0.6" />
+</svg>

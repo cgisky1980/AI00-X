@@ -116,8 +116,10 @@ export function nudgeToContrast(fg, bg, min) {
 
 /* ---------------- 皮肤 schema ---------------- */
 
-export const SKIN_FORMAT_VERSION = 2;
+export const SKIN_FORMAT_VERSION = 3;
 export const MODES = ['dark', 'light'];
+export const SURFACE_SLOTS = ['app', 'shell', 'nav', 'welcome', 'card', 'composer', 'modal'];
+export const BLEND_MODES = ['normal', 'soft-light', 'overlay', 'multiply', 'screen', 'luminosity'];
 
 /** 必填种子：底 / 面板 / 正文 / 次要文字 / 交互色 / 交互色上的字 */
 export const REQUIRED_SEEDS = ['bg', 'surface', 'ink', 'muted', 'accent', 'accentInk'];
@@ -265,6 +267,63 @@ export function parseSkin(raw, options = {}) {
   const motion = src.motion ?? 'full';
   if (!MOTION_LEVELS.includes(motion)) errors.push('motion 必须是 full / reduced');
 
+  let surfaces;
+  if (src.surfaces !== undefined) {
+    if (!src.surfaces || typeof src.surfaces !== 'object' || Array.isArray(src.surfaces)) {
+      errors.push('surfaces 必须是对象');
+    } else {
+      surfaces = {};
+      for (const [slot, rawCfg] of Object.entries(src.surfaces)) {
+        if (!SURFACE_SLOTS.includes(slot)) {
+          errors.push(`surfaces.${slot} 不是受支持的部件槽位（${SURFACE_SLOTS.join(' / ')}）`);
+          continue;
+        }
+        if (!rawCfg || typeof rawCfg !== 'object' || Array.isArray(rawCfg)) {
+          errors.push(`surfaces.${slot} 必须是对象`);
+          continue;
+        }
+        const cfg = {};
+        if (rawCfg.image !== undefined) {
+          if (typeof rawCfg.image !== 'string' || !isSafeImageRef(rawCfg.image)) {
+            errors.push(`surfaces.${slot}.image 必须是安全的图片路径、https URL 或 data:image/ URI`);
+          } else {
+            cfg.image = rawCfg.image.trim();
+          }
+        }
+        if (rawCfg.gradient !== undefined) {
+          if (typeof rawCfg.gradient !== 'string' || /javascript:|expression\s*\(/i.test(rawCfg.gradient)) {
+            errors.push(`surfaces.${slot}.gradient 格式不合法`);
+          } else {
+            cfg.gradient = rawCfg.gradient.trim();
+          }
+        }
+        for (const strKey of ['size', 'position', 'repeat', 'scrim']) {
+          if (rawCfg[strKey] !== undefined) {
+            if (typeof rawCfg[strKey] !== 'string') errors.push(`surfaces.${slot}.${strKey} 必须是字符串`);
+            else cfg[strKey] = rawCfg[strKey].trim();
+          }
+        }
+        if (rawCfg.opacity !== undefined) {
+          const op = Number(rawCfg.opacity);
+          if (!Number.isFinite(op) || op < 0 || op > 1) {
+            errors.push(`surfaces.${slot}.opacity 必须是 0–1 之间的数字`);
+          } else {
+            cfg.opacity = op;
+          }
+        }
+        if (rawCfg.blend !== undefined) {
+          if (!BLEND_MODES.includes(rawCfg.blend)) {
+            errors.push(`surfaces.${slot}.blend 必须是 ${BLEND_MODES.join(' / ')} 之一`);
+          } else {
+            cfg.blend = rawCfg.blend;
+          }
+        }
+        if (Object.keys(cfg).length) surfaces[slot] = cfg;
+      }
+      if (!Object.keys(surfaces).length) surfaces = undefined;
+    }
+  }
+
   if (errors.length) return { skin: null, errors };
   return {
     skin: {
@@ -279,9 +338,18 @@ export function parseSkin(raw, options = {}) {
       type: { display: type.display, text: type.text, mono: type.mono },
       shape: { radius: shape.radius, buttons: shape.buttons },
       motion,
+      ...(surfaces ? { surfaces } : {}),
     },
     errors: [],
   };
+}
+
+function isSafeImageRef(v) {
+  const s = v.trim();
+  if (!s || /[\r\n]/.test(s)) return false;
+  if (/^(javascript|vbscript|data:text\/html):/i.test(s)) return false;
+  if (s.startsWith('data:')) return /^data:image\/(png|jpeg|jpg|webp|svg\+xml|gif|avif);/i.test(s);
+  return true;
 }
 
 function safeJson(text, errors) {
@@ -323,6 +391,21 @@ export function checkSkin(skin) {
     if (ratio < STATUS_MIN) issues.push({ level: 'warn', mode, pair: [k, 'bg'], label: `状态色 ${k} / 底`, ratio, min: STATUS_MIN });
   }
   issues.push(...checkSurfaceLadder(skin));
+  if (skin.surfaces) {
+    for (const [slot, cfg] of Object.entries(skin.surfaces)) {
+      const op = cfg.opacity ?? (cfg.image || cfg.gradient ? 0.16 : 0);
+      if (cfg.image && op > 0.28 && !cfg.scrim) {
+        issues.push({
+          level: 'warn',
+          mode,
+          pair: [slot, 'scrim'],
+          label: `部件 ${slot} 背景图透明度 ${op} 较高且未设 scrim 遮罩`,
+          ratio: op,
+          min: 0.28,
+        });
+      }
+    }
+  }
   return issues;
 }
 
@@ -335,9 +418,9 @@ export function checkSkin(skin) {
  *   high   —— 最高浮层（模态/提示）的表面
  *   scrim  —— 模态遮罩
  *   shadow —— 投影色
- *   signature —— 品牌字形色：高亮笔色与底对比 ≥3 时用它，否则回落交互色
+ *   signature —— 品牌字形色：取皮肤主题主色 accent（对比 ≥3 时），对比不足时回落高亮笔 mark
  */
-export function skinVars(skin) {
+export function skinVars(skin, options = {}) {
   const mode = skin.mode;
   const s = completeSeeds(skin.seeds, mode);
   const dark = mode === 'dark';
@@ -354,7 +437,7 @@ export function skinVars(skin) {
     '--skin-accent-ink': s.accentInk,
     '--skin-mark': s.mark,
     '--skin-mark-ink': s.markInk,
-    '--skin-signature': contrast(s.mark, s.bg) >= 3 ? s.mark : s.accent,
+    '--skin-signature': contrast(s.accent, s.bg) >= 3 ? s.accent : s.mark,
     '--skin-success': s.success,
     '--skin-warning': s.warning,
     '--skin-error': s.error,
@@ -371,6 +454,25 @@ export function skinVars(skin) {
     '--skin-button-radius': skin.shape.buttons === 'pill' ? '9999px' : RADIUS_PRESETS[skin.shape.radius].base,
   };
   for (const [k, v] of Object.entries(RADIUS_PRESETS[skin.shape.radius])) vars[`--skin-radius-${k}`] = v;
+
+  const resolveAsset = options.resolveAsset ?? ((p) => p);
+  for (const slot of SURFACE_SLOTS) {
+    const cfg = skin.surfaces?.[slot];
+    const resolvedImg = cfg?.image ? resolveAsset(cfg.image) : null;
+    const imgUrl = resolvedImg ? `url("${resolvedImg.replace(/"/g, '\\"')}")` : null;
+    const bgImage =
+      cfg?.gradient && imgUrl
+        ? `${cfg.gradient}, ${imgUrl}`
+        : imgUrl ?? cfg?.gradient ?? 'none';
+    vars[`--part-${slot}-bg-image`] = bgImage;
+    vars[`--part-${slot}-bg-size`] = cfg?.size ?? 'cover';
+    vars[`--part-${slot}-bg-position`] = cfg?.position ?? 'center';
+    vars[`--part-${slot}-bg-repeat`] = cfg?.repeat ?? 'no-repeat';
+    vars[`--part-${slot}-bg-opacity`] =
+      cfg?.opacity !== undefined ? String(cfg.opacity) : cfg?.image || cfg?.gradient ? '0.16' : '0';
+    vars[`--part-${slot}-scrim`] = cfg?.scrim ?? 'none';
+    vars[`--part-${slot}-blend`] = cfg?.blend ?? 'normal';
+  }
   return vars;
 }
 
@@ -383,8 +485,8 @@ const decls = (vars, indent = '  ') =>
  * 皮肤 → CSS 文本（单档）。selector 例：`html[data-skin='${skin.id}']`。
  * 每个皮肤只有一个块，`color-scheme` 取皮肤自带 mode。
  */
-export function skinCss(skin, selector) {
-  return `${selector} {\n  color-scheme: ${skin.mode};\n${decls(skinVars(skin))}\n}\n`;
+export function skinCss(skin, selector, options = {}) {
+  return `${selector} {\n  color-scheme: ${skin.mode};\n${decls(skinVars(skin, options))}\n}\n`;
 }
 
 /** <html> 上应挂的形态属性（ThemeService 与独立入口共用） */

@@ -23,12 +23,12 @@
 }
 
 .island-character, .island-gesture-preview__stage, .dynamic-island, .island-sidecar, .island-basket, .island-task-strip, .island-chat__attachments, .island-gesture, .island-gesture-preview__body {
-  // 灵动岛使用固定黑底与配套前景，覆盖其子组件读取的主题颜色。
+  // 灵动岛使用固定黑底与配套前景，强调色随当前模板主题联动（亮色模板在黑底上自动提亮保对比度）。
   --color-bg-primary: black;
   --color-text-primary: #f4f7fa;
   --color-text-secondary: #c9d1da;
   --color-text-muted: #a2aebc;
-  --color-accent: #a9d7ef;
+  --color-accent: var(--skin-accent, #a9d7ef);
   --color-error: #f4a5a8;
   --color-overlay: rgb(0 0 0 / 48%);
   --style-focus-ring: var(--color-accent);
@@ -40,10 +40,24 @@
   color-scheme: dark;
 }
 
+html[data-theme-type='light'] {
+  .island-character, .island-gesture-preview__stage, .dynamic-island, .island-sidecar, .island-basket, .island-task-strip, .island-chat__attachments, .island-gesture, .island-gesture-preview__body {
+    --color-accent: color-mix(in oklab, var(--skin-accent, #a9d7ef) 55%, var(--color-text-primary));
+  }
+}
+
 // === Shell ===
 .island-character, .island-gesture-preview__stage {
   position: relative;
   isolation: isolate;
+  transform: translate3d(var(--island-char-x, 0px), var(--island-char-y, 0px), 0)
+    rotate(var(--island-char-tilt, 0deg))
+    scale(var(--island-char-sx, 1), var(--island-char-sy, 1));
+  transform-origin: center center;
+  transition: transform 0.15s ease-out;
+  &[data-char-animating='true'] {
+    transition: none;
+  }
   filter: drop-shadow(0 0 var(--style-stroke-width) var(--island-accent))
     drop-shadow(0 0 var(--size-gap-2) color-mix(in srgb, var(--island-accent) 48%, transparent));
 }
@@ -318,10 +332,11 @@
   display: flex;
   gap: var(--size-gap-1);
 }
-.island-shell:has(> .island-task-strip) {
+.island-shell:has(.island-task-strip) {
   margin-block-start: var(--size-gap-8);
 }
-.island-shell > .island-task-strip {
+.island-shell > .island-task-strip,
+.island-character > .island-task-strip {
   position: absolute;
   inset-block-end: 100%;
   inset-inline: var(--size-gap-3);

@@ -38,6 +38,22 @@ export default function BrowserWindowApp() {
     receive()
     return () => { off(); window.clearInterval(checkPending) }
   }, [])
+  // target="_blank" / window.open 由 Rust 侧 NewWindowRequested 接管后发到这里，
+  // 浏览器窗口负责开新标签页。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) => listen<{ url?: string }>('browser:popup', ({ payload }) => {
+        const url = payload?.url
+        if (!url || !/^https?:\/\//i.test(url)) return
+        const id = crypto.randomUUID()
+        setPages(previous => [...previous, { id, url }])
+        select(id)
+      }))
+      .then(stop => { unlisten = stop })
+      .catch(() => {})
+    return () => unlisten?.()
+  }, [])
   const tabs = pages.length > 0 && <nav className="browser-window__tabs" aria-label="网页标签">{pages.map((page, index) => {
       const host = new URL(page.url).hostname.replace(/^www\./, '')
       return <div key={page.id} className="browser-window__tab" data-active={active === page.id}>

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" fill="none">
+  <defs>
+    <radialGradient id="as-sun" cx="82%" cy="22%" r="60%">
+      <stop offset="0%" stop-color="#e8d8be" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#d4cbb8" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#f5f2eb" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="as-arch" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1d5c4e" stop-opacity="0.26" />
+      <stop offset="60%" stop-color="#c84b31" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#1a1917" stop-opacity="0.06" />
+    </linearGradient>
+    <pattern id="as-grid" width="72" height="72" patternUnits="userSpaceOnUse">
+      <path d="M 72 0 L 0 0 0 72" stroke="#1a1917" stroke-opacity="0.04" stroke-width="0.75" />
+    </pattern>
+  </defs>
+  <rect width="1200" height="800" fill="url(#as-grid)" />
+  <rect width="1200" height="800" fill="url(#as-sun)" />
+  <g stroke="url(#as-arch)" stroke-width="1.2">
+    <path d="M 760 800 V 390 A 180 180 0 0 1 1120 390 V 800" />
+    <path d="M 820 800 V 420 A 120 120 0 0 1 1060 420 V 800" stroke-opacity="0.55" />
+    <circle cx="940" cy="390" r="240" stroke-dasharray="3 7" stroke-opacity="0.45" />
+    <path d="M 140 680 Q 460 520, 740 660 T 1180 540" stroke-opacity="0.35" />
+    <path d="M 80 740 Q 420 590, 720 710 T 1160 610" stroke-opacity="0.22" />
+  </g>
+  <g fill="#c84b31" fill-opacity="0.42">
+    <circle cx="940" cy="210" r="3" />
+    <circle cx="760" cy="390" r="2.5" />
+    <circle cx="1120" cy="390" r="2.5" />
+  </g>
+</svg>

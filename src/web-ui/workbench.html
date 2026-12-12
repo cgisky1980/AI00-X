@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-skin="soot-lime">
+<html lang="zh-CN" data-skin="obsidian-atelier">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -12,6 +12,11 @@
       // 镜像键：ai00-x:skin / ai00-x:skin-mode（旧键 ai00-x:theme-selection 回退）
       // 必须双写 data-theme + data-theme-type：亮色选择器是 [data-theme-type='light']
       (function () {
+        var alias = {
+          'soot-lime': 'obsidian-atelier',
+          'graphite-orange': 'obsidian-atelier',
+          'teal-paper': 'alabaster-studio'
+        };
         var root = document.documentElement;
         var skin = null, mode = null, sel = null;
         try {
@@ -19,12 +24,13 @@
           mode = localStorage.getItem('ai00-x:skin-mode');
           sel = localStorage.getItem('ai00-x:theme-selection');
         } catch (e) {}
+        if (skin && alias[skin]) skin = alias[skin];
         if (mode !== 'dark' && mode !== 'light') {
           if (sel === 'ai00-x-light') mode = 'light';
           else if (sel === 'ai00-x-dark') mode = 'dark';
-          else mode = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          else mode = root.getAttribute('data-app-theme-type') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
         }
-        root.setAttribute('data-skin', skin || 'soot-lime');
+        root.setAttribute('data-skin', skin || (mode === 'light' ? 'alabaster-studio' : 'obsidian-atelier'));
         root.setAttribute('data-theme', mode === 'light' ? 'ai00-x-light' : 'ai00-x-dark');
         root.setAttribute('data-theme-type', mode);
       })();

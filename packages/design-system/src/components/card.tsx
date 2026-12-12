@@ -6,7 +6,7 @@ import { cn } from '../lib/cn';
 
 export const Card = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => (
-    <div ref={ref} className={cn('ds-card', className)} {...props} />
+    <div ref={ref} className={cn('ds-card', className)} data-part-bg="card" {...props} />
   ),
 );
 Card.displayName = 'Card';

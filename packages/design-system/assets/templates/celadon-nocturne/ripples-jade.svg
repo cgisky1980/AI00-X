@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" fill="none">
+  <defs>
+    <radialGradient id="cn-mist" cx="76%" cy="68%" r="58%">
+      <stop offset="0%" stop-color="#78d6b8" stop-opacity="0.18" />
+      <stop offset="55%" stop-color="#78d6b8" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#0c1211" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="cn-arc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#78d6b8" stop-opacity="0.08" />
+      <stop offset="55%" stop-color="#78d6b8" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#edf2ef" stop-opacity="0.12" />
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="800" fill="url(#cn-mist)" />
+  <g stroke="url(#cn-arc)" stroke-width="1">
+    <ellipse cx="920" cy="600" rx="220" ry="120" />
+    <ellipse cx="920" cy="600" rx="340" ry="185" stroke-opacity="0.65" stroke-dasharray="5 7" />
+    <ellipse cx="920" cy="600" rx="480" ry="260" stroke-opacity="0.35" />
+    <path d="M 120 740 Q 480 560, 820 680 T 1200 460" stroke-opacity="0.32" />
+    <path d="M 240 800 Q 560 630, 880 730 T 1200 540" stroke-opacity="0.2" />
+  </g>
+  <circle cx="920" cy="600" r="3" fill="#78d6b8" fill-opacity="0.5" />
+</svg>

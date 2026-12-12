@@ -54,18 +54,24 @@ import './ModelSelector.scss';
 
 const log = createLogger('ModelSelector');
 
-/// Rust 内置 GGUF 目录 key ↔ 前端本地槽位 key（ai.local_active 持久化用槽位 key）。
-/// Rust 侧就绪判定为对 models/llm 指定文件直接 stat（零扫描）。
-/// GGUF 对话模型（Qwen3.8/Spark-X2.5/MiniCPM5）内置支持已移除（2026-09-10），
-/// 目录返回空 → 映射表留空兜底。
+/// 本地模型目录条目（Rust 内置目录 `rwkv_builtin_catalog`）。
+/// 当前只保留必需的 RWKV 3B（启动期自动下载、默认本地模型）；其余档位已下架。
 interface LocalModelEntry {
   key: string;
   display: string;
-  version: number;
-  installed_version: number | null;
+  file_rel: string;
   size_bytes: number;
+  downloaded: boolean;
+  resolved_model_path?: string | null;
+  resolved_vocab_path?: string | null;
+  required: boolean;
   available: boolean;
-  install: { running: boolean; progress: number; error: string | null } | null;
+}
+
+interface LocalDownloadState {
+  running: boolean;
+  progress: number;
+  error: string | null;
 }
 
 interface ModelSelectorProps {
@@ -268,14 +274,16 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   }>({ open: false, profile: null });
   const [allModels, setAllModels] = useState<AIModelConfig[]>([]);
   const [defaultModels, setDefaultModels] = useState<Record<string, string>>({});
+  const [configLoaded, setConfigLoaded] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [userTier, setUserTier] = useState<string | null>(null);
   const [userPlan, setUserPlan] = useState<UserPlanInfo | null>(null);
   const [ai00ApiModels, setAi00ApiModels] = useState<Ai00sModelInfo[]>([]);
   const [upgradeDialog, setUpgradeDialog] = useState<{ modelName: string; requiredTier: string } | null>(null);
-  // 本地模型目录（就绪/进度/解析路径，来自 Rust 内置目录：3B 必需 + 7B/13B 可选）
+  // 本地模型目录（就绪/下载进度，来自 Rust 内置目录：仅 RWKV 3B）
   const [localCatalog, setLocalCatalog] = useState<LocalModelEntry[]>([]);
+  const [localDownloads, setLocalDownloads] = useState<Record<string, LocalDownloadState>>({});
 
   const autoSelectedRef = useRef(false);
 
@@ -340,19 +348,56 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     if (singleMenuTimerRef.current !== null) window.clearTimeout(singleMenuTimerRef.current);
   }, []);
 
-  const refreshLocalCatalog = useCallback(async (refresh = false) => {
+  const refreshLocalCatalog = useCallback(async () => {
     try {
-      setLocalCatalog(await invoke<LocalModelEntry[]>('local_model_catalog', { refresh }));
+      setLocalCatalog(await invoke<LocalModelEntry[]>('rwkv_builtin_catalog'));
     } catch (error) {
       log.warn('Failed to load local model catalog', error);
     }
   }, []);
 
   const startLocalDownload = useCallback(async (slot: LocalModelEntry) => {
+    setLocalDownloads(prev => ({
+      ...prev,
+      [slot.key]: { running: true, progress: 0, error: null },
+    }));
     try {
-      await invoke('install_local_model', { id: slot.key, version: slot.version });
+      const taskIds = await invoke<string[]>('rwkv_builtin_download', { key: slot.key });
+      let progress = 0;
+      let missingPolls = 0;
+      for (;;) {
+        const tasks = await Promise.all(
+          taskIds.map(taskId =>
+            invoke<{ status: string; progress: number; total: number; error?: string | null } | null>(
+              'get_download_progress',
+              { taskId },
+            ).catch(() => null),
+          ),
+        );
+        const total = tasks.reduce((sum, task) => sum + (task?.total ?? 0), 0);
+        const done = tasks.reduce((sum, task) => sum + (task?.progress ?? 0), 0);
+        if (total > 0) progress = Math.min(99, Math.round((done / total) * 100));
+        setLocalDownloads(prev => ({
+          ...prev,
+          [slot.key]: { running: true, progress, error: null },
+        }));
+        const failed = tasks.find(task => task?.status === 'Failed');
+        if (failed) throw new Error(failed.error || '下载失败');
+        if (tasks.length > 0 && tasks.every(task => task?.status === 'Completed')) break;
+        missingPolls = tasks.every(task => task === null) ? missingPolls + 1 : 0;
+        if (missingPolls >= 3) throw new Error('下载任务已结束但未完成');
+        await new Promise(resolve => window.setTimeout(resolve, 1000));
+      }
       await refreshLocalCatalog();
+      setLocalDownloads(prev => ({
+        ...prev,
+        [slot.key]: { running: false, progress: 100, error: null },
+      }));
     } catch (error) {
+      setLocalDownloads(prev => ({
+        ...prev,
+        [slot.key]: { running: false, progress: 0, error: String(error) },
+      }));
       notificationService.error(String(error));
     }
   }, [refreshLocalCatalog]);
@@ -366,6 +411,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
       setAllModels(models);
       setDefaultModels(defaultModelsData);
+      setConfigLoaded(true);
 
       log.debug('Configuration loaded', {
         modelsCount: models.length
@@ -437,15 +483,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   }, [loadConfigData, refreshLocalCatalog]);
 
   useEffect(() => {
-    if (dropdownOpen) void refreshLocalCatalog(true);
+    if (dropdownOpen) void refreshLocalCatalog();
   }, [dropdownOpen, refreshLocalCatalog]);
-
-  const localInstallRunning = localCatalog.some(entry => entry.install?.running);
-  useEffect(() => {
-    if (!localInstallRunning) return;
-    const timer = window.setInterval(() => void refreshLocalCatalog(), 1000);
-    return () => window.clearInterval(timer);
-  }, [localInstallRunning, refreshLocalCatalog]);
 
   // 受控模式的 primary 来自调用方；非受控来自全局配置
   const primaryModelId = isControlled ? (controlledValue ?? null) : (defaultModels.primary || null);
@@ -615,10 +654,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     }
   }, [loading, isControlled, onControlledSelect]);
 
-  const handleSelectLocalModel = useCallback(async (slotKey: string) => {
+  /// 选中本地槽位：当前仅 RWKV 3B，对应引擎默认引用 `rwkv-local`。
+  const handleSelectLocalModel = useCallback(async () => {
     if (loading) return;
-    const reference = `local-model:${slotKey}`;
-    await handleSelectModel(reference);
+    await handleSelectModel('rwkv-local');
   }, [loading, handleSelectModel]);
   const currentAi00ApiModelId = useMemo(() => {
     if (!primaryModelId) return null;
@@ -632,15 +671,19 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     return null;
   }, [primaryModelId, allModels]);
 
-  /// 本地模型槽位：RWKV 3B 为必需档位（本地协同默认模型，首次初始化自动下载）；
-  /// 7B/13B 为可选档位，按需下载；就绪后可选为对话模型（选中时热切换引擎权重）。
-  const localSlots = localCatalog.map(entry => ({
-    ...entry,
-    label: entry.display,
-    ready: entry.installed_version !== null,
-    progress: entry.install?.progress ?? 0,
-    size: `${(entry.size_bytes / 1e9).toFixed(1)} GB`,
-  }));
+  /// 本地模型槽位：仅 RWKV 3B（必需档位，本地协同默认模型，启动期自动下载）。
+  const localSlots = localCatalog.map(entry => {
+    const download = localDownloads[entry.key];
+    return {
+      ...entry,
+      label: entry.display,
+      ready: entry.downloaded,
+      downloading: download?.running ?? false,
+      progress: download?.progress ?? 0,
+      installError: download?.error ?? null,
+      size: entry.size_bytes > 0 ? `${(entry.size_bytes / 1e9).toFixed(1)} GB` : '',
+    };
+  });
 
   /// 实际可选的 Ai00-API 子模型：受控模式只保留引擎目录里可路由的条目。
   /// 例外：服务端标记 `locked` 的模型仍然展示（灰显 + 锁 + 升级提示）。
@@ -724,13 +767,26 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     }
   }, [loading, userTier, isControlled, onControlledSelect]);
 
-  /// 远程模型必须选一个：未选过 / ai00s 占位或子模型无效时，
-  /// 自动选中服务器标注的默认模型（isDefault），无默认则选第一个可访问模型。
-  /// 本地 RWKV 是显式可选档位：用户主动选中后不再被自动迁移覆盖。
+  /// 默认模型：未选过模型时优先用已就绪的本地 RWKV 3B（启动默认）；
+  /// 本地未就绪（首次还在下载）时回到服务器默认模型。
+  /// ai00s 占位或子模型无效时仍自动迁移到服务器默认。
   /// 仅执行一次，避免覆盖用户手动选择。
   useEffect(() => {
     if (autoSelectedRef.current) return;
     if (isControlled) return;
+    if (!configLoaded) return;
+
+    // 新装/未选过模型：本地 RWKV 3B 就绪即作为启动默认（不依赖远端目录）。
+    if (!primaryModelId) {
+      const localReady = localCatalog.some(entry => entry.key === 'rwkv-3b' && entry.downloaded);
+      if (localReady) {
+        autoSelectedRef.current = true;
+        log.info('Auto-selecting local RWKV 3B as startup model');
+        void handleSelectModel('rwkv-local');
+        return;
+      }
+    }
+
     if (ai00ApiModels.length === 0) return;
 
     const currentSubModelId = primaryModelId?.startsWith('ai00s:')
@@ -754,7 +810,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       log.info('Auto-selecting server default model', { modelId: defaultModel.id });
       void handleSelectAi00ApiModel(defaultModel);
     }
-  }, [isControlled, primaryModelId, ai00ApiModels, allModels, handleSelectAi00ApiModel]);
+  }, [isControlled, configLoaded, primaryModelId, ai00ApiModels, allModels, localCatalog, handleSelectAi00ApiModel, handleSelectModel]);
 
   const tokenPercentage = useMemo(() => {
     if (!maxTokens || maxTokens <= 0 || !currentTokens) return 0;
@@ -878,8 +934,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     // 组合生效时直接显示组合名——组合是「按阶段分配模型」，露单个模型名会误导
     if (activeProfile) return activeProfile.name;
 
-    const curated = localCatalog.find(entry => primaryModelId === `local-model:${entry.key}`);
-    if (curated) return curated.display;
+    const localSlot = localCatalog.find(entry =>
+      entry.downloaded
+      && (primaryModelId === 'rwkv-local' || primaryModelId === `local-model:${entry.key}`));
+    if (localSlot) return localSlot.display;
     if (currentModel && currentModel.id !== 'auto') {
       return currentModel.modelName || currentModel.configName;
     }
@@ -1141,14 +1199,13 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                   组合「{activeProfile.name}」生效中；选任一模型会退出组合
                 </div>
               )}
-              {/* 本地模型：RWKV 3B 为必需档位（本地协同默认，自动下载），
-                  7B/13B 为可选档位，点行按需下载；未上架档位只做占位说明 */}
+              {/* 本地模型：仅 RWKV 3B（必需档位，启动期自动下载，本地协同默认） */}
               <div className="ai00-x-model-selector__section-title">
                 {t('modelSelector.localModels.sectionTitle')}
               </div>
               <div className="ai00-x-model-selector__list">
             {localSlots.map(slot => {
-              const downloading = slot.install?.running ?? false;
+              const downloading = slot.downloading;
               const statusText = downloading
                 ? `${slot.progress}%`
                 : slot.ready
@@ -1165,7 +1222,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               );
               const detailKey = `local:${slot.key}`;
               const detailItems: ModelDetailItem[] = [{ label: '下载大小 / Download size', value: slot.size }];
-              if (slot.install?.error) detailItems.push({ label: '下载失败 / Download failed', value: slot.install.error });
+              if (slot.installError) detailItems.push({ label: '下载失败 / Download failed', value: slot.installError });
               return (
                 <Popover key={slot.key} open={detailId === detailKey} modal={false}>
                   <PopoverAnchor asChild>
@@ -1184,16 +1241,16 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                       onMouseEnter={() => openDetail(detailKey)}
                       onMouseLeave={scheduleCloseDetail}
                       onClick={() => {
-                        // 未就绪的可选档位：点行拉起下载；就绪档位：选为单一模型
+                        // 未就绪：点行拉起下载；就绪：选为本地默认模型
                         if (actionable) void startLocalDownload(slot);
-                        else if (selectable) void handleSelectLocalModel(slot.key);
+                        else if (selectable) void handleSelectLocalModel();
                       }}
                       onKeyDown={(e) => {
                         if (!interactive) return;
                         if (e.key !== 'Enter' && e.key !== ' ') return;
                         e.preventDefault();
                         if (actionable) void startLocalDownload(slot);
-                        else if (selectable) void handleSelectLocalModel(slot.key);
+                        else if (selectable) void handleSelectLocalModel();
                       }}
                     >
                       <span className="ai00-x-model-selector__option-avatar" aria-hidden="true">
@@ -1204,16 +1261,6 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                           <span className="ai00-x-model-selector__option-name">
                             {slot.label}
                           </span>
-                          {slot.ready && slot.available && !downloading && slot.version > (slot.installed_version ?? 0) && (
-                            <button type="button" className="ai00-x-model-selector__option-tag"
-                              onKeyDown={event => event.stopPropagation()}
-                              onClick={event => {
-                                event.stopPropagation();
-                                void startLocalDownload(slot);
-                              }}>
-                              {t('modelSelector.localModels.update')}
-                            </button>
-                          )}
                         </div>
                       </div>
                       {statusText && (

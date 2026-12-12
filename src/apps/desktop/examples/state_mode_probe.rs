@@ -32,6 +32,7 @@ struct Outcome {
     cached_tokens: usize,
     /// 从提交到首个流式 token 的时延（含排队、state 装载与 prefill）。
     ttft_ms: u128,
+    input_tokens: usize,
 }
 
 async fn run(prompt: &str, mode: Option<StateMode>, session: &str) -> Result<Outcome, String> {
@@ -69,6 +70,7 @@ async fn run(prompt: &str, mode: Option<StateMode>, session: &str) -> Result<Out
                 cached_tokens,
                 state_mode,
                 state_sha256,
+                input_tokens,
                 ..
             } => {
                 return Ok(Outcome {
@@ -77,6 +79,7 @@ async fn run(prompt: &str, mode: Option<StateMode>, session: &str) -> Result<Out
                     sha: state_sha256,
                     cached_tokens,
                     ttft_ms: ttft_ms.unwrap_or(started.elapsed().as_millis()),
+                    input_tokens,
                 });
             }
             InferenceEvent::Error(error) => return Err(error),
@@ -153,9 +156,10 @@ async fn main() -> Result<(), String> {
         "restored-load",
         first.mode == Some(StateMode::Dispatch) && first.sha.is_some(),
         format!(
-            "mode={:?} sha={:?} ttft_ms={} text={}",
+            "mode={:?} sha={:?} input_tokens={} ttft_ms={} text={}",
             first.mode,
             first.sha,
+            first.input_tokens,
             first.ttft_ms,
             first.text.chars().take(120).collect::<String>()
         ),

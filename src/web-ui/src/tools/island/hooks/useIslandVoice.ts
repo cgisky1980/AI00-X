@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { useAudioPlaybackStore } from '../../vrm/store/audioPlaybackStore'
 import { playReply, prepareIslandVoice } from './localVoice'
-import { emotionRates, speechLines, type IslandEmotion } from '../store/islandEmotion'
+import { emotionInstructs, emotionRates, speechLines, type IslandEmotion } from '../store/islandEmotion'
 import { getIslandPersona } from '../store/islandPersona'
 import { listen as listenEvent } from '@tauri-apps/api/event'
 import { type IntentGuess } from '../store/concierge'
@@ -67,10 +67,15 @@ export function useIslandVoice(
   async function playLines(text: string, signal: AbortSignal, speaker: string, fallback: IslandEmotion = 'neutral') {
     for (const line of speechLines(text, fallback)) {
       signal.throwIfAborted()
-      await playReply(line.text, signal, { speaker, rate: emotionRates[line.emotion], onStart: () => {
-        setEmotion(line.emotion)
-        setSpokenLine(line.text)
-      } })
+      await playReply(line.text, signal, {
+        speaker,
+        rate: emotionRates[line.emotion],
+        instruct: emotionInstructs[line.emotion],
+        onStart: () => {
+          setEmotion(line.emotion)
+          setSpokenLine(line.text)
+        },
+      })
     }
   }
   async function speak(text: string) {

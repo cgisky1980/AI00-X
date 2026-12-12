@@ -1,0 +1,68 @@
+{
+  "format": 3,
+  "id": "cobalt-porcelain",
+  "name": "霁蓝青花 · 亮",
+  "author": "Ai00-X Atelier",
+  "description": "景德镇青花瓷与京都陶艺画廊：素瓷白底、深墨青字、霁蓝矿石交互与赭金高亮笔，辅以瓷釉微点与青花波纹背景。",
+  "source": "Ai00-X Template System v2.0（cobalt-porcelain）",
+  "mode": "light",
+  "seeds": {
+    "bg": "#f6f7f9",
+    "surface": "#eaeef3",
+    "ink": "#111827",
+    "muted": "#4e5d73",
+    "accent": "#1e40af",
+    "accentInk": "#f6f7f9",
+    "mark": "#9a4608",
+    "markInk": "#f6f7f9"
+  },
+  "type": {
+    "display": "geist",
+    "text": "geist",
+    "mono": "geist-mono"
+  },
+  "shape": {
+    "radius": "soft",
+    "buttons": "solid"
+  },
+  "motion": "full",
+  "surfaces": {
+    "app": {
+      "gradient": "radial-gradient(110% 75% at 88% 4%, rgba(30, 64, 175, 0.06) 0%, transparent 56%)",
+      "opacity": 1
+    },
+    "shell": {
+      "image": "assets/templates/cobalt-porcelain/porcelain-glaze.svg",
+      "size": "160px 160px",
+      "repeat": "repeat",
+      "opacity": 0.26
+    },
+    "nav": {
+      "image": "assets/templates/cobalt-porcelain/porcelain-glaze.svg",
+      "gradient": "linear-gradient(180deg, rgba(30, 64, 175, 0.035) 0%, transparent 45%)",
+      "size": "160px 160px",
+      "repeat": "repeat",
+      "opacity": 0.25
+    },
+    "welcome": {
+      "image": "assets/templates/cobalt-porcelain/porcelain-waves.svg",
+      "size": "cover",
+      "position": "right bottom",
+      "repeat": "no-repeat",
+      "opacity": 0.78,
+      "scrim": "radial-gradient(circle at 38% 45%, rgba(246, 247, 249, 0.74) 0%, rgba(246, 247, 249, 0.25) 100%)"
+    },
+    "composer": {
+      "gradient": "linear-gradient(180deg, rgba(30, 64, 175, 0.04) 0%, transparent 60%)",
+      "opacity": 1
+    },
+    "card": {
+      "gradient": "linear-gradient(145deg, rgba(255, 255, 255, 0.45) 0%, transparent 55%)",
+      "opacity": 1
+    },
+    "modal": {
+      "gradient": "radial-gradient(95% 65% at 12% 0%, rgba(30, 64, 175, 0.05) 0%, transparent 58%)",
+      "opacity": 1
+    }
+  }
+}

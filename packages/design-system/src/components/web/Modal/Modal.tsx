@@ -260,6 +260,7 @@ export const Modal: React.FC<ModalProps> = ({
         >
           <DialogPrimitive.Content
             ref={modalRef}
+            data-part-bg="modal"
             className={[
               'modal',
               `modal--${size}`,

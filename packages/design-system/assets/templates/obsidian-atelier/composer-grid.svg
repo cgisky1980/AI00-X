@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120" viewBox="0 0 240 120" fill="none">
+  <defs>
+    <pattern id="oa-cgrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" stroke="#e2b76b" stroke-opacity="0.09" stroke-width="0.6" />
+    </pattern>
+  </defs>
+  <rect width="240" height="120" fill="url(#oa-cgrid)" />
+</svg>

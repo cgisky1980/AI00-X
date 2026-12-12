@@ -216,7 +216,7 @@ export const PromptInput = forwardRef<HTMLTextAreaElement, PromptInputProps>(
           .join(' ')}
       >
         {above && <div className="ai-prompt-input__above">{above}</div>}
-        <div className="ai-prompt-input__card">
+        <div className="ai-prompt-input__card" data-part-bg="composer">
           {overlay}
           <textarea
             ref={setRefs}

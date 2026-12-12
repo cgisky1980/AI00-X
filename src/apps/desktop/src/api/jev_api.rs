@@ -12,6 +12,26 @@ pub fn jev_status() -> jev::JevStatus {
     jev::status()
 }
 
+/// 评测/调试：临时覆盖 chat 采样参数（需 `AI00X_SAMPLING_DEBUG=1` 才生效）。
+#[tauri::command]
+pub fn set_chat_sampling(
+    temperature: f32,
+    top_p: f32,
+    top_k: usize,
+    frequency_penalty: f32,
+) -> Result<(), String> {
+    if std::env::var("AI00X_SAMPLING_DEBUG").as_deref() != Ok("1") {
+        return Err("采样调试未开启（AI00X_SAMPLING_DEBUG=1）".to_string());
+    }
+    crate::rwkv_llm::set_chat_sampling(crate::rwkv_llm::ChatSampling {
+        temperature,
+        top_p,
+        top_k,
+        frequency_penalty,
+    });
+    Ok(())
+}
+
 /// 灵动岛可见时的预热入口：只触发后台加载，不等待。
 #[tauri::command]
 pub fn jev_warmup() {

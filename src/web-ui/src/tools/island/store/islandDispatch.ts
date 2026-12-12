@@ -35,6 +35,8 @@ export interface SearchOutcome {
   status: ToolStatus
   results: WebSearchResult[]
   error?: string
+  /** 本轮检索词（进 tool_result 的 query 字段）。 */
+  query?: string
 }
 
 /** 显式「搜索/查一下」快路径与时效兜底、导航规则已提取到纯函数模块。 */

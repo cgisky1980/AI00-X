@@ -380,6 +380,73 @@ export function HomePage() {
           }
         }
 
+        // Step 1b: RWKV 3B 是默认本地模型：首次启动自动下载（release only）。
+        if (!SKIP_MODEL_CHECK) {
+          try {
+            interface BuiltinRwkvEntry {
+              key: string;
+              downloaded: boolean;
+              available: boolean;
+            }
+            const catalog = await invoke<BuiltinRwkvEntry[]>("rwkv_builtin_catalog");
+            const slot = catalog.find((entry) => entry.key === "rwkv-3b");
+            if (slot && slot.available && !slot.downloaded) {
+              setStatus(t("homeStartDownload"));
+              setDownloadProgress(0);
+              const taskIds = await invoke<string[]>("rwkv_builtin_download", {
+                key: slot.key,
+              });
+              let missingPolls = 0;
+              while (!cancelled()) {
+                const tasks: Array<DownloadTask | null> = [];
+                for (const taskId of taskIds) {
+                  try {
+                    tasks.push(
+                      await invoke<DownloadTask | null>("get_download_progress", {
+                        taskId,
+                      })
+                    );
+                  } catch {
+                    tasks.push(null);
+                  }
+                }
+                const total = tasks.reduce((sum, task) => sum + (task?.total ?? 0), 0);
+                const done = tasks.reduce((sum, task) => sum + (task?.progress ?? 0), 0);
+                if (total > 0) {
+                  const pct = Math.min(99, Math.round((done / total) * 100));
+                  setDownloadProgress(pct);
+                  setStatus(`${t("homeDownloadingModel")} RWKV 3B ${pct}%`);
+                }
+                const failed = tasks.find((task) => task?.status === "Failed");
+                if (failed) {
+                  warnInit(
+                    `${t("homeDownloadFailed")}: RWKV 3B`,
+                    new Error(failed.error || failed.status)
+                  );
+                  break;
+                }
+                if (
+                  tasks.length > 0 &&
+                  tasks.every((task) => task?.status === "Completed")
+                ) {
+                  break;
+                }
+                missingPolls = tasks.every((task) => task === null)
+                  ? missingPolls + 1
+                  : 0;
+                if (missingPolls >= 3) break;
+                await new Promise((resolve) => setTimeout(resolve, 1000));
+              }
+              if (!cancelled()) {
+                setDownloadProgress(0);
+                setStatus(t("homeDownloadComplete"));
+              }
+            }
+          } catch (e) {
+            warnInit(`${t("homeDownloadFailed")}: RWKV 3B`, e);
+          }
+        }
+
         // Step 2: Initialize runtimes (ONNX + Llama FFI)
         setStatus(t("homeInitRuntime"));
         try {

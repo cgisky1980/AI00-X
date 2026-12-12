@@ -122,15 +122,33 @@ fn parse_catalog(bytes: &[u8]) -> Result<Vec<ModelRelease>, String> {
     Ok(releases)
 }
 
+fn bundled_catalog() -> Vec<ModelRelease> {
+    parse_catalog(BUNDLED.as_bytes()).expect("valid bundled model manifest")
+}
+
+/// 内置清单是唯一白名单：远端/旧缓存里已下架的模型（Qwen/Spark/Inkling、
+/// RWKV 7B 等）不再返回，避免模型选择器与网关重新暴露。
+fn bundled_ids() -> HashSet<String> {
+    bundled_catalog()
+        .into_iter()
+        .map(|release| release.id)
+        .collect()
+}
+
 fn cached_catalog() -> Vec<ModelRelease> {
+    let allowed = bundled_ids();
     std::fs::read(root().join("catalog.json"))
         .ok()
         .and_then(|data| parse_catalog(&data).ok())
-        .unwrap_or_else(|| parse_catalog(BUNDLED.as_bytes()).expect("valid bundled model manifest"))
+        .unwrap_or_else(bundled_catalog)
+        .into_iter()
+        .filter(|release| allowed.contains(&release.id))
+        .collect()
 }
 
 async fn refresh_catalog() -> Vec<ModelRelease> {
     let _guard = CATALOG.lock().await;
+    let allowed = bundled_ids();
     let mut releases = cached_catalog();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -152,6 +170,9 @@ async fn refresh_catalog() -> Vec<ModelRelease> {
                 continue;
             };
             for release in remote {
+                if !allowed.contains(&release.id) {
+                    continue;
+                }
                 if let Some(current) = releases.iter_mut().find(|current| current.id == release.id)
                 {
                     if release.version > current.version && release.backend == current.backend {

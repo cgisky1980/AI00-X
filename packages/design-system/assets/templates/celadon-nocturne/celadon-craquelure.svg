@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="180" height="180" viewBox="0 0 180 180" fill="none">
+  <g stroke="#78d6b8" stroke-opacity="0.12" stroke-width="0.6">
+    <path d="M0 36 L64 78 L142 22 L180 44" />
+    <path d="M64 78 L92 148 L180 126" />
+    <path d="M0 132 L48 112 L92 148" />
+    <path d="M142 22 L128 96 L180 84" />
+  </g>
+  <path d="M0 90 H180 M90 0 V180" stroke="#edf2ef" stroke-opacity="0.035" stroke-width="0.5" />
+</svg>

@@ -9,22 +9,36 @@ export type FontId = 'geist' | 'system-sans' | 'system-serif' | 'geist-mono' | '
 export type RadiusPreset = 'sharp' | 'soft' | 'round';
 export type ButtonShape = 'solid' | 'pill' | 'tonal';
 export type MotionLevel = 'full' | 'reduced';
+export type SurfaceSlot = 'app' | 'shell' | 'nav' | 'welcome' | 'card' | 'composer' | 'modal';
+export type BlendMode = 'normal' | 'soft-light' | 'overlay' | 'multiply' | 'screen' | 'luminosity';
 
-/** 一份皮肤（.ai00skin.json 的规范化形态，format 2：一皮肤一档） */
+export interface SurfaceLayerConfig {
+  image?: string;
+  gradient?: string;
+  size?: string;
+  position?: string;
+  repeat?: string;
+  opacity?: number;
+  scrim?: string;
+  blend?: BlendMode;
+}
+
+/** 一份皮肤/模板（.ai00skin.json 的规范化形态，format 3：单档 + 可选部件背景） */
 export interface Skin {
-  format: 2;
+  format: 3;
   id: string;
   name: string;
   /** 皮肤自带的明暗档（不再与皮肤选择正交） */
   mode: SkinMode;
   author?: string;
   description?: string;
-  /** 来源说明（如 taste-skill 调色板 id） */
+  /** 来源说明（如 taste-skill 调色板 id 或模板设计来源） */
   source?: string;
   seeds: SkinSeeds;
   type: { display: FontId; text: FontId; mono: FontId };
   shape: { radius: RadiusPreset; buttons: ButtonShape };
   motion: MotionLevel;
+  surfaces?: Partial<Record<SurfaceSlot, SurfaceLayerConfig>>;
 }
 
 export interface SkinIssue {
@@ -36,8 +50,10 @@ export interface SkinIssue {
   min: number;
 }
 
-export const SKIN_FORMAT_VERSION: 2;
+export const SKIN_FORMAT_VERSION: 3;
 export const MODES: readonly SkinMode[];
+export const SURFACE_SLOTS: readonly SurfaceSlot[];
+export const BLEND_MODES: readonly BlendMode[];
 export const REQUIRED_SEEDS: readonly RequiredSeed[];
 export const OPTIONAL_SEEDS: readonly OptionalSeed[];
 export const SEED_KEYS: readonly SeedKey[];
@@ -65,6 +81,6 @@ export function parseSkin(raw: unknown, options?: { legacyMode?: SkinMode }): { 
 export function completeSeeds(seeds: SkinSeeds, mode: SkinMode): Record<SeedKey, string>;
 export function checkSkin(skin: Skin): SkinIssue[];
 export function checkSurfaceLadder(skin: Skin): SkinIssue[];
-export function skinVars(skin: Skin): Record<string, string>;
-export function skinCss(skin: Skin, selector: string): string;
+export function skinVars(skin: Skin, options?: { resolveAsset?: (path: string) => string }): Record<string, string>;
+export function skinCss(skin: Skin, selector: string, options?: { resolveAsset?: (path: string) => string }): string;
 export function skinAttributes(skin: Skin): Record<'data-skin' | 'data-buttons' | 'data-radius' | 'data-motion', string>;

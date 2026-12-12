@@ -1,0 +1,68 @@
+{
+  "format": 3,
+  "id": "vermilion-vinyl",
+  "name": "朱砂黑胶 · 暗",
+  "author": "Ai00-X Atelier",
+  "description": "模拟声学与黑胶听音室：暖黑胶暗底、烟熏胡桃木面板、信号朱砂交互与黄铜金高亮笔，辅以黑胶声纹与拉丝青铜肌理。",
+  "source": "Ai00-X Template System v2.0（vermilion-vinyl）",
+  "mode": "dark",
+  "seeds": {
+    "bg": "#120f0e",
+    "surface": "#1c1715",
+    "ink": "#f5efe8",
+    "muted": "#a3968e",
+    "accent": "#ff6e4a",
+    "accentInk": "#140b08",
+    "mark": "#f2c14e",
+    "markInk": "#141005"
+  },
+  "type": {
+    "display": "geist",
+    "text": "geist",
+    "mono": "geist-mono"
+  },
+  "shape": {
+    "radius": "sharp",
+    "buttons": "solid"
+  },
+  "motion": "full",
+  "surfaces": {
+    "app": {
+      "gradient": "radial-gradient(120% 80% at 84% 2%, rgba(255, 110, 74, 0.08) 0%, transparent 56%)",
+      "opacity": 1
+    },
+    "shell": {
+      "image": "assets/templates/vermilion-vinyl/brushed-bronze.svg",
+      "size": "160px 160px",
+      "repeat": "repeat",
+      "opacity": 0.26
+    },
+    "nav": {
+      "image": "assets/templates/vermilion-vinyl/brushed-bronze.svg",
+      "gradient": "linear-gradient(180deg, rgba(255, 110, 74, 0.04) 0%, transparent 45%)",
+      "size": "160px 160px",
+      "repeat": "repeat",
+      "opacity": 0.24
+    },
+    "welcome": {
+      "image": "assets/templates/vermilion-vinyl/vinyl-grooves.svg",
+      "size": "cover",
+      "position": "right bottom",
+      "repeat": "no-repeat",
+      "opacity": 0.72,
+      "scrim": "radial-gradient(circle at 38% 42%, rgba(18, 15, 14, 0.35) 0%, rgba(18, 15, 14, 0.74) 100%)"
+    },
+    "composer": {
+      "gradient": "linear-gradient(180deg, rgba(242, 193, 78, 0.05) 0%, transparent 60%)",
+      "opacity": 1
+    },
+    "card": {
+      "gradient": "linear-gradient(145deg, rgba(245, 239, 232, 0.03) 0%, transparent 55%)",
+      "opacity": 1
+    },
+    "modal": {
+      "gradient": "radial-gradient(90% 60% at 15% 0%, rgba(255, 110, 74, 0.07) 0%, transparent 60%)",
+      "opacity": 1
+    }
+  }
+}

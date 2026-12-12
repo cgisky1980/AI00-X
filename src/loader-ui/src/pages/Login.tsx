@@ -278,6 +278,7 @@ export function LoginPage() {
     <div className="h-screen w-screen flex items-center justify-center bg-transparent p-5">
       <div
         className="w-full h-full relative overflow-hidden rounded-lg border loader-card"
+        data-part-bg="welcome"
         style={{ borderColor: "var(--border-base)", backgroundColor: "var(--color-bg-base)" }}
       >
         <div className="absolute top-0 left-0 right-0 h-10 z-0" data-tauri-drag-region />

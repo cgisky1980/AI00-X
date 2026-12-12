@@ -11,6 +11,7 @@
 //! - `PUT  /ai00-internal/plan`            — 写卡片计划文档 `{taskId, markdown}`（广播 `todo-plan-updated`）
 //! - `POST /ai00-internal/git/snapshot`    — 工作区 git 快照（libgit2）
 //! - `POST /ai00-internal/xp`              — XP 事件转发远端（member JWT；服务端按 kind 幂等去重）
+//! - `POST /ai00-internal/web/search`      — 纯检索（AnySearch→SearXNG 回退；只返回 title/url/snippet，不抓正文）
 //! - `POST /ai00-internal/web/extract`     — web 有效信息提取（全本地闭环：query=搜索→并发抓取→并发本地筛选；url=直达抓单页提正文，web_fetch 替代）
 //! - `POST /ai00-internal/web/research`    — 调研采集（搜索→抓取→筛选→去重→写 sources.md，本地 3B 单次调用即可完成）
 //! - `POST /ai00-internal/text/summarize`  — 长文总结（全本地闭环：≤6000 单次 / >6000 map-reduce）
@@ -278,6 +279,11 @@ pub fn router() -> Router {
         )
         .push(Router::with_path("xp").hoop(no_cache).post(xp_report))
         .push(
+            Router::with_path("web/search")
+                .hoop(no_cache)
+                .post(web_search),
+        )
+        .push(
             Router::with_path("web/extract")
                 .hoop(no_cache)
                 .post(web_extract),
@@ -355,6 +361,48 @@ async fn notify(req: &mut Request, res: &mut Response) {
         }
         Err(e) => err(res, StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
+}
+
+// ---------------------------------------------------------------------------
+// 纯检索（宿主侧快问快答：只搜索，不抓正文）
+// ---------------------------------------------------------------------------
+
+#[handler]
+async fn web_search(req: &mut Request, res: &mut Response) {
+    if !authorize(req, res, SCOPE_WEB_EXTRACT) {
+        return;
+    }
+    let Some(body) = parse_body(req, res).await else {
+        return;
+    };
+    let Some(query) = body
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+    else {
+        err(res, StatusCode::BAD_REQUEST, "missing field: query".into());
+        return;
+    };
+    let max_results = body
+        .get("max_results")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(5);
+    let (results, effective_query) = crate::web_extract::search_web(query, max_results).await;
+    let items: Vec<Value> = results
+        .into_iter()
+        .map(|item| {
+            json!({
+                "title": item.title,
+                "url": item.url,
+                "snippet": item.snippet,
+                "source": item.source,
+                "publishedAt": item.published_at,
+            })
+        })
+        .collect();
+    res.body(json!({"query": effective_query, "results": items}).to_string());
 }
 
 // ---------------------------------------------------------------------------

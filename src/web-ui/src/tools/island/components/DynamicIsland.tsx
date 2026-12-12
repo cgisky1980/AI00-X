@@ -77,6 +77,11 @@ export const DynamicIsland: React.FC = () => {
   const isPlaying = useAudioPlaybackStore((s) =>
     s.channels.some((c) => c.state === 'Playing')
   )
+  const [panel, setPanel] = React.useState<'sounds' | 'radio' | 'tools' | null>(null)
+  const [soundsTouched, setSoundsTouched] = React.useState(false)
+  const level: 1 | 2 | 3 = state === 'compact' ? 1 : state === 'voice' || panel ? 3 : 2
+  const gestures = useIslandGesture(level, enabled, asks.length > 0, state === 'voice' ? voiceMode : 'idle', voiceEmotion)
+  const animation = gestures.active
 
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const expansionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -247,8 +252,6 @@ export const DynamicIsland: React.FC = () => {
       console.error('[DynamicIsland] open music window failed:', e),
     )
   }, [])
-  const [panel, setPanel] = React.useState<'sounds' | 'radio' | 'tools' | null>(null)
-  const [soundsTouched, setSoundsTouched] = React.useState(false)
   const overview = state === 'expanded' && !panel
   const soundsOpen = panel === 'sounds'
   function openPanel(next: NonNullable<typeof panel>) {
@@ -311,10 +314,6 @@ export const DynamicIsland: React.FC = () => {
     setState('compact')
   }
 
-  const level: 1 | 2 | 3 = state === 'compact' ? 1 : state === 'voice' || panel ? 3 : 2
-  const gestures = useIslandGesture(level, enabled, asks.length > 0, state === 'voice' ? voiceMode : 'idle',
-    voiceEmotion === 'happy' ? '033' : voiceEmotion === 'concerned' ? '036' : voiceEmotion === 'curious' ? '027' : '013')
-  const animation = gestures.active
   const stateClass = `dynamic-island--${state}`
   const playingClass = isPlaying ? ' dynamic-island--playing' : ''
   const attentionClass = asks.length > 0 ? ' dynamic-island--attention' : ''
@@ -459,7 +458,18 @@ export const DynamicIsland: React.FC = () => {
             </div>
           </div>
         </div>
-        {animation ? <IslandGestureLayer key={animation.sequence} action={animation.action} level={level} reduced={gestures.reduced} /> : <IslandLimbs
+        {animation ? (
+          <IslandGestureLayer
+            key={animation.sequence}
+            action={animation.action}
+            level={level}
+            reduced={gestures.reduced}
+            sustain={gestures.sustain}
+            releasing={gestures.releasing}
+            suppressBodyMotion={gestures.suppressBodyMotion}
+            onComplete={gestures.stop}
+          />
+        ) : <IslandLimbs
           key={currentAsk ? askKeyOf(currentAsk.sessionId, currentAsk.rpcId) : 'idle'}
           level={level}
           attention={level !== 2 && asks.length > 0}
