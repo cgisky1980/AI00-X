@@ -3258,13 +3258,12 @@ pub struct BuiltinRwkvEntry {
     pub available: bool,
 }
 
-/// 3B 档位当前权重文件名（换版本或换量化位宽只改这一行；目录固定为 models/rwkv/）。
+/// 3B 档位当前权重文件名（目录固定为 models/rwkv/；换基座版本不换文件名）。
 ///
-/// 命名约定：`rwkv-3B-<generation>-<tag>-int<bits>.st`
-/// （当前默认 g1m 2.9b 20261130 int8 = `rwkv-3B-g1m-1130-int8.st`；
-/// 旧 `...-g1m-pre-int8.st` / `rwkv7-3B-int8.st` 保留回滚，不默认）。
+/// 命名约定：固定 `rwkv-3B-int8.st`，换版本只替换文件字节，避免客户端、模型仓库、
+/// 评测脚本到处跟着改名（当前内容：g1n 2.9b 20261212 ctx65536 int8）。
 /// 档位 key（`rwkv-3b`）保持不变，前端/路由/网关无需随版本或位宽改动。
-pub const RWKV_3B_MODEL_FILE: &str = "rwkv-3B-g1m-1130-int8.st";
+pub const RWKV_3B_MODEL_FILE: &str = "rwkv-3B-int8.st";
 
 #[derive(Debug, Clone)]
 struct BuiltinRwkvModel {
@@ -3295,7 +3294,7 @@ impl BuiltinRwkvModel {
 const BUILTIN_RWKV: &[BuiltinRwkvModel] = &[BuiltinRwkvModel {
     key: "rwkv-3b",
     display: "RWKV 3B",
-    // g1m 2.9b（20261130，ctx65536）int8；版本名只由 RWKV_3B_MODEL_FILE 决定。
+    // g1n 2.9b（20261212，ctx65536）int8；版本名只由 RWKV_3B_MODEL_FILE 决定。
     file: RWKV_3B_MODEL_FILE,
     vocab_rel: "rwkv/vocab.json",
     size_bytes: 3_295_783_296,
