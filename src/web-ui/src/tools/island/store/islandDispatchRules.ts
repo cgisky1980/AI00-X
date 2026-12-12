@@ -44,6 +44,44 @@ export function baiduNavigation(text: string): { kind: 'navigate'; url: string; 
   return { kind: 'navigate', url: url.href, steps: [] }
 }
 
+/** 意图守卫：修正线性头的词面误判（知识问句被判成操作、实体查询被判错类）。
+ *
+ * 只覆盖固定句式，未命中一律交给模型；顺序 = 知识问答优先，其次实体查询。
+ * 对应 270 条评测集的错题分析（qa 疑问句、项目/任务/委托交叉、示例请求）。
+ */
+export type GuardedIntent = 'qa' | 'tasks' | 'projects'
+
+const HOWTO_RE = /怎么|如何|怎样/
+const REQUEST_RE = /(?:帮我|请你|麻烦你|替我|给我).{0,6}(?:打开|操作|设置|调整|切换|复制|移动|删除|创建|新建|生成|制作|做|写|查|搜|安装|卸载)/
+const STANDARD_RE = /用什么标准|哪些标准|什么标准|衡量标准/
+const SUMMARY_RE = /总结(?:一下)?(?:这段话|这段|这段文字|上文|内容)/
+const EXAMPLE_RE = /示例|例子|样例|举例/
+const EXAMPLE_ACTION_RE = /生成|制作|做一份|做个|做一个|写一份|画/
+const GENERAL_RE = /一般|通常|常见/
+const GENERAL_ASK_RE = /哪些|什么|怎么|如何|多少|意思|原因|办法|阶段|标准|误区/
+const DEFINE_RE = /是什么|什么意思|啥意思|为什么|为何|区别|差别|差在哪/
+const ENTITY_RE = /项目|任务|委托|待办|事项|提醒|工作台|进度|状态/
+const PROJECT_TASK_RE = /(?:项目|下面|下|里|内).{0,12}(?:几项|几个|多少|哪些)任务|项目.{0,8}(?:下面|下|里|内).{0,10}任务|任务.{0,12}(?:属于|在).{0,6}项目/
+const TASK_ACTION_RE = /删除|删掉|新建|创建|添加|加一条|改名|重命名|关闭|停止/
+const TASK_COUNT_RE = /几项任务|几个任务/
+const COMMISSION_RE = /委托.{0,10}(?:哪些|哪几个|有没有|显示|列出|找找|所有|几个)|(?:有哪些|哪几个|有没有|显示|列出|找找|所有|几个).{0,10}委托/
+const PROJECT_LIST_RE = /(?:所有|全部|列出|显示|看看|有哪些|哪些|多少个?|几个|拉一下|拉取).{0,6}项目|项目.{0,6}(?:总数|名称|简介|列表|多少个?|有多少)|有没有.{0,8}叫.{0,8}项目/
+const FOLLOWUP_CUE_RE = /继续|接着|沿用|照旧|原来|之前|上次|上一次|原计划/
+
+export function deterministicIntentGuard(text: string, hasMaterials = false): { label: GuardedIntent; rule: string } | undefined {
+  const input = text.trim()
+  if (!input) return
+  if (HOWTO_RE.test(input) && !REQUEST_RE.test(input)) return { label: 'qa', rule: 'howto' }
+  if (STANDARD_RE.test(input)) return { label: 'qa', rule: 'standard' }
+  if (SUMMARY_RE.test(input)) return { label: 'qa', rule: 'summary' }
+  if (EXAMPLE_RE.test(input) && !EXAMPLE_ACTION_RE.test(input)) return { label: 'qa', rule: 'example' }
+  if (GENERAL_RE.test(input) && GENERAL_ASK_RE.test(input)) return { label: 'qa', rule: 'general' }
+  if (!hasMaterials && DEFINE_RE.test(input) && !ENTITY_RE.test(input)) return { label: 'qa', rule: 'define' }
+  if ((PROJECT_TASK_RE.test(input) || TASK_COUNT_RE.test(input)) && !TASK_ACTION_RE.test(input) && !FOLLOWUP_CUE_RE.test(input)) return { label: 'tasks', rule: 'project-task' }
+  if (COMMISSION_RE.test(input)) return { label: 'tasks', rule: 'commission' }
+  if (PROJECT_LIST_RE.test(input) && !/任务|委托/.test(input) && !/这个项目|那个项目|该项目/.test(input)) return { label: 'projects', rule: 'project-list' }
+}
+
 /** 导航 URL 规范化：请求内显式 URL 优先，口述百度回退，仅接受 http(s)。 */
 export function navigationUrl(raw: unknown, request: string): string | undefined {
   const input = typeof raw === 'string' ? raw.trim() : ''

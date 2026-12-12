@@ -1,7 +1,43 @@
 import { describe, expect, it } from 'vitest'
 import {
-  baiduNavigation, directSearchQuery, navigationUrl, realtimeInfoQuery,
+  baiduNavigation, deterministicIntentGuard, directSearchQuery, navigationUrl, realtimeInfoQuery,
 } from './islandDispatchRules'
+
+describe('deterministicIntentGuard 意图守卫', () => {
+  it('知识问句不被词面拉去操作类', () => {
+    expect(deterministicIntentGuard('怎么打开浏览器的无痕模式？')?.label).toBe('qa')
+    expect(deterministicIntentGuard('Windows 怎么查看虚拟桌面？')?.label).toBe('qa')
+    expect(deterministicIntentGuard('数据迁移项目通常有哪些阶段？')?.label).toBe('qa')
+    expect(deterministicIntentGuard('状态写“待批准”一般是什么意思？')?.label).toBe('qa')
+    expect(deterministicIntentGuard('我们应该用什么标准来判断项目有没有延期？')?.label).toBe('qa')
+    expect(deterministicIntentGuard('帮我总结一下这段话：周会改到周四。')?.label).toBe('qa')
+    expect(deterministicIntentGuard('给我一个 Markdown 表格的最小示例。')?.label).toBe('qa')
+    expect(deterministicIntentGuard('复制文件和移动文件，实际差在哪？')?.label).toBe('qa')
+  })
+
+  it('项目/任务/委托实体查询改判到对应快路径', () => {
+    expect(deterministicIntentGuard('“对外发布”项目下还没完成的任务')?.label).toBe('tasks')
+    expect(deterministicIntentGuard('官网改版下面现在有几项任务？')?.label).toBe('tasks')
+    expect(deterministicIntentGuard('显示所有进行中的委托。')?.label).toBe('tasks')
+    expect(deterministicIntentGuard('找找有没有名叫“合同审阅”的委托。')?.label).toBe('tasks')
+    expect(deterministicIntentGuard('拉一下所有项目的名称和简介。')?.label).toBe('projects')
+    expect(deterministicIntentGuard('现在一共有几个项目？')?.label).toBe('projects')
+    expect(deterministicIntentGuard('工作台里有没有叫数据迁移的项目？')?.label).toBe('projects')
+    expect(deterministicIntentGuard('看看新官网这个项目。')).toBeUndefined()
+  })
+
+  it('真实操作、带材料识图与生成请求不拦', () => {
+    expect(deterministicIntentGuard('打开百度')).toBeUndefined()
+    expect(deterministicIntentGuard('帮我查一下北京天气')).toBeUndefined()
+    expect(deterministicIntentGuard('把当前窗口移到第二块屏幕。')).toBeUndefined()
+    expect(deterministicIntentGuard('帮我读一下这张截图。')).toBeUndefined()
+    expect(deterministicIntentGuard('这张截图里显示的错误码是什么？', true)).toBeUndefined()
+    expect(deterministicIntentGuard('新建委托：做一份家用 NAS 选型报告。')).toBeUndefined()
+    expect(deterministicIntentGuard('延续上回的门店调研委托，增加华东区。')).toBeUndefined()
+    expect(deterministicIntentGuard('沿用这个项目里的市场分析任务，把竞品的价格再核一遍。')).toBeUndefined()
+    expect(deterministicIntentGuard('项目有哪些风险？')).toBeUndefined()
+  })
+})
 
 // 现行入口的确定性规则回放（计划 §3.4/§7.1）。顺序：
 // 1) IslandChat.send 先取本地启动/别名/UI 停止路由；
