@@ -1,6 +1,7 @@
 //! AI memory point manager
 
 use super::types::{AIMemory, MemoryStorage, MemoryType};
+use crate::infrastructure::filesystem::{acquire_file_write_lock, atomic_write};
 use crate::infrastructure::PathManager;
 use crate::util::errors::{Ai00XError, Ai00XResult};
 use log::debug;
@@ -92,9 +93,9 @@ impl AIMemoryManager {
             Ai00XError::serialization(format!("Failed to serialize memory storage: {}", e))
         })?;
 
-        fs::write(&self.storage_path, content)
-            .await
-            .map_err(|e| Ai00XError::io(format!("Failed to write memory storage file: {}", e)))?;
+        let lock = acquire_file_write_lock(&self.storage_path).await;
+        let _guard = lock.lock().await;
+        atomic_write(&self.storage_path, content.as_bytes()).await?;
 
         debug!(
             "Memory points saved to disk: {}",
@@ -134,6 +135,15 @@ impl AIMemoryManager {
     /// Updates a memory point.
     pub async fn update_memory(&self, memory: AIMemory) -> Ai00XResult<bool> {
         let mut storage = self.storage.write().await;
+        let existing_created_at = storage
+            .memories
+            .iter()
+            .find(|item| item.id == memory.id)
+            .map(|item| item.created_at.clone());
+        let mut memory = memory;
+        if let Some(created_at) = existing_created_at {
+            memory.created_at = created_at;
+        }
         let updated = storage.update_memory(memory);
         drop(storage);
 
