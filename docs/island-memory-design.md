@@ -58,7 +58,7 @@ IslandMaterial 在 islandMaterials.ts 中是临时 Zustand 数据。IslandChat.t
 ### 2.3 运行策略
 
 - **默认离线**沿用现有文字模型与精确键。Blink 多语种 INT8 作为小安装包候选。Shimmer 多语种暂留离线评测。实测同词换序可得相同向量，施受方向、否定、先后顺序必须核对原句或结构化字段。
-- **可选增强包**采用 Unsloth EmbeddingGemma 2 GGUF + `mmproj-Q8_0.gguf`。目标是复用 llama.cpp。当前锁定版本缺少二代架构，升级验证前不启用。文本、图片、音频和视频按模态分别验收。普通闲聊、时间槽位和立即动作跳过增强包。文字查询直接在该模型自己的完整授权分片查找，禁止先用静态模型截到 top 3。
+- **可选增强包**采用 Unsloth EmbeddingGemma 2 GGUF + `mmproj-Q8_0.gguf`。目标是复用 llama.cpp。现有预编译 b12977 已通过 CPU 图文及合成音频向量探针。文本、图片、音频和视频按模态分别验收。普通闲聊、时间槽位和立即动作跳过增强包。文字查询直接在该模型自己的完整授权分片查找，禁止先用静态模型截到 top 3。
 - **保存与索引**首版复用 bundled rusqlite，向量 BLOB 按权限域和模型分组，热分片用连续 f32 精确扫描。冷数据可比较 sqlite-vec。万条内不默认引入 ANN。vector(material_or_record_id, revision, space_id, modality, view, generation, bytes) 单独存放。space_id 包含模型快照、量化、预处理、提示协议、截断维度和归一化版本。同模型配套图文共享空间，不同模型即使同为 256 维也禁止点积。
 - **调度**语音停止与 ASR 优先于召回，召回优先于后台建库。图片队列单并发、按来源版本去重、取消后丢弃迟到结果。已索引材料的文字查询设 150 ms 热路径预算，超时返回合法的精确结果或提示仍在检索。新图独立异步回传，仅更新原话题当前请求。没有视觉包时明确只能找标题、选区和已有 OCR。
 - **结果呈现**回答附“来自哪次对话、哪份材料、何时、为何命中”。用户可以纠正关联、只停用一次、忘掉材料或整次经历。后台未完成不得说已建好索引。过期文件显示上次记录，不能当作当前文件状态。P3 只给模型短证据和 ID，展示原图另行校验。
@@ -262,7 +262,7 @@ score = 0.28 lexical
 ### P1.5：多模态材料索引（单独验收）
 
 - 以 `IslandMaterial.image`、文件缩略图、网页截图、选区和 ASR 文本建立材料卡，不把 base64 图片写进长期记忆 JSON。
-- 升级或回移植 llama.cpp 的 `LLM_ARCH_GEMMA_EMBEDDING2` 和 mmproj 多模态 embedding 支持，先只支持静态 PNG/JPEG/WebP，图片最多 1 张/卡。通过现有 inference runtime 的子进程/FFI 调用，不引入 ort 或 Python 运行时。
+- 复用预编译 llama.cpp b12977 的二代架构和 mmproj 支持，先只支持静态 PNG/JPEG/WebP，图片最多 1 张/卡。通过现有 inference runtime 的子进程/FFI 调用，不引入 ort 或 Python 运行时。
 - 先只做“文字查询 → 截图材料”和“截图查询 → 截图材料”。音频和视频只留接口，不进入默认索引。
 - 用模型 revision 固定双索引，验证冷启动、显存、P50/P95 和与现有文字层的增益后，再决定是否需要额外索引库。
 

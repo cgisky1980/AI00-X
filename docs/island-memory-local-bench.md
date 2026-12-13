@@ -48,48 +48,19 @@ ONNX Runtime 1.32.0 CPU，算子内 4 线程。用快照 tokenizer 和检索前�
 
 ### 产品方案采用 GGUF，排除 ort
 
-[Unsloth 固定快照](https://huggingface.co/unsloth/embeddinggemma-2-GGUF/tree/031f0d4b35536f69ab3509d4893c923264fcf253) 标注 Apache-2.0。本次通过 HTTP Range 核验两份文件前 512 KiB。embeddinggemma-2-UD-Q4_K_XL.gguf（167.5 MiB）声明架构 gemma-embedding2。mmproj-Q8_0.gguf（529.1 MiB）内 clip.has_vision_encoder 和 clip.has_audio_encoder 均为 true，投影类型为 gemma4v 和 gemma4a，有 v.blk.0 与 a.blk.0 张量。两份共 696.7 MiB。图像和音频编码器在同一个文件内。视频属于模型支持的输入，需另验采帧、顺序、多帧联合编码及声音处理。仅核验文件头，未运行 GGUF，上述 ONNX 结果不能作为 GGUF 指标。
+[Unsloth 固定快照](https://huggingface.co/unsloth/embeddinggemma-2-GGUF/tree/031f0d4b35536f69ab3509d4893c923264fcf253) 标注 Apache-2.0。本次通过 HTTP Range 核验两份文件前 512 KiB。embeddinggemma-2-UD-Q4_K_XL.gguf（167.5 MiB）声明架构 gemma-embedding2。mmproj-Q8_0.gguf（529.1 MiB）内 clip.has_vision_encoder 和 clip.has_audio_encoder 均为 true，投影类型为 gemma4v 和 gemma4a，有 v.blk.0 与 a.blk.0 张量。两份共 696.7 MiB。图像和音频编码器在同一个文件内。视频属于模型支持的输入，需另验采帧、顺序、多帧联合编码及声音处理。完整 CPU 运行验证见下节。
 
-客户端锁定的 llama.cpp 5202104b5 只有 gemma-embedding，缺少 LLM_ARCH_GEMMA_EMBEDDING2 和 src/models/gemma-embedding2.cpp。[上游支持变更](https://github.com/ggml-org/llama.cpp/pull/30054)及[Unsloth 指南](https://unsloth.ai/docs/models/embeddinggemma-2)可作升级依据。指南给出的命令验证范围为文字和代码，并提醒避免 FP16。[上游服务器文档](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) 的通用多模态接口不能证明本模型全部模态已通。
+### 预编译版本实测
 
-先在独立 release 构建验证主模型均值池化与学习投影，断言归一化后 768 个有限值且非零。再加载同快照 mmproj，分别测试中文找图、以图找图、文字找录音、调换帧序的视频对照，核对官方参考输出与近邻排序。独立开关按通过项启用。复用客户端推理层前需检查 ABI 和原模型回归。若只通过文字，保留 ASR、选区和已授权 OCR。禁止直接复用 ONNX 索引。
+2026-12-14 核对。客户端用 llama-version.txt 指定 b12977，inference/build.rs 读取该文件，pack-runtime.mjs 按版本下载预编译包或使用 LLAMA_PREBUILT_DIR。target/release/runtime/llama 下 CPU、CUDA 12.4、Vulkan 的 llama-server.exe 均报告 12977 / 1579b0254，已包含[二代架构支持](https://github.com/ggml-org/llama.cpp/pull/30054)。原子模块 b10837 不能用来判断发布程序能力。开发数据目录另有旧缓存，排查时以实际加载路径和版本为准。
 
-未跑的对照包括 [SigLIP 2 INT8](https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX) 双塔权重合计约 360.5 MiB，单独 90.2 MiB 视觉塔无法中文搜图。[Mistral Multimodal Embed 1B](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) 原始权重约 2.31 GiB，可作图文视频质量对照。[Jina v5 Omni Nano](https://huggingface.co/jinaai/jina-embeddings-v5-omni-nano) 支持音视频，CC BY-NC 4.0，商用需另核授权。
+两份 GGUF 的完整下载均通过仓库 LFS SHA-256 校验。以下为已有 CPU 预编译程序的独立探针，未改动发布包。启动参数含 --embeddings --pooling mean，单槽位，context、batch、ubatch 均为 2048。主模型单独加载及配合 mmproj 时，中文“蓝色柱状图”对“蓝色的柱形统计图”余弦 0.94186，对“明天早上开会”0.69140。带投影时蓝色柱图 0.78377，红圆 0.65944。单声道 16 kHz 440 Hz 测试音可生成向量。各项均输出 768 个有限值，平方范数与 1 相差不超过 0.001。另验证 Qwen3-ASR 0.6B 加载及健康检查，未测转录。
 
-## 4. 结论：升级 llama.cpp，不手写 EmbeddingGemma 2 执行图
+b12977 服务端默认随机生成媒体占位符。以 prompt_string + multimodal_data 请求 /v1/embeddings 时，直接套用文档示例的固定占位符曾返回 500。测试进程用 LLAMA_MEDIA_MARKER 显式约定一致的值后通过。产品集成应为独立子进程生成唯一标记，避免与用户文本混淆，独立管理聊天和记忆实例。
 
-**推荐路径是升级，不是改造。** 上游已经有完整的 `LLM_ARCH_GEMMA_EMBEDDING2`、文本/视觉/音频图和 GGUF 转换支持。自己在现有 llama.cpp 上手改会重复维护模型图、GGUF tensor 映射、Gemma4v/Gemma4a 预处理、量化和后端 kernel，后续合并上游更容易产生 ABI 与运行结果分叉。
+尚未验收真实录音语义检索、视频、多后端推理、应用内调度及跨版本回归。保留 Model2Vec、选区与 ASR 退路。不得把 ONNX 探针指标当作 GGUF 结果。
 
-当前仓库需要先解决版本事实：
-
-- `client/llama.cpp` HEAD 是 `5202104b5`，源码只有 `gemma-embedding`，没有 `gemma-embedding2`。
-- `client/llama-version.txt` 写的是 `b12977`，与源码子模块 HEAD 的 `git describe` 不一致。
-- `client/.ai00-x-dev/runtime/llama` 目前只看到 `b10369-cuda-12.4` 目录。
-- 上游支持 EmbeddingGemma 2 的最小模型提交是 `4fbc76dec`，提交说明是 `model: support embeddinggemma2 (text+vision+audio) (#30054)`，日期 2026-10-06。该提交增加架构注册、模型类、GGUF 常量/映射和转换逻辑，共 10 个文件、约 324 行，依赖它的父线变更，不能只复制一个 cpp 文件。
-
-### 推荐升级路线
-
-1. **建立隔离的 llama.cpp 基线**。保留现有 `b12977` 产物和运行清单，记录实际子模块 SHA、编译器、CUDA、CMake 选项、导出符号和现有模型 smoke test。先修复版本标识只指向同一个发布 SHA。
-2. **把子模块 pin 到包含 `4fbc76dec` 的上游提交**。在临时工作树中用 release 构建 CPU、CUDA 和需要发布的后端。不要在现有子模块目录直接编译覆盖，也不要创建项目分支。先只更新客户端允许的 pin 和构建产物清单。
-3. **先文本，再多模态**。用 `embeddinggemma-2-UD-Q4_K_XL.gguf` 调 `/v1/embeddings`，断言 768 个有限、归一化向量。然后加载同一快照的 `mmproj-Q8_0.gguf`，分别跑静态图、音频、视频。验证输入格式、pooling、输出维度、显存、冷启动和旧 RWKV/GGUF 回归。
-4. **接入现有 server 管理器**。灵动岛只增加 embedding server 的 profile，复用现有 `find_server_exe`、runtime 目录、端口和进程托管。不要把 embedding 模型塞进聊天 server，也不要把 mmproj 参数混入普通生成路径。文本快层可继续用 Model2Vec，增强层按需启动并缓存。
-5. **只有无法整体升级时才回移植**。回移植范围至少包括 `4fbc76dec` 及其必要父提交、GGUF 常量/转换、模型注册、`gemma-embedding2.cpp`、相关 tests 和 server 多模态输入处理。回移植后必须保留上游提交号、补丁清单和删除条件。仅复制模型 cpp 是不完整方案。
-
-### 升级验收门槛
-
-- 旧聊天、ASR、视觉理解和已有 GGUF 模型回归通过。
-- EmbeddingGemma 2 文本输出与官方/参考运行时在容差内一致。
-- `mmproj-Q8_0.gguf` 的图像、音频、视频路径各有最小样例。
-- 取消、超时、模型卸载和重新启动不泄漏 llama-server 进程。
-- 没有 `ort`、Python 或额外常驻服务依赖。
-- 新 runtime 失败时自动回退现有 Model2Vec/OCR/ASR。
-- 发布包同时登记主 GGUF、mmproj、tokenizer、SHA256、许可证和兼容的 llama.cpp SHA。
-
-### 为什么不直接改造
-
-手写改造会同时碰模型架构、GGUF 读写、视觉/音频投影、M-RoPE/多帧预处理、量化兼容和 HTTP 输入协议。任何一处偏差都可能让“能加载”变成“向量排序错误”，且无法直接吸收上游修复。当前仓库还存在 pin 与产物目录不一致，先升级并统一版本是更小的风险面。
-
-## 5. 本地索引选择
+## 4. 本地索引选择
 
 单权限域、随机种子 42、单位化高斯 f32 256d、每档 100 条独立查询取前 5。Python 绑定、内存热查，排除编码、权限、磁盘和建库。精确基准为 NumPy 单线程矩阵乘及 argpartition。SQLite 3.47.1 内存 vec0 余弦。USearch 使用 cos、f32、连接度 16、搜索扩展 64、单线程构建。两库均做删除 ID 0 后检查。
 
