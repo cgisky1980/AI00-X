@@ -115,7 +115,11 @@ impl Release {
         } else {
             root.to_owned()
         };
-        self.expects_workbench = manifest.files.contains_key("island-workbench-head.json");
+        // A semantic package owns the delegate decision as well.  If it omits
+        // its matching workbench head, fail closed instead of borrowing an
+        // unrelated M0 head from the host process.
+        self.expects_workbench = manifest.files.contains_key("island-workbench-head.json")
+            || manifest.files.contains_key("island-semantic-head.json");
         for (name, expected) in &manifest.files {
             if !head_enabled(name) {
                 continue;
@@ -295,6 +299,28 @@ mod tests {
         std::fs::write(&path, "{").unwrap();
         assert!(package.load(&path, Source::External).is_err());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn semantic_package_without_workbench_cannot_borrow_a_legacy_delegate() {
+        let root = std::env::temp_dir().join(format!("jev-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("manifest.json");
+        let mut data = manifest();
+        let semantic = head(&SEMANTIC);
+        data["files"] = json!({
+            "island-semantic-head.json": hex::encode(Sha256::digest(&semantic)),
+        });
+        std::fs::write(root.join("island-semantic-head.json"), &semantic).unwrap();
+        std::fs::write(&path, data.to_string()).unwrap();
+        let mut package = Release::default();
+        package.load(&path, Source::External).unwrap();
+        assert!(package.applies(Some("zh-CN")));
+        assert!(package.expects_workbench);
+        assert!(package.workbench.is_none());
+        std::fs::remove_file(root.join("island-semantic-head.json")).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(root).unwrap();
     }
 
     #[test]
