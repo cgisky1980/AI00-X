@@ -15,6 +15,7 @@ import torch
 
 import massive_requests
 import zh_requests
+import contrast_requests
 from audit_route_features import CACHE, DATA, digest, verify
 from multidim_scenarios import dataset, normalized
 from semantic_features import (CLIENT, FEATURE, LABELS, MODEL_SHA, VOCAB_SHA,
@@ -27,8 +28,11 @@ def task_label(r):
     """Separate an edit with a host-resolvable object from an unspecified edit."""
     family = r["rationale"]
     variant = int(r["group"].rsplit("-", 1)[1])
-    if family in ("implicit", "explicit", "contextual"):
+    if family in ("implicit", "explicit"):
         return "followup"
+    if family == "contextual":
+        # An instruction to process an inline article / attachment is local QA.
+        return "followup" if variant in (0, 1) else "qa"
     if family in ("reference", "absent", "ambiguous"):
         return "clarify"
     if family in ("history", "new"):
@@ -68,7 +72,7 @@ def sources():
             raise ValueError("Auxiliary feature alignment")
         yield kind, [dict(r, action=task_label(r)) for r in items], matrix, {path.name: digest(path)}
     for name, records in (("v3-v4", boundaries()), ("massive", massive_requests.examples()),
-                          ("fresh", zh_requests.examples())):
+                          ("fresh", zh_requests.examples()), ("contrast", contrast_requests.examples())):
         items = unique(records, reserved())
         vectors, identity = extract([r["text"] for r in items])
         yield name, items, torch.tensor(vectors), identity
@@ -109,6 +113,10 @@ def target(name, r):
             return None
     elif r["locale"] != "zh":
         return None
+    if name != "completeness" and r.get("rationale") == "full":
+        # This family contains unannotated short prose requests with no
+        # workbench/chat distinction. It is only a completeness annotation.
+        return None
     if name == "workbench":
         return label if label in LABELS2 else None
     if name == "continuation":
@@ -118,11 +126,15 @@ def target(name, r):
     return label
 
 
-def calibrate(head, x, y):
+def calibrate(head, x, y, groups):
     w, b = torch.tensor(head["weight"]), torch.tensor(head["bias"])
     logits = x @ w.T + b
     temperatures = torch.arange(10, 201) / 40
-    losses = [torch.nn.functional.cross_entropy(logits / t, y).item() for t in temperatures]
+    counts = Counter(groups)
+    # Weight templates equally. A hundred noun substitutions are one form.
+    weights = torch.tensor([1.0 / counts[group] for group in groups])
+    losses = [float((torch.nn.functional.cross_entropy(logits / t, y, reduction="none") *
+                     weights).sum() / weights.sum()) for t in temperatures]
     t = temperatures[losses.index(min(losses))]
     head.update(weight=(w / t).tolist(), bias=(b / t).tolist())
     probs = torch.softmax(x @ torch.tensor(head["weight"]).T + torch.tensor(head["bias"]), dim=1)
@@ -151,7 +163,9 @@ def train(name, labels, samples, x):
         head["labels"].append("cancel")
         head["weight"].append([0.0] * 2560)
         head["bias"].append(-100.0)
-    report = calibrate(head, xc, yc)
+    groups = [r["group"] for i, r in enumerate(samples)
+              if r["split"] == "calibration" and targets[i] is not None]
+    report = calibrate(head, xc, yc, groups)
     report.update(train_sha256=train_sha, calibration_sha256=cal_sha, counts=Counter(labels[i] for i in yt))
     return head, report
 
