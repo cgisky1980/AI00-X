@@ -9,6 +9,8 @@ export type MemoryType =
   | 'code_pattern' 
   | 'decision' 
   | 'other';
+export type MemoryKind = 'fact' | 'experience' | 'summary' | 'belief';
+export type MemoryScope = 'user' | 'project' | 'session' | 'episode';
 
 export interface AIMemory {
   id: string;
@@ -21,6 +23,12 @@ export interface AIMemory {
   updated_at: string;
   importance: number; // 1-5
   enabled: boolean;
+  kind?: MemoryKind;
+  scope?: MemoryScope;
+  evidence?: string[];
+  confidence?: number;
+  valid_from?: string | null;
+  valid_until?: string | null;
 }
 
 export interface CreateMemoryRequest {
@@ -29,6 +37,8 @@ export interface CreateMemoryRequest {
   type: MemoryType;
   importance: number;
   tags?: string[];
+  kind?: MemoryKind;
+  scope?: MemoryScope;
 }
 
 export interface UpdateMemoryRequest {
@@ -39,6 +49,8 @@ export interface UpdateMemoryRequest {
   importance: number;
   tags: string[];
   enabled: boolean;
+  kind?: MemoryKind;
+  scope?: MemoryScope;
 }
 
  

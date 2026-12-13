@@ -125,7 +125,7 @@ impl AIMemoryManager {
             .get_all_memories()
             .await?
             .into_iter()
-            .filter(|m| m.enabled)
+            .filter(|m| m.enabled && m.is_valid_now())
             .collect())
     }
 

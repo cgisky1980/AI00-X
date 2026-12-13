@@ -1,4 +1,5 @@
 use super::*;
+use crate::service::ai_memory::{MemoryKind, MemoryScope};
 
 fn path() -> PathBuf {
     std::env::temp_dir().join(format!("ai00-memory-{}.json", uuid::Uuid::new_v4()))
@@ -6,6 +7,24 @@ fn path() -> PathBuf {
 
 fn card(text: &str) -> AIMemory {
     AIMemory::new("test".into(), text.into(), MemoryType::UserHabit, 3)
+}
+
+#[test]
+fn legacy_defaults_and_expired_memories_are_safe() {
+    let legacy: AIMemory = serde_json::from_value(serde_json::json!({
+        "id": "legacy", "title": "t", "content": "c", "type": "user_habit",
+        "tags": [], "source": "legacy", "created_at": "2024-01-01T00:00:00Z",
+        "updated_at": "2024-01-01T00:00:00Z", "importance": 3, "enabled": true
+    })).unwrap();
+    assert_eq!(legacy.kind, MemoryKind::Fact);
+    assert_eq!(legacy.scope, MemoryScope::User);
+    assert!(legacy.is_valid_now());
+
+    let mut expired = card("expired");
+    expired.valid_until = Some("2020-01-01T00:00:00Z".into());
+    let mut storage = MemoryStorage::new();
+    storage.add_memory(expired);
+    assert!(storage.get_enabled_memories().is_empty());
 }
 
 #[tokio::test]

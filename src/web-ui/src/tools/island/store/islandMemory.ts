@@ -36,7 +36,7 @@ async function persistPreference(text: string) {
     const ok = await updateMemory({ ...previous, title, content })
     if (!ok) throw new Error('Preference no longer exists')
   } else {
-    await addMemory({ title, content, type: 'user_habit', importance: 3, tags: ['island'] })
+    await addMemory({ title, content, type: 'user_habit', importance: 3, tags: ['island'], kind: 'fact', scope: 'user' })
   }
 }
 
@@ -68,7 +68,7 @@ export async function recallIslandMemories(query: string, seen: string) {
   const memories = await getAllMemories()
   const used = new Set<string>()
   const background = normalize(seen)
-  return memories.filter(m => m.enabled && m.content.trim() && !background.includes(normalize(m.content)))
+  return memories.filter(m => m.enabled && (m.scope ?? 'user') === 'user' && m.content.trim() && !background.includes(normalize(m.content)))
     .map(m => {
       const slot = owned(m) && preferenceSlot(m.content)
       const personal = slot === '称呼' && /叫我|称呼|我叫什么/.test(input)

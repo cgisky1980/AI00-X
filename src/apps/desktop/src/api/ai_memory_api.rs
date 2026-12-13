@@ -1,7 +1,7 @@
 //! AI Memory Points API
 
 use ai00_x_core::infrastructure::PathManager;
-use ai00_x_core::service::ai_memory::{AIMemory, AIMemoryManager, MemoryType};
+use ai00_x_core::service::ai_memory::{AIMemory, AIMemoryManager, MemoryKind, MemoryScope, MemoryType};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::State;
@@ -14,6 +14,10 @@ pub struct CreateMemoryRequest {
     pub memory_type: MemoryType,
     pub importance: u8,
     pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub kind: Option<MemoryKind>,
+    #[serde(default)]
+    pub scope: Option<MemoryScope>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -26,6 +30,10 @@ pub struct UpdateMemoryRequest {
     pub importance: u8,
     pub tags: Vec<String>,
     pub enabled: bool,
+    #[serde(default)]
+    pub kind: Option<MemoryKind>,
+    #[serde(default)]
+    pub scope: Option<MemoryScope>,
 }
 
 #[tauri::command]
@@ -58,6 +66,8 @@ pub async fn add_memory(
     if let Some(tags) = request.tags {
         memory.tags = tags;
     }
+    if let Some(kind) = request.kind { memory.kind = kind; }
+    if let Some(scope) = request.scope { memory.scope = scope; }
 
     manager.add_memory(memory).await.map_err(|e| e.to_string())
 }
@@ -83,6 +93,12 @@ pub async fn update_memory(
         updated_at: now,
         importance: request.importance.min(5),
         enabled: request.enabled,
+        kind: request.kind.unwrap_or_default(),
+        scope: request.scope.unwrap_or_default(),
+        evidence: vec![],
+        confidence: 1.0,
+        valid_from: None,
+        valid_until: None,
     };
 
     manager
