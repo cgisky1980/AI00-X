@@ -39,6 +39,19 @@ pub fn jev_warmup() {
 }
 
 #[tauri::command]
+pub async fn jev_classify_emotion(
+    request: JevIslandRequest,
+) -> Result<Option<jev::emotion::EmotionGuess>, String> {
+    if std::env::var("AI00_X_JEV_EMOTION").as_deref() == Ok("0") {
+        return Ok(None);
+    }
+    if !jev::emotion::configured() {
+        return Ok(None);
+    }
+    Ok(Some(jev::emotion::classify_reply(&request.payload).await?))
+}
+
+#[tauri::command]
 pub async fn jev_classify_island(
     app: tauri::AppHandle,
     request: JevIslandRequest,

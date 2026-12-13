@@ -535,6 +535,7 @@ pub async fn run() {
             api::jev_api::set_chat_sampling,
             api::jev_api::jev_warmup,
             api::jev_api::jev_classify_island,
+            api::jev_api::jev_classify_emotion,
             island_route_input,
             island_capture_context,
             island_list_windows,

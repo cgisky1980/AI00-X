@@ -17,6 +17,7 @@ import { WindowAPI } from '@/infrastructure/windows/WindowAPI'
 import { refreshRegions } from '../../../infrastructure/overlay'
 import { IslandEyes } from './activities/IslandEyes'
 import { IslandChat, type IslandVoiceMode } from './IslandChat'
+import { classifyIslandEmotion } from '../store/islandDispatch'
 import type { IslandEmotion } from '../store/islandEmotion'
 import { IslandAskBubble } from './IslandAskBubble'
 import { IslandLimbs } from './IslandLimbs'
@@ -35,6 +36,16 @@ function truncate(text: string, max: number) {
   return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('')
 }
 
+const REACTION_EYES = {
+  neutral: 'content', happy: 'happy', excited: 'excited', curious: 'curious',
+  thinking: 'thinking', concerned: 'worried', sad: 'sad', surprised: 'surprised',
+} as const
+const REACTION_MOOD = {
+  neutral: 'idle', happy: 'pleased', excited: 'pleased', curious: 'curious',
+  thinking: 'processing', concerned: 'concerned', sad: 'concerned', surprised: 'curious',
+} as const
+type IslandReaction = keyof typeof REACTION_EYES
+
 export const DynamicIsland: React.FC = () => {
   const { t } = useI18n('vrm')
   const enabled = useIslandEnabled()
@@ -42,12 +53,20 @@ export const DynamicIsland: React.FC = () => {
   const asks = useIslandQuestions()
   const currentAsk = asks[0]
   const reply = useIslandTopicStore(s => s.topics.find(topic => topic.id === s.currentTopicId)?.messages.at(-1))
-  const [reaction, setReaction] = React.useState<'pleased' | 'concerned'>()
+  const [reaction, setReaction] = React.useState<IslandReaction>()
   useEffect(() => {
     if (reply?.role !== 'assistant' || Date.now() - reply.at > 2500) { setReaction(undefined); return }
-    setReaction(/失败|无法|没能|未找到/.test(reply.text) ? 'concerned' : 'pleased')
     const timeout = setTimeout(() => setReaction(undefined), 1800)
-    return () => clearTimeout(timeout)
+    if (reply.kind === 'progress') { setReaction('thinking'); return () => clearTimeout(timeout) }
+    let cancelled = false
+    const fallback: IslandReaction = /失败|无法|没能|未找到/.test(reply.text) ? 'concerned' : 'happy'
+    void classifyIslandEmotion(reply.text).then(guess => {
+      if (cancelled) return
+      const label = guess?.label
+      const confidence = label ? guess?.probabilities[label] ?? 0 : 0
+      setReaction(label && label in REACTION_EYES && confidence >= 0.5 ? label as IslandReaction : fallback)
+    }).catch(() => { if (!cancelled) setReaction(fallback) })
+    return () => { cancelled = true; clearTimeout(timeout) }
   }, [reply])
   const [target, select] = React.useState<string>()
   const [showAskList, setShowAskList] = React.useState(false)
@@ -358,7 +377,7 @@ export const DynamicIsland: React.FC = () => {
                 {state === 'voice' ? (
                   <div className="island-l3-head">
                     <div className="island-l3-eyes">
-                      <IslandEyes playing={isPlaying} expression={animation?.action.eyes ?? (reaction === 'concerned' ? 'worried' : reaction === 'pleased' ? 'happy' : voiceMode === 'processing' ? 'thinking' : openAskKey ? 'curious' : undefined)} />
+                      <IslandEyes playing={isPlaying} expression={animation?.action.eyes ?? (reaction ? REACTION_EYES[reaction] : voiceMode === 'processing' ? 'thinking' : openAskKey ? 'curious' : undefined)} />
                     </div>
                     <div ref={setStatusSlot} className="island-l3-status" />
                     <div className="island-l3-controls" onPointerDown={e => e.stopPropagation()}>
@@ -473,7 +492,7 @@ export const DynamicIsland: React.FC = () => {
           key={currentAsk ? askKeyOf(currentAsk.sessionId, currentAsk.rpcId) : 'idle'}
           level={level}
           attention={level !== 2 && asks.length > 0}
-          mood={level !== 3 ? 'idle' : voiceMode === 'idle' ? reaction ?? (openAskKey ? 'curious' : 'idle')
+          mood={level !== 3 ? 'idle' : voiceMode === 'idle' ? (reaction ? REACTION_MOOD[reaction] : openAskKey ? 'curious' : 'idle')
             : voiceMode === 'speaking' && voiceEmotion === 'happy' ? 'pleased'
             : voiceMode === 'speaking' && (voiceEmotion === 'concerned' || voiceEmotion === 'curious' || voiceEmotion === 'calm') ? voiceEmotion
             : voiceMode}

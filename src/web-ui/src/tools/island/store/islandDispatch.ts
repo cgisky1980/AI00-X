@@ -128,6 +128,25 @@ export async function classifyIslandText(text: string): Promise<TextIntent | und
     // Missing or unavailable local models fall back to the request text.
   }
 }
+export interface EmotionGuess {
+  label: string
+  probabilities: Record<string, number>
+  latency_ms: number
+}
+
+/** 助手回复情绪（8 类）：驱动灵动岛表情/肢体动作；头缺失时返回 undefined。 */
+export async function classifyIslandEmotion(text: string): Promise<EmotionGuess | undefined> {
+  if (!isTauri() || !text.trim()) return
+  try {
+    const guess = await invoke<EmotionGuess | null>('jev_classify_emotion', {
+      request: { payload: JSON.stringify({ text }) },
+    })
+    return guess ?? undefined
+  } catch {
+    // Missing/unavailable emotion head: keep the host's fallback reaction.
+  }
+}
+
 export interface Decision {
   kind: Kind
   url?: string

@@ -5,6 +5,7 @@
 //! payload 是前端按训练同序构造的紧凑 JSON，这里原样拼接，不重新序列化。
 
 pub mod capture;
+pub mod emotion;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
