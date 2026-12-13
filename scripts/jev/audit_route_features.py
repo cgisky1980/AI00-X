@@ -15,6 +15,14 @@ def prompt_text(value: str) -> str:
     return json.loads(payload)["text"]
 
 
+def make_prompts(stem: str, root: Path) -> None:
+    data = rows(root / f"{stem}.jsonl")
+    out = root / f"{stem}-prompts.aligned.jsonl"
+    prefix = "System: Classify the user's request for the desktop assistant. Use any supplied context."
+    out.write_text("".join(json.dumps({"text": f"{prefix}\n\nUser: {json.dumps(item['text'], ensure_ascii=False)}\n\nAssistant: {{\"label\": \"", "tier": 0}, ensure_ascii=False) + "\n" for item in data), encoding="utf8")
+    print(f"{stem}: wrote {len(data)} aligned prompts to {out.name}")
+
+
 def audit(stem: str, root: Path) -> None:
     data = rows(root / f"{stem}.jsonl")
     prompts = rows(root / f"{stem}-prompts.jsonl")
@@ -34,8 +42,11 @@ def audit(stem: str, root: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path(__file__).parent / "data" / "route")
+    parser.add_argument("--write-prompts", action="store_true")
     args = parser.parse_args()
-    audit("route-train-v1", args.root)
+    if args.write_prompts:
+        make_prompts("route-train-v1", args.root)
+        make_prompts("route-eval-v1", args.root)
     audit("route-eval-v1", args.root)
 
 
