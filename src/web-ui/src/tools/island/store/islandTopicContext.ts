@@ -78,9 +78,12 @@ export function relevantSummary(summary: string | undefined, query: string) {
     .slice(0, 3).map(item => item.line).join('\n')
 }
 
+import { isIslandMemoryWithheld, memoryEpoch } from './islandMemory'
+
 /** 超出最近四轮的对话异步进入滚动摘要。 */
 export async function rollTopicSummary(topicId: string, modelId = 'primary'): Promise<void> {
-  if (rolling.has(topicId)) return
+  if (rolling.has(topicId) || isIslandMemoryWithheld()) return
+  const revision = memoryEpoch()
   const topic = useIslandTopicStore.getState().getTopic(topicId)
   if (!topic) return
   const chat = topic.messages.filter(m => m.kind === 'chat' && m.source !== '系统' && m.role !== 'system' && m.text.trim())
@@ -110,11 +113,11 @@ export async function rollTopicSummary(topicId: string, modelId = 'primary'): Pr
     })
     const summary = response.text.trim() || fallbackSummary(topic, earlier)
     // 异步返回时话题可能已被删除，只更新仍存在的话题。
-    if (useIslandTopicStore.getState().getTopic(topicId)) {
+    if (revision === memoryEpoch() && useIslandTopicStore.getState().getTopic(topicId)) {
       useIslandTopicStore.getState().updateSummary(topicId, summary)
     }
   } catch {
-    if (useIslandTopicStore.getState().getTopic(topicId)) {
+    if (revision === memoryEpoch() && useIslandTopicStore.getState().getTopic(topicId)) {
       useIslandTopicStore.getState().updateSummary(topicId, fallbackSummary(topic, earlier))
     }
   } finally {

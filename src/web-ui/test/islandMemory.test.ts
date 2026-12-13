@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { forgetIslandMemories, isIslandMemoryWithheld, recallIslandMemories, saveIslandPreference, setIslandMemoryWithheld } from '../src/tools/island/store/islandMemory'
+import { forgetIslandMemories, planIslandForget, memoryCommand, isIslandMemoryWithheld, recallIslandMemories, saveIslandPreference, setIslandMemoryWithheld } from '../src/tools/island/store/islandMemory'
 import { buildTurnContext } from '../src/tools/island/store/islandContext'
-import { getAllMemories } from '@/infrastructure/api/aiMemoryApi'
+import { embedMemoryQuery, getAllMemories } from '@/infrastructure/api/aiMemoryApi'
 
 vi.mock('../src/tools/todo/store/todoStore', () => ({ useTodoStore: {} }))
 vi.mock('../src/tools/island/store/islandTopicStore', () => ({
@@ -13,6 +13,7 @@ vi.mock('../src/tools/island/store/islandEmotion', () => ({ stripIslandToolCalls
 const memories = vi.hoisted(() => ({ items: [] as any[] }))
 vi.mock('@/infrastructure/api/aiMemoryApi', () => ({
   getAllMemories: vi.fn(async () => memories.items),
+  embedMemoryQuery: vi.fn(async () => []),
   addMemory: vi.fn(async (request: any) => {
     const value = { ...request, id: String(memories.items.length + 1), enabled: true, updated_at: '2026-01-01' }
     memories.items.push(value)
@@ -34,6 +35,24 @@ vi.mock('@/infrastructure/api/aiMemoryApi', () => ({
 
 describe('灵动岛记忆管理', () => {
   beforeEach(() => { vi.clearAllMocks(); memories.items = []; setIslandMemoryWithheld(false) })
+
+  it('语义补召回仅采用同版本的有效记录，离线仍可使用关键词', async () => {
+    await saveIslandPreference('记住，出差订高铁')
+    const card = memories.items[0]
+    for (const extra of [{ scope: 'project' }, { valid_until: '2020-01-01T00:00:00Z' },
+      { valid_from: 'invalid' }, { kind: 'belief' }, { confidence: 0 }]) {
+      memories.items = [{ ...card, ...extra }]
+      expect(await recallIslandMemories('出差', '')).toEqual([])
+    }
+    expect(embedMemoryQuery).not.toHaveBeenCalled()
+    memories.items = [card]
+    vi.mocked(embedMemoryQuery).mockResolvedValueOnce([['1', 'stale', 1]])
+    expect(await recallIslandMemories('商务旅行交通', '')).toEqual([])
+    vi.mocked(embedMemoryQuery).mockResolvedValueOnce([['1', card.updated_at, 0.85]])
+    expect((await recallIslandMemories('商务旅行交通', ''))[0].reason).toBe('本地语义匹配')
+    vi.mocked(embedMemoryQuery).mockRejectedValueOnce(new Error('offline'))
+    expect((await recallIslandMemories('出差', ''))[0].id).toBe('1')
+  })
 
   it('同一类称呼偏好会更新旧卡，不会并存冲突卡', async () => {
     await saveIslandPreference('记住，叫我小陈')
@@ -99,6 +118,29 @@ describe('灵动岛记忆管理', () => {
     expect(r.stats.memoryIds).toEqual([])
   })
 
+  it('删除计划过期、其他作用域、引用与敏感输入不会误操作', async () => {
+    expect(memoryCommand('忘掉我的灵动岛记忆')).toBe('forget')
+    expect(memoryCommand('他说“忘掉记忆”')).toBeUndefined()
+    expect(memoryCommand('无痕模式')).toBe('private')
+    expect(memoryCommand('本次不要使用我的记忆，写周报')).toBe('once')
+    await expect(saveIslandPreference('记住我的密码')).rejects.toThrow()
+    await saveIslandPreference('记住，叫我小周')
+    memories.items.push({ ...memories.items[0], id: 'project', scope: 'project' })
+    const plan = await planIslandForget()
+    expect(plan).toHaveLength(1)
+    memories.items[0].updated_at = 'changed'
+    await expect(forgetIslandMemories(plan)).rejects.toThrow()
+    expect(memories.items).toHaveLength(2)
+  })
+
+  it('暂停后即使恢复，也丢弃旧的异步召回', async () => {
+    await saveIslandPreference('记住，周报要短')
+    const pending = recallIslandMemories('周报', '')
+    setIslandMemoryWithheld(true)
+    setIslandMemoryWithheld(false)
+    expect(await pending).toEqual([])
+  })
+
   it('会话级暂不使用会隔离历史与记忆，恢复后重新可用', async () => {
     memories.items = [{ id: '1', title: '偏好', content: '回答简短', type: 'user_habit', tags: ['island'], importance: 3, enabled: true }]
     setIslandMemoryWithheld(true)
@@ -115,7 +157,7 @@ describe('灵动岛记忆管理', () => {
       { id: 'island', title: '偏好', content: '回答简短', type: 'user_habit', tags: ['island'], enabled: true },
       { id: 'manual', title: '设置', content: '项目规则', type: 'decision', tags: ['project'], enabled: true },
     ]
-    expect(await forgetIslandMemories()).toBe(1)
+    expect(await forgetIslandMemories(await planIslandForget())).toBe(1)
     expect(memories.items.map(item => item.id)).toEqual(['manual'])
   })
 

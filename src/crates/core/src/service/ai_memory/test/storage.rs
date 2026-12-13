@@ -29,6 +29,32 @@ fn legacy_defaults_and_expired_memories_are_safe() {
 }
 
 #[tokio::test]
+async fn edits_do_not_publish_private_or_invalid_records() {
+    let file = path();
+    let manager = AIMemoryManager::open(file.clone()).await.unwrap();
+    let mut private = card("private");
+    private.scope = MemoryScope::Session;
+    private.evidence.push("message".into());
+    private.confidence = 0.5;
+    manager.add_memory(private.clone()).await.unwrap();
+    manager
+        .edit_memory(&private.id, |m| m.title = "edited".into())
+        .await
+        .unwrap();
+    let saved = manager.get_all_memories().await.unwrap().remove(0);
+    assert_eq!(saved.scope, private.scope);
+    assert_eq!(saved.evidence, private.evidence);
+    assert_eq!(saved.confidence, private.confidence);
+    for until in ["bad", "2020-01-01T00:00:00Z"] {
+        let mut invalid = card("invalid");
+        invalid.valid_until = Some(until.into());
+        manager.add_memory(invalid).await.unwrap();
+    }
+    assert!(manager.get_memories_for_prompt().await.unwrap().is_none());
+    fs::remove_file(file).await.unwrap();
+}
+
+#[tokio::test]
 async fn independent_writers_and_stale_replay() {
     let file = path();
     let a = AIMemoryManager::open(file.clone()).await.unwrap();

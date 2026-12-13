@@ -12,7 +12,7 @@ import { refreshRegions } from '../../../infrastructure/overlay'
 import { useIslandMaterials, type IslandMaterial, type IslandScreenRect } from '../store/islandMaterials'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/DshAPI'
-import { forgetIslandMemories, saveIslandPreference, setIslandMemoryWithheld, skipIslandMemory } from '../store/islandMemory'
+import { forgetIslandMemories, isIslandMemoryWithheld, memoryCommand, memoryEpoch, planIslandForget, saveIslandPreference, sensitiveMemory, setIslandMemoryWithheld, skipIslandMemory } from '../store/islandMemory'
 import {
   active, intentLabels, isAcceptanceRequest, isApprovalRequest, labels, transition,
   isPageSummary, submit, newTicket,
@@ -62,9 +62,7 @@ function preferenceKind(text: string): 'explicit' | 'confirm' | 'none' {
   return 'none'
 }
 
-const WITHHOLD_RE = /^(?:暂时|先|本次)?(?:不要|别|不用|禁止)(?:再)?(?:使用|参考|读取|调用|用)?(?:我的|之前的|历史|长期|已有|过去的)*(?:记忆|偏好)[。！!\s]*$/
-const RESUME_MEMORY_RE = /^(?:恢复|重新)(?:使用|读取|参考)(?:我的)?(?:记忆|偏好)[。！!\s]*$/
-const FORGET_MEMORY_RE = /^(?:忘掉|忘记|删除)(?:我在灵动岛保存的)?(?:所有)?(?:长期)?(?:记忆|偏好)[。！!\s]*$/
+type ForgetPlan = Awaited<ReturnType<typeof planIslandForget>>
 
 interface CandidateAnswer {
   askKey: string
@@ -174,6 +172,16 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const [draft, setDraft] = useState('')
 
   const [error, setError] = useState('')
+  const [forgetPlan, setForgetPlan] = useState<ForgetPlan>()
+  const [privateReply, setPrivateReply] = useState('')
+  const privateTurn = useRef(0)
+  useEffect(() => {
+    if (!visible) {
+      privateTurn.current++
+      setPrivateReply('')
+      setForgetPlan(undefined)
+    }
+  }, [visible])
   const [askNotice, setAskNotice] = useState('')
   const [candidates, setCandidates] = useState<CandidateAnswer>()
   const [keyboard, setKeyboard] = useState(false)
@@ -238,7 +246,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
 
   function queueSummary(topicId?: string) {
-    if (topicId) void rollTopicSummary(topicId, 'rwkv-local')
+    if (topicId && !isIslandMemoryWithheld()) void rollTopicSummary(topicId, 'rwkv-local')
   }
 
   async function narrateTask(request: string, facts: unknown): Promise<string> {
@@ -267,7 +275,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
 
   async function reportTask(topicId: string, request: string, facts: unknown) {
+    if (isIslandMemoryWithheld()) return
+    const revision = memoryEpoch()
     const text = await narrateTask(request, facts)
+    if (revision !== memoryEpoch()) return
     if (!text) return
     appendTopic(topicId, { role: 'assistant', source: '系统', kind: 'action', text })
     setTaskReport({ topicId, text })
@@ -419,6 +430,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       queueSummary(topicId)
       return { text: reply, speak: false }
     }
+    const revision = memoryEpoch()
+    const stale = () => revision !== memoryEpoch() || isIslandMemoryWithheld()
+    const discarded = { text: '', speak: false, retry: false }
+    if (stale()) return discarded
     let answer: string
     let retry = false
     try {
@@ -432,7 +447,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         history,
         slots: pendingSlot ? { pendingTool: `${pendingSlot.kind === 'navigate' ? '导航' : '搜索'}（等待参数）` } : undefined,
       })
-      const skipHistory = skipIslandMemory(requestText)
+      const skipHistory = isIslandMemoryWithheld() || skipIslandMemory(requestText)
       const background = skipHistory ? undefined : buildTopicPrompt(topicId)
       const persona = buildPersonaPrompt(getIslandPersona(), 'chat')
       const systemPrompt = [background, persona].filter(Boolean).join('\n\n')
@@ -462,6 +477,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       // 分模式 chat：无图片且实验开启时装载 chat state；失败回退一次无 mode。
       const completeChat = async (request: Parameters<typeof aiApi.completeOnce>[0]) => {
+        if (stale()) throw new Error('Cancelled')
         // v6 chat state 只有中文数据：非中文界面不装载 state（见 narrateTask 同口径）。
         const chatMode = images.length === 0 && chatLanguageLabel(currentLanguage) === 'Chinese'
           && stateArm('chat') === 'enabled' ? 'chat' : undefined
@@ -497,6 +513,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           }
           fallbackRequest = { ...singleTurn, stateMode: undefined, modelId: 'rwkv-local' }
           const response = await aiApi.completeOnce(singleTurn)
+          if (stale()) throw new Error('Cancelled')
           if (response.stateMode) {
             recordIslandIntent({
               source: response.model ?? 'rwkv-local',
@@ -531,6 +548,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         } catch {
           recordIslandIntent({ source: 'rwkv-local', label: 'state:chat 回退', confidence: 0, stateMode: chatMode })
           // 回退也用紧凑的 singleTurn，避免整段 JSON 资料让本地 3B 超时。
+          if (stale()) throw new Error('Cancelled')
           return aiApi.completeOnce(fallbackRequest ?? { ...request, modelId: 'rwkv-local' })
         }
       }
@@ -557,11 +575,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       answer = stripIslandToolCalls(answer)
       if (!speechLines(answer).length) throw new Error('Empty reply')
     } catch {
+      if (stale()) return discarded
       retry = true
       if (source === '语音') setDraft(value => value || outcome.desk.messages.at(-2)?.text || '')
       recordIslandIntent({ source: 'rwkv-local', label: '回答失败', confidence: 0 })
       answer = '模型回答失败，原话已保留，可以切换模型后重试。'
     }
+    if (stale()) return discarded
     const caption = speechLines(answer).map(line => line.text).join(' ')
     update(d => ({
       ...d,
@@ -574,6 +594,44 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
 
   async function send(text: string, source: '文字' | '语音', dest: string | undefined, intent?: IntentGuess, requestId: string = crypto.randomUUID()) {
     setError('')
+    const turn = ++privateTurn.current
+    setForgetPlan(undefined)
+    setPrivateReply('')
+    const command = memoryCommand(text)
+    const isolated = isIslandMemoryWithheld()
+    if (command || isolated || sensitiveMemory(text)) {
+      const done = (message: string) => {
+        if (turn === privateTurn.current) setPrivateReply(message)
+        return { text: '', speak: false, handled: true }
+      }
+      voiceStop.current()
+      pendingTool.current = undefined
+      setPendingPreference(undefined)
+      setTaskReport(undefined)
+      setCandidates(undefined)
+      if (command === 'pause' || command === 'private') {
+        setIslandMemoryWithheld(true)
+        return done('已暂停记忆。仅本地单轮问答，不保存到话题，不调用工具。说“恢复使用记忆”退出。')
+      }
+      if (command === 'resume' || command === 'exit') {
+        setIslandMemoryWithheld(false)
+        return done('已恢复正常对话。')
+      }
+      if (command === 'forget') {
+        try {
+          const plan = await planIslandForget()
+          if (turn === privateTurn.current && plan.length) setForgetPlan(plan)
+          return done(plan.length ? '' : '没有可删除的灵动岛偏好。')
+        } catch { return done('无法读取偏好，未执行删除。') }
+      }
+      if (sensitiveMemory(text)) return done('可能含敏感信息，未写入记忆。请隐去敏感内容再问。')
+      if (useIslandMaterials.getState().pending) return done('临时问答仅支持文字，请先移除附件。')
+      done('正在本地回答…')
+      try {
+        const answer = await invoke<string>('island_private_chat', { prompt: renderChatUser('', text) })
+        return done(stripIslandToolCalls(answer) || '本地模型未返回可显示的回答。')
+      } catch { return done('本地临时问答不可用，未转发到其他模型。') }
+    }
     return runIslandTurn(requestId, () => dispatch(text, source, dest, intent, requestId))
   }
 
@@ -582,19 +640,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 显式记忆指令直接写入，关于今后如何互动的偏好先确认。
     const preference = dest?.startsWith('ask:') || /[，,；;。].*(?:再|并且|然后|接着)/.test(text) ? 'none' : preferenceKind(text)
 
-    if (WITHHOLD_RE.test(text.trim())) {
-      setIslandMemoryWithheld(true)
-      return { text: '好的，本次对话暂不使用长期记忆。', speak: false, handled: true }
-    }
-    if (RESUME_MEMORY_RE.test(text.trim())) {
-      setIslandMemoryWithheld(false)
-      return { text: '已恢复使用长期记忆。', speak: false, handled: true }
-    }
-    if (FORGET_MEMORY_RE.test(text.trim())) {
-      const count = await forgetIslandMemories()
-      setIslandMemoryWithheld(false)
-      return { text: count ? `已删除 ${count} 条灵动岛记忆。` : '当前没有可删除的灵动岛记忆。', speak: false, handled: true }
-    }
+    // Memory controls are handled before routing, topic creation and summarization.
 
     const baseDesk = useConcierge.getState().desk
     const selected = dest ? baseDesk.tickets.find(item => item.id === dest && !item.dismissed) : undefined
@@ -1202,7 +1248,19 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>
 
     {statusSlot && createPortal(<span className="island-chat__screen-reader-status" role="status">{statusText}</span>, statusSlot)}
-    {anchor && !region && !capturing && (noticeText || candidates || pendingPreference || asks.length > 0 && !openAskKey || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
+    {anchor && !region && !capturing && (privateReply || forgetPlan || noticeText || candidates || pendingPreference || asks.length > 0 && !openAskKey || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
+    {privateReply && <div role="status">{privateReply}</div>}
+    {forgetPlan && <div className="island-chat__preference" role="group" aria-label="删除偏好">
+      <p>删除 {forgetPlan.length} 条灵动岛偏好？聊天记录仍会保留，删除后暂停记忆。</p>
+      <div>
+        <button type="button" onClick={() => {
+          setForgetPlan(undefined)
+          void forgetIslandMemories(forgetPlan).then(count => setPrivateReply('已删除 ' + count + ' 条偏好。已暂停记忆。'))
+            .catch(() => setPrivateReply('未能确认全部删除，请检查偏好列表。'))
+        }}>确认删除</button>
+        <button type="button" onClick={() => setForgetPlan(undefined)}>取消</button>
+      </div>
+    </div>}
     {noticeText && <div role="status">{noticeText}</div>}
     {candidates && <div className="island-chat__candidates" role="group" aria-label="请选择要回答的选项">
       <small>你说：{candidates.text}</small>

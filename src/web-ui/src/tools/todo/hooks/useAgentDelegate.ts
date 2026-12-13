@@ -23,6 +23,7 @@ import {
 import { getAgentModule } from '../agent-modules';
 import { AIRulesAPI } from '@/infrastructure/api/service-api/AIRulesAPI';
 import { getAllMemories } from '@/infrastructure/api/aiMemoryApi';
+import { eligibleMemory } from '@/infrastructure/api/memoryPolicy';
 import type { AIMemory } from '@/infrastructure/api/aiMemoryApi';
 import type { TodoTask } from '../api/types';
 import { useTodoStore } from '../store/todoStore';
@@ -115,7 +116,7 @@ export function useAgentDelegate() {
       }
       let memories: AIMemory[] = [];
       try {
-        const mems = (await getAllMemories()).filter(m => m.enabled !== false);
+        const mems = (await getAllMemories()).filter(m => eligibleMemory(m) && !m.tags.includes('island'));
         memories = selectRelevantMemories(
           mems,
           `${task.title}\n${task.notes ?? ''}\n${planMd ?? ''}`,

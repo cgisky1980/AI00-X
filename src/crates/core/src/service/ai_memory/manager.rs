@@ -116,6 +116,24 @@ impl AIMemoryManager {
             .map(|r| r.is_some())
     }
 
+    /// Merge legacy form fields into the latest snapshot without widening visibility.
+    pub async fn edit_memory(
+        &self,
+        id: &str,
+        edit: impl FnOnce(&mut AIMemory),
+    ) -> Ai00XResult<bool> {
+        self.mutate(|storage| {
+            let Some(mut memory) = storage.memories.iter().find(|m| m.id == id).cloned() else {
+                return Ok(None);
+            };
+            edit(&mut memory);
+            memory.id = id.to_owned();
+            Ok(storage.update_memory(memory).then_some(()))
+        })
+        .await
+        .map(|result| result.is_some())
+    }
+
     pub async fn get_all_memories(&self) -> Ai00XResult<Vec<AIMemory>> {
         Ok(self.load_storage().await?.memories)
     }
@@ -125,7 +143,12 @@ impl AIMemoryManager {
             .get_all_memories()
             .await?
             .into_iter()
-            .filter(|m| m.enabled && m.is_valid_now())
+            .filter(|m| {
+                m.enabled
+                    && m.is_valid_now()
+                    && m.scope == super::MemoryScope::User
+                    && m.kind != super::MemoryKind::Belief
+            })
             .collect())
     }
 

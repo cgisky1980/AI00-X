@@ -74,6 +74,10 @@ pub async fn add_memory(
     if let Some(scope) = request.scope {
         memory.scope = scope;
     }
+    if memory.tags.iter().any(|tag| tag == "island") && memory.memory_type == MemoryType::UserHabit
+    {
+        memory.source = "user_explicit".into();
+    }
 
     manager.add_memory(memory).await.map_err(|e| e.to_string())
 }
@@ -87,30 +91,121 @@ pub async fn update_memory(
         .await
         .map_err(|e| e.to_string())?;
 
-    let now = chrono::Utc::now().to_rfc3339();
-    let memory = AIMemory {
-        id: request.id.clone(),
-        title: request.title,
-        content: request.content,
-        memory_type: request.memory_type,
-        tags: request.tags,
-        source: "User manual edit".to_string(),
-        created_at: now.clone(),
-        updated_at: now,
-        importance: request.importance.min(5),
-        enabled: request.enabled,
-        kind: request.kind.unwrap_or_default(),
-        scope: request.scope.unwrap_or_default(),
-        evidence: vec![],
-        confidence: 1.0,
-        valid_from: None,
-        valid_until: None,
-    };
-
-    manager
-        .update_memory(memory)
+    let changed = manager
+        .edit_memory(&request.id, |memory| {
+            memory.title = request.title;
+            memory.content = request.content;
+            memory.memory_type = request.memory_type;
+            memory.tags = request.tags;
+            memory.importance = request.importance.clamp(1, 5);
+            memory.enabled = request.enabled;
+        })
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    invalidate_index();
+    Ok(changed)
+}
+
+// Process-local only. The encoder is immutable for its lifetime, so changing
+// weights on restart also discards every previous vector.
+use crate::embedding::{cosine_similarity, embed_texts, EMBEDDING_DIMENSION};
+use std::collections::HashMap;
+use std::sync::Mutex;
+type Index = HashMap<(String, String), Vec<f32>>;
+static INDEX: Mutex<Option<Index>> = Mutex::new(None);
+static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+use std::sync::atomic::Ordering::SeqCst;
+
+fn invalidate_index() {
+    REVISION.fetch_add(1, SeqCst);
+    if let Ok(mut index) = INDEX.lock() {
+        *index = None;
+    }
+}
+
+#[tauri::command]
+pub async fn embed_memory_query(
+    path_manager: State<'_, Arc<PathManager>>,
+    text: String,
+) -> Result<Vec<(String, String, f32)>, String> {
+    let revision = REVISION.load(SeqCst);
+    let manager = AIMemoryManager::new(path_manager.inner().clone())
+        .await
+        .map_err(|e| e.to_string())?;
+    let cards = manager
+        .get_enabled_memories()
+        .await
+        .map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        let mut guard = INDEX.try_lock().map_err(|_| "index busy")?;
+        if revision != REVISION.load(SeqCst) {
+            return Err("stale index".into());
+        }
+        let index = guard.get_or_insert_with(HashMap::new);
+        let mut inputs = vec![text.chars().take(512).collect::<String>()];
+        let mut missing = Vec::new();
+        let mut keys = Vec::new();
+        for card in cards {
+            if card.content.chars().count() > 140 {
+                continue;
+            }
+            let key = (card.id, card.updated_at);
+            if !index.contains_key(&key) {
+                inputs.push(card.content);
+                missing.push(key.clone());
+            }
+            keys.push(key);
+        }
+        let mut vectors = embed_texts(&inputs)
+            .map_err(|_| "encoder unavailable")?
+            .into_iter();
+        if vectors.len() != inputs.len()
+            || vectors
+                .as_slice()
+                .iter()
+                .any(|v| v.len() != EMBEDDING_DIMENSION || !v.iter().all(|x| x.is_finite()))
+        {
+            return Err("invalid embedding batch".into());
+        }
+        let query = vectors.next().ok_or("empty query")?;
+        index.extend(missing.into_iter().zip(vectors));
+        let results = keys
+            .into_iter()
+            .map(|key| {
+                let similarity = cosine_similarity(&query, &index[&key]);
+                (key.0, key.1, similarity)
+            })
+            .collect();
+        if revision != REVISION.load(SeqCst) {
+            return Err("stale index".into());
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Bypass routing, cloud fallback, session state and prompt dumps.
+#[tauri::command]
+pub async fn island_private_chat(prompt: String) -> Result<String, String> {
+    if std::env::var_os("AI00X_RWKV_PROMPT_DEBUG").is_some() {
+        return Err("prompt debugging enabled".into());
+    }
+    crate::rwkv_llm::rwkv_chat(
+        format!("User: {prompt}\n\nAssistant: "),
+        512,
+        1.0,
+        0.85,
+        40,
+        0.2,
+        0.2,
+        0.996,
+        None,
+        Some("chat".into()),
+    )
+    .await
+    .map(|reply| reply.text)
+    .map_err(|_| "local inference unavailable".into())
 }
 
 #[tauri::command]
@@ -122,7 +217,9 @@ pub async fn delete_memory(
         .await
         .map_err(|e| e.to_string())?;
 
-    manager.delete_memory(&id).await.map_err(|e| e.to_string())
+    let result = manager.delete_memory(&id).await.map_err(|e| e.to_string());
+    invalidate_index();
+    result
 }
 
 #[tauri::command]
@@ -134,5 +231,7 @@ pub async fn toggle_memory(
         .await
         .map_err(|e| e.to_string())?;
 
-    manager.toggle_memory(&id).await.map_err(|e| e.to_string())
+    let result = manager.toggle_memory(&id).await.map_err(|e| e.to_string());
+    invalidate_index();
+    result
 }

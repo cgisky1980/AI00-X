@@ -792,6 +792,8 @@ pub async fn run() {
             toggle_ai_rule,
             // AI Memory API
             api::ai_memory_api::get_all_memories,
+            api::ai_memory_api::embed_memory_query,
+            api::ai_memory_api::island_private_chat,
             api::ai_memory_api::add_memory,
             api::ai_memory_api::update_memory,
             api::ai_memory_api::delete_memory,

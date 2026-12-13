@@ -58,6 +58,10 @@ export async function getAllMemories(): Promise<AIMemory[]> {
   return await invoke<AIMemory[]>('get_all_memories');
 }
 
+export async function embedMemoryQuery(text: string): Promise<[string, string, number][]> {
+  return invoke('embed_memory_query', { text });
+}
+
  
 export async function addMemory(request: CreateMemoryRequest): Promise<AIMemory> {
   return await invoke<AIMemory>('add_memory', { request });

@@ -1,4 +1,6 @@
-import { addMemory, deleteMemory, getAllMemories, updateMemory, type AIMemory } from '@/infrastructure/api/aiMemoryApi'
+import { clearContextLog } from './islandContextLog'
+import { eligibleMemory } from '../../../infrastructure/api/memoryPolicy'
+import { addMemory, deleteMemory, embedMemoryQuery, getAllMemories, updateMemory, type AIMemory } from '@/infrastructure/api/aiMemoryApi'
 
 const normalize = (s: string) => s.normalize('NFKC').trim().toLowerCase()
 const prefix = /^(?:请帮我|帮我|请|你)?(?:记住|记一下|记下来|记着)[，,：:\s]*/
@@ -13,6 +15,7 @@ function preferenceSlot(text: string) {
 }
 
 const owned = (m: AIMemory) => m.type === 'user_habit' && m.tags.includes('island')
+  && (m.scope ?? 'user') === 'user' && (m.kind ?? 'fact') === 'fact'
 const freshness = (updatedAt?: string) => {
   const timestamp = updatedAt ? Date.parse(updatedAt) : NaN
   if (!Number.isFinite(timestamp)) return 0
@@ -22,10 +25,13 @@ const freshness = (updatedAt?: string) => {
 
 let pendingWrite = Promise.resolve()
 let withheldForSession = false
+let epoch = 0
+export const memoryEpoch = () => epoch
 
 /** 会话级 Withhold。只存在内存中，重启或显式恢复后失效。 */
 export function setIslandMemoryWithheld(withheld: boolean) {
   withheldForSession = withheld
+  epoch++
 }
 
 export function isIslandMemoryWithheld() {
@@ -33,15 +39,39 @@ export function isIslandMemoryWithheld() {
 }
 
 /** 仅删除明确归属于灵动岛的偏好卡，避免误删用户在设置中维护的记忆。 */
-export async function forgetIslandMemories() {
-  const memories = await getAllMemories()
-  const ownedMemories = memories.filter(m => m.tags.includes('island'))
-  const results = await Promise.all(ownedMemories.map(memory => deleteMemory(memory.id)))
+export async function planIslandForget() {
+  await pendingWrite
+  return (await getAllMemories()).filter(owned).map(({ id, updated_at }) => ({ id, updated_at }))
+}
+
+export async function forgetIslandMemories(plan: Awaited<ReturnType<typeof planIslandForget>>) {
+  setIslandMemoryWithheld(true)
+  clearContextLog()
+  const current = await planIslandForget()
+  const matches = current.filter(m => plan.some(p => p.id === m.id && p.updated_at === m.updated_at))
+  if (matches.length !== plan.length) throw new Error('偏好已变化，请重新确认')
+  const results = await Promise.all(matches.map(memory => deleteMemory(memory.id)))
   return results.filter(Boolean).length
 }
 
+export function memoryCommand(text: string) {
+  const value = normalize(text).replace(/[。!]+$/, '').trim()
+  if (/^(?:请)?(?:忘掉|忘记|删除)(?:我的|我在)?(?:灵动岛)?(?:保存的)?(?:全部|所有)?(?:长期)?(?:记忆|偏好)$/.test(value)) return 'forget'
+  if (/^(?:请)?(?:恢复|重新)(?:使用|读取|参考)(?:我的)?(?:长期)?(?:记忆|偏好)$/.test(value)) return 'resume'
+  if (/^(?:请)?(?:暂时|先|本次对话)?(?:不要|别|不用|禁止|暂停)(?:再)?(?:使用|参考|读取|调用|用)?(?:我的|之前的|历史|长期|已有|过去的)*(?:记忆|偏好)$/.test(value)) return 'pause'
+  if (/^(?:开启|进入)?(?:无痕模式|临时对话)$/.test(value)) return 'private'
+  if (/^(?:退出|关闭)(?:无痕模式|临时对话)$/.test(value)) return 'exit'
+  if (/^(?:无痕(?:提问|模式)?|临时对话|(?:本次|这次)?(?:请)?(?:不要|别|不用)记(?:住|录|下)?)[,:\s]/.test(value) || skipIslandMemory(text)) return 'once'
+}
+
+export const sensitiveMemory = (text: string) => /密码|验证码|私钥|助记词|银行卡号|身份证号|api[_ -]?key|access[_ -]?token|bearer\s+\S+|sk-[\w-]{16,}/i.test(text)
+
 export function saveIslandPreference(text: string) {
-  const write = pendingWrite.then(() => persistPreference(text))
+  const revision = epoch
+  const write = pendingWrite.then(() => {
+    if (revision !== epoch || withheldForSession || sensitiveMemory(text)) throw new Error('禁止保存此偏好')
+    return persistPreference(text)
+  })
   pendingWrite = write.catch(() => {})
   return write
 }
@@ -50,7 +80,7 @@ async function persistPreference(text: string) {
   const content = text.trim()
   if (!content.replace(prefix, '').trim()) throw new Error('Empty preference')
   const slot = preferenceSlot(content)
-  const existing = (await getAllMemories()).filter(m => m.enabled && owned(m))
+  const existing = (await getAllMemories()).filter(m => eligibleMemory(m) && owned(m))
   const same = existing.filter(m => slot ? preferenceSlot(m.content) === slot : m.content.trim() === content)
   if (same.length > 1 && slot) throw new Error('Ambiguous preference')
   const previous = same[0]
@@ -84,15 +114,43 @@ export function skipIslandMemory(query: string) {
   return /(?:别|不要|不用|不许|禁止|暂不|不)(?:再)?(?:使用|参考|读取|调用|用)?(?:我的|之前的|历史|长期|已有|过去的)*(?:记忆|偏好)/.test(normalize(query))
 }
 
+async function similarities(query: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const scores = await Promise.race([
+      embedMemoryQuery(query),
+      new Promise<[]>(resolve => { timer = setTimeout(() => resolve([]), 95) }),
+    ])
+    return new Map(scores.filter(([, , score]) => Number.isFinite(score) && Math.abs(score) <= 1.00001)
+      .map(([id, version, score]) => [id, { version, score }]))
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function recallIslandMemories(query: string, seen: string) {
   const input = normalize(query)
-  if (!input || withheldForSession || skipIslandMemory(input)) return []
+  if (!input || withheldForSession || skipIslandMemory(input) || sensitiveMemory(input)) return []
   const keys = terms(input)
   const overlap = (s: string) => [...terms(s)].filter(t => keys.has(t)).length
-  const memories = await getAllMemories()
+  const revision = epoch
+  const memories = (await getAllMemories()).filter(m => eligibleMemory(m))
+  if (!memories.length || revision !== epoch) return []
+  const scores = keys.size && !/^(你好|谢谢|好的|再见|继续|在吗)[！。？!?]*$/.test(input)
+    ? await similarities(query) : undefined
+  if (revision !== epoch) return []
   const used = new Set<string>()
   const background = normalize(seen)
-  return memories.filter(m => m.enabled && (m.scope ?? 'user') === 'user' && m.content.trim() && !background.includes(normalize(m.content)))
+  const slots = new Set<string>()
+  return memories.sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0))
+    .filter(m => {
+      const slot = owned(m) && preferenceSlot(m.content)
+      if (slot && slots.has(slot)) return false
+      if (slot) slots.add(slot)
+      return eligibleMemory(m) && m.content.trim() && !background.includes(normalize(m.content))
+    })
     .map(m => {
       const slot = owned(m) && preferenceSlot(m.content)
       const personal = slot === '称呼' && /叫我|称呼|我叫什么/.test(input)
@@ -101,12 +159,15 @@ export async function recallIslandMemories(query: string, seen: string) {
       const tags = m.tags.filter(t => t !== 'island').join(' ')
       const confidence = Math.max(0, Math.min(1, m.confidence ?? 1))
       const relevance = (personal ? 8 : 0) + 3 * overlap(tags) + 2 * overlap(title) + overlap(m.content.slice(0, 240))
-      const score = relevance > 0 ? relevance + confidence + freshness(m.updated_at) : 0
-      return { m, score }
+      const hit = scores?.get(m.id)
+      const semantic = hit && hit.version === m.updated_at ? hit.score : 0
+      const score = relevance > 0 || semantic >= 0.72
+        ? relevance + confidence + freshness(m.updated_at) + Math.max(0, semantic) * 3 : 0
+      return { m, score, reason: personal ? '偏好匹配' : relevance ? '关键词匹配' : '本地语义匹配' }
     })
     .filter(item => item.score > 0)
     .sort((a, b) => b.score - a.score || b.m.importance - a.m.importance || b.m.updated_at.localeCompare(a.m.updated_at))
-    .map(item => item.m)
+    .map(item => ({ ...item.m, reason: item.reason }))
     .filter(m => {
       const key = normalize(m.content)
       if (used.has(key)) return false

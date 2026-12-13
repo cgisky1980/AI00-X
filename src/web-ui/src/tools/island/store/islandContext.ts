@@ -116,12 +116,12 @@ export async function buildTurnContext(input: {
   caps.p3 = Math.max(0, available - caps.p0 - caps.p1 - caps.p2)
 
   // P0：确定性槽位，不参与相关性打分。
-  const page = readBrowserPage()
+  const page = skipHistory ? undefined : readBrowserPage()
   const taskTitles = linkedTaskTitles(topic)
   const p0Lines = [
     `当前时间：${contextTime()}`,
     page ? `当前浏览页面：${page.url}` : '',
-    input.slots?.pendingTool ? `待补参数：${input.slots.pendingTool}` : '',
+    !skipHistory && input.slots?.pendingTool ? `待补参数：${input.slots.pendingTool}` : '',
     taskTitles.length ? `关联任务：${taskTitles.join('；')}` : '',
   ].filter(Boolean)
 
