@@ -69,24 +69,35 @@ export function normalizeChatDetail(detail: string): string {
 }
 
 /** UI 语言 → chat state 训练口径语言名（训练集是「reply only in Chinese/English」）。 */
-export function chatLanguageLabel(locale: string | undefined): string {
-  return (locale || '').toLowerCase().startsWith('zh') ? '中文' : 'English'
+export function chatLanguageLabel(locale: string | undefined): 'Chinese' | 'English' {
+  return (locale || '').toLowerCase().startsWith('zh') ? 'Chinese' : 'English'
 }
 
+/**
+ * chat state 的 system：逐行对齐训练集（convert_july.py `build_system` + v6 改动）。
+ *
+ * 运行时由 RWKV provider 拼成 `System: {system}\n\nUser: …\n\nAssistant: `，
+ * 与训练 prefix 同构。人设只给训练里存在的字段：名字/称呼/语气；
+ * 客户端没有性格与用户资料，「Personality: default」「User profile: none」
+ * 都是训练集里出现过的取值（2,226 / 2,479 条）。
+ */
 export function renderChatSystem(
   name: string,
   address: string,
   tone: string,
-  detail: string,
-  language = '中文',
-  custom = '',
-  template = rules.defaultTemplate,
+  language: 'Chinese' | 'English' = 'Chinese',
 ) {
   const fields: Record<string, string> = {
-    identity: rules.identity, name, address, language,
-    tone: normalizeChatTone(tone), detail: normalizeChatDetail(detail),
+    name, address, language, tone: normalizeChatTone(tone),
   }
   const fill = (line: string) => line.replace(/\{(\w+)\}/g, (_, key: string) => fields[key])
-  return [fill(rules.identityLine), fill(rules.languageLine), fill(rules.styleLine), custom, template, rules.rules]
-    .map(line => line.trim()).filter(Boolean).join('\n')
+  const lines = [
+    fill(rules.chatState.identityLine),
+    fill(rules.chatState.languageLine),
+    fill(rules.chatState.personalityLine),
+    rules.chatState.profileLine,
+    ...rules.chatState.speakingStyle,
+  ]
+  if (language === 'Chinese') lines.push(rules.chatState.zhExtra)
+  return lines.join('\n')
 }

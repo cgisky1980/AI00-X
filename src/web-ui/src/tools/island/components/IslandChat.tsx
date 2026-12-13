@@ -281,7 +281,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         timeoutSecs: 45,
         stateMode: 'chat',
         history: [],
-        systemPrompt: [renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', p.detail || '简短', chatLanguageLabel(currentLanguage)), emotionPrompt].join('\n\n'),
+        systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', chatLanguageLabel(currentLanguage)),
         userPrompt: renderChatUser(renderToolResult('task', failed ? 'failed' : 'ok', body), request),
       })
       return speechLines(stripIslandToolCalls(reply.text)).map(line => line.text).join(' ')
@@ -512,13 +512,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             ],
           })
           const p = getIslandPersona()
-          // chat state 的训练口径：只带身份/名字/称呼/语气/详略、默认回答模板与
-          // 输出协议；不注入长篇自定义人设或自定义模板（见 PLAN 第八节第 2 条）。
+          // chat state 的 system 逐行对齐 v6 训练集（身份/语言/性格语气/用户资料/
+          // Speaking style）；情绪与动作由 JEV 负责，state 只输出纯文本。
           const singleTurn = {
             // state_mode 只对本地 RWKV 生效；分模式 chat 必须把回答落到本地，
             // 路由仍可用设置里的远程模型，二者互不牵连。
             ...request, modelId: 'rwkv-local', stateMode: chatMode, history: [],
-            systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', p.detail || '简短', chatLanguageLabel(currentLanguage)),
+            systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', chatLanguageLabel(currentLanguage)),
             userPrompt: renderChatUser(context, requestText),
           }
           fallbackRequest = { ...singleTurn, stateMode: undefined, modelId: 'rwkv-local' }
