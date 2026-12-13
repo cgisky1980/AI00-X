@@ -5,6 +5,7 @@ use crate::jev;
 #[derive(Debug, Deserialize)]
 pub struct JevIslandRequest {
     pub payload: String,
+    pub locale: Option<String>,
 }
 
 #[tauri::command]
@@ -64,7 +65,7 @@ pub async fn jev_classify_island(
         return Ok(None);
     }
     let captured = payload.clone();
-    let guess = jev::classify_island(&payload).await?;
+    let guess = jev::classify_island_for_locale(&payload, request.locale.as_deref()).await?;
     jev::capture::record(&app, &captured, &guess);
     Ok(Some(guess))
 }

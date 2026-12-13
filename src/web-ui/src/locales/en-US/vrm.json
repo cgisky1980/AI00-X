@@ -9,6 +9,7 @@
     "closed": "Task closed. Select New task.",
     "pick": "Select the task to follow up.",
     "targetQuestion": "What specifically would you like me to work on?",
+    "urlQuestion": "Which site should I open? Send the link or domain.",
     "sent": "Sent to {{title}}.",
     "saved": "Added a note to {{title}}."
   },

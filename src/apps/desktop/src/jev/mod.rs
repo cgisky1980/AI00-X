@@ -45,8 +45,21 @@ pub struct IntentGuess {
     pub sub_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sub_probabilities: Option<BTreeMap<String, f32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_probabilities: Option<BTreeMap<String, f32>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<Dimension>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completeness: Option<Dimension>,
     pub latency_ms: u64,
     pub text_tokens: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Dimension {
+    label: String,
+    confidence: f32,
+    probabilities: BTreeMap<String, f32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,8 +90,7 @@ struct Head {
     labels: Vec<String>,
 }
 
-/// 三个头共享同一次 RWKV 前向：route 为主，workbench 只在工作台分支用，
-/// legacy 仅在 route 置信度不足时兜底。
+/// 各头共享一次 RWKV 前向，legacy 同时提供动作细分和旧版续办概率。
 struct Heads {
     route: Option<std::sync::Arc<Head>>,
     workbench: Option<std::sync::Arc<Head>>,
@@ -179,6 +191,17 @@ fn optional_head(
     }
 }
 
+fn dimension_head(name: &str, labels: &[&str]) -> Option<std::sync::Arc<Head>> {
+    let key = format!("AI00_X_JEV_{}", name.to_ascii_uppercase());
+    if std::env::var("AI00_X_JEV_MULTIDIM").as_deref() != Ok("1")
+        || std::env::var(&key).as_deref() != Ok("1")
+    {
+        return None;
+    }
+    let path = head_path(&format!("{key}_HEAD"), &format!("island-{name}-head.json"));
+    optional_head(name, path, labels, false)
+}
+
 fn load_heads() -> Result<std::sync::Arc<Heads>, String> {
     let mut slot = HEADS.lock().map_err(|_| "Jev head lock poisoned")?;
     if let Some(heads) = &*slot {
@@ -262,8 +285,39 @@ fn probability_map(labels: &[String], probabilities: &[f32]) -> BTreeMap<String,
         .collect()
 }
 
+fn dimension(head: Option<&Head>, hidden: &[f32]) -> Option<Dimension> {
+    let head = head?;
+    let mut scores = score(head, hidden).ok()?;
+    let labels = if head.labels.len() == LEGACY_LABELS.len() {
+        let vision = scores.remove(1);
+        scores[0] += vision;
+        LABELS.map(String::from).to_vec()
+    } else {
+        head.labels.clone()
+    };
+    let top = top_index(&scores).ok()?;
+    Some(Dimension {
+        label: labels[top].clone(),
+        confidence: scores[top],
+        probabilities: probability_map(&labels, &scores),
+    })
+}
+
 /// 文字意图分类。模型未加载时触发后台预热并立即返回错误，由前端回退到对话路由。
 pub async fn classify_island(payload: &str) -> Result<IntentGuess, String> {
+    classify_island_for_locale(payload, None).await
+}
+
+fn chinese_locale(locale: Option<&str>) -> bool {
+    locale
+        .and_then(|s| s.split(['-', '_']).next())
+        .is_some_and(|s| s.eq_ignore_ascii_case("zh"))
+}
+
+pub async fn classify_island_for_locale(
+    payload: &str,
+    locale: Option<&str>,
+) -> Result<IntentGuess, String> {
     validate_payload(payload)?;
     let heads = load_heads()?;
     if !rwkv_llm::is_llm_initialized() {
@@ -281,6 +335,7 @@ pub async fn classify_island(payload: &str) -> Result<IntentGuess, String> {
     }
 
     let mut head_name = "legacy-v1";
+    let legacy = dimension(heads.legacy.as_deref(), &features.hidden);
     let mut sub_label = None;
     let mut sub_probabilities = None;
     let mut chosen: Option<(String, BTreeMap<String, f32>, f32)> = None;
@@ -292,7 +347,15 @@ pub async fn classify_island(payload: &str) -> Result<IntentGuess, String> {
         if confidence >= ROUTE_MIN_CONFIDENCE || heads.legacy.is_none() {
             head_name = "route-v1";
             let label = route.labels[top].clone();
-            if label == "workbench" {
+            if label == "action" {
+                if let Some(aux) = legacy
+                    .as_ref()
+                    .filter(|a| matches!(a.label.as_str(), "desktop" | "navigate"))
+                {
+                    sub_label = Some(aux.label.clone());
+                    sub_probabilities = Some(aux.probabilities.clone());
+                }
+            } else if label == "workbench" {
                 if let Some(workbench) = &heads.workbench {
                     let workbench_probabilities = score(workbench, &features.hidden)?;
                     let sub_top = top_index(&workbench_probabilities)?;
@@ -311,21 +374,30 @@ pub async fn classify_island(payload: &str) -> Result<IntentGuess, String> {
     let (label, probabilities, confidence) = match chosen {
         Some(value) => value,
         None => {
-            let legacy = heads.legacy.as_ref().ok_or("灵动岛意图头未安装")?;
-            let mut merged = score(legacy, &features.hidden)?;
-            if legacy.labels.len() == LEGACY_LABELS.len() {
-                let image_qa = merged.remove(1);
-                merged[0] += image_qa;
-            }
-            let top = top_index(&merged)?;
-            (
-                LABELS[top].to_string(),
-                probability_map(&LABELS.map(String::from), &merged),
-                merged[top],
-            )
+            let aux = legacy.as_ref().ok_or("灵动岛意图头不可用")?;
+            (aux.label.clone(), aux.probabilities.clone(), aux.confidence)
         }
     };
+    // locale 是界面设置，不能加入特征提示词，也不能从本轮文字猜测。
+    static CONTINUATION: std::sync::OnceLock<Option<std::sync::Arc<Head>>> =
+        std::sync::OnceLock::new();
+    static COMPLETENESS: std::sync::OnceLock<Option<std::sync::Arc<Head>>> =
+        std::sync::OnceLock::new();
+    let (continuation, completeness) = if chinese_locale(locale) {
+        let c = CONTINUATION.get_or_init(|| dimension_head("continuation", &["new", "followup"]));
+        let m =
+            COMPLETENESS.get_or_init(|| dimension_head("completeness", &["complete", "missing"]));
+        (
+            dimension(c.as_deref(), &features.hidden),
+            dimension(m.as_deref(), &features.hidden),
+        )
+    } else {
+        (None, None)
+    };
     let guess = IntentGuess {
+        legacy_probabilities: legacy.map(|a| a.probabilities),
+        continuation,
+        completeness,
         label,
         probabilities,
         source: "rwkv-text".to_string(),
@@ -350,6 +422,31 @@ pub async fn classify_island(payload: &str) -> Result<IntentGuess, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chinese_heads_require_explicit_locale() {
+        for locale in ["zh", "zh-CN", "ZH_TW"] {
+            assert!(chinese_locale(Some(locale)));
+        }
+        for locale in [None, Some("en-US"), Some("ja"), Some("zhx")] {
+            assert!(!chinese_locale(locale));
+        }
+    }
+
+    #[test]
+    fn optional_dimension_uses_shared_hidden() {
+        let mut head = Head {
+            labels: vec!["new".into(), "followup".into()],
+            weight: vec![vec![0.0], vec![1.0]],
+            bias: vec![0.0, 0.0],
+        };
+        assert!(dimension(None, &[1.0]).is_none());
+        let result = dimension(Some(&head), &[2.0]).unwrap();
+        assert_eq!(result.label, "followup");
+        assert!((result.confidence - 0.880797).abs() < 0.00001);
+        head.bias[0] = f32::NAN;
+        assert!(dimension(Some(&head), &[2.0]).is_none());
+    }
 
     #[test]
     fn missing_or_corrupt_route_is_not_fatal() {

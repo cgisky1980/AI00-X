@@ -25,11 +25,10 @@ import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
 import { chatLanguageLabel, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult } from '../store/islandSingleTurn'
-import { readBrowserPage, type BrowserPage } from '../store/browserContext'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { classifyIslandText, deterministicIntentGuard, deterministicNavigation, directSearchQuery, historyNavigationUrl, resolveJevDecision, navigationUrl, realtimeInfoQuery, runIslandTurn, searchWeb, fullLaunch, type Decision, type SearchOutcome } from '../store/islandDispatch'
+import { classifyIslandText, navigationTarget, resolveJevDecision, navigationUrl, runIslandTurn, searchWeb, fullLaunch, type Decision, type SearchOutcome } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -48,34 +47,6 @@ import {
 
 /** needs_tool 派生门槛：P(工具) = 1 - P(qa)。二分类头接入后替换此处。 */
 const TOOL_GATE_THRESHOLD = 0.5
-
-/** 选中任务时也应走全局路由的显式搜索/浏览器命令，避免被当成任务补充。 */
-function globalBrowserCommand(text: string): boolean {
-  return /^(?:请|帮我|请帮我)?\s*(?:再搜索|重新搜索|在这个页面|用\S{1,12}?(?:搜索|查)|搜索一下|搜一下|打开(?:百度|谷歌|google|bing|必应)|访问\s*(?:https?:\/\/|[\w-]+\.[a-z]{2,}))/i.test(text.trim())
-}
-
-/** 指代「当前浏览器页面」或明确说「再搜/用某引擎搜」的表达。 */
-const BROWSER_CONTEXT_RE = /这个页面|当前页面|这页|这里|这个百度|当前浏览器|这个浏览器|再(?:搜索|搜|查)|百度|谷歌|google|必应|bing/i
-
-/** 从「在这个页面/百度里搜索 X」里取出 X；没有明确搜索动词就返回 undefined。 */
-function browserSearchQuery(text: string): string | undefined {
-  if (!BROWSER_CONTEXT_RE.test(text)) return
-  const match = /(?:搜索|搜一下|搜一搜|查一下|查询|搜|查)\s*(?:一下|下)?\s*[“「"]?([^”」"。，,；;！!？?]{1,80})/.exec(text)
-  const query = match?.[1]?.trim()
-  if (!query || /^(?:一下|下|个|那个|这个|什么|啥)$/.test(query)) return
-  return query
-}
-
-/** 把「在当前浏览器里搜索 X」落到具体搜索引擎 URL。 */
-function browserSearchTarget(page: BrowserPage | undefined, text: string): string | undefined {
-  const query = browserSearchQuery(text)
-  if (!page || !query) return
-  const engine = /谷歌|google/i.test(text) ? 'google' : /必应|bing/i.test(text) ? 'bing' : 'baidu'
-  const url = engine === 'google' ? new URL('https://www.google.com/search')
-    : engine === 'bing' ? new URL('https://www.bing.com/search') : new URL('https://www.baidu.com/s')
-  url.searchParams.set(engine === 'google' ? 'q' : 'wd', query)
-  return url.href
-}
 
 /** 「这次/本次/当前」类选择只属于当前题，绝不写长期偏好。 */
 const EPHEMERAL_RE = /这次|本次|当前|这一回/
@@ -719,7 +690,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return { ...reply, handled: true }
     }
     const browserTask = selected && (selected.browserUrl || (selected.goal && !selected.taskId && !selected.cua && !selected.agentSessionId))
-    if (selected && !browserTask && !globalBrowserCommand(text)) {
+    if (selected && !browserTask) {
       const { topicId, materials } = beginTurn()
       if (selected.cua?.approval || selected.cua?.scope) return clarify(selected.waiting || labels.question, topicId)
       const prompt = [text, ...materials.map(item => JSON.stringify({ 附件: item.label, 路径: item.files, 选区: item.selection, 文件夹: item.folder }))].join('\n')
@@ -740,56 +711,20 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       updateTicket(selected.id, item => ({ ...item, notes: [...item.notes, text] }))
       return clarify(t('islandTasks.saved', { title: selected.title }), topicId)
     }
-    // 本地启动规则优先，其他输入交给文字 JEV 和对话路由。
+    // 先判意图，再解析对应动作的参数。
     const turn = beginTurn()
     const { materials, history } = turn
     const materialHints = materials.map(m => m.selection?.trim() || m.label)
-    const browserPage = readBrowserPage()
-    let route = await routeIslandInput(text, intent)
     if (!selected && !topicDest) select(undefined)
-    // 上一轮工具缺参数时留了 pending：本轮像短回答就直接补槽位，不再重新过 gate。
     const pending = pendingTool.current
     pendingTool.current = undefined
-    const slotText = text.trim()
-    const slot = pending && pending.topicId === turn.topicId
-      && Array.from(slotText).length <= 12
-      && !/[？?。！!]/.test(slotText)
-      && !/^(?:算了|不用了?|取消|好的?|行|可以|嗯+|哦|知道了|谢谢)[。！!]*$/.test(slotText)
-      && !/(?:讲|说|聊|唱|播放|来|写|做|画|翻译|解释|介绍|告诉|帮我|请)/.test(slotText)
-      ? slotText : undefined
-    let decision: Decision | undefined
-    // 显式「搜索/查一下」先本地取词条，省掉一次可能十几秒的语义路由。
-    const fastQuery = !route || route.kind === 'none' ? directSearchQuery(text, materials.length > 0) : undefined
-    if (slot && pending) {
-      if (pending.kind === 'search') {
-        decision = { kind: 'search', steps: [], query: `${pending.base} ${slot}`.trim() }
-      } else {
-        const url = navigationUrl(slot, slot)
-        // 不是网址就当作新请求继续正常路由，不反复追问。
-        if (url) decision = { kind: 'navigate', url, steps: [] }
-      }
-    }
-    if (!decision && fastQuery) {
-      decision = { kind: 'search', steps: [], query: fastQuery }
-    }
-    // 「就在这个页面/百度里搜索 X」：有当前浏览页就直接在该引擎里搜。
-    if (!decision && browserPage) {
-      const url = browserSearchTarget(browserPage, text)
-      if (url) {
-        decision = { kind: 'navigate', url, steps: [] }
-      }
-    }
-    // 「回到刚才的网址」：历史里有链接就不再追问 URL。
+    // 已请求网址时，仅接受完整的结构化地址。其余自然语言一律进入语义判断。
+    const slot = pending?.topicId === turn.topicId && pending.kind === 'navigate'
+      ? navigationUrl(text.trim(), '') : undefined
+    let decision: Decision | undefined = slot ? { kind: 'navigate', url: slot, steps: [] } : undefined
+    const guess = decision ? undefined : await classifyIslandText(text, currentLanguage)
+    let route: Awaited<ReturnType<typeof routeIslandInput>>
     if (!decision) {
-      const recalled = historyNavigationUrl(text, history)
-      if (recalled) decision = { kind: 'navigate', url: recalled, steps: [] }
-    }
-    if (!decision && !fullLaunch(text, route) && route?.kind !== 'aliasSaved' && route?.kind !== 'uiStop') {
-      // 固定句式先过确定性守卫（知识问句/项目任务实体查询），再让线性头补位；
-      // 守卫命中时连带决定要不要工具，避免「怎么打开无痕模式」被词面拉去桌面操作。
-      const guard = deterministicIntentGuard(text, materials.length > 0)
-      const guess = guard ? undefined : await classifyIslandText(text)
-      route = undefined
       const linkedTaskIds = useIslandTopicStore.getState().topics.find(topic => topic.id === turn.topicId)?.linkedTaskIds ?? []
       const tasks = useTodoStore.getState().data.tasks.filter(task =>
         linkedTaskIds.includes(task.id) && task.origin === 'workbench' && !task.archivedAt && !task.completedAt)
@@ -797,50 +732,32 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         text, hasMaterials: materials.length > 0, guess, tasks, linkedTaskIds, legacyThreshold: TOOL_GATE_THRESHOLD,
       })
       const { hint } = result
-      if (guard) recordIslandIntent({ source: 'rule', label: `${hint}（${result.reason}）`, confidence: 1 })
+      if (hint === 'desktop') route = await routeIslandInput(text, intent)
       try {
         if (hint === 'qa') {
           // 不要工具：直接进本地 chat state。
           decision = { kind: 'qa', steps: [] }
         } else if (hint === 'search') {
-          const query =
-            directSearchQuery(text, materials.length > 0)
-            ?? realtimeInfoQuery(text, materials.length > 0)
-            ?? text.trim()
+          const query = text.trim()
           decision = { kind: 'search', steps: [], query }
         } else if (hint === 'navigate') {
-          const nav = deterministicNavigation(text, [...materialHints, ...materials.flatMap(item => item.files ?? [])])
-          if (nav) decision = nav
-          else if (browserPage && /这个|当前|这页|这里|页面/.test(text)) {
-            // 「回到这个页面/刷新这个页面」：用当前浏览页补 URL。
-            decision = { kind: 'navigate', url: browserPage.url, steps: [] }
-          } else return askToolSlot(turn.topicId, 'navigate', text, '要打开哪个网址？发我链接或域名就行。')
+          const url = navigationTarget(text, [...materialHints, ...materials.flatMap(item => item.files ?? [])])
+          if (url) decision = { kind: 'navigate', url, steps: [] }
+          else return askToolSlot(turn.topicId, 'navigate', text, t('islandTasks.urlQuestion'))
         } else if (hint === 'projects' || hint === 'tasks') {
           decision = { kind: hint, steps: [] }
         } else if (hint === 'desktop') {
-          // 桌面操作暂停：下面统一回固定话术。
-          decision = { kind: 'desktop', steps: [] }
+          if (!fullLaunch(text, route) && route?.kind !== 'aliasSaved' && route?.kind !== 'uiStop') {
+            route = undefined
+            decision = { kind: 'desktop', steps: [] }
+          }
         } else if (hint === 'followup') {
           decision = { kind: 'followup', taskId: result.taskId, steps: [] }
         } else if (hint === 'delegate') {
           // 不再跑结构化 dispatch：直接按默认 tasks 工作台建卡，工作台计划卡里可改。
           decision = { kind: 'delegate', steps: [] }
         } else if (hint === 'clarify') {
-          if (result.questionKey) return clarify(t('islandTasks.pick'), turn.topicId)
-          if (result.reason === 'uncertain-task' || result.reason === 'missing-target') {
-            return clarify(t('islandTasks.targetQuestion'), turn.topicId)
-          }
-          // 缺槽位：只对明显的工具请求追问，其余交给 chat（clarify 头最弱）。
-          if (browserSearchQuery(text)) {
-            const url = browserSearchTarget(browserPage, text)
-            if (url) decision = { kind: 'navigate', url, steps: [] }
-          }
-          if (!decision) {
-            if (/打开|访问|浏览|进入|网址|链接|网站/.test(text))
-              return askToolSlot(turn.topicId, 'navigate', text, '要打开哪个网址？发我链接或域名就行。')
-            if (/查|搜|找/.test(text)) return askToolSlot(turn.topicId, 'search', text, '你想查什么？')
-            decision = { kind: 'qa', steps: [] }
-          }
+          return clarify(t(result.questionKey ? 'islandTasks.pick' : 'islandTasks.targetQuestion'), turn.topicId)
         } else {
           // 未知类型或本地头不可用：一律先当 chat，避免长等待。
           decision = { kind: 'qa', steps: [] }
@@ -849,11 +766,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         if (source === '语音') setDraft(value => value || text)
         return { ...clarify('这次请求没有完成，原话已保留。' + String(error), turn.topicId), retry: true }
       }
-    }
-    // 路由把「今天金价」这类时效事实判成问答/澄清时强制先检索，绝不反问网站。
-    if (decision && (decision.kind === 'qa' || decision.kind === 'clarify')) {
-      const query = realtimeInfoQuery(text, materials.length > 0)
-      if (query) decision = { kind: 'search', steps: [], query }
     }
     if (decision?.kind === 'search') {
       const query = decision.query?.trim() || text.trim()
@@ -906,9 +818,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const data = useTodoStore.getState().data
     const project = decision?.projectId ? data.projects.find(p => p.id === decision.projectId) : undefined
     if (decision?.kind === 'clarify') {
-      // 问的是网址：记 pending，下一轮链接直接开网页，不再重新过 gate。
-      if (/网址|链接|网站|页面/.test(decision.question ?? ''))
-        return askToolSlot(turn.topicId, 'navigate', text, decision.question!)
       return { ...clarify(decision.question!, turn.topicId), speak: true }
     }
     if (decision?.kind === 'projects' || decision?.kind === 'tasks') {

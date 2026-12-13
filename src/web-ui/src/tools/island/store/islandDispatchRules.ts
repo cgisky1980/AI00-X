@@ -1,8 +1,5 @@
 /**
- * 灵动岛现行入口的确定性规则（纯函数，无 Tauri/store 依赖）。
- *
- * 从 `islandDispatch.ts` 提取，供回放夹具直接测试；`islandDispatch.ts`
- * 原样重导出，运行时行为不变。规则顺序见 `islandDispatchRules.test.ts`。
+ * 宿主只通过 resolveJevDecision 判定语义。历史文字规则仅留作基线测试。
  */
 
 /** 显式「搜索/查一下」快路径：只取词条，不经过 LLM 路由。 */
@@ -97,6 +94,7 @@ export interface TextIntent {
   head?: string
   sub_label?: string
   sub_probabilities?: Record<string, number>
+  legacy_probabilities?: Record<string, number>
   continuation?: JevHeadResult
   completeness?: JevHeadResult
   model_version?: string
@@ -111,9 +109,10 @@ function confident(score: number | undefined, threshold: number): boolean {
 }
 
 /** 缺少模型证据时不能把 workbench 默认转换成新委托。 */
-export function intentHint(intent: TextIntent | undefined, text: string): string | undefined {
+export function intentHint(intent: TextIntent | undefined, _text: string): string | undefined {
   if (!intent) return
   if (intent.head !== 'route-v1') {
+    if (intent.label === 'followup' && !confident(intent.probabilities.followup, 0.75)) return 'clarify'
     if (intent.label === 'delegate' && !confident(intent.probabilities.delegate, DELEGATE_MIN)) return 'clarify'
     return intent.label
   }
@@ -121,7 +120,11 @@ export function intentHint(intent: TextIntent | undefined, text: string): string
   switch (intent.label) {
     case 'chat': return 'qa'
     case 'tool': return 'search'
-    case 'action': return isDesktopActionCue(text) ? 'desktop' : 'navigate'
+    case 'action': {
+      const sub = intent.sub_label
+      if ((sub === 'navigate' || sub === 'desktop') && confident(intent.sub_probabilities?.[sub], 0.70)) return sub
+      return 'clarify'
+    }
     case 'workbench': {
       const sub = intent.sub_label
       if (sub !== 'delegate' && sub !== 'projects' && sub !== 'tasks') return 'clarify'
@@ -155,36 +158,42 @@ export interface JevDecision {
 }
 
 /** 只使用宿主已过滤的相关任务。链接失效不能误投给其他任务。 */
-function followupDecision({ tasks, linkedTaskIds, text }: JevDecisionInput): JevDecision {
-  const named = tasks.filter(task => task.title.trim() && text.includes(task.title.trim()))
-  const candidates = named.length ? named : linkedTaskIds?.length
-    ? tasks.filter(task => linkedTaskIds.includes(task.id)) : tasks
+function followupDecision({ tasks, linkedTaskIds }: JevDecisionInput): JevDecision {
+  const candidates = linkedTaskIds ? tasks.filter(task => linkedTaskIds.includes(task.id)) : tasks
   if (candidates.length === 1 && candidates[0].id.trim()) {
     return { hint: 'followup', taskId: candidates[0].id, reason: 'unique-task' }
   }
   return { hint: 'clarify', questionKey: 'islandTasks.pick', reason: 'task-target' }
 }
 
-/** 宿主先用 deterministicIntentGuard 短路推理，回放共用此处判定。 */
+/** 文字仅供模型理解和参数解析。动作由模型结果及宿主状态共同决定。 */
 export function resolveJevDecision(input: JevDecisionInput): JevDecision {
-  const { text, hasMaterials, guess, legacyThreshold } = input
-  const guard = deterministicIntentGuard(text, hasMaterials)
-  if (guard?.label === 'followup') return followupDecision(input)
-  if (guard) return { hint: guard.label, reason: guard.rule }
+  const { text, guess, legacyThreshold } = input
   if (!guess) return { hint: 'qa', reason: 'unavailable' }
   const hint = intentHint(guess, text)
   const workbench = guess.head === 'route-v1' && guess.label === 'workbench'
   const continuation = guess.continuation
-  if (hint === 'followup' || ((workbench || hint === 'delegate') && (
-    continuation && confident(continuation.confidence, 0.75)
-      ? continuation.label === 'followup' : isFollowupCue(text)
-  ))) return followupDecision(input)
-  if (!hasMaterials && guess.completeness?.label === 'missing' && confident(guess.completeness.confidence, 0.70)) {
-    return { hint: 'clarify', reason: 'missing-target' }
+  const legacy = guess.legacy_probabilities
+  const missing = guess.completeness
+    ? guess.completeness.label === 'missing' && confident(guess.completeness.confidence, 0.70)
+    : confident(legacy?.clarify, 0.70)
+  if (missing) return { hint: 'clarify', reason: 'missing-target' }
+  const resume = continuation
+    ? continuation.label === 'followup' && confident(continuation.confidence, 0.75)
+    : confident(legacy?.followup, 0.75)
+  if (hint === 'followup' || (workbench && resume && hint === 'delegate')) {
+    return followupDecision(input)
+  }
+  if (hint === 'delegate' && (
+    (continuation && (continuation.label !== 'new' || !confident(continuation.confidence, 0.75))) ||
+    (guess.completeness && (guess.completeness.label !== 'complete' || !confident(guess.completeness.confidence, 0.70)))
+  )) {
+    return { hint: 'clarify', reason: 'uncertain-task' }
   }
   if (hint === 'clarify' && (workbench || guess.label === 'delegate')) {
     return { hint, reason: 'uncertain-task' }
   }
+  if (hint === 'clarify') return { hint, reason: 'uncertain-intent' }
   if (!hint || !intentNeedsTool(guess, legacyThreshold)) return { hint: 'qa', reason: 'chat' }
   return { hint, reason: guess.head ?? 'legacy' }
 }
@@ -229,12 +238,14 @@ export function historyNavigationUrl(text: string, history: { role: string; cont
   }
 }
 
-/** 导航 URL 规范化：请求内显式 URL 优先，口述百度回退，仅接受 http(s)。 */
+/** 导航 URL 规范化：仅接受 http(s) 与裸域名，不能按品牌推断地址。 */
 export function navigationUrl(raw: unknown, request: string): string | undefined {
   const input = typeof raw === 'string' ? raw.trim() : ''
-  const explicit = request.match(/https?:\/\/[^\s，。！？、“”<>]+/i)?.[0]
+  const matches = request.match(/https?:\/\/[^\s，。！？、“”<>]+/gi)
+  if (matches && new Set(matches).size > 1) return
+  const explicit = matches?.[0]
   let candidate = explicit || input
-  if ((!candidate || candidate === '百度') && /百度/.test(request)) candidate = 'www.baidu.com'
+  if (/\s/.test(candidate)) return
   if (/^(?:[\w-]+\.)+[a-z]{2,}(?=[:/?#]|$)/i.test(candidate)) candidate = 'https://' + candidate
   try {
     const url = new URL(candidate)

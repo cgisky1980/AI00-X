@@ -7,7 +7,7 @@ import type { IslandRoute } from './desktop'
 import type { IslandTopic } from './islandTopicStore'
 import { recordIslandIntent } from './islandDiagnostics'
 import { allowedKindsForState, dispatchStateModeForHint, readIslandStateExperiment, type IslandStateMode } from './islandStateExperiment'
-import { baiduNavigation, navigationUrl, type TextIntent } from './islandDispatchRules'
+import { navigationUrl, type TextIntent } from './islandDispatchRules'
 
 export const islandModelKey = 'ai00-x:island-model'
 export function islandModel(): string {
@@ -39,10 +39,9 @@ export interface SearchOutcome {
   query?: string
 }
 
-/** 显式「搜索/查一下」快路径与时效兜底、导航规则、意图守卫已提取到纯函数模块。 */
+/** 调度入口仅导出模型决策和参数校验，旧词面规则保留用于基线测试。 */
 export {
-  baiduNavigation, deterministicIntentGuard, directSearchQuery, historyNavigationUrl, isDesktopActionCue, isFollowupCue, navigationUrl, realtimeInfoQuery,
-  intentHint, intentNeedsTool, resolveJevDecision,
+  navigationUrl, intentHint, intentNeedsTool, resolveJevDecision,
 } from './islandDispatchRules'
 
 /** 宿主侧纯检索（不抓正文）：灵动岛快问快答先搜再答。 */
@@ -107,13 +106,13 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
 const kinds = ['qa', 'vision', 'search', 'desktop', 'navigate', 'delegate', 'followup', 'projects', 'tasks', 'clarify'] as const
 type Kind = typeof kinds[number]
 
-export async function classifyIslandText(text: string): Promise<TextIntent | undefined> {
+export async function classifyIslandText(text: string, locale?: string): Promise<TextIntent | undefined> {
   if (!isTauri()) return
   try {
     // 线性头的训练集是纯文本、零上下文（history/materials/projects/tasks 均为 0 条）。
     // 追加任何候选清单都会偏离训练分布：实测只加 1 个项目就把问候从 qa 0.75 翻成 navigate 0.83。
     const guess = await invoke<TextIntent | null>('jev_classify_island', {
-      request: { payload: JSON.stringify({ text }) },
+      request: { payload: JSON.stringify({ text }), locale },
     })
     if (guess) {
       const label = guess.sub_label ? `${guess.label}/${guess.sub_label}` : guess.label
@@ -253,28 +252,15 @@ export function takeDecisionLatency(): number | undefined {
   return value
 }
 
-/** 确定性导航：百度指令、附件里的唯一链接、原话里的显式 URL/裸域名。 */
-export function deterministicNavigation(text: string, materials: string[] = []): Decision | undefined {
-  const navigation = baiduNavigation(text)
-  if (navigation) return navigation
-  const attachedUrls = [...new Set(materials
-    .filter(value => /^https?:\/\/[^\s]+$/i.test(value))
-    .map(value => navigationUrl(value, ''))
-    .filter((value): value is string => !!value))]
-  if (attachedUrls.length === 1 && /^(?:嗯[，,。\s]*)?(?:请|帮我|请帮我)?(?:打开|访问|浏览)(?:一下)?(?:这个|该|附件中?的|粘贴的)(?:网址|网站|链接|地址)?(?:[，,。\s]+(?:这个|该)(?:网址|网站|链接|地址)是[\w\s]+)?[。！!\s]*$/.test(text.trim())) {
-    return { kind: 'navigate', url: attachedUrls[0], steps: [] }
-  }
-  const explicit = /https?:\/\/[^\s，。！？、“”<>]+/i.exec(text)?.[0]
-  const explicitUrl = explicit ? navigationUrl(explicit, text) : undefined
-  if (explicitUrl && /(?:打开|访问|浏览|进入|看看)/.test(text)) return { kind: 'navigate', url: explicitUrl, steps: [] }
-  const bare = /(?:打开|访问|浏览|进入)\s*(?:一下)?\s*((?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s，。！？、“”<>]*)?)/i.exec(text)
-  const bareUrl = bare ? navigationUrl(bare[1], text) : undefined
-  if (bareUrl) return { kind: 'navigate', url: bareUrl, steps: [] }
+/** 模型选定导航后才提取唯一目标。多个不同地址交给用户澄清。 */
+export function navigationTarget(text: string, materials: string[] = []): string | undefined {
+  const urls = text.match(/https?:\/\/[^\s，。！？、“”<>]+|(?<![\w.@:/-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?![\w.-])(?:[/:?#][^\s，。！？、“”<>]*)?/gi) ?? []
+  const candidates = [...urls, ...materials.filter(value => /^https?:\/\/[^\s]+$/i.test(value))]
+  const targets = new Set(candidates.map(value => navigationUrl(value, '')))
+  if (targets.size === 1) return targets.values().next().value
 }
 
 export async function decideIslandRequest(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[], model: string): Promise<Decision> {
-  const navigation = deterministicNavigation(text, materials)
-  if (navigation) return navigation
   await initWorkbenchRegistry()
   if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
   const { projects, tasks } = useTodoStore.getState().data

@@ -7,7 +7,8 @@ vi.mock('../src/tools/island/store/islandTopicStore', () => ({}))
 vi.mock('../src/tools/todo/store/todoStore', () => ({
   useTodoStore: { getState: () => ({ data: { projects: [], tasks: [] } }) },
 }))
-import { baiduNavigation, directSearchQuery, fullLaunch, navigationUrl, realtimeInfoQuery, runIslandTurn, validateDecision, type Decision } from '../src/tools/island/store/islandDispatch'
+import { fullLaunch, navigationTarget, navigationUrl, runIslandTurn, validateDecision, type Decision } from '../src/tools/island/store/islandDispatch'
+import { baiduNavigation, directSearchQuery, realtimeInfoQuery } from '../src/tools/island/store/islandDispatchRules'
 import type { IslandRoute } from '../src/tools/island/store/desktop'
 import { buildConversationHistory } from '../src/tools/island/store/islandTopicContext'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
@@ -33,7 +34,7 @@ describe('灵动岛对话回放', () => {
       expect(() => validateDecision(value as Decision, '帮我搜索')).toThrow()
     }
   })
-  it('显式搜索在本地取词条，不走浏览器或语义路由', () => {
+  it('历史基线的显式搜索词条提取', () => {
     expect(directSearchQuery('搜索一下今天金价')).toBe('今天金价')
     expect(directSearchQuery('帮我查一下 黄金价格')).toBe('黄金价格')
     expect(directSearchQuery('查询今日汇率。')).toBe('今日汇率')
@@ -44,7 +45,7 @@ describe('灵动岛对话回放', () => {
     expect(stripIslandToolCalls('等一下。<tool_call>\n{"tool":"browser"}\n</tool_call>')).toBe('等一下。')
     expect(stripIslandToolCalls('<tool_call>{"tool":"browser"')).toBe('')
   })
-  it('时效事实即使被路由判成问答或澄清，也强制先检索', () => {
+  it('历史基线的时效事实判断', () => {
     expect(realtimeInfoQuery('今天金价多少')).toBe('今天金价多少')
     expect(realtimeInfoQuery('现在天气怎么样')).toBe('现在天气怎么样')
     expect(realtimeInfoQuery('金价')).toBeUndefined()
@@ -68,11 +69,22 @@ describe('灵动岛对话回放', () => {
       { role: 'assistant', content: '要不要先休息一会儿？' },
     ])
   })
-  it('百度导航允许路由省略地址或协议，未知地址则要求澄清', () => {
+  it('模型选择导航后只提取唯一地址，无需中文动词', () => {
+    expect(navigationTarget('打开百度')).toBeUndefined()
+    expect(navigationTarget('在百度搜索今日金价')).toBeUndefined()
+    expect(navigationTarget('example.org/path')).toBe('https://example.org/path')
+    expect(navigationTarget('打开一下example.org/path。')).toBe('https://example.org/path')
+    expect(navigationTarget('go to', ['https://example.org'])).toBe('https://example.org/')
+    expect(navigationTarget('https://example.org https://example.com')).toBeUndefined()
+    expect(navigationTarget('example.org', ['https://example.com'])).toBeUndefined()
+    expect(navigationTarget('mailto:user@example.org')).toBeUndefined()
+    expect(navigationUrl('https://example.org/path 取消', '')).toBeUndefined()
+  })
+  it('结构化导航只接受显式地址，品牌名称不推断网址', () => {
     expect(baiduNavigation('打开浏览器，然后访问百度搜索“RWKV”。')?.url).toBe('https://www.baidu.com/s?wd=RWKV')
     expect(baiduNavigation('打开浏览器，浏览百度。')?.url).toBe('https://www.baidu.com/')
     expect(baiduNavigation('不要打开百度')).toBeUndefined()
-    expect(navigationUrl(undefined, '打开浏览器，浏览百度。')).toBe('https://www.baidu.com/')
+    expect(navigationUrl(undefined, '打开浏览器，浏览百度。')).toBeUndefined()
     expect(navigationUrl('www.baidu.com', '访问百度搜索“RWKV”。')).toBe('https://www.baidu.com/')
     expect(navigationUrl(undefined, '打开那个网站')).toBeUndefined()
     expect(navigationUrl('javascript:alert(1)', '打开百度')).toBeUndefined()

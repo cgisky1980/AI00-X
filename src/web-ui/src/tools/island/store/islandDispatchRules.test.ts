@@ -12,8 +12,8 @@ describe('resolveJevDecision 语义调度', () => {
     sub_label: 'delegate', sub_probabilities: { delegate: 0.93 },
   }
 
-  it('未调用模型时仍处理确定性请求，缺少模型时普通输入回到问答', () => {
-    expect(resolveJevDecision({ ...base, text: '怎么打开无痕模式？' }).reason).toBe('howto')
+  it('没有模型时不凭文字触发操作', () => {
+    expect(resolveJevDecision({ ...base, text: '怎么打开无痕模式？' }).reason).toBe('unavailable')
     expect(resolveJevDecision(base)).toMatchObject({ hint: 'qa', reason: 'unavailable' })
   })
 
@@ -28,14 +28,32 @@ describe('resolveJevDecision 语义调度', () => {
     }
   })
 
+  it('旧九分类头的低置信续办不会自动绑定任务', () => {
+    const legacy = { ...base, guess: { label: 'followup', latency_ms: 1, probabilities: { followup: 0.74 } } }
+    expect(resolveJevDecision(legacy).hint).toBe('clarify')
+    expect(resolveJevDecision({ ...legacy, guess: { ...legacy.guess, probabilities: { followup: 0.76 } } }).hint).toBe('followup')
+  })
+
   it('续办仅绑定唯一目标，关联失效、无匹配或多目标时追问', () => {
-    const input = { ...base, guess, text: '继续补充结论' }
+    const input = { ...base, guess: { ...guess, legacy_probabilities: { followup: 0.96 } }, text: '继续补充结论' }
     expect(resolveJevDecision(input)).toMatchObject({ hint: 'followup', taskId: task.id })
     expect(resolveJevDecision({ ...input, linkedTaskIds: ['obsolete'] }).hint).toBe('clarify')
     expect(resolveJevDecision({ ...input, tasks: [] }).hint).toBe('clarify')
     const tasks = [task, { id: 'second', title: '年终总结' }]
     expect(resolveJevDecision({ ...input, tasks }).hint).toBe('clarify')
     expect(resolveJevDecision({ ...input, tasks, linkedTaskIds: ['second'] }).taskId).toBe('second')
+  })
+
+  it.each(['继续之前的任务是什么意思？', 'Do not resume the task.', '前の作業は続けないで', '打开百度', '搜索今日金价', '现在天气怎么样', '打开 https://example.org'])('模型判为聊天时不按字面执行 %s', text => {
+    const chat = { ...guess, label: 'chat', probabilities: { chat: 0.99 } }
+    expect(resolveJevDecision({ ...base, text, guess: chat }).hint).toBe('qa')
+  })
+
+  it('无法按任务标题或关键词消除歧义', () => {
+    const tasks = [task, { id: 'b', title: '月报' }]
+    const input = { ...base, tasks, text: '继续季度报告', guess: { ...guess, legacy_probabilities: { followup: 0.99 } } }
+    expect(resolveJevDecision(input).hint).toBe('clarify')
+    expect(resolveJevDecision({ ...input, guess: { ...guess, sub_label: undefined } }).hint).toBe('clarify')
   })
 
   it('新增头识别隐式续办和信息缺失', () => {
@@ -174,8 +192,8 @@ describe('navigationUrl URL 规范化', () => {
     expect(navigationUrl('javascript:alert(1)', '')).toBeUndefined()
   })
 
-  it('请求内显式 URL 优先，百度口述回退', () => {
+  it('只接受请求中的显式 URL', () => {
     expect(navigationUrl('', '打开这个网址 https://example.com/a')).toBe('https://example.com/a')
-    expect(navigationUrl(undefined, '打开百度')).toBe('https://www.baidu.com/')
+    expect(navigationUrl(undefined, '打开百度')).toBeUndefined()
   })
 })
