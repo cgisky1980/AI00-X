@@ -44,14 +44,36 @@ def predict(head, h):
     return dict(label=label, probabilities=probs, confidence=probs[label])
 
 
-def replay(name, baseline, candidate):
+def load_candidates(folder):
+    if not folder:
+        return {}
+    manifest = read(folder / "manifest.json")
+    result = {}
+    labels = {"route": ["chat", "tool", "action", "workbench"],
+              "workbench": ["delegate", "projects", "tasks"],
+              "task": ["delegate", "projects", "tasks", "followup", "clarify"]}
+    for name, expected in labels.items():
+        path = folder / f"island-{name}-head.json"
+        if path.name in manifest["files"]:
+            check(sha256(path.read_bytes()).hexdigest() == manifest["files"][path.name], "candidate drift")
+            result[name] = read(path)
+            check(result[name]["labels"] == expected, "candidate labels")
+    check(set(result) in ({"task"}, {"route", "workbench"}), "invalid candidate set")
+    check(manifest["locale"] == ("zh" if "task" in result else "baseline"), "candidate locale")
+    return result
+
+
+def replay(name, baseline, candidate, overrides=None):
     rows = lines(BENCH / (name + ".jsonl"))
     legacy = name == "legacy"
-    features = lines(HERE / "data/route/route-eval-v1.features.jsonl" if legacy else M0 / "features.jsonl")
-    prompts = lines(HERE / "data/route/route-eval-v1-prompts.jsonl" if legacy else M0 / "inputs.jsonl")
+    route_dir = M0 / "route-aligned" if (M0 / "route-aligned/manifest.json").exists() else HERE / "data/route"
+    features = lines(route_dir / "route-eval-v1.features.jsonl" if legacy else M0 / "features.jsonl")
+    prompts = lines(route_dir / "route-eval-v1-prompts.jsonl" if legacy else M0 / "inputs.jsonl")
     count = 330 if legacy else 600
     check(len(rows) == len(set(r["id"] for r in rows)) == len(features) == len(prompts) == count, name)
     heads = {k: read(MODELS / f"island-{k}-head.json") for k in ("route", "workbench", "intent")}
+    overrides = overrides or {}
+    heads.update(overrides)
     extra = {k: read(candidate / f"island-{k}-head.json") for k in ("continuation", "completeness")} if candidate else {}
     if legacy:
         check(ENGLISH_LEGACY <= {r["id"] for r in rows}, "unknown locale override")
@@ -82,6 +104,8 @@ def replay(name, baseline, candidate):
             pred["legacy_probabilities"] = prior["probabilities"]
         if locale == "zh":
             pred.update({k: predict(head, h) for k, head in extra.items()})
+            if "task" in overrides and pred["label"] in ("workbench", "followup", "delegate"):
+                pred["task"] = predict(heads["task"], h)
         row["guess"] = pred
     proc = subprocess.run(["node", str(HERE / "replay_dispatch.mjs"), "baseline" if baseline else "current"],
                           cwd=CLIENT, input=json.dumps(rows).encode(), stdout=subprocess.PIPE, check=True)
@@ -106,6 +130,7 @@ def summarize(results):
         counts["followup_ok"] += ok and gold == "followup"
         counts["followup"] += gold == "followup"
         counts["followup_pred"] += a == "followup"
+        counts["wrong_followup"] += a == "followup" and not ok
         counts["missing_ok"] += ok and gold == "clarify"
         counts["missing"] += gold == "clarify"
         counts["wrong_ask"] += gold != "clarify" and a == "clarify"
@@ -152,22 +177,28 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--profile", required=True, choices=("baseline", "regression", "acceptance", "joint"))
     parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--heads", type=Path, help="offline candidate directory with manifest")
     parser.add_argument("--traces", type=Path)
     args = parser.parse_args()
+    if args.heads and (args.profile in ("baseline", "joint") or args.candidate):
+        parser.error("--heads requires a separate regression or acceptance run")
     if args.profile == "joint":
         return joint(args.traces)
     base = args.profile == "baseline"
     check(not (base and args.candidate), "baseline cannot use candidate")
-    check(args.profile != "acceptance" or args.candidate, "acceptance requires --candidate DIR")
+    check(args.profile != "acceptance" or args.candidate or args.heads, "acceptance requires candidate")
+    overrides = load_candidates(args.heads)
     manifest = read(M0 / "manifest.json")
     for f in manifest["files"]:
         if "/jev/" in f["path"]:
             check(sha256((CLIENT / f["path"]).read_bytes()).hexdigest().upper() == f["sha256"], f["path"])
     dest = M0 / "runs" / f"{args.profile}-{time.time_ns()}"
     dest.mkdir(parents=True)
+    if args.heads:
+        (dest / "candidate.json").write_bytes((args.heads / "manifest.json").read_bytes())
     reports = {}
     for name in ("legacy", "jev"):
-        reports[name], rows = replay(name, base, args.candidate)
+        reports[name], rows = replay(name, base, args.candidate, overrides)
         (dest / (name + ".jsonl")).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf8")
     summary = json.dumps(reports, indent=2)
     print(dest, summary)

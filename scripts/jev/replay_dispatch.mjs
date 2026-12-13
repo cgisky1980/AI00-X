@@ -39,6 +39,13 @@ function replay({id, turns, context, guess}) {
     const result = rules.resolveJevDecision({text, hasMaterials, tasks, linkedTaskIds, guess, legacyThreshold: 0.5})
     hint = result.hint
     target = result.taskId
+    // Offline specialist can veto creation, never authorize a new task by itself.
+    const task = guess.task
+    if (task && (hint === 'delegate' || hint === 'followup') &&
+        (task.label !== hint || (hint === 'followup' && task.confidence < 0.70))) {
+      hint = 'clarify'
+      target = undefined
+    }
   }
   if (hint === 'navigate' && !(baseline ? rules.deterministicNavigation(text) : rules.navigationTarget(text))) hint = 'clarify'
   if (baseline && hint === 'qa' && rules.realtimeInfoQuery(text, hasMaterials)) hint = 'search'
