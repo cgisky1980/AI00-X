@@ -143,8 +143,10 @@ fn batch_length_spread() -> usize {
 ///
 /// state 文件 metadata 绑定训练时的协议；协议一变（模板、情绪、语言契约），
 /// 旧 state 必须重新训练/验收。此处显式拒绝，避免旧 state 静默跑在新 prompt 上。
+/// v6（2026-12-13）：system 对齐 July 训练结构、去掉情绪标签；sha 由
+/// `chatStateRules.json` 的 `chatState` + `<context>` 用户模板计算。
 const EXPECTED_PROTOCOL_SHA256: &str =
-    "25ccce9e2e992d9f5c0880835e9f051f34a8ba26df45375bdbca1855b7bcc85f";
+    "2e2bdccc565184731d1ae168d92e00e699d8e41280c2234b0a809bbe2ec345a1";
 
 /// 分模式请求是否在首个完整 JSON 对象后停止（`AI00_X_RWKV_JSON_STOP=0` 关闭；
 /// 默认开启）。读一次即缓存，A/B 须重启进程换档。

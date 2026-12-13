@@ -275,11 +275,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const body = record.error ? `错误：${String(record.error)}`
         : `已完成：${String(record.evidence || '没有更多细节。')}`
       const p = getIslandPersona()
+      // v6 chat state 只有中文数据：非中文界面退回无 state 的本地推理，
+      // 避免英文 prompt 落到中文 state 上答出中文/中英混杂。
+      const chatState = chatLanguageLabel(currentLanguage) === 'Chinese' ? 'chat' as const : undefined
       // 工具结果统一进 chat state：与搜索同一条「tool_result → 最终回答」出口。
       const reply = await aiApi.completeOnce({
         modelId: 'rwkv-local',
         timeoutSecs: 45,
-        stateMode: 'chat',
+        stateMode: chatState,
         history: [],
         systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', chatLanguageLabel(currentLanguage)),
         userPrompt: renderChatUser(renderToolResult('task', failed ? 'failed' : 'ok', body), request),
@@ -490,7 +493,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       // 分模式 chat：无图片且实验开启时装载 chat state；失败回退一次无 mode。
       const completeChat = async (request: Parameters<typeof aiApi.completeOnce>[0]) => {
-        const chatMode = images.length === 0 && stateArm('chat') === 'enabled' ? 'chat' : undefined
+        // v6 chat state 只有中文数据：非中文界面不装载 state（见 narrateTask 同口径）。
+        const chatMode = images.length === 0 && chatLanguageLabel(currentLanguage) === 'Chinese'
+          && stateArm('chat') === 'enabled' ? 'chat' : undefined
         if (!chatMode) return aiApi.completeOnce(request)
         let fallbackRequest: Parameters<typeof aiApi.completeOnce>[0] | undefined
         try {
