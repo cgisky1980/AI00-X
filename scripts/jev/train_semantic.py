@@ -18,6 +18,7 @@ import zh_requests
 import contrast_requests
 import intent_pairs
 import goal_examples
+import dialogue_examples
 from audit_route_features import CACHE, DATA, digest, verify
 from multidim_scenarios import DOMAINS, FAMILIES, dataset, normalized
 from semantic_features import (CLIENT, FEATURE, LABELS, MODEL_SHA, VOCAB_SHA,
@@ -94,7 +95,7 @@ def sources():
     for name, records in (("v3-v4", boundaries()), ("massive", massive_requests.examples()),
                           ("fresh", zh_requests.examples()), ("contrast", contrast_requests.examples()),
                           ("pairs", intent_pairs.examples()), ("general", historical_fallback()),
-                          ("goals", goal_examples.examples())):
+                          ("goals", goal_examples.examples()), ("dialogue", dialogue_examples.examples())):
         items = unique(records, reserved())
         vectors, identity = extract([r["text"] for r in items])
         yield name, items, torch.tensor(vectors), identity
