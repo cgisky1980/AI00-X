@@ -1,6 +1,7 @@
 //! Replay current turns through the desktop G1N pool and the installed JEV heads.
 //! Input is JSONL with either `text` or `turns`, and an optional UI `locale`.
 //! The UI locale selects the heads and is never included in the hidden-state prompt.
+//! Pass a third output path to save the exact same forward pass for offline checks.
 use ai00_x_desktop_lib::{jev, rwkv_llm};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -24,6 +25,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let input = std::fs::File::open(args.next().ok_or("missing corpus")?)?;
     let mut out = std::fs::File::create_new(args.next().ok_or("missing output")?)?;
+    let mut features = args.next().map(std::fs::File::create_new).transpose()?;
     rwkv_llm::init_engine_internal(
         None,
         Some(std::env::var("MODEL_PATH")?),
@@ -34,7 +36,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let line = line?;
         let value: Value = serde_json::from_str(&line)?;
         let (payload, locale) = request(&value)?;
-        let guess = jev::classify_island_for_locale(&payload, locale).await?;
+        let (guess, hidden) = jev::classify_island_with_features(&payload, locale).await?;
+        if let Some(file) = &mut features {
+            writeln!(file, "{}", serde_json::to_string(&hidden)?)?;
+        }
         writeln!(out, "{}", json!({"input": value,"guess":guess}))?;
     }
     Ok(())

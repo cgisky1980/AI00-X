@@ -345,6 +345,18 @@ pub async fn classify_island_for_locale(
     payload: &str,
     locale: Option<&str>,
 ) -> Result<IntentGuess, String> {
+    classify_island_with_features(payload, locale)
+        .await
+        .map(|(guess, _)| guess)
+}
+
+/// 仅供本机回放对拍。返回该次前向已经计算的 hidden，不增发请求或写入日志。
+/// Tauri 及 HTTP 入口只返回上层的 IntentGuess。
+#[doc(hidden)]
+pub async fn classify_island_with_features(
+    payload: &str,
+    locale: Option<&str>,
+) -> Result<(IntentGuess, Vec<f32>), String> {
     validate_payload(payload)?;
     let heads = load_heads()?;
     if !rwkv_llm::is_llm_initialized() {
@@ -353,7 +365,12 @@ pub async fn classify_island_for_locale(
     }
     let started = Instant::now();
     let prompt = format!("{PROMPT_PREFIX}{payload}{PROMPT_SUFFIX}");
-    let features = rwkv_llm::rwkv_mean_hidden(prompt, MAX_TOKENS).await?;
+    let installed = release::installed();
+    let package = installed.applies(locale).then_some(installed);
+    // 与版本包训练的 batch mean-hidden 路径一致。未安装、回退或其他
+    // 语言未配置通用头时保持旧版单序列路径，情绪分类也不受影响。
+    let features =
+        rwkv_llm::rwkv_mean_hidden_with_pad(prompt, MAX_TOKENS, package.map(|_| 128)).await?;
     if features.hidden.len() != HIDDEN_DIM || !features.hidden.iter().all(|x| x.is_finite()) {
         return Err(format!(
             "意图特征维度 {}，期望 {HIDDEN_DIM}",
@@ -361,8 +378,6 @@ pub async fn classify_island_for_locale(
         ));
     }
 
-    let installed = release::installed();
-    let package = installed.applies(locale).then_some(installed);
     let zh = package.filter(|_| chinese_locale(locale));
     let route = zh.and_then(|p| p.route.as_ref()).or(heads.route.as_deref());
     // 损坏的工作台头不能由另一版本的 delegate 分数替代。
@@ -461,7 +476,7 @@ pub async fn classify_island_for_locale(
         guess.text_tokens,
         guess.latency_ms
     );
-    Ok(guess)
+    Ok((guess, features.hidden))
 }
 
 #[cfg(test)]

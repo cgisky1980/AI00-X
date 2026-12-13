@@ -87,7 +87,8 @@ def load_candidates(folder):
     return result
 
 
-def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=False, route_min_confidence=0.5):
+def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=False,
+           route_min_confidence=0.5, native_features=None):
     path = BENCH / (name + ".jsonl")
     check(sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() == FROZEN[name], "frozen data drift")
     rows = lines(path)
@@ -105,6 +106,10 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
     features, prompts = lines(feature_file), lines(prompt_file)
     count = 330 if legacy else 600
     check(len(rows) == len(set(r["id"] for r in rows)) == len(features) == len(prompts) == count, name)
+    if native_features is not None:
+        # The desktop parity checker binds each hidden vector to an ordered input.
+        # Keep verifying the immutable prompts and cached feature hashes as above.
+        check(len(native_features) == count, "incomplete native features")
     heads = {k: read(MODELS / f"island-{k}-head.json") for k in ("route", "workbench", "intent")}
     overrides = overrides or {}
     shared = not ("task" in overrides or "continuation" in overrides or "semantic" in overrides)
@@ -122,7 +127,7 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
         if k in extra:
             check(extra[k]["labels"] == labels, f"invalid {k} labels")
     for idx, (row, feat, prompt) in enumerate(zip(rows, sorted(features, key=lambda x: x["idx"]), prompts)):
-        h = feat["hidden"]
+        h = feat["hidden"] if native_features is None else native_features[idx]
         check(len(h) == 2560 and idx == feat["idx"] and feat["tier"] == prompt["tier"], row["id"])
         payload = prompt["text"].split("\n\nUser: ", 1)[1].rsplit("\n\nAssistant:", 1)[0]
         check(json.loads(payload)["text"] == row["turns"][-1]["content"], "stale input " + row["id"])

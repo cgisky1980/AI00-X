@@ -366,6 +366,8 @@ enum PoolRequest {
         prompt: String,
         /// 截断长度（与训练特征提取的 MAX_TOKENS 同口径）。
         max_tokens: usize,
+        /// 版本化 JEV 复用训练用的 batch prefill + segmean 内核。
+        batch_pad: Option<usize>,
         reply: oneshot::Sender<Result<MeanHidden, String>>,
     },
     /// 模式 state 诊断：报告四个模式文件的发现/装载/指纹状态。
@@ -1115,6 +1117,7 @@ fn handle_request(
         PoolRequest::MeanHidden {
             prompt,
             max_tokens,
+            batch_pad,
             reply,
         } => {
             let Some(engine) = engine.as_mut() else {
@@ -1122,7 +1125,7 @@ fn handle_request(
                 return true;
             };
             LLM_LAST_USED_MS.store(now_ms(), Ordering::Relaxed);
-            let result = mean_hidden_with_engine(engine, &prompt, max_tokens);
+            let result = mean_hidden_with_engine(engine, &prompt, max_tokens, batch_pad);
             if let Err(e) = &result {
                 log::warn!("[rwkv] mean-hidden failed: {e}");
             }
@@ -1233,6 +1236,7 @@ fn mean_hidden_with_engine(
     engine: &mut PoolEngine,
     prompt: &str,
     max_tokens: usize,
+    batch_pad: Option<usize>,
 ) -> Result<MeanHidden, String> {
     let mut tokens = engine
         .tokenizer
@@ -1242,14 +1246,29 @@ fn mean_hidden_with_engine(
         return Err("intent prompt encoded to zero tokens".to_string());
     }
     tokens.truncate(max_tokens.max(1));
-    engine
-        .model
-        .reset_state_of(&engine.classify_state)
-        .map_err(|e| format!("intent state reset failed: {e}"))?;
-    let hidden = engine
-        .model
-        .forward_seq_mean_hidden(&mut engine.classify_state, &tokens)
-        .map_err(|e| format!("intent mean-hidden failed: {e}"))?;
+    let hidden = if let Some(pad) = batch_pad {
+        // B=1，内核自行清零并按真实长度池化。短输入复用同一缓冲，长输入
+        // 自动扩到实际长度，pad 不改变上方截断规则，也不参与池化。
+        engine
+            .model
+            .forward_seq_batch_mean_hidden(
+                &mut engine.classify_state,
+                std::slice::from_ref(&tokens),
+                Some(pad),
+            )
+            .map_err(|e| format!("intent batch mean-hidden failed: {e}"))?
+            .pop()
+            .ok_or("intent batch mean-hidden returned no features")?
+    } else {
+        engine
+            .model
+            .reset_state_of(&engine.classify_state)
+            .map_err(|e| format!("intent state reset failed: {e}"))?;
+        engine
+            .model
+            .forward_seq_mean_hidden(&mut engine.classify_state, &tokens)
+            .map_err(|e| format!("intent mean-hidden failed: {e}"))?
+    };
     Ok(MeanHidden {
         hidden,
         tokens: tokens.len(),
@@ -2931,12 +2950,21 @@ pub async fn rwkv_choose(
 /// 灵动岛文本意图特征入口：单次前向、零生成 token，返回 mean-pooled hidden。
 /// 走主引擎：未加载即 Err（调用方回退到对话路由）。30s 超时。
 pub async fn rwkv_mean_hidden(prompt: String, max_tokens: usize) -> Result<MeanHidden, String> {
+    rwkv_mean_hidden_with_pad(prompt, max_tokens, None).await
+}
+
+pub(crate) async fn rwkv_mean_hidden_with_pad(
+    prompt: String,
+    max_tokens: usize,
+    batch_pad: Option<usize>,
+) -> Result<MeanHidden, String> {
     let pool = get_inference_pool().ok_or("inference pool not started")?;
     let (reply_tx, reply_rx) = oneshot::channel::<Result<MeanHidden, String>>();
     pool.tx
         .send(PoolRequest::MeanHidden {
             prompt,
             max_tokens,
+            batch_pad,
             reply: reply_tx,
         })
         .map_err(|e| format!("failed to send mean-hidden request: {e}"))?;
