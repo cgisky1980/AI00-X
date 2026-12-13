@@ -164,43 +164,32 @@ fn load_head_file(path: &Path, expected: &[&str], allow_legacy: bool) -> Result<
     })
 }
 
+fn optional_head(
+    name: &str,
+    path: Option<PathBuf>,
+    labels: &[&str],
+    allow_legacy: bool,
+) -> Option<std::sync::Arc<Head>> {
+    match load_head_file(&path?, labels, allow_legacy) {
+        Ok(head) => Some(std::sync::Arc::new(head)),
+        Err(error) => {
+            log::warn!("[jev] {name} head ignored: {error}");
+            None
+        }
+    }
+}
+
 fn load_heads() -> Result<std::sync::Arc<Heads>, String> {
     let mut slot = HEADS.lock().map_err(|_| "Jev head lock poisoned")?;
     if let Some(heads) = &*slot {
         return Ok(heads.clone());
     }
-    let route = match route_head_path() {
-        Some(path) => Some(std::sync::Arc::new(load_head_file(
-            &path,
-            &ROUTE_LABELS,
-            false,
-        )?)),
-        None => None,
-    };
-    // JEV-2 头缺失或损坏不阻断主路由：前端按 delegate 兜底。
-    let workbench = match workbench_head_path() {
-        Some(path) => match load_head_file(&path, &WORKBENCH_LABELS, false) {
-            Ok(head) => Some(std::sync::Arc::new(head)),
-            Err(error) => {
-                log::warn!("[jev] workbench head ignored: {error}");
-                None
-            }
-        },
-        None => None,
-    };
-    // 旧九类头只做低置信度兜底，损坏时同样只告警。
-    let legacy = match legacy_head_path() {
-        Some(path) => match load_head_file(&path, &LABELS, true) {
-            Ok(head) => Some(std::sync::Arc::new(head)),
-            Err(error) => {
-                log::warn!("[jev] legacy intent head ignored: {error}");
-                None
-            }
-        },
-        None => None,
-    };
+    // 主路由损坏时仍可用旧头；二级头缺失时不产生子标签，由宿主追问。
+    let route = optional_head("route", route_head_path(), &ROUTE_LABELS, false);
+    let workbench = optional_head("workbench", workbench_head_path(), &WORKBENCH_LABELS, false);
+    let legacy = optional_head("legacy", legacy_head_path(), &LABELS, true);
     if route.is_none() && legacy.is_none() {
-        return Err("灵动岛意图头未安装".to_string());
+        return Err("灵动岛意图头未安装或不可用".to_string());
     }
     let heads = std::sync::Arc::new(Heads {
         route,
@@ -356,4 +345,17 @@ pub async fn classify_island(payload: &str) -> Result<IntentGuess, String> {
         guess.latency_ms
     );
     Ok(guess)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_or_corrupt_route_is_not_fatal() {
+        assert!(optional_head("route", None, &ROUTE_LABELS, false).is_none());
+        let invalid = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert!(invalid.is_file());
+        assert!(optional_head("route", Some(invalid), &ROUTE_LABELS, false).is_none());
+    }
 }
