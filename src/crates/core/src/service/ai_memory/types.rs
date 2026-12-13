@@ -119,13 +119,11 @@ impl AIMemory {
 
     pub fn is_valid_now(&self) -> bool {
         let now = chrono::Utc::now();
-        let after_start = self.valid_from.as_deref().map_or(true, |value| {
-            chrono::DateTime::parse_from_rfc3339(value)
-                .is_ok_and(|date| now >= date)
+        let after_start = self.valid_from.as_deref().is_none_or(|value| {
+            chrono::DateTime::parse_from_rfc3339(value).is_ok_and(|date| now >= date)
         });
-        let before_end = self.valid_until.as_deref().map_or(true, |value| {
-            chrono::DateTime::parse_from_rfc3339(value)
-                .is_ok_and(|date| now < date)
+        let before_end = self.valid_until.as_deref().is_none_or(|value| {
+            chrono::DateTime::parse_from_rfc3339(value).is_ok_and(|date| now < date)
         });
         after_start && before_end && self.confidence > 0.0 && self.confidence <= 1.0
     }
