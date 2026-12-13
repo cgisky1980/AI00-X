@@ -39,13 +39,17 @@ def main():
         raise ValueError("Unverified context cache")
     a, plain = replay("jev", False, None)
     b, structured = replay("jev", False, None, feature_dir=folder)
+    c, late = replay("jev", False, None, late=True)
     pairs = Counter()
     for x, y in zip(plain, structured, strict=True):
         if x["id"] != y["id"]:
             raise ValueError("Case mismatch")
         if x["locale"] == "zh":
             pairs[x["group"], x["correct"], y["correct"]] += 1
-    report = dict(plain=a["zh"], structured=b["zh"], pairs=[[*k, n] for k, n in pairs.items()])
+    changed = [x["id"] for x, y in zip(plain, late, strict=True)
+               if x["locale"] == "zh" and x["action"] != y["action"]]
+    report = dict(plain=a["zh"], structured=b["zh"], late=c["zh"], late_changed=changed,
+                  pairs=[[*k, n] for k, n in pairs.items()])
     (folder / "summary.json").write_text(json.dumps(report, indent=2), encoding="utf8")
     print(report)
 

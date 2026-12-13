@@ -39,6 +39,12 @@ function replay({id, turns, context, guess}) {
     const result = rules.resolveJevDecision({text, hasMaterials, tasks, linkedTaskIds, guess, legacyThreshold: 0.5})
     hint = result.hint
     target = result.taskId
+    // Offline ablation only. Do not relax missing-target, action or query checks.
+    if (process.argv[3] === 'late' && hint === 'qa' && guess.label === 'chat' &&
+        guess.legacy_probabilities?.followup >= 0.75 && tasks.length === 1 && tasks[0].id.trim()) {
+      hint = 'followup'
+      target = tasks[0].id
+    }
     // Offline specialist can veto creation, never authorize a new task by itself.
     const task = guess.task
     if (task && (hint === 'delegate' || hint === 'followup') &&

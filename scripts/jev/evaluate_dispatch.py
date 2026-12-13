@@ -63,7 +63,7 @@ def load_candidates(folder):
     return result
 
 
-def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0):
+def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=False):
     rows = lines(BENCH / (name + ".jsonl"))
     legacy = name == "legacy"
     route_dir = M0 / "route-aligned" if (M0 / "route-aligned/manifest.json").exists() else HERE / "data/route"
@@ -107,7 +107,8 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0):
             if "task" in overrides and pred["label"] in ("workbench", "followup", "delegate"):
                 pred["task"] = predict(heads["task"], h)
         row["guess"] = pred
-    proc = subprocess.run(["node", str(HERE / "replay_dispatch.mjs"), "baseline" if baseline else "current"],
+    proc = subprocess.run(["node", str(HERE / "replay_dispatch.mjs"), "baseline" if baseline else "current",
+                           "late" if late else "default"],
                           cwd=CLIENT, input=json.dumps(rows).encode(), stdout=subprocess.PIPE, check=True)
     results = []
     for row, out in zip(rows, json.loads(proc.stdout), strict=True):
