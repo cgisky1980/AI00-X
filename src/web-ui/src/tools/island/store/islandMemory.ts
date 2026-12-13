@@ -13,6 +13,12 @@ function preferenceSlot(text: string) {
 }
 
 const owned = (m: AIMemory) => m.type === 'user_habit' && m.tags.includes('island')
+const freshness = (updatedAt?: string) => {
+  const timestamp = updatedAt ? Date.parse(updatedAt) : NaN
+  if (!Number.isFinite(timestamp)) return 0
+  const ageDays = Math.max(0, (Date.now() - timestamp) / 86_400_000)
+  return Math.max(0, 1 - ageDays / 180)
+}
 
 let pendingWrite = Promise.resolve()
 let withheldForSession = false
@@ -93,7 +99,9 @@ export async function recallIslandMemories(query: string, seen: string) {
         || slot === '回答语言' && /语言|用什么话|怎么回复/.test(input)
       const title = m.title.startsWith('灵动岛偏好') ? '' : m.title
       const tags = m.tags.filter(t => t !== 'island').join(' ')
-      const score = (personal ? 8 : 0) + 3 * overlap(tags) + 2 * overlap(title) + overlap(m.content.slice(0, 240))
+      const confidence = Math.max(0, Math.min(1, m.confidence ?? 1))
+      const relevance = (personal ? 8 : 0) + 3 * overlap(tags) + 2 * overlap(title) + overlap(m.content.slice(0, 240))
+      const score = relevance > 0 ? relevance + confidence + freshness(m.updated_at) : 0
       return { m, score }
     })
     .filter(item => item.score > 0)

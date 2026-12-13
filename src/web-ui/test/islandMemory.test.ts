@@ -118,4 +118,12 @@ describe('灵动岛记忆管理', () => {
     expect(await forgetIslandMemories()).toBe(1)
     expect(memories.items.map(item => item.id)).toEqual(['manual'])
   })
+
+  it('同等相关度下优先更高置信度与更新鲜的记忆', async () => {
+    memories.items = [
+      { id: 'old', title: '周报', content: '周报先列结果', type: 'user_habit', tags: ['island'], importance: 3, enabled: true, confidence: 0.2, updated_at: '2020-01-01' },
+      { id: 'new', title: '周报', content: '周报先列结论', type: 'user_habit', tags: ['island'], importance: 3, enabled: true, confidence: 1, updated_at: new Date().toISOString() },
+    ]
+    expect((await recallIslandMemories('帮我写周报', '')).map(item => item.id)).toEqual(['new', 'old'])
+  })
 })
