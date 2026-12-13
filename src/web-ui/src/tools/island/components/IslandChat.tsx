@@ -24,7 +24,7 @@ import { buildConversationHistory, buildTopicPrompt, rollTopicSummary } from '..
 import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
-import { readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult } from '../store/islandSingleTurn'
+import { chatLanguageLabel, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult } from '../store/islandSingleTurn'
 import { readBrowserPage, type BrowserPage } from '../store/browserContext'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
@@ -117,7 +117,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   onVoiceMode?: (mode: IslandVoiceMode, emotion: IslandEmotion) => void
   statusSlot: HTMLElement | null
 }) {
-  const { t } = useI18n('vrm')
+  const { t, currentLanguage } = useI18n('vrm')
   const { desk, update } = useConcierge()
   const tasks = desk.tickets.filter(item => !item.dismissed)
   const currentTopic = useIslandTopicStore(s => s.topics.find(item => item.id === s.currentTopicId))
@@ -281,7 +281,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         timeoutSecs: 45,
         stateMode: 'chat',
         history: [],
-        systemPrompt: [renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', p.detail || '简短'), emotionPrompt].join('\n\n'),
+        systemPrompt: [renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', p.detail || '简短', chatLanguageLabel(currentLanguage)), emotionPrompt].join('\n\n'),
         userPrompt: renderChatUser(renderToolResult('task', failed ? 'failed' : 'ok', body), request),
       })
       return speechLines(stripIslandToolCalls(reply.text)).map(line => line.text).join(' ')
@@ -518,7 +518,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             // state_mode 只对本地 RWKV 生效；分模式 chat 必须把回答落到本地，
             // 路由仍可用设置里的远程模型，二者互不牵连。
             ...request, modelId: 'rwkv-local', stateMode: chatMode, history: [],
-            systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', p.detail || '简短'),
+            systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', p.detail || '简短', chatLanguageLabel(currentLanguage)),
             userPrompt: renderChatUser(context, requestText),
           }
           fallbackRequest = { ...singleTurn, stateMode: undefined, modelId: 'rwkv-local' }

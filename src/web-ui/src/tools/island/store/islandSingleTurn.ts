@@ -68,11 +68,25 @@ export function normalizeChatDetail(detail: string): string {
   return DETAIL_ALIASES[detail?.trim()] ?? detail
 }
 
-export function renderChatSystem(name: string, address: string, tone: string, detail: string, custom = '', template = rules.defaultTemplate) {
+/** UI 语言 → chat state 训练口径语言名（训练集是「reply only in Chinese/English」）。 */
+export function chatLanguageLabel(locale: string | undefined): string {
+  return (locale || '').toLowerCase().startsWith('zh') ? '中文' : 'English'
+}
+
+export function renderChatSystem(
+  name: string,
+  address: string,
+  tone: string,
+  detail: string,
+  language = '中文',
+  custom = '',
+  template = rules.defaultTemplate,
+) {
   const fields: Record<string, string> = {
-    identity: rules.identity, name, address,
+    identity: rules.identity, name, address, language,
     tone: normalizeChatTone(tone), detail: normalizeChatDetail(detail),
   }
   const fill = (line: string) => line.replace(/\{(\w+)\}/g, (_, key: string) => fields[key])
-  return [fill(rules.identityLine), fill(rules.styleLine), custom, template, rules.rules].map(line => line.trim()).filter(Boolean).join('\n')
+  return [fill(rules.identityLine), fill(rules.languageLine), fill(rules.styleLine), custom, template, rules.rules]
+    .map(line => line.trim()).filter(Boolean).join('\n')
 }
