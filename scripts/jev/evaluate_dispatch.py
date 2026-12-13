@@ -150,9 +150,9 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
             if not baseline:
                 if pred["label"] == "action" and prior["label"] in ("desktop", "navigate"):
                     pred.update(sub_label=prior["label"], sub_probabilities=prior["probabilities"])
-            if pred["label"] == "workbench" or (semantic and semantic["label"] == "delegate"):
-                sub = predict(selected["workbench"], h)
-                pred.update(sub_label=sub["label"], sub_probabilities=sub["probabilities"])
+        if pred["label"] == "workbench" or (semantic and semantic["label"] == "delegate"):
+            sub = predict(selected["workbench"], h)
+            pred.update(sub_label=sub["label"], sub_probabilities=sub["probabilities"])
         if not baseline:
             pred["legacy_probabilities"] = prior["probabilities"]
             if semantic:

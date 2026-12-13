@@ -402,20 +402,6 @@ pub async fn classify_island_with_features(
         if confidence >= ROUTE_MIN_CONFIDENCE || heads.legacy.is_none() {
             head_name = "route-v1";
             let label = route.labels[top].clone();
-            if label == "workbench" || semantic.as_ref().is_some_and(|s| s.label == "delegate") {
-                if let Some(sub) = dimension(workbench, &features.hidden) {
-                    sub_label = Some(sub.label);
-                    sub_probabilities = Some(sub.probabilities);
-                }
-            } else if label == "action" {
-                if let Some(aux) = legacy
-                    .as_ref()
-                    .filter(|a| matches!(a.label.as_str(), "desktop" | "navigate"))
-                {
-                    sub_label = Some(aux.label.clone());
-                    sub_probabilities = Some(aux.probabilities.clone());
-                }
-            }
             chosen = Some((
                 label,
                 probability_map(&route.labels, &probabilities),
@@ -430,6 +416,22 @@ pub async fn classify_island_with_features(
             (aux.label.clone(), aux.probabilities.clone(), aux.confidence)
         }
     };
+    // 主路由低置信度回落到旧头时，语义新建仍须独立工作台头确认。
+    // 即使旧头返回 delegate，也不可把旧头分数当成二级证据。
+    if label == "workbench" || semantic.as_ref().is_some_and(|s| s.label == "delegate") {
+        if let Some(sub) = dimension(workbench, &features.hidden) {
+            sub_label = Some(sub.label);
+            sub_probabilities = Some(sub.probabilities);
+        }
+    } else if label == "action" {
+        if let Some(aux) = legacy
+            .as_ref()
+            .filter(|a| matches!(a.label.as_str(), "desktop" | "navigate"))
+        {
+            sub_label = Some(aux.label.clone());
+            sub_probabilities = Some(aux.probabilities.clone());
+        }
+    }
     // locale 是界面设置，不能加入特征提示词，也不能从本轮文字猜测。
     static CONTINUATION: std::sync::OnceLock<Option<std::sync::Arc<Head>>> =
         std::sync::OnceLock::new();

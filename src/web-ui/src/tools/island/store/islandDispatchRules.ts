@@ -250,9 +250,13 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
       (continuation && (continuation.label !== 'followup' || !confident(continuation.confidence, 0.50)))) return unsure
     return followupDecision(input)
   }
-  if (guess.head !== 'route-v1' ||
-    !validScores(guess.probabilities, guess.label, ['chat', 'tool', 'action', 'workbench']) ||
-    !confident(guess.probabilities[guess.label], 0.50) ||
+  const routeEvidence = guess.head === 'route-v1' &&
+    validScores(guess.probabilities, guess.label, ['chat', 'tool', 'action', 'workbench']) &&
+    confident(guess.probabilities[guess.label], 0.50)
+  const legacyEvidence = guess.head === 'legacy-v1' && guess.label === 'delegate' &&
+    validScores(guess.probabilities, guess.label, ['qa', 'desktop', 'navigate', 'delegate', 'followup', 'projects', 'tasks', 'clarify']) &&
+    confident(guess.probabilities.delegate, DELEGATE_MIN)
+  if ((!routeEvidence && !legacyEvidence) ||
     !confident(confidence, 0.70) || guess.sub_label !== 'delegate' ||
     !validScores(guess.sub_probabilities, 'delegate', ['delegate', 'projects', 'tasks']) ||
     !confident(guess.sub_probabilities?.delegate, DELEGATE_MIN) ||

@@ -120,6 +120,15 @@ describe('版本化语义头', () => {
     ]) expect(decide({ ...create, ...broken }).hint).toMatch(/^(qa|clarify)$/)
   })
 
+  it('低置信度主路由回退后，旧分类、中文语义、完整性和工作台头必须同时确认', () => {
+    const labels = ['qa', 'desktop', 'navigate', 'delegate', 'followup', 'projects', 'tasks', 'clarify']
+    const legacy = { ...create, head: 'legacy-v1', ...dimension('delegate', 0.95, labels) }
+    expect(decide(legacy).hint).toBe('delegate')
+    expect(decide({ ...legacy, sub_label: undefined }).hint).toBe('clarify')
+    expect(decide({ ...legacy, ...dimension('delegate', 0.60, labels) }).hint).toBe('clarify')
+    expect(decide({ ...legacy, ...dimension('desktop', 0.99, labels) }).hint).toBe('clarify')
+  })
+
   it('追问按缺失的参数分流，不会让用户选择不存在的任务', () => {
     const semantic = dimension('clarify', 0.8)
     const slot = (label: string, tasks: number) => clarificationSlot({ ...guess, label, semantic }, tasks, false)
