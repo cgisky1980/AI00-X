@@ -51,15 +51,19 @@ def load_candidates(folder):
     result = {}
     labels = {"route": ["chat", "tool", "action", "workbench"],
               "workbench": ["delegate", "projects", "tasks"],
-              "task": ["delegate", "projects", "tasks", "followup", "clarify"]}
+              "task": ["delegate", "projects", "tasks", "followup", "clarify"],
+              "continuation": ["new", "followup"],
+              "completeness": ["complete", "missing"]}
     for name, expected in labels.items():
         path = folder / f"island-{name}-head.json"
         if path.name in manifest["files"]:
             check(sha256(path.read_bytes()).hexdigest() == manifest["files"][path.name], "candidate drift")
             result[name] = read(path)
             check(result[name]["labels"] == expected, "candidate labels")
-    check(set(result) in ({"task"}, {"route", "workbench"}), "invalid candidate set")
-    check(manifest["locale"] == ("zh" if "task" in result else "baseline"), "candidate locale")
+    check(set(result) in ({"task"}, {"route", "workbench"},
+                          {"continuation", "completeness"}), "invalid candidate set")
+    check(manifest["locale"] == ("zh" if "task" in result or "continuation" in result else "baseline"),
+          "candidate locale")
     return result
 
 
@@ -74,7 +78,12 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
     heads = {k: read(MODELS / f"island-{k}-head.json") for k in ("route", "workbench", "intent")}
     overrides = overrides or {}
     heads.update(overrides)
-    extra = {k: read(candidate / f"island-{k}-head.json") for k in ("continuation", "completeness")} if candidate else {}
+    extra = {k: overrides[k] for k in ("continuation", "completeness") if k in overrides}
+    if candidate and name == "jev":
+        for k in ("continuation", "completeness"):
+            path = candidate / f"island-{k}-head.json"
+            check(sha256(path.read_bytes()).hexdigest() == read(candidate / f"{k}.manifest.json")["sha256"], k)
+            extra[k] = read(path)
     if legacy:
         check(ENGLISH_LEGACY <= {r["id"] for r in rows}, "unknown locale override")
     for k, labels in {"continuation": ["new", "followup"], "completeness": ["complete", "missing"]}.items():
