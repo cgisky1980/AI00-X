@@ -1,4 +1,7 @@
+import { imageCommand, runImageCommand } from '../src/tools/island/store/islandImages'
+import { invoke } from '@tauri-apps/api/core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 import { forgetIslandMemories, planIslandForget, memoryCommand, isIslandMemoryWithheld, recallIslandMemories, saveIslandPreference, setIslandMemoryWithheld } from '../src/tools/island/store/islandMemory'
 import { recallExperience, retainExperience } from '../src/tools/island/store/islandMemory'
 import { buildTurnContext } from '../src/tools/island/store/islandContext'
@@ -53,6 +56,23 @@ describe('灵动岛记忆管理', () => {
     expect((await recallIslandMemories('商务旅行交通', ''))[0].reason).toBe('本地语义匹配')
     vi.mocked(embedMemoryQuery).mockRejectedValueOnce(new Error('offline'))
     expect((await recallIslandMemories('出差', ''))[0].id).toBe('1')
+  })
+
+  it('截图只有明确指令才能保存，查找不隐式保存图片', async () => {
+    expect(imageCommand('请总结这张图')).toBeUndefined()
+    expect(imageCommand('他说“记住这张图”')).toBeUndefined()
+    expect(imageCommand('记住这张图，叫项目排期')).toEqual({ kind: 'save', title: '项目排期' })
+    expect(imageCommand('找相似截图')?.kind).toBe('similar')
+    expect(imageCommand('清空本话题截图记忆')?.kind).toBe('clear')
+    expect(await runImageCommand({ kind: 'save' }, 'a', ['x','y'], () => true)).toContain('一张')
+    expect(invoke).not.toHaveBeenCalled()
+    vi.mocked(invoke).mockResolvedValueOnce({ title_only: true, matches: [] })
+    const command = imageCommand('找截图：蓝色柱状图')!
+    expect(await runImageCommand(command, 'a', ['secret'], () => true)).toContain('仅按标题')
+    expect(invoke).toHaveBeenCalledWith('island_images_query', { topic: 'a', text: '蓝色柱状图', save: false, image: null })
+    setIslandMemoryWithheld(true)
+    expect(await runImageCommand(command, 'a', [], () => true)).toBe('')
+    expect(invoke).toHaveBeenCalledTimes(1)
   })
 
   it('同一类称呼偏好会更新旧卡，不会并存冲突卡', async () => {

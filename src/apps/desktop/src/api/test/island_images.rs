@@ -1,0 +1,85 @@
+use super::*;
+
+#[test]
+fn topic_and_model_isolation_dedup_and_late_write() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    let vector = normalize(vec![1.; DIM]).unwrap();
+    for title in ["old", "new"] {
+        assert!(insert(&db, "a", 0, b"digest", title, &vector).unwrap());
+    }
+    assert_eq!(search(&db, "a", Some(&vector), "").unwrap().len(), 1);
+    assert!(search(&db, "b", Some(&vector), "").unwrap().is_empty());
+    assert_eq!(search(&db, "a", None, "new").unwrap()[0].title, "new");
+    db.execute("UPDATE images SET space='other'", []).unwrap();
+    assert!(search(&db, "a", Some(&vector), "").unwrap().is_empty());
+    assert_eq!(purge(&mut db, "a").unwrap(), 1);
+    assert!(!insert(&db, "a", 0, b"old", "stale", &vector).unwrap());
+    assert!(search(&db, "a", Some(&vector), "").unwrap().is_empty());
+}
+fn sample(circle: bool) -> String {
+    let picture = image::RgbImage::from_fn(320, 224, |x, y| {
+        let dx = x as i32 - 160;
+        let dy = y as i32 - 112;
+        if circle && dx * dx + dy * dy < 90 * 90 {
+            image::Rgb([240u8, 0, 0])
+        } else if !circle && x % 80 > 20 && x % 80 < 65 && y > 155 - x / 3 && y < 205 {
+            image::Rgb([0, 0, 235])
+        } else {
+            image::Rgb([255, 255, 255])
+        }
+    });
+    let mut data = std::io::Cursor::new(Vec::new());
+    picture
+        .write_to(&mut data, image::ImageOutputFormat::Png)
+        .unwrap();
+    STANDARD.encode(data.into_inner())
+}
+
+#[test]
+fn rejects_invalid_media_and_vectors() {
+    assert!(validate_image(&sample(true)).is_ok());
+    assert!(validate_image("bad").is_err());
+    for invalid in [vec![0.; DIM], vec![1.; 256], vec![f32::NAN; DIM]] {
+        assert!(normalize(invalid).is_err());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires b12977 CPU and the pinned GGUF pair"]
+async fn local_image_retrieval() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/release");
+    let dir = root.join("models/embedding/embeddinggemma-2-031f0d4b");
+    let exe = root.join("runtime/llama/b12977-cpu/llama-server.exe");
+    let run = |q: &str, img| encode(dir.clone(), exe.clone(), q.to_owned(), img);
+    let original = sample(false);
+    let mut crop = std::io::Cursor::new(Vec::new());
+    image::load_from_memory(&STANDARD.decode(&original).unwrap())
+        .unwrap()
+        .crop_imm(5, 5, 310, 214)
+        .write_to(&mut crop, image::ImageOutputFormat::Png)
+        .unwrap();
+    let chart = run("", Some(original)).await.unwrap();
+    let cropped = run("", Some(STANDARD.encode(crop.into_inner())))
+        .await
+        .unwrap();
+    let circle = run("", Some(sample(true))).await.unwrap();
+    let query = run("蓝色柱状图", None).await.unwrap();
+    let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+    println!(
+        "chart={} circle={}",
+        dot(&query, &chart),
+        dot(&query, &circle)
+    );
+    assert!(dot(&query, &chart) > dot(&query, &circle));
+    let db = open(Path::new(":memory:")).unwrap();
+    insert(&db, "topic", 0, b"chart", "A", &chart).unwrap();
+    insert(&db, "topic", 0, b"circle", "B", &circle).unwrap();
+    for q in [&query, &cropped] {
+        let hits = search(&db, "topic", Some(q), "").unwrap();
+        println!(
+            "top={} score={} next={}",
+            hits[0].title, hits[0].score, hits[1].score
+        );
+        assert_eq!(hits[0].title, "A");
+    }
+}

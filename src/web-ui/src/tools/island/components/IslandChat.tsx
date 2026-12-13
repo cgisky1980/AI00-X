@@ -21,6 +21,7 @@ import {
 import { updateTicket, useConcierge } from '../store/conciergeStore'
 import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
 import { buildConversationHistory, buildTopicPrompt, rollTopicSummary } from '../store/islandTopicContext'
+import { imageCommand, runImageCommand } from '../store/islandImages'
 import { retainExperience, type ToolReceipt } from '../store/islandMemory'
 import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
@@ -175,10 +176,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const [error, setError] = useState('')
   const [forgetPlan, setForgetPlan] = useState<ForgetPlan>()
   const [privateReply, setPrivateReply] = useState('')
+  const [clearImages, setClearImages] = useState<string>()
   const privateTurn = useRef(0)
+  useEffect(() => {
+    privateTurn.current++
+    setPrivateReply('')
+    setClearImages(undefined)
+    setForgetPlan(undefined)
+  }, [currentTopic?.id])
   useEffect(() => {
     if (!visible) {
       privateTurn.current++
+      setClearImages(undefined)
       setPrivateReply('')
       setForgetPlan(undefined)
     }
@@ -608,6 +617,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   async function send(text: string, source: '文字' | '语音', dest: string | undefined, intent?: IntentGuess, requestId: string = crypto.randomUUID()) {
     setError('')
     const turn = ++privateTurn.current
+    setClearImages(undefined)
     setForgetPlan(undefined)
     setPrivateReply('')
     const command = memoryCommand(text)
@@ -638,12 +648,38 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         } catch { return done('无法读取偏好，未执行删除。') }
       }
       if (sensitiveMemory(text)) return done('可能含敏感信息，未写入记忆。请隐去敏感内容再问。')
-      if (useIslandMaterials.getState().pending) return done('临时问答仅支持文字，请先移除附件。')
+      const materials = useIslandMaterials.getState()
+      if (materials.pending || materials.entries[useIslandTopicStore.getState().currentTopicId ?? '']?.length) return done('临时问答仅支持文字，请先移除附件。')
       done('正在本地回答…')
       try {
         const answer = await invoke<string>('island_private_chat', { prompt: renderChatUser('', text) })
         return done(stripIslandToolCalls(answer) || '本地模型未返回可显示的回答。')
       } catch { return done('本地临时问答不可用，未转发到其他模型。') }
+    }
+    const action = imageCommand(text)
+    if (action) {
+      const topic = useIslandTopicStore.getState().currentTopicId
+      const current = () => turn === privateTurn.current && topic === useIslandTopicStore.getState().currentTopicId
+      if (!topic) setPrivateReply('请先打开一个话题。')
+      else if (action.kind === 'clear') setClearImages(topic)
+      else {
+        const store = useIslandMaterials.getState()
+        const items = [store.pending, ...(store.entries[topic] ?? [])].flatMap(item =>
+          item?.image ? [{ id: item.id, image: item.image }] : [])
+        setPrivateReply(action.kind === 'save' ? '正在本地建立截图索引…' : '正在本地查找截图…')
+        try {
+          const message = await runImageCommand(action, topic, items.map(item => item.image), current)
+          if (current()) setPrivateReply(message)
+          if (action.kind !== 'text' && items.length === 1 && message) {
+            const id = items[0].id
+            if (useIslandMaterials.getState().pending?.id === id) store.stage(undefined)
+            store.remove(topic, id)
+          }
+        } catch (error) {
+          if (current()) setPrivateReply(typeof error === 'string' ? error : '本地图片处理失败，请重新截图。')
+        }
+      }
+      return { text: '', speak: false, handled: true }
     }
     return runIslandTurn(requestId, () => dispatch(text, source, dest, intent, requestId))
   }
@@ -1261,7 +1297,21 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>
 
     {statusSlot && createPortal(<span className="island-chat__screen-reader-status" role="status">{statusText}</span>, statusSlot)}
-    {anchor && !region && !capturing && (privateReply || forgetPlan || noticeText || candidates || pendingPreference || asks.length > 0 && !openAskKey || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
+    {anchor && !region && !capturing && (privateReply || clearImages || forgetPlan || noticeText || candidates || pendingPreference || asks.length > 0 && !openAskKey || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
+    {clearImages && clearImages === currentTopic?.id && <div className="island-chat__preference" role="group" aria-label="清除截图索引">
+      <p>清除本话题全部截图记忆？</p>
+      <div>
+        <button type="button" onClick={() => {
+          setClearImages(undefined)
+          const turn = ++privateTurn.current
+          const current = () => turn === privateTurn.current && clearImages === useIslandTopicStore.getState().currentTopicId
+          void runImageCommand({ kind: 'clear' }, clearImages, [], current)
+            .then(message => { if (current()) setPrivateReply(message) })
+            .catch(() => { if (current()) setPrivateReply('清除失败，请重试。') })
+        }}>确认清除</button>
+        <button type="button" onClick={() => setClearImages(undefined)}>取消</button>
+      </div>
+    </div>}
     {privateReply && <div role="status">{privateReply}</div>}
     {forgetPlan && <div className="island-chat__preference" role="group" aria-label="删除偏好">
       <p>删除 {forgetPlan.length} 条灵动岛偏好？聊天记录仍会保留，删除后暂停记忆。</p>
