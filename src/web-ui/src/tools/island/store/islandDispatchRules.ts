@@ -83,6 +83,112 @@ const WEB_OBJ_RE = /网址|网站|链接|网页|浏览器/
 export function isDesktopActionCue(text: string): boolean {
   return DESKTOP_CUE_RE.test(text) && !WEB_OBJ_RE.test(text)
 }
+
+interface JevHeadResult {
+  label: string
+  confidence: number
+  probabilities: Record<string, number>
+}
+
+export interface TextIntent {
+  label: string
+  probabilities: Record<string, number>
+  latency_ms: number
+  head?: string
+  sub_label?: string
+  sub_probabilities?: Record<string, number>
+  continuation?: JevHeadResult
+  completeness?: JevHeadResult
+  model_version?: string
+  feature_version?: string
+}
+
+const WORKBENCH_MIN = 0.70
+const DELEGATE_MIN = 0.85
+
+function confident(score: number | undefined, threshold: number): boolean {
+  return score !== undefined && score >= threshold && score <= 1
+}
+
+/** 缺少模型证据时不能把 workbench 默认转换成新委托。 */
+export function intentHint(intent: TextIntent | undefined, text: string): string | undefined {
+  if (!intent) return
+  if (intent.head !== 'route-v1') {
+    if (intent.label === 'delegate' && !confident(intent.probabilities.delegate, DELEGATE_MIN)) return 'clarify'
+    return intent.label
+  }
+  if (!confident(intent.probabilities[intent.label], 0.5)) return 'clarify'
+  switch (intent.label) {
+    case 'chat': return 'qa'
+    case 'tool': return 'search'
+    case 'action': return isDesktopActionCue(text) ? 'desktop' : 'navigate'
+    case 'workbench': {
+      const sub = intent.sub_label
+      if (sub !== 'delegate' && sub !== 'projects' && sub !== 'tasks') return 'clarify'
+      if (sub === 'delegate' && !confident(intent.probabilities.workbench, DELEGATE_MIN)) return 'clarify'
+      return confident(intent.sub_probabilities?.[sub], sub === 'delegate' ? DELEGATE_MIN : WORKBENCH_MIN)
+        ? sub : 'clarify'
+    }
+  }
+}
+
+export function intentNeedsTool(intent: TextIntent | undefined, legacyThreshold: number): boolean {
+  if (!intent) return false
+  if (intent.head === 'route-v1') return intent.label !== 'chat'
+  return confident(1 - (intent.probabilities.qa ?? 1), legacyThreshold)
+}
+
+interface JevDecisionInput {
+  text: string
+  hasMaterials: boolean
+  tasks: readonly { id: string; title: string }[]
+  linkedTaskIds?: readonly string[]
+  guess?: TextIntent
+  legacyThreshold: number
+}
+
+export interface JevDecision {
+  hint: string
+  reason: string
+  taskId?: string
+  questionKey?: string
+}
+
+/** 只使用宿主已过滤的相关任务。链接失效不能误投给其他任务。 */
+function followupDecision({ tasks, linkedTaskIds, text }: JevDecisionInput): JevDecision {
+  const named = tasks.filter(task => task.title.trim() && text.includes(task.title.trim()))
+  const candidates = named.length ? named : linkedTaskIds?.length
+    ? tasks.filter(task => linkedTaskIds.includes(task.id)) : tasks
+  if (candidates.length === 1 && candidates[0].id.trim()) {
+    return { hint: 'followup', taskId: candidates[0].id, reason: 'unique-task' }
+  }
+  return { hint: 'clarify', questionKey: 'islandTasks.pick', reason: 'task-target' }
+}
+
+/** 宿主先用 deterministicIntentGuard 短路推理，回放共用此处判定。 */
+export function resolveJevDecision(input: JevDecisionInput): JevDecision {
+  const { text, hasMaterials, guess, legacyThreshold } = input
+  const guard = deterministicIntentGuard(text, hasMaterials)
+  if (guard?.label === 'followup') return followupDecision(input)
+  if (guard) return { hint: guard.label, reason: guard.rule }
+  if (!guess) return { hint: 'qa', reason: 'unavailable' }
+  const hint = intentHint(guess, text)
+  const workbench = guess.head === 'route-v1' && guess.label === 'workbench'
+  const continuation = guess.continuation
+  if (hint === 'followup' || ((workbench || hint === 'delegate') && (
+    continuation && confident(continuation.confidence, 0.75)
+      ? continuation.label === 'followup' : isFollowupCue(text)
+  ))) return followupDecision(input)
+  if (!hasMaterials && guess.completeness?.label === 'missing' && confident(guess.completeness.confidence, 0.70)) {
+    return { hint: 'clarify', reason: 'missing-target' }
+  }
+  if (hint === 'clarify' && (workbench || guess.label === 'delegate')) {
+    return { hint, reason: 'uncertain-task' }
+  }
+  if (!hint || !intentNeedsTool(guess, legacyThreshold)) return { hint: 'qa', reason: 'chat' }
+  return { hint, reason: guess.head ?? 'legacy' }
+}
+
 const STATUS_RE = /做了吗|完成了吗|做完了吗|好了吗|做到哪|进行到哪/
 const STATUS_OBJ_RE = /那项|这项|任务|委托|事项|项目/
 const WHERE_RE = /(?:那项|这项|那个任务|这个任务).{0,8}(?:在哪里|在哪|哪儿)/

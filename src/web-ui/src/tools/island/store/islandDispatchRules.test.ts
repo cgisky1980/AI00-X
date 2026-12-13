@@ -1,7 +1,50 @@
 import { describe, expect, it } from 'vitest'
 import {
   baiduNavigation, deterministicIntentGuard, directSearchQuery, historyNavigationUrl, navigationUrl, realtimeInfoQuery,
+  resolveJevDecision, type TextIntent,
 } from './islandDispatchRules'
+
+describe('resolveJevDecision 语义调度', () => {
+  const task = { id: 'active', title: '季度报告' }
+  const base = { text: '制作一份活动策划书', tasks: [task], legacyThreshold: 0.5, hasMaterials: false }
+  const guess: TextIntent = {
+    head: 'route-v1', label: 'workbench', probabilities: { workbench: 0.95 }, latency_ms: 50,
+    sub_label: 'delegate', sub_probabilities: { delegate: 0.93 },
+  }
+
+  it('未调用模型时仍处理确定性请求，缺少模型时普通输入回到问答', () => {
+    expect(resolveJevDecision({ ...base, text: '怎么打开无痕模式？' }).reason).toBe('howto')
+    expect(resolveJevDecision(base)).toMatchObject({ hint: 'qa', reason: 'unavailable' })
+  })
+
+  it('仅在两层都可信时接受新建委托', () => {
+    expect(resolveJevDecision({ ...base, guess }).hint).toBe('delegate')
+    for (const overrides of [
+      { sub_label: undefined }, { sub_label: 'unknown' }, { sub_probabilities: undefined },
+      { sub_probabilities: { delegate: 0.84 } }, { sub_probabilities: { delegate: Number.NaN } },
+      { probabilities: { workbench: 0.51 } },
+    ]) {
+      expect(resolveJevDecision({ ...base, guess: { ...guess, ...overrides } }).hint).toBe('clarify')
+    }
+  })
+
+  it('续办仅绑定唯一目标，关联失效、无匹配或多目标时追问', () => {
+    const input = { ...base, guess, text: '继续补充结论' }
+    expect(resolveJevDecision(input)).toMatchObject({ hint: 'followup', taskId: task.id })
+    expect(resolveJevDecision({ ...input, linkedTaskIds: ['obsolete'] }).hint).toBe('clarify')
+    expect(resolveJevDecision({ ...input, tasks: [] }).hint).toBe('clarify')
+    const tasks = [task, { id: 'second', title: '年终总结' }]
+    expect(resolveJevDecision({ ...input, tasks }).hint).toBe('clarify')
+    expect(resolveJevDecision({ ...input, tasks, linkedTaskIds: ['second'] }).taskId).toBe('second')
+  })
+
+  it('新增头识别隐式续办和信息缺失', () => {
+    const continuation = { label: 'followup', confidence: 0.9, probabilities: { followup: 0.9 } }
+    const completeness = { label: 'missing', confidence: 0.8, probabilities: { missing: 0.8 } }
+    expect(resolveJevDecision({ ...base, text: '再加一页结论', guess: { ...guess, continuation } }).taskId).toBe(task.id)
+    expect(resolveJevDecision({ ...base, text: '把那个改一下', guess: { ...guess, completeness } }).hint).toBe('clarify')
+  })
+})
 
 describe('deterministicIntentGuard 意图守卫', () => {
   it('知识问句不被词面拉去操作类', () => {
