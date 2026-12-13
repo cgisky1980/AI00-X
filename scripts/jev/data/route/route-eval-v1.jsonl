@@ -1,330 +1,330 @@
-{"id": "vision-22", "text": "菜单截图中哪些选项是灰色的？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "clarify-27", "text": "用这个做一份给对方的资料。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "delegate-11", "text": "根据这个题目“展馆周末导览”，做一个可打印的单页。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "desktop-10", "text": "把这个演示窗口切成全屏。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-53", "text": "大人想给自己定个新目标，可是又不知道从哪里开始。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "navigate-19", "text": "访问一下 https://developer.apple.com/documentation/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "desktop-26", "text": "Switch to the previous browser tab and zoom in once.", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "delegate-09", "text": "帮产品团队写一页可直接发布的更新公告。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "projects-15", "text": "列一下归我负责的项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "clarify-16", "text": "帮我去后台看看。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "qa-27", "text": "代理和浏览器插件有什么关系？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "desktop-15", "text": "把音频文件拖进已经打开的播放器。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-41", "text": "I have been freelancing for years but I feel stuck", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "qa-14", "text": "打开一个网页会消耗多少流量？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "qa-28", "text": "复制文件和移动文件，实际差在哪？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "tasks-29", "text": "当前队列里下一个待处理任务是哪项？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "delegate-20", "text": "做一个能随项目交接的目录模板。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "followup-07", "text": "昨天那项接着做。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-21", "text": "活动报名到底按提交时间排还是按付款时间排？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "desktop-01", "text": "打开浏览器后把刚刚关掉的标签恢复。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-25", "text": "绿道的夜间照明一般到几点会自动亮起来？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "delegate-19", "text": "把这四条要求写成完整的采购验收规范：保修、包装、数量、签收。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "delegate-22", "text": "安排写一版客服用的退款话术手册。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "tasks-20", "text": "找出所有等待反馈的任务。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-43", "text": "帮我换个感觉，这界面看腻了。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "qa-05", "text": "这个跟上一个有什么区别？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-40", "text": "I am not sure what is bothering me exactly, just a vague unease.", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "tasks-14", "text": "给我按截止日整理剩余待办列表。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "navigate-08", "text": "去维基百科中文首页。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "followup-19", "text": "原有的样品验收方案，下一步补检查方法。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-04", "text": "桌面模型赛按比例分组吗？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "clarify-08", "text": "昨天那项接着做。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "projects-29", "text": "哪些项目最近有更新？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "desktop-08", "text": "调高一点系统音量。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "followup-05", "text": "把这个任务的交付格式换成 Markdown。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "delegate-17", "text": "新建委托：做一份家用 NAS 选型报告。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "clarify-05", "text": "帮我把那个改一下。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-16", "text": "河道旁边的饮水站到了冬天还会供水吗？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "navigate-11", "text": "访问 https://www.rfc-editor.org/rfc/rfc9110。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "desktop-07", "text": "把下载文件夹切到按修改时间倒序排列。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-26", "text": "夜读活动的名额被取消以后，大概几点会放回来？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "projects-02", "text": "现在一共有几个项目？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "navigate-09", "text": "在浏览器里打开 https://developer.mozilla.org/zh-CN/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "navigate-26", "text": "Open https://example.com/changelog in the browser.", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "projects-19", "text": "这个项目的描述是什么？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "delegate-02", "text": "新开一项委托，给猫咖写三版开业宣传文案。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "clarify-06", "text": "帮我交付一份 PPTX。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "qa-19", "text": "赶不上交付时，邮件里怎么向客户解释？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "qa-17", "text": "帮我把“我们延期了”换成委婉一点的说法。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "vision-11", "text": "确认照片里标牌写的是哪一站。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "vision-03", "text": "两张截图里的按钮位置有什么区别？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "vision-27", "text": "照片上那台机器的型号能看清吗？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "followup-11", "text": "沿用之前的故障复盘任务，只改时间线。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "projects-16", "text": "我这个账号里有多少个项目？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "followup-09", "text": "帮我接着改招募海报的标题。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "qa-23", "text": "为什么我的 PPT 在另一台机上字体会变？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "tasks-08", "text": "显示所有进行中的委托。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-52", "text": "Can you help me look something up? I need to find some reference material.", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "desktop-17", "text": "去下载文件夹，把选中的文件改名为样张。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "followup-30", "text": "回到刚才的会议纪要任务，补上行动项。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "desktop-02", "text": "到 https://github.com 打开个人设置，再告诉我当前登录名。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-28", "text": "今天好热啊，你那边天气怎么样？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "tool-eval-42", "text": "最近心里堵得慌，想弄点什么发泄一下，但又不知道做什么好。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "tasks-10", "text": "现在未处理的事项有多少？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "navigate-15", "text": "打开中国科学院官网。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "projects-14", "text": "现在选中的项目叫什么？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "followup-14", "text": "活动预算那项接着做，金额按两万元算。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "tasks-09", "text": "帮我看哪些待办超期了。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "clarify-13", "text": "先做上次说的第二个。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-36", "text": "我在做一个电影相关的项目，你能帮我处理点东西吗？", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "tool-eval-08", "text": "自己做香囊的话，填充料能自己选吗？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "vision-28", "text": "标出来的柱子大概是多少？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "vision-18", "text": "帮我看下这张图里有没有重复的图标。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "followup-16", "text": "接着你刚才没写完的合同摘要。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "navigate-29", "text": "进一下 https://learn.microsoft.com/zh-cn/windows/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "clarify-30", "text": "你选一个工作台把它做出来吧。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "tasks-06", "text": "昨天那项已经完成了吗？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "qa-13", "text": "预算表里的含税价为什么比报价高？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "clarify-18", "text": "打开刚才看到的链接。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "delegate-01", "text": "根据这份纪要，交付一份给管理层看的决策备忘录。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-39", "text": "最近升职了，想换换心情，帮我弄点什么吧。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "tool-eval-06", "text": "温言，今天心情特别好，洛杉矶天气也好，感觉什么都顺。", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "tool-eval-00", "text": "早市鱼摊一般几点开始收摊呀？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "desktop-30", "text": "把当前打印预览的纸张切换到 A4。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "delegate-26", "text": "Create a reusable editorial calendar template for our team.", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "desktop-14", "text": "浏览器里切换到最左边的标签页。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "clarify-04", "text": "看看新官网这个项目。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "followup-12", "text": "继续做导览手册，地铁那一节别忘了。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "followup-29", "text": "把原有的培训海报改成双色版。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "followup-20", "text": "延续上回的门店调研委托，增加华东区。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-12", "text": "鞋柜除湿包满了放哪个回收箱？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "tool-eval-20", "text": "你说得有道理。对了，明天天气怎么样？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "navigate-07", "text": "打开 https://example.org/docs。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-24", "text": "乐器租期算不算领取当天？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
 {"id": "desktop-24", "text": "打开本地的预算表，切到第二个工作表。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tasks-22", "text": "预算表校对这项现在是什么状态？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "delegate-14", "text": "请把访谈意见整理成便于团队评审的纪要。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-09", "text": "开放日领材料的时间段有多久啊？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "qa-22", "text": "状态写“待批准”一般是什么意思？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "vision-07", "text": "看看这张产品照里有没有划痕。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "desktop-25", "text": "点击刚才弹出来的“稍后提醒”。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-02", "text": "我想问一下，门口那个漂流书柜还书的时候，一定得还回原来那个柜子吗？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "qa-16", "text": "三个人分别做了 5、8 和 11 项，平均多少？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "desktop-05", "text": "把截图里标出来的选项，在设置里面实际打开。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "followup-26", "text": "Keep working on the existing onboarding guide task.", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "vision-06", "text": "右上角有个红点吗？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "vision-26", "text": "What does the warning banner in this screenshot say?", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "followup-06", "text": "继续上一次的合同摘要，从风险条款那里接着写。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-15", "text": "电影讨论会到底是先放影片还是直接开聊？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "projects-23", "text": "拉一下所有项目的名称和简介。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "clarify-11", "text": "把这张图里的字念出来。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "vision-29", "text": "一共有几张椅子出现在这张照片里？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "followup-04", "text": "折扣方案继续，记得补一个低预算版本。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "delegate-07", "text": "从头整理一份给新员工的入职清单，交付可编辑的文档。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "vision-17", "text": "发票截图上左上角的日期是什么？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "desktop-16", "text": "把这个 PDF 缩放到百分之八十。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "desktop-23", "text": "把当前共享文档的页面设成横向。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "navigate-16", "text": "浏览器访问 www.wikipedia.org。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "delegate-18", "text": "给我准备一版上墙用的咖啡饮品价目表。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "qa-09", "text": "帮我把这句话翻译成英文：样品已收到，周五前回复。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-38", "text": "学习部分我想提升一下编辑技能。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "clarify-23", "text": "帮我接着改招募海报的标题。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "projects-12", "text": "给我按名称顺序显示项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "followup-17", "text": "帮我把昨天的入职清单加一栏“负责人”。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "desktop-11", "text": "请在当前浏览器标签页按一下刷新。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-58", "text": "帮我查个东西。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "tasks-04", "text": "给我看一眼今天要做的任务。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "delegate-10", "text": "安排一项新委托，交付一份行业词汇表。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-10", "text": "这款水杯能装碳酸饮料吗？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "navigate-12", "text": "用默认浏览器打开 https://openstreetmap.org。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "delegate-29", "text": "准备三份不同定位的产品说明页草案。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-27", "text": "嗯，我会的。对了，规划大概什么时候能出来？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "qa-04", "text": "浏览器提示连接超时，一般是哪些原因？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "tasks-26", "text": "Show me the tasks pending approval today.", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "navigate-24", "text": "我想去 https://example.org/zh/faq 看一眼。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-44", "text": "接下来想定个新目标，比如一个月涨到500粉，你觉得行吗？", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "tool-eval-54", "text": "I don't know what to do with myself this weekend, everything feels empty.", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "navigate-20", "text": "把 https://example.net/releases/v2.1 在默认浏览器里打开。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "delegate-12", "text": "给我编一份面向高中生的两小时工作坊教案。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-59", "text": "I need to organize my schedule better. Can you help me figure out what's eating my time?", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "tool-eval-11", "text": "票上写的入园时间，我要是晚到五分钟，票会作废吗？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "qa-11", "text": "说说为什么要清理浏览器缓存。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "qa-30", "text": "为什么不要在同一个任务上同时改两个版本？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "navigate-17", "text": "转到 https://example.org/search?q=browser%20test。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "followup-03", "text": "把正在做的周报改成两页，还是原来那项。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "followup-02", "text": "刚才那项接着做。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "desktop-18", "text": "进入设置，把通知声音关掉。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "projects-25", "text": "项目里有没有名称带“客户”的？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-17", "text": "我想确认自然笔记比赛能不能用电子画。", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "vision-20", "text": "这张包装图上的净含量是多少？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "vision-13", "text": "表格截图中王女士对应的金额是多少？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "vision-24", "text": "这张图比刚才那张清晰吗？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "qa-20", "text": "给我一个 Markdown 表格的最小示例。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "tasks-23", "text": "列出本周分配给我的所有事项。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-18", "text": "太好了！对了，我在北京，你呢？你平时都在哪里活动？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "projects-04", "text": "工作台里有没有叫数据迁移的项目？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "tasks-05", "text": "哪些委托在等我批准？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "followup-27", "text": "沿用这个项目里的市场分析任务，把竞品的价格再核一遍。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "followup-28", "text": "继续我的查重报告任务，交付时间挪到下周。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "projects-05", "text": "显示全部项目名称，按项目看。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "tasks-16", "text": "现在暂停的是哪几个委托？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "navigate-13", "text": "跳到 https://example.com/docs#install。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "followup-21", "text": "接着把供应商评估那项做完。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "followup-24", "text": "继续正在做的内部培训大纲。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-34", "text": "I did. But now I'm thinking about my schedule for next month, things are getting complicated.", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "clarify-28", "text": "把刚才那两个之中的一个停一下。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "tasks-21", "text": "找找有没有名叫“合同审阅”的委托。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "desktop-06", "text": "把当前文档另存一份到桌面，原件保留。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "navigate-21", "text": "去 Mozilla 的官方网站。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "delegate-04", "text": "根据这些数字制作一份可交给客户的对比报告：4 月 120，5 月 168，6 月 179。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "qa-06", "text": "我们应该用什么标准来判断项目有没有延期？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-19", "text": "远帆模型社展示船模的话，得用电池吗？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "tasks-02", "text": "官网改版下面现在有几项任务？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "projects-20", "text": "有没有还在筹备的项目？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "followup-23", "text": "之前暂停的官网指南先恢复。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "clarify-19", "text": "把那份发给项目里的人。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-23", "text": "好，那就前端方向。学习路线怎么安排？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "tool-eval-48", "text": "小喵，我手头有个设计项目快收尾了，你帮我弄个东西呗，跟项目有关的。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "desktop-13", "text": "打开系统网络设置，看看当前连的是哪个 Wi-Fi。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-22", "text": "读书挑战有没有最低页数的要求呀？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "tasks-15", "text": "昨天完成了哪些事项？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "tasks-25", "text": "帮我看看任务清单中有没有重复标题。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "desktop-04", "text": "先从当前表格核对销量，再用核对过的数字写一份分析报告。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "qa-07", "text": "Windows 怎么查看虚拟桌面？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "followup-13", "text": "客户访谈任务先按原计划推进。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-45", "text": "同学，我最近在等一个面试结果，好紧张啊。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "tasks-27", "text": "看一下有哪些事项还没有定截止时间。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "navigate-25", "text": "帮我把 https://openaccess.thecvf.com/ 打开。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "clarify-24", "text": "进一下我们内部的报销网页。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "vision-21", "text": "说一下附件里的按钮有什么区别。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "desktop-09", "text": "打开记事本，然后把剪贴板里的文字粘进去。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-31", "text": "沐云，画了一上午，感觉比之前顺手多了。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "vision-16", "text": "两张合照里，哪个人的位置换了？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "navigate-06", "text": "回到刚才说的那个网址。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "tasks-03", "text": "用户访谈提纲现在做到哪了？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "desktop-03", "text": "把当前窗口移到第二块屏幕。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tasks-30", "text": "我还有哪几项任务没交付？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "projects-03", "text": "看看官网改版这个项目的基本信息。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-30", "text": "我想定个固定的画画时间，你觉得怎么安排好？", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "projects-21", "text": "我手头有哪些项目是店面相关的？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-37", "text": "我想了解点历史知识，但范围太广了。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "followup-18", "text": "继续那个地图项目的说明文档任务。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "navigate-30", "text": "转到 https://example.org/calendar?month=12。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "tasks-18", "text": "我明天有多少条需处理的提醒？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-07", "text": "How does weather affect plant growth?", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "qa-03", "text": "帮我总结一下这段话：周会改到周四，议程还是原来的三项。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "clarify-17", "text": "帮我把两个里面更新的那个继续做。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-55", "text": "That sounds amazing. How should I start learning about it?", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "clarify-09", "text": "帮我打开那个网址。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "projects-07", "text": "把项目列表给我展开。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "vision-19", "text": "图中这个接头大概是什么类型？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "qa-29", "text": "写调研报告一般要查哪些东西？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "delegate-24", "text": "把这段大纲扩成一篇可以校对发布的长文。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "projects-30", "text": "查一下我的项目空间清单。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "projects-26", "text": "Show my active projects.", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "vision-05", "text": "把图片表格里第一列念给我听。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "vision-08", "text": "上面这张截图电量是多少？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "clarify-01", "text": "继续上次那个。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "projects-08", "text": "项目总数是多少？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "tasks-17", "text": "显示“对外发布”项目下还没完成的任务。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-14", "text": "谢谢，写了一会儿感觉好多了。对了，我想算一下这个项目总共花了多少小时。", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "tasks-28", "text": "已归档的任务目前有几条？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "delegate-25", "text": "新开一项工作，整理一份图书捐赠活动执行方案。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "tasks-07", "text": "昨天那项接着做了吗？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-05", "text": "活动讲师上完课后会给草稿批注吗？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "followup-08", "text": "定价说明这项继续，把税费补上。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "navigate-18", "text": "帮我进一下 https://pypi.org/project/uv/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "desktop-12", "text": "在当前页面找到筛选器并勾选已归档。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "projects-28", "text": "看看我们团队共有多少个项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-32", "text": "朋友刚走，心里空落落的，想好好整理一下生活。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "tool-eval-35", "text": "I want to make a study plan but I'm not sure where to start. Can you help me figure it out?", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "followup-22", "text": "仍按原委托继续写月报，把新增数据加进去。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "clarify-07", "text": "你帮我弄一下那个东西。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "clarify-22", "text": "开始做吧，跟之前一样。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "qa-02", "text": "怎么打开浏览器的无痕模式？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "qa-18", "text": "数据迁移项目通常有哪些阶段？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "vision-02", "text": "帮我读一下附件里手写的那一行。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "tasks-11", "text": "把今天截止的事项列出来。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "tasks-13", "text": "有什么任务今天需要我验收？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "delegate-21", "text": "起草一份关于开放日的新闻稿，作为可交付稿件。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "vision-23", "text": "验证码图片以外，左侧还有什么提示文字？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "projects-22", "text": "告诉我项目面板里排第一的是哪个项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "navigate-04", "text": "打开 docs.python.org。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "vision-01", "text": "这张截图里显示的错误码是什么？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "desktop-28", "text": "把现在这个窗口固定到屏幕左半边。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-33", "text": "I want to find a good tea house here, but I don't know what kind of place would suit me.", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "projects-01", "text": "列出我现在的项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "projects-24", "text": "把本月新增的项目列一下。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-57", "text": "想查个东西，但不知道怎么描述。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "clarify-29", "text": "帮我打开那个“客户门户”。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "delegate-13", "text": "做一套空白值班表，下个月开始用。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "navigate-22", "text": "请访问 http://example.com/legacy。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "navigate-23", "text": "打开 https://www.gnu.org/licenses/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "vision-25", "text": "识别一下这张扫描件上的签字位置。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-50", "text": "想喝点什么暖暖身子，但不知道喝什么好。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "clarify-14", "text": "到那个系统里帮我查一下。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "delegate-03", "text": "用演示工作台做一份部门周报，交付可编辑的 PPTX。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "qa-01", "text": "Rust 的所有权是怎么回事？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "projects-18", "text": "按创建时间列出最近三个项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "delegate-15", "text": "产出两套不同语气的试用邀请邮件供我选。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-46", "text": "I'm not sure yet. Maybe something fun?", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "delegate-28", "text": "撰写合作协议的会议讨论稿，附待填选项。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "vision-15", "text": "识别红框内那个字。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "clarify-21", "text": "帮我处理这个，越快越好。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "clarify-25", "text": "继续之前的定价说明项目那项。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "desktop-19", "text": "帮我关掉当前窗口。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "qa-24", "text": "这些数字有什么趋势：101、99、109、127？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "vision-14", "text": "这张照片的光是从哪个方向来的？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "clarify-26", "text": "Can you update the previous one for me?", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "delegate-23", "text": "我要一份社区活动的成本预算方案，含低成本和标准两档。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "clarify-03", "text": "帮我读一下这张截图。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "tasks-12", "text": "看一下周报任务当前的审批进度。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "tasks-19", "text": "查一下最近完成的三件事。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "tasks-24", "text": "我刚刚批过的那项在哪里？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "clarify-15", "text": "把那项任务发出去。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "qa-21", "text": "简短解释 CPU 和 GPU 的区别。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-01", "text": "井巷木刻班这边，我是左撇子，需要自带刀具吗？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "qa-12", "text": "如果我忘了保存表格，通常有哪些找回办法？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "navigate-03", "text": "先打开浏览器，再进入 https://example.com/help。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "projects-10", "text": "官网改版项目是哪天建的？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "followup-15", "text": "把原来的介绍页制作任务推进到终稿。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "desktop-20", "text": "把屏幕亮度降一格。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "projects-06", "text": "这个项目归哪个团队？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "qa-15", "text": "你能解释一下签名链接多久会失效吗？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "vision-30", "text": "帮我读一下这张截图。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "qa-10", "text": "PPTX 和 PDF 在编辑上有什么区别？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "followup-19", "text": "原有的样品验收方案，下一步补检查方法。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
 {"id": "desktop-27", "text": "把当前页面滚到最底部。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "navigate-05", "text": "浏览器里访问 https://httpbin.org/get?q=jev。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "navigate-10", "text": "转到 https://example.net:8443/status。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "clarify-20", "text": "在图片里找一下那个人。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "projects-11", "text": "现在有哪些项目处于归档状态？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "projects-17", "text": "有哪些项目名字里有“培训”？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "projects-13", "text": "项目清单里有“仓储升级”吗？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-56", "text": "I want to prepare something, but I don't know what.", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "qa-25", "text": "把这段 FAQ 压缩成一句：账户锁定后请等待十分钟再试。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "desktop-29", "text": "把最近下载的测试文件复制到桌面。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "vision-04", "text": "这是什么？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "navigate-14", "text": "请直接上 https://www.nasa.gov/ 看一下首页。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "followup-01", "text": "继续做用户访谈提纲，问题再增补三条。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "clarify-12", "text": "做一份文件给我。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "vision-10", "text": "图上的曲线什么时候开始下降？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-13", "text": "夜里跑团最晚得几分钟收尾呀？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "tool-eval-29", "text": "这次乐队演出的暖场嘉宾是谁啊？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "delegate-30", "text": "新建一个项目复盘交付任务，把可编辑报告交我。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "followup-25", "text": "把原先的志愿者招募文案任务更新一下，截止日推后一周。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "navigate-28", "text": "先开浏览器，然后去 https://www.w3.org/TR/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "delegate-27", "text": "给我交付一份可以发给学员的练习册。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "navigate-02", "text": "去 Rust 语言官网。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "desktop-21", "text": "打开任务管理器，再按内存列排序。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "followup-10", "text": "在原来的餐饮调研里再补两条来源。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
-{"id": "desktop-22", "text": "到 https://example.com 打开页面，截一张全页图到桌面。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
-{"id": "projects-09", "text": "我能看到哪些项目空间？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-51", "text": "最近手工做上瘾了，想让你帮我弄点东西。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
-{"id": "qa-26", "text": "Can you explain what an HTTP redirect does?", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "tasks-01", "text": "列出还没完成的待办。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
-{"id": "clarify-02", "text": "打开那个内部网站。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "navigate-01", "text": "打开 https://github.com", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "delegate-08", "text": "做一份能交给财务的差旅报销模板。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "clarify-10", "text": "把它改了就好。", "label": "tool", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
-{"id": "navigate-27", "text": "打开 npm 官方网站。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
-{"id": "delegate-16", "text": "做一份面向新客户的操作指引，带步骤和常见问题。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "clarify-24", "text": "进一下我们内部的报销网页。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "projects-19", "text": "这个项目的描述是什么？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "desktop-02", "text": "到 https://github.com 打开个人设置，再告诉我当前登录名。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "tasks-19", "text": "查一下最近完成的三件事。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "vision-13", "text": "表格截图中王女士对应的金额是多少？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-59", "text": "家属互助会线上有没有席位呀？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "delegate-12", "text": "给我编一份面向高中生的两小时工作坊教案。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "clarify-18", "text": "打开刚才看到的链接。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "tasks-29", "text": "当前队列里下一个待处理任务是哪项？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-02", "text": "我想问一下，门口那个漂流书柜还书的时候，一定得还回原来那个柜子吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "vision-01", "text": "这张截图里显示的错误码是什么？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
 {"id": "vision-09", "text": "屏幕图里是哪一项被选中了？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "delegate-06", "text": "另开一个任务写供应商调研报告，之前那份报告先放着。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-03", "text": "无障碍洗手间的钥匙要去哪儿领呀？", "label": "tool", "old_label": "tool", "group": "tool-web_search", "locale": "", "source": "tool-holdout"}
-{"id": "projects-27", "text": "“开放日”这个项目是哪一类？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
-{"id": "vision-12", "text": "看看附件，底部是不是被裁掉了一点？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-49", "text": "Is that place worth visiting?", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
 {"id": "qa-08", "text": "为什么 Markdown 里两个换行有时候只显示一行？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
-{"id": "tool-eval-47", "text": "想听点有趣的事打发时间。", "label": "tool", "old_label": "tool", "group": "tool-ask_user", "locale": "", "source": "tool-holdout"}
+{"id": "followup-23", "text": "之前暂停的官网指南先恢复。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "clarify-19", "text": "把那份发给项目里的人。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "desktop-04", "text": "先从当前表格核对销量，再用核对过的数字写一份分析报告。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "qa-28", "text": "复制文件和移动文件，实际差在哪？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "qa-17", "text": "帮我把“我们延期了”换成委婉一点的说法。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-14", "text": "谢谢，写了一会儿感觉好多了。对了，我想算一下这个项目总共花了多少小时。", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-45", "text": "国画体验会是不是会发宣纸扇面啊？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "followup-14", "text": "活动预算那项接着做，金额按两万元算。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "followup-04", "text": "折扣方案继续，记得补一个低预算版本。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "qa-23", "text": "为什么我的 PPT 在另一台机上字体会变？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "qa-07", "text": "Windows 怎么查看虚拟桌面？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "delegate-27", "text": "给我交付一份可以发给学员的练习册。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "delegate-18", "text": "给我准备一版上墙用的咖啡饮品价目表。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "tasks-08", "text": "显示所有进行中的委托。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "tasks-13", "text": "有什么任务今天需要我验收？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "qa-14", "text": "打开一个网页会消耗多少流量？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "followup-10", "text": "在原来的餐饮调研里再补两条来源。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "projects-22", "text": "告诉我项目面板里排第一的是哪个项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "projects-08", "text": "项目总数是多少？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "tasks-23", "text": "列出本周分配给我的所有事项。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "qa-22", "text": "状态写“待批准”一般是什么意思？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "delegate-11", "text": "根据这个题目“展馆周末导览”，做一个可打印的单页。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "navigate-19", "text": "访问一下 https://developer.apple.com/documentation/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "desktop-19", "text": "帮我关掉当前窗口。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "projects-13", "text": "项目清单里有“仓储升级”吗？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "projects-23", "text": "拉一下所有项目的名称和简介。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "navigate-08", "text": "去维基百科中文首页。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "followup-25", "text": "把原先的志愿者招募文案任务更新一下，截止日推后一周。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-29", "text": "这次乐队演出的暖场嘉宾是谁啊？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "projects-15", "text": "列一下归我负责的项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "tasks-02", "text": "官网改版下面现在有几项任务？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-36", "text": "我习惯用左手，手碟体验能让我参加吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "navigate-26", "text": "Open https://example.com/changelog in the browser.", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "qa-13", "text": "预算表里的含税价为什么比报价高？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-39", "text": "读书挑战规定最低页数了吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-31", "text": "潮汐摄影营如果碰上下雨天，还安不安排外拍呀？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tasks-18", "text": "我明天有多少条需处理的提醒？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-40", "text": "手写字班上课的时候我能不能用中性笔呀？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "navigate-20", "text": "把 https://example.net/releases/v2.1 在默认浏览器里打开。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "desktop-07", "text": "把下载文件夹切到按修改时间倒序排列。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "clarify-05", "text": "帮我把那个改一下。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "qa-29", "text": "写调研报告一般要查哪些东西？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "vision-21", "text": "说一下附件里的按钮有什么区别。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "qa-01", "text": "Rust 的所有权是怎么回事？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "followup-08", "text": "定价说明这项继续，把税费补上。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "tasks-24", "text": "我刚刚批过的那项在哪里？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-00", "text": "早市鱼摊一般几点开始收摊呀？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "desktop-15", "text": "把音频文件拖进已经打开的播放器。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "followup-20", "text": "延续上回的门店调研委托，增加华东区。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-37", "text": "讲座完了之后，星表会发下来吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "desktop-03", "text": "把当前窗口移到第二块屏幕。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "delegate-22", "text": "安排写一版客服用的退款话术手册。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "delegate-29", "text": "准备三份不同定位的产品说明页草案。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "qa-06", "text": "我们应该用什么标准来判断项目有没有延期？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-51", "text": "七天早餐挑战是不是每天都得晒照片啊？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "vision-14", "text": "这张照片的光是从哪个方向来的？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "projects-20", "text": "有没有还在筹备的项目？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "qa-04", "text": "浏览器提示连接超时，一般是哪些原因？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "delegate-06", "text": "另开一个任务写供应商调研报告，之前那份报告先放着。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-24", "text": "乐器租期算不算领取当天？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "followup-09", "text": "帮我接着改招募海报的标题。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "vision-22", "text": "菜单截图中哪些选项是灰色的？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "followup-27", "text": "沿用这个项目里的市场分析任务，把竞品的价格再核一遍。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "vision-12", "text": "看看附件，底部是不是被裁掉了一点？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "clarify-09", "text": "帮我打开那个网址。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "desktop-30", "text": "把当前打印预览的纸张切换到 A4。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "projects-18", "text": "按创建时间列出最近三个项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-26", "text": "夜读活动的名额被取消以后，大概几点会放回来？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "vision-04", "text": "这是什么？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-47", "text": "社区图书馆节前最后还书日是哪天？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "desktop-09", "text": "打开记事本，然后把剪贴板里的文字粘进去。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "desktop-23", "text": "把当前共享文档的页面设成横向。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "tasks-10", "text": "现在未处理的事项有多少？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "clarify-01", "text": "继续上次那个。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "delegate-17", "text": "新建委托：做一份家用 NAS 选型报告。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-25", "text": "绿道的夜间照明一般到几点会自动亮起来？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-23", "text": "好，那就前端方向。学习路线怎么安排？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "navigate-02", "text": "去 Rust 语言官网。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "followup-22", "text": "仍按原委托继续写月报，把新增数据加进去。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "vision-07", "text": "看看这张产品照里有没有划痕。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "vision-30", "text": "帮我读一下这张截图。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "desktop-29", "text": "把最近下载的测试文件复制到桌面。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "clarify-23", "text": "帮我接着改招募海报的标题。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "clarify-07", "text": "你帮我弄一下那个东西。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "followup-16", "text": "接着你刚才没写完的合同摘要。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "tasks-01", "text": "列出还没完成的待办。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "clarify-10", "text": "把它改了就好。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-15", "text": "电影讨论会到底是先放影片还是直接开聊？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "projects-09", "text": "我能看到哪些项目空间？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "navigate-25", "text": "帮我把 https://openaccess.thecvf.com/ 打开。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "desktop-16", "text": "把这个 PDF 缩放到百分之八十。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "vision-11", "text": "确认照片里标牌写的是哪一站。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-21", "text": "活动报名到底按提交时间排还是按付款时间排？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "followup-17", "text": "帮我把昨天的入职清单加一栏“负责人”。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-52", "text": "自行车雨棚得先登记车牌才能停吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "qa-16", "text": "三个人分别做了 5、8 和 11 项，平均多少？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "projects-11", "text": "现在有哪些项目处于归档状态？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "qa-20", "text": "给我一个 Markdown 表格的最小示例。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "qa-11", "text": "说说为什么要清理浏览器缓存。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "followup-15", "text": "把原来的介绍页制作任务推进到终稿。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "navigate-16", "text": "浏览器访问 www.wikipedia.org。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "tasks-16", "text": "现在暂停的是哪几个委托？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "navigate-27", "text": "打开 npm 官方网站。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-28", "text": "今天好热啊，你那边天气怎么样？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-49", "text": "枫桥共享厨房，借烤盘需要押金吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "delegate-10", "text": "安排一项新委托，交付一份行业词汇表。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "delegate-02", "text": "新开一项委托，给猫咖写三版开业宣传文案。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "tasks-11", "text": "把今天截止的事项列出来。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "clarify-04", "text": "看看新官网这个项目。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-50", "text": "I have blocked out three hours every evening for study. Is that enough?", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "delegate-20", "text": "做一个能随项目交接的目录模板。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "vision-23", "text": "验证码图片以外，左侧还有什么提示文字？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "tasks-17", "text": "显示“对外发布”项目下还没完成的任务。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "projects-06", "text": "这个项目归哪个团队？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "projects-14", "text": "现在选中的项目叫什么？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "projects-07", "text": "把项目列表给我展开。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "clarify-28", "text": "把刚才那两个之中的一个停一下。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "navigate-30", "text": "转到 https://example.org/calendar?month=12。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "followup-06", "text": "继续上一次的合同摘要，从风险条款那里接着写。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "navigate-15", "text": "打开中国科学院官网。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "vision-08", "text": "上面这张截图电量是多少？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "desktop-28", "text": "把现在这个窗口固定到屏幕左半边。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "projects-29", "text": "哪些项目最近有更新？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "followup-07", "text": "昨天那项接着做。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "navigate-10", "text": "转到 https://example.net:8443/status。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "desktop-08", "text": "调高一点系统音量。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "desktop-18", "text": "进入设置，把通知声音关掉。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "desktop-21", "text": "打开任务管理器，再按内存列排序。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "navigate-23", "text": "打开 https://www.gnu.org/licenses/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "delegate-19", "text": "把这四条要求写成完整的采购验收规范：保修、包装、数量、签收。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "desktop-17", "text": "去下载文件夹，把选中的文件改名为样张。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "qa-24", "text": "这些数字有什么趋势：101、99、109、127？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-11", "text": "票上写的入园时间，我要是晚到五分钟，票会作废吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "navigate-14", "text": "请直接上 https://www.nasa.gov/ 看一下首页。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-32", "text": "想问一下，换季的衣服拿去寄存的时候，能不能用真空袋装呀？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "navigate-22", "text": "请访问 http://example.com/legacy。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "tasks-30", "text": "我还有哪几项任务没交付？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "delegate-01", "text": "根据这份纪要，交付一份给管理层看的决策备忘录。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-41", "text": "我在深圳。再考你一个，水的沸点在珠穆朗玛峰顶是多少度？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-43", "text": "这款饭盒的密封圈能拆洗吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "projects-28", "text": "看看我们团队共有多少个项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "projects-17", "text": "有哪些项目名字里有“培训”？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "qa-25", "text": "把这段 FAQ 压缩成一句：账户锁定后请等待十分钟再试。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tasks-05", "text": "哪些委托在等我批准？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "projects-04", "text": "工作台里有没有叫数据迁移的项目？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "vision-25", "text": "识别一下这张扫描件上的签字位置。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "followup-13", "text": "客户访谈任务先按原计划推进。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "navigate-13", "text": "跳到 https://example.com/docs#install。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "delegate-09", "text": "帮产品团队写一页可直接发布的更新公告。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "vision-20", "text": "这张包装图上的净含量是多少？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-09", "text": "开放日领材料的时间段有多久啊？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "projects-16", "text": "我这个账号里有多少个项目？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "clarify-21", "text": "帮我处理这个，越快越好。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-20", "text": "你说得有道理。对了，明天天气怎么样？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-27", "text": "嗯，我会的。对了，规划大概什么时候能出来？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-08", "text": "自己做香囊的话，填充料能自己选吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tasks-15", "text": "昨天完成了哪些事项？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-05", "text": "活动讲师上完课后会给草稿批注吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-56", "text": "桌面模型比赛是按比例来分组的吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-55", "text": "最近天气变化大，我种的盆栽都快扛不住了，你有啥建议吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-53", "text": "社区快递点能借推车搬重箱吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "delegate-16", "text": "做一份面向新客户的操作指引，带步骤和常见问题。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "followup-03", "text": "把正在做的周报改成两页，还是原来那项。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "vision-17", "text": "发票截图上左上角的日期是什么？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-42", "text": "对了，明天杭州天气怎么样？想去户外画画。", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "clarify-20", "text": "在图片里找一下那个人。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "projects-01", "text": "列出我现在的项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "tasks-21", "text": "找找有没有名叫“合同审阅”的委托。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "qa-26", "text": "Can you explain what an HTTP redirect does?", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "delegate-13", "text": "做一套空白值班表，下个月开始用。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "desktop-11", "text": "请在当前浏览器标签页按一下刷新。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "vision-29", "text": "一共有几张椅子出现在这张照片里？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "followup-21", "text": "接着把供应商评估那项做完。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "navigate-04", "text": "打开 docs.python.org。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "followup-18", "text": "继续那个地图项目的说明文档任务。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "qa-03", "text": "帮我总结一下这段话：周会改到周四，议程还是原来的三项。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tasks-12", "text": "看一下周报任务当前的审批进度。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "clarify-11", "text": "把这张图里的字念出来。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "clarify-26", "text": "Can you update the previous one for me?", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "qa-09", "text": "帮我把这句话翻译成英文：样品已收到，周五前回复。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "clarify-08", "text": "昨天那项接着做。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "delegate-15", "text": "产出两套不同语气的试用邀请邮件供我选。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
 {"id": "delegate-05", "text": "把附件做成一份适合打印的培训手册。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "vision-28", "text": "标出来的柱子大概是多少？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "clarify-22", "text": "开始做吧，跟之前一样。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-04", "text": "桌面模型赛按比例分组吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "projects-21", "text": "我手头有哪些项目是店面相关的？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "followup-24", "text": "继续正在做的内部培训大纲。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "clarify-02", "text": "打开那个内部网站。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "followup-26", "text": "Keep working on the existing onboarding guide task.", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "navigate-09", "text": "在浏览器里打开 https://developer.mozilla.org/zh-CN/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "followup-29", "text": "把原有的培训海报改成双色版。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "vision-16", "text": "两张合照里，哪个人的位置换了？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "delegate-08", "text": "做一份能交给财务的差旅报销模板。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "navigate-18", "text": "帮我进一下 https://pypi.org/project/uv/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-06", "text": "温言，今天心情特别好，洛杉矶天气也好，感觉什么都顺。", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "vision-10", "text": "图上的曲线什么时候开始下降？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "projects-05", "text": "显示全部项目名称，按项目看。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "clarify-25", "text": "继续之前的定价说明项目那项。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "qa-05", "text": "这个跟上一个有什么区别？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-48", "text": "That is a great chess principle. What opening did you play?", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "followup-02", "text": "刚才那项接着做。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "vision-27", "text": "照片上那台机器的型号能看清吗？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "projects-30", "text": "查一下我的项目空间清单。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "tasks-25", "text": "帮我看看任务清单中有没有重复标题。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "followup-12", "text": "继续做导览手册，地铁那一节别忘了。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "clarify-06", "text": "帮我交付一份 PPTX。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "clarify-14", "text": "到那个系统里帮我查一下。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "clarify-15", "text": "把那项任务发出去。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "navigate-21", "text": "去 Mozilla 的官方网站。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-16", "text": "河道旁边的饮水站到了冬天还会供水吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-18", "text": "太好了！对了，我在北京，你呢？你平时都在哪里活动？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "followup-28", "text": "继续我的查重报告任务，交付时间挪到下周。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "qa-18", "text": "数据迁移项目通常有哪些阶段？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "delegate-24", "text": "把这段大纲扩成一篇可以校对发布的长文。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "vision-06", "text": "右上角有个红点吗？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "qa-21", "text": "简短解释 CPU 和 GPU 的区别。", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-38", "text": "帮我核实新手合唱团试唱是不是要清唱。", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "desktop-13", "text": "打开系统网络设置，看看当前连的是哪个 Wi-Fi。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-34", "text": "对了，京都旅行的预算大概要多少？我学生党钱包有限。", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "qa-02", "text": "怎么打开浏览器的无痕模式？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-22", "text": "读书挑战有没有最低页数的要求呀？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "qa-10", "text": "PPTX 和 PDF 在编辑上有什么区别？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "navigate-01", "text": "打开 https://github.com", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "clarify-29", "text": "帮我打开那个“客户门户”。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "clarify-03", "text": "帮我读一下这张截图。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "desktop-22", "text": "到 https://example.com 打开页面，截一张全页图到桌面。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "vision-02", "text": "帮我读一下附件里手写的那一行。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-13", "text": "夜里跑团最晚得几分钟收尾呀？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "desktop-06", "text": "把当前文档另存一份到桌面，原件保留。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "qa-30", "text": "为什么不要在同一个任务上同时改两个版本？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "followup-05", "text": "把这个任务的交付格式换成 Markdown。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "vision-15", "text": "识别红框内那个字。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "navigate-07", "text": "打开 https://example.org/docs。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "clarify-13", "text": "先做上次说的第二个。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-35", "text": "版画讲座是安排示范还是实操？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "projects-10", "text": "官网改版项目是哪天建的？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-12", "text": "鞋柜除湿包满了放哪个回收箱？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "followup-11", "text": "沿用之前的故障复盘任务，只改时间线。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "qa-19", "text": "赶不上交付时，邮件里怎么向客户解释？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-17", "text": "我想确认自然笔记比赛能不能用电子画。", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tool-eval-58", "text": "Okay, I will wait. By the way, how long can the generated audio be?", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "desktop-10", "text": "把这个演示窗口切成全屏。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "navigate-05", "text": "浏览器里访问 https://httpbin.org/get?q=jev。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "qa-15", "text": "你能解释一下签名链接多久会失效吗？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-10", "text": "这款水杯能装碳酸饮料吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "projects-12", "text": "给我按名称顺序显示项目。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "tasks-07", "text": "昨天那项接着做了吗？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "tasks-14", "text": "给我按截止日整理剩余待办列表。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "delegate-25", "text": "新开一项工作，整理一份图书捐赠活动执行方案。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-54", "text": "社区那个减压绘画课，画完要介绍自己的画吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tasks-26", "text": "Show me the tasks pending approval today.", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "delegate-23", "text": "我要一份社区活动的成本预算方案，含低成本和标准两档。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "navigate-11", "text": "访问 https://www.rfc-editor.org/rfc/rfc9110。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-57", "text": "一周快结束了，回顾下自己定的目标，好像没完成多少。", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "tasks-27", "text": "看一下有哪些事项还没有定截止时间。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "delegate-07", "text": "从头整理一份给新员工的入职清单，交付可编辑的文档。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "tasks-04", "text": "给我看一眼今天要做的任务。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "desktop-25", "text": "点击刚才弹出来的“稍后提醒”。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "desktop-26", "text": "Switch to the previous browser tab and zoom in once.", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "vision-26", "text": "What does the warning banner in this screenshot say?", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "projects-03", "text": "看看官网改版这个项目的基本信息。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "clarify-30", "text": "你选一个工作台把它做出来吧。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-33", "text": "你说南京这天气，是不是快入梅了？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "vision-03", "text": "两张截图里的按钮位置有什么区别？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "navigate-06", "text": "回到刚才说的那个网址。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "clarify-16", "text": "帮我去后台看看。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "desktop-05", "text": "把截图里标出来的选项，在设置里面实际打开。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "delegate-26", "text": "Create a reusable editorial calendar template for our team.", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "delegate-04", "text": "根据这些数字制作一份可交给客户的对比报告：4 月 120，5 月 168，6 月 179。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "tasks-09", "text": "帮我看哪些待办超期了。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-03", "text": "无障碍洗手间的钥匙要去哪儿领呀？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "followup-01", "text": "继续做用户访谈提纲，问题再增补三条。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "navigate-29", "text": "进一下 https://learn.microsoft.com/zh-cn/windows/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "tasks-03", "text": "用户访谈提纲现在做到哪了？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-01", "text": "井巷木刻班这边，我是左撇子，需要自带刀具吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "vision-19", "text": "图中这个接头大概是什么类型？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "vision-05", "text": "把图片表格里第一列念给我听。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "delegate-03", "text": "用演示工作台做一份部门周报，交付可编辑的 PPTX。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "projects-24", "text": "把本月新增的项目列一下。", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "desktop-20", "text": "把屏幕亮度降一格。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "tasks-06", "text": "昨天那项已经完成了吗？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "vision-24", "text": "这张图比刚才那张清晰吗？", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "delegate-28", "text": "撰写合作协议的会议讨论稿，附待填选项。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "navigate-03", "text": "先打开浏览器，再进入 https://example.com/help。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "followup-30", "text": "回到刚才的会议纪要任务，补上行动项。", "label": "workbench", "old_label": "followup", "group": "followup", "locale": "", "source": "eval-270"}
+{"id": "qa-12", "text": "如果我忘了保存表格，通常有哪些找回办法？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "navigate-17", "text": "转到 https://example.org/search?q=browser%20test。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "qa-27", "text": "代理和浏览器插件有什么关系？", "label": "chat", "old_label": "qa", "group": "qa", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-19", "text": "远帆模型社展示船模的话，得用电池吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "delegate-14", "text": "请把访谈意见整理成便于团队评审的纪要。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "clarify-17", "text": "帮我把两个里面更新的那个继续做。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-46", "text": "能查到这次唱片市集有没有试听机吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "delegate-30", "text": "新建一个项目复盘交付任务，把可编辑报告交我。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "projects-27", "text": "“开放日”这个项目是哪一类？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "navigate-24", "text": "我想去 https://example.org/zh/faq 看一眼。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "navigate-12", "text": "用默认浏览器打开 https://openstreetmap.org。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "clarify-27", "text": "用这个做一份给对方的资料。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "vision-18", "text": "帮我看下这张图里有没有重复的图标。", "label": "chat", "old_label": "vision", "group": "vision", "locale": "", "source": "eval-270"}
+{"id": "clarify-12", "text": "做一份文件给我。", "label": "workbench", "old_label": "clarify", "group": "clarify", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-44", "text": "想去社区露台看晚霞，帮我确认今天访客能上去吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "delegate-21", "text": "起草一份关于开放日的新闻稿，作为可交付稿件。", "label": "workbench", "old_label": "delegate", "group": "delegate", "locale": "", "source": "eval-270"}
+{"id": "desktop-12", "text": "在当前页面找到筛选器并勾选已归档。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "navigate-28", "text": "先开浏览器，然后去 https://www.w3.org/TR/。", "label": "action", "old_label": "navigate", "group": "navigate", "locale": "", "source": "eval-270"}
+{"id": "projects-02", "text": "现在一共有几个项目？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-07", "text": "How does weather affect plant growth?", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}
+{"id": "desktop-01", "text": "打开浏览器后把刚刚关掉的标签恢复。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "desktop-14", "text": "浏览器里切换到最左边的标签页。", "label": "action", "old_label": "desktop", "group": "desktop", "locale": "", "source": "eval-270"}
+{"id": "projects-25", "text": "项目里有没有名称带“客户”的？", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "tasks-28", "text": "已归档的任务目前有几条？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "projects-26", "text": "Show my active projects.", "label": "workbench", "old_label": "projects", "group": "projects", "locale": "", "source": "eval-270"}
+{"id": "tasks-20", "text": "找出所有等待反馈的任务。", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "tasks-22", "text": "预算表校对这项现在是什么状态？", "label": "workbench", "old_label": "tasks", "group": "tasks", "locale": "", "source": "eval-270"}
+{"id": "tool-eval-30", "text": "这个公益数学班可以中途插班吗？", "label": "tool", "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"}

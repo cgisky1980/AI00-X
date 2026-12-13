@@ -2,11 +2,15 @@
 """两级 JEV 路由数据：JEV-1（chat/tool/action/workbench）+ JEV-2（delegate/projects/tasks）。
 
 用法：
-  uv run --no-project python client/scripts/jev/build_route_heads_data.py
+  uv run --no-project python client/scripts/jev/build_route_heads_data.py --clarify chat
+
+`--clarify` 决定旧九类里 clarify（缺信息）归哪一类：
+  chat / workbench / tool（tool 只收 web_search 检索样本，不再混入动作式追问）。
 
 输入：
   - data/island-intent-train-v1.jsonl + v2（九类，zh/en/ja 各 808）
-  - v9/mix/train-tool-v2.jsonl（工具 state 真实搜索/追问，抽取用户原话）
+  - v9/mix/train-tool-v2.jsonl（工具 state 的 web_search 用户原话）
+  - v9/mix/train-mix-v9-zh-v6.jsonl / en-v6（真实聊天轮，作为 chat 负样本）
   - client/test/island-intent-eval-v1.jsonl（270 条九类评测）
 
 输出（data/route/）：
@@ -15,6 +19,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import json
 import random
 from collections import Counter
@@ -23,11 +28,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 OUT = DATA / "route"
-TOOL = Path(r"c:\work\ai00-x-dev\.ai00-x-dev\rwkv-build\state-tune\v9\mix\train-tool-v2.jsonl")
+V9 = Path(r"c:\work\ai00-x-dev\.ai00-x-dev\rwkv-build\state-tune\v9\mix")
+TOOL = V9 / "train-tool-v2.jsonl"
+CHAT_V6 = [V9 / "train-mix-v9-zh-v6.jsonl", V9 / "train-mix-v9-en-v6.jsonl"]
 EVAL = Path(r"c:\work\ai00-x-dev\client\test\island-intent-eval-v1.jsonl")
 MAP = {
     "qa": "chat", "vision": "chat",
-    "clarify": "tool",
     "navigate": "action", "desktop": "action",
     "delegate": "workbench", "followup": "workbench", "projects": "workbench", "tasks": "workbench",
 }
@@ -44,11 +50,42 @@ def utterance(prefix: str) -> str:
     return tail.split("\n\nAssistant:")[0].strip()
 
 
+def label_of(old: str, clarify: str) -> str | None:
+    if old == "clarify":
+        return clarify
+    return MAP.get(old)
+
+
+def chat_rows_from_v6(rng: random.Random, limits: tuple[int, int]) -> list[dict]:
+    out = []
+    for path, limit in zip(CHAT_V6, limits):
+        pool = []
+        for r in read(path):
+            prefix, target = r["segments"][0]["text"], r["segments"][1]["text"]
+            if "```tool_back" in prefix or "<tool_call>" in target or "<ask_user" in target:
+                continue
+            text = utterance(prefix)
+            if len(text) >= 2:
+                pool.append(text)
+        for text in rng.sample(pool, min(limit, len(pool))):
+            out.append({"id": f"chatv6-{len(out):04d}", "text": text, "label": "chat",
+                        "old_label": "qa", "group": path.stem, "locale": "",
+                        "source": "chat-v6"})
+    return out
+
+
 def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--clarify", choices=["chat", "workbench", "tool"], default="chat")
+    ap.add_argument("--chat-zh", type=int, default=800)
+    ap.add_argument("--chat-en", type=int, default=400)
+    args = ap.parse_args()
+    rng = random.Random(SEED)
+
     rows = read(DATA / "island-intent-train-v1.jsonl") + read(DATA / "island-intent-train-v2-augmentation.jsonl")
     train = []
     for r in rows:
-        label = MAP.get(r["label"])
+        label = label_of(r["label"], args.clarify)
         if not label:
             continue
         train.append({"id": r["id"], "text": r["text"], "label": label,
@@ -60,35 +97,30 @@ def main() -> int:
     for r in read(TOOL):
         target = r["segments"][1]["text"]
         payload = json.loads(target[len("```json\n"):-len("\n```")])
+        if payload["name"] != "web_search":
+            continue
         text = utterance(r["segments"][0]["text"])
         if text:
-            tool_rows.append({"text": text, "kind": payload["name"], "source": r["source"]})
+            tool_rows.append({"text": text, "source": r["source"]})
 
-    rng = random.Random(SEED)
-    by_kind = {kind: [x for x in tool_rows if x["kind"] == kind] for kind in ("web_search", "ask_user")}
-    for pool in by_kind.values():
-        rng.shuffle(pool)
-    eval_tool = by_kind["web_search"][:30] + by_kind["ask_user"][:30]
-    rest = {kind: pool[30:] for kind, pool in by_kind.items()}
-    train_tool = rest["web_search"][:400] + rest["ask_user"][:300]
+    rng.shuffle(tool_rows)
+    eval_tool = tool_rows[:60]
+    train_tool = tool_rows[60:460]
     for i, item in enumerate(train_tool):
         train.append({"id": f"tool-train-{i:03d}", "text": item["text"], "label": "tool",
-                      "old_label": "tool",
-                      "group": f"tool-{item['source']}", "locale": "", "source": item["source"]})
+                      "old_label": "tool", "group": "tool-v8", "locale": "", "source": item["source"]})
+    train += chat_rows_from_v6(rng, (args.chat_zh, args.chat_en))
 
-    e = read(EVAL)
     eval_rows = []
-    for r in e:
-        label = MAP.get(r["kind"])
+    for r in read(EVAL):
+        label = label_of(r["kind"], args.clarify)
         if not label:
             continue
         eval_rows.append({"id": r["id"], "text": r["text"], "label": label,
-                          "old_label": r["kind"],
-                          "group": r["kind"], "locale": "", "source": "eval-270"})
+                          "old_label": r["kind"], "group": r["kind"], "locale": "", "source": "eval-270"})
     for i, item in enumerate(eval_tool):
         eval_rows.append({"id": f"tool-eval-{i:02d}", "text": item["text"], "label": "tool",
-                          "old_label": "tool",
-                          "group": f"tool-{item['kind']}", "locale": "", "source": "tool-holdout"})
+                          "old_label": "tool", "group": "tool-search", "locale": "", "source": "tool-holdout"})
 
     eval_texts = {r["text"] for r in eval_rows}
     train = [r for r in train if r["text"] not in eval_texts]
@@ -121,10 +153,11 @@ def main() -> int:
         return dict(Counter(r["label"] for r in rows))
 
     print(json.dumps({
+        "clarify": args.clarify,
         "route_train": len(train), "route_train_labels": counts(train),
         "route_eval": len(eval_rows), "route_eval_labels": counts(eval_rows),
         "workbench_train": len(wb_train), "workbench_eval": len(wb_eval),
-        "eval_tool": {k: len(v) for k, v in by_kind.items()},
+        "tool_pool": len(tool_rows), "chat_v6": sum(1 for r in train if r["source"] == "chat-v6"),
     }, ensure_ascii=False, indent=2))
     return 0
 

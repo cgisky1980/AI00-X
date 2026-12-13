@@ -1,2 +1,3 @@
 *.features.jsonl
+*.features.*.jsonl
 *-prompts.jsonl
