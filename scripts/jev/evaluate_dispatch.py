@@ -68,7 +68,7 @@ def load_candidates(folder):
     return result
 
 
-def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=False):
+def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=False, route_min_confidence=0.5):
     rows = lines(BENCH / (name + ".jsonl"))
     legacy = name == "legacy"
     route_dir = M0 / "route-aligned" if (M0 / "route-aligned/manifest.json").exists() else HERE / "data/route"
@@ -104,7 +104,7 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
         pred = predict(heads["route"], h)
         row["primary"] = pred["label"]
         prior = predict(heads["intent"], h)
-        if pred["confidence"] < .5:
+        if pred["confidence"] < route_min_confidence:
             pred = dict(head="legacy-v1", **prior)
         else:
             pred["head"] = "route-v1"
@@ -194,6 +194,8 @@ def main():
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--heads", type=Path, help="offline candidate directory with manifest")
     parser.add_argument("--traces", type=Path)
+    parser.add_argument("--route-min-confidence", type=float, default=0.5,
+                        help="route confidence below which replay falls back to legacy")
     args = parser.parse_args()
     if args.heads and (args.profile in ("baseline", "joint") or args.candidate):
         parser.error("--heads requires a separate regression or acceptance run")
@@ -213,7 +215,8 @@ def main():
         (dest / "candidate.json").write_bytes((args.heads / "manifest.json").read_bytes())
     reports = {}
     for name in ("legacy", "jev"):
-        reports[name], rows = replay(name, base, args.candidate, overrides)
+        reports[name], rows = replay(name, base, args.candidate, overrides,
+                                     route_min_confidence=args.route_min_confidence)
         (dest / (name + ".jsonl")).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf8")
     summary = json.dumps(reports, indent=2)
     print(dest, summary)
