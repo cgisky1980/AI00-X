@@ -97,6 +97,7 @@ export interface TextIntent {
   legacy_probabilities?: Record<string, number>
   continuation?: JevHeadResult
   completeness?: JevHeadResult
+  semantic?: JevHeadResult
   model_version?: string
   feature_version?: string
 }
@@ -141,11 +142,29 @@ export function intentNeedsTool(intent: TextIntent | undefined, legacyThreshold:
   return confident(1 - (intent.probabilities.qa ?? 1), legacyThreshold)
 }
 
-interface JevDecisionInput {
+export type PendingAction = 'search' | 'navigate' | 'file' | 'followup'
+
+/** 已决定追问后才选问题。次级证据只用于提问，不能据此启动工具。 */
+export function clarificationSlot(guess: TextIntent | undefined, taskCount: number, taskChoice: boolean): PendingAction {
+  const semantic = guess?.semantic
+  if (taskChoice) return taskCount > 0 ? 'followup' : 'file'
+  if (semantic?.label === 'navigate' || semantic?.label === 'search') return semantic.label
+  if (semantic?.label === 'followup' && taskCount > 1) return 'followup'
+  if (semantic?.label !== 'clarify') return 'file'
+  const { search, navigate, delegate, followup } = semantic.probabilities
+  if (taskCount > 1 && Math.max(followup, delegate) > Math.max(search, navigate)) return 'followup'
+  if (guess?.label === 'action' && navigate > search) return 'navigate'
+  if (guess?.label === 'tool' && search > navigate) return 'search'
+  return 'file'
+}
+
+export interface JevDecisionInput {
   text: string
   hasMaterials: boolean
   tasks: readonly { id: string; title: string }[]
   linkedTaskIds?: readonly string[]
+  locale?: string
+  pending?: PendingAction
   guess?: TextIntent
   legacyThreshold: number
 }
@@ -166,10 +185,89 @@ function followupDecision({ tasks, linkedTaskIds }: JevDecisionInput): JevDecisi
   return { hint: 'clarify', questionKey: 'islandTasks.pick', reason: 'task-target' }
 }
 
+const SEMANTIC = ['qa', 'search', 'desktop', 'navigate', 'delegate', 'projects', 'tasks', 'followup', 'clarify', 'cancel']
+
+function validScores(scores: Record<string, number> | undefined, label: string, labels: string[]): boolean {
+  if (!scores || !labels.includes(label) || Object.keys(scores).length !== labels.length) return false
+  let total = 0
+  for (const key of labels) {
+    const p = scores[key]
+    if (!Number.isFinite(p) || p < 0 || p > 1 || p > scores[label]) return false
+    total += p
+  }
+  return Math.abs(total - 1) <= 1e-5
+}
+
+function validDimension(result: JevHeadResult, labels: string[]): boolean {
+  return validScores(result.probabilities, result.label, labels) && result.probabilities[result.label] === result.confidence
+}
+
+/** 旧版回退才允许生成模型提出一次搜索。未分类和带材料的会话不得由模型自行联网。 */
+export function allowChatSearch(guess: TextIntent | undefined, hasMaterials: boolean): boolean {
+  return !!guess && !guess.semantic && !guess.model_version && !guess.feature_version && !hasMaterials &&
+    (guess.head === 'route-v1' || guess.head === 'legacy-v1')
+}
+
+/** 十类动作头区分口头问答、查询和写入，宿主始终保留目标和权限检查。 */
+function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: JevHeadResult): JevDecision {
+  const { continuation, completeness } = guess
+  const { label, confidence } = semantic
+  const unsure = { hint: 'clarify', reason: 'uncertain-intent' }
+  if (guess.feature_version !== 'spec-base-seedq' || !validDimension(semantic, SEMANTIC) ||
+    (continuation && !validDimension(continuation, ['new', 'followup'])) ||
+    (completeness && !validDimension(completeness, ['complete', 'missing']))) {
+    return { hint: 'qa', reason: 'invalid-model' }
+  }
+  if (label === 'cancel') {
+    return input.pending && confident(confidence, 0.70)
+      ? { hint: 'cancel', reason: 'pending-cancel' } : { hint: 'qa', reason: 'no-pending-action' }
+  }
+  if (label === 'qa') return { hint: 'qa', reason: 'semantic-chat' }
+  if (input.hasMaterials && (label === 'search' || label === 'desktop')) {
+    return { hint: 'qa', reason: 'local-materials' }
+  }
+  if (label === 'clarify' || (completeness?.label === 'missing' && confident(completeness.confidence, 0.70))) {
+    return { hint: 'clarify', reason: 'missing-target' }
+  }
+  if (label === 'search') {
+    // 中文独立校准集在 0.90 时 87/87 为搜索。缺少查询对象时不把原话发出去。
+    if (completeness?.label === 'missing') return { hint: 'clarify', reason: 'missing-query' }
+    const minimum = input.locale?.split(/[-_]/)[0].toLowerCase() === 'zh' ? 0.90 : 0.80
+    return confident(confidence, minimum) ? { hint: label, reason: 'semantic-search' }
+      : { hint: 'qa', reason: 'uncertain-search' }
+  }
+  if (label === 'projects' || label === 'tasks' || label === 'desktop' || label === 'navigate') {
+    return confident(confidence, 0.70) ? { hint: label, reason: 'semantic-action' } : unsure
+  }
+  if (label !== 'delegate' && label !== 'followup') return unsure
+  const chinese = input.locale?.split(/[-_]/)[0].toLowerCase() === 'zh'
+  if (!input.locale?.trim() || (chinese && (!continuation || !completeness)) ||
+    (completeness && (completeness.label !== 'complete' || !confident(completeness.confidence, 0.70)))) {
+    return { hint: 'clarify', reason: 'incomplete-task' }
+  }
+  if (label === 'followup') {
+    if (!confident(confidence, 0.75) ||
+      (continuation && (continuation.label !== 'followup' || !confident(continuation.confidence, 0.50)))) return unsure
+    return followupDecision(input)
+  }
+  if (guess.head !== 'route-v1' ||
+    !validScores(guess.probabilities, guess.label, ['chat', 'tool', 'action', 'workbench']) ||
+    !confident(guess.probabilities[guess.label], 0.50) ||
+    !confident(confidence, 0.70) || guess.sub_label !== 'delegate' ||
+    !validScores(guess.sub_probabilities, 'delegate', ['delegate', 'projects', 'tasks']) ||
+    !confident(guess.sub_probabilities?.delegate, DELEGATE_MIN) ||
+    (continuation && (continuation.label !== 'new' || !confident(continuation.confidence, 0.50)))) {
+    return { hint: 'clarify', reason: 'uncertain-task' }
+  }
+  return { hint: label, reason: 'semantic-delegate' }
+}
+
 /** 文字仅供模型理解和参数解析。动作由模型结果及宿主状态共同决定。 */
 export function resolveJevDecision(input: JevDecisionInput): JevDecision {
   const { text, guess, legacyThreshold } = input
   if (!guess) return { hint: 'qa', reason: 'unavailable' }
+  if (guess.semantic) return semanticDecision(input, guess, guess.semantic)
+  if (guess.model_version || guess.feature_version) return { hint: 'qa', reason: 'missing-semantic' }
   const hint = intentHint(guess, text)
   const workbench = guess.head === 'route-v1' && guess.label === 'workbench'
   const continuation = guess.continuation

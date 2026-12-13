@@ -30,7 +30,7 @@ import { chatLanguageLabel, readChatSearch, renderChatSystem, renderChatUser, re
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { classifyIslandText, navigationTarget, resolveJevDecision, navigationUrl, runIslandTurn, searchWeb, fullLaunch, type Decision, type SearchOutcome } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandText, navigationTarget, resolveJevDecision, navigationUrl, runIslandTurn, searchWeb, fullLaunch, type Decision, type PendingAction, type SearchOutcome } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -102,8 +102,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const recipient = newInput ? undefined : currentTaskId
   const inputDestination = recipient ?? (!newInput && currentTopic ? 'topic:' + currentTopic.id : undefined)
   const recordingRecipient = useRef<string | undefined>(undefined)
-  /** 工具缺槽位时暂存意图：下一轮短回答直接补参数，不再重新过 gate。 */
-  const pendingTool = useRef<{ topicId: string; kind: 'search' | 'navigate'; base: string } | undefined>(undefined)
+  // 当前显示的标签可能由任务创建、重载或历史回放自动选中，不能据此自动追加。
+  const directedTicket = useRef<{ id: string; topicId: string; text: string } | undefined>(undefined)
+  /** 只允许同一话题的结构化参数直接补全，其余输入交给 JEV。 */
+  const pendingTool = useRef<{ topicId: string; kind: PendingAction; base: string } | undefined>(undefined)
   const ticket = tasks.find(item => item.id === recipient)
   const stopPending = useRef(new Set<string>())
   const [tabPage, setTabPage] = useState(0)
@@ -144,7 +146,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     return item.goal?.topicId ?? useIslandTopicStore.getState().topics.find(topic =>
       item.taskId && topic.linkedTaskIds.includes(item.taskId))?.id
   }
-  function switchTask(item: Ticket) {
+  function switchTask(item: Ticket, userSelected = false) {
+    directedTicket.current = undefined
+    const pending = pendingTool.current
+    if (userSelected && pending?.kind === 'followup' && pending.topicId === topicIdForTask(item) && !draft.trim()) {
+      directedTicket.current = { id: item.id, topicId: pending.topicId, text: pending.base }
+      setDraft(pending.base)
+      pendingTool.current = undefined
+    }
     useIslandAskStore.getState().setOpen(undefined)
     setNewInput(false)
     select(item.id)
@@ -396,6 +405,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     materials: IslandMaterial[] = [],
     history?: ReturnType<typeof buildConversationHistory>,
     search?: SearchOutcome,
+    allowLegacyChatSearch = false,
   ) {
     update(current => {
       if (current === base) return outcome.desk
@@ -459,7 +469,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     let retry = false
     try {
       const requestText = outcome.desk.messages.at(-2)?.text ?? ''
-      const pendingSlot = pendingTool.current
+      const pendingSlot = pendingTool.current?.topicId === topicId ? pendingTool.current : undefined
       // 记忆管理层：固定预算装配 P0–P3；工具资料在下面单独拼，互不挤占。
       const turnContext = await buildTurnContext({
         topicId,
@@ -467,7 +477,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         utterance: requestText,
         allowMemory: !vision && !isPageSummary(requestText) && !materials.some(item => item.image),
         history,
-        slots: pendingSlot ? { pendingTool: `${pendingSlot.kind === 'navigate' ? '导航' : '搜索'}（等待参数）` } : undefined,
+        slots: pendingSlot ? { pendingTool: `${pendingSlot.kind}（等待参数）` } : undefined,
       })
       const skipHistory = isIslandMemoryWithheld() || skipIslandMemory(requestText)
       const background = skipHistory ? undefined : buildTopicPrompt(topicId)
@@ -546,7 +556,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             })
             const call = readChatSearch(response.text)
             // 宿主本轮已经跑过工具（含失败/超时）就不再让 chat state 重试，避免重复检索。
-            if (call && !search) {
+            if (call && !search && allowLegacyChatSearch) {
               const ack = call.acknowledgement || '我查一下。[calm]'
               if (topicId) {
                 const caption = speechLines(ack).map(line => line.text).join(' ')
@@ -615,6 +625,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
 
   async function send(text: string, source: '文字' | '语音', dest: string | undefined, intent?: IntentGuess, requestId: string = crypto.randomUUID()) {
+    const selection = directedTicket.current
+    directedTicket.current = undefined
     setError('')
     const turn = ++privateTurn.current
     setClearImages(undefined)
@@ -681,10 +693,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       return { text: '', speak: false, handled: true }
     }
-    return runIslandTurn(requestId, () => dispatch(text, source, dest, intent, requestId))
+    return runIslandTurn(requestId, () => dispatch(text, source, dest, intent, requestId, selection))
   }
 
-  async function dispatch(text: string, source: '文字' | '语音', dest: string | undefined, intent: IntentGuess | undefined, requestId: string) {
+  async function dispatch(text: string, source: '文字' | '语音', dest: string | undefined, intent: IntentGuess | undefined, requestId: string,
+    selection: typeof directedTicket.current) {
     const singleControl = /^(?:停止播报|别念了|别读了|闭嘴|停止朗读)[。！!\s]*$/.test(text.trim())
     // 显式记忆指令直接写入，关于今后如何互动的偏好先确认。
     const preference = dest?.startsWith('ask:') || /[，,；;。].*(?:再|并且|然后|接着)/.test(text) ? 'none' : preferenceKind(text)
@@ -733,8 +746,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return { text: blocked, speak: false, handled: true }
     }
 
-    /** 工具缺槽位：先问一句并暂存意图，下一轮短回答直接补参数。 */
-    function askToolSlot(topicId: string, kind: 'search' | 'navigate', base: string, question: string) {
+    /** 每轮只追问一个必要参数。 */
+    function askToolSlot(topicId: string, kind: PendingAction, base: string, question: string) {
       pendingTool.current = { topicId, kind, base }
       return { ...clarify(question, topicId), speak: true }
     }
@@ -800,11 +813,16 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return { ...reply, handled: true }
     }
     const browserTask = selected && (selected.browserUrl || (selected.goal && !selected.taskId && !selected.cua && !selected.agentSessionId))
-    if (selected && !browserTask) {
+    const directed = selected && selection && selection.id === selected.id && source === '文字' &&
+      selection.text === text && selection.topicId === topicIdForTask(selected) && !!selected.taskId &&
+      useIslandTopicStore.getState().getTopic(selection.topicId)?.linkedTaskIds.includes(selected.taskId)
+    if (selected && !browserTask && (directed || selected.cua)) {
       const { topicId, materials } = beginTurn()
+      pendingTool.current = undefined
       if (selected.cua?.approval || selected.cua?.scope) return clarify(selected.waiting || labels.question, topicId)
+      if (!unfinished(selected)) return clarify(t('islandTasks.closed'), topicId)
       const prompt = [text, ...materials.map(item => JSON.stringify({ 附件: item.label, 路径: item.files, 选区: item.selection, 文件夹: item.folder }))].join('\n')
-      if (selected.agentSessionId) {
+      if (selected.agentSessionId && !selected.taskId) {
         await dshSession.prompt(selected.agentSessionId, prompt, { requestId })
         return clarify(t('islandTasks.sent', { title: selected.title }), topicId)
       }
@@ -812,11 +830,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const store = useTodoStore.getState()
         if (!store.loaded) await store.load()
         const task = useTodoStore.getState().data.tasks.find(item => item.id === selected.taskId)
-        if (task?.agentSessionId) {
-          await dshSession.prompt(task.agentSessionId, prompt, { requestId })
+        if (!task || task.completedAt || task.archivedAt || task.origin !== 'workbench') return clarify(t('islandTasks.closed'), topicId)
+        const sessionId = task.agentSessionId ?? selected.agentSessionId
+        if (sessionId) {
+          await dshSession.prompt(sessionId, prompt, { requestId })
           return clarify(t('islandTasks.sent', { title: selected.title }), topicId)
         }
-        if (task) store.updateTask(task.id, { notes: [task.notes, text].filter(Boolean).join('\n') })
+        if (materials.length) return clarify(t('islandTasks.pick'), topicId)
+        store.updateTask(task.id, { notes: [task.notes, text].filter(Boolean).join('\n') })
       }
       updateTicket(selected.id, item => ({ ...item, notes: [...item.notes, text] }))
       return clarify(t('islandTasks.saved', { title: selected.title }), topicId)
@@ -826,20 +847,22 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const { materials, history } = turn
     const materialHints = materials.map(m => m.selection?.trim() || m.label)
     if (!selected && !topicDest) select(undefined)
-    const pending = pendingTool.current
+    const pending = pendingTool.current?.topicId === turn.topicId ? pendingTool.current : undefined
     pendingTool.current = undefined
     // 已请求网址时，仅接受完整的结构化地址。其余自然语言一律进入语义判断。
-    const slot = pending?.topicId === turn.topicId && pending.kind === 'navigate'
+    const slot = pending?.kind === 'navigate'
       ? navigationUrl(text.trim(), '') : undefined
     let decision: Decision | undefined = slot ? { kind: 'navigate', url: slot, steps: [] } : undefined
     const guess = decision ? undefined : await classifyIslandText(text, currentLanguage)
     let route: Awaited<ReturnType<typeof routeIslandInput>>
     if (!decision) {
+      if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
       const linkedTaskIds = useIslandTopicStore.getState().topics.find(topic => topic.id === turn.topicId)?.linkedTaskIds ?? []
       const tasks = useTodoStore.getState().data.tasks.filter(task =>
         linkedTaskIds.includes(task.id) && task.origin === 'workbench' && !task.archivedAt && !task.completedAt)
       const result = resolveJevDecision({
-        text, hasMaterials: materials.length > 0, guess, tasks, linkedTaskIds, legacyThreshold: TOOL_GATE_THRESHOLD,
+        text, hasMaterials: materials.length > 0, guess, tasks, linkedTaskIds,
+        locale: currentLanguage, pending: pending?.kind, legacyThreshold: TOOL_GATE_THRESHOLD,
       })
       const { hint } = result
       if (hint === 'desktop') route = await routeIslandInput(text, intent)
@@ -867,7 +890,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           // 不再跑结构化 dispatch：直接按默认 tasks 工作台建卡，工作台计划卡里可改。
           decision = { kind: 'delegate', steps: [] }
         } else if (hint === 'clarify') {
-          return clarify(t(result.questionKey ? 'islandTasks.pick' : 'islandTasks.targetQuestion'), turn.topicId)
+          const kind = clarificationSlot(guess, tasks.length, !!result.questionKey)
+          const question = { followup: 'taskQuestion', navigate: 'urlQuestion', search: 'queryQuestion', file: 'targetQuestion' }[kind]
+          return askToolSlot(turn.topicId, kind, text, t('islandTasks.' + question))
+        } else if (hint === 'cancel') {
+          return clarify(t('islandTasks.requestCancelled'), turn.topicId)
         } else {
           // 未知类型或本地头不可用：一律先当 chat，避免长等待。
           decision = { kind: 'qa', steps: [] }
@@ -879,9 +906,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     if (decision?.kind === 'search') {
       const query = decision.query?.trim() || text.trim()
-      // 只有指代没有实体：先问清再检索，并记住待补槽位。
-      if (/^(?:那个|这个|它|那件事|那个东西|这个网站|那个网站)$/.test(query))
-        return askToolSlot(turn.topicId, 'search', text, '你想查什么？')
+      if (!query) return askToolSlot(turn.topicId, 'search', text, t('islandTasks.queryQuestion'))
       recordIslandIntent({ source: 'local', label: 'search', confidence: 1 })
       appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在检索：${query}` })
       let search: SearchOutcome = { status: 'failed', results: [], query }
@@ -977,7 +1002,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 计划由工作台计划卡展示，不再单独生成/播报计划。
     await materialize(created)
     for (const item of created) if (turn.topicId && item.taskId) useIslandTopicStore.getState().linkTask(turn.topicId, item.taskId)
-    const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, decision?.kind === 'vision', materials, history)
+    const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, decision?.kind === 'vision', materials, history,
+      undefined, allowChatSearch(guess, materials.length > 0))
     if (created.length) select(created[0].id)
     return { ...reply, speak: created.length ? false : reply.speak, handled: false }
   }
@@ -1171,6 +1197,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return
     }
     const blank = topics.topics.find(topic => topic.tabOpen && isBlank(topic))
+    directedTicket.current = undefined
     useIslandAskStore.getState().setOpen(undefined)
     select(undefined)
     if (blank) topics.switchTopic(blank.id)
@@ -1215,7 +1242,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         {tabs.slice(page * pageSize, (page + 1) * pageSize).map((item, index) => <div key={item.id} className="island-task-tab" data-selected={item.id === activeTab}>
           <button type="button" className="island-task-tab__title" aria-pressed={item.id === activeTab}
             title={item.task ? [item.task.request || item.title, labels[item.task.phase]].join('\n') : item.title} onClick={() => {
-              if (item.task) switchTask(item.task)
+              directedTicket.current = undefined
+              if (item.task) switchTask(item.task, true)
               else { select(undefined); setNewInput(false); useIslandAskStore.getState().setOpen(undefined); useIslandTopicStore.getState().switchTopic(item.id) }
               openChat()
             }}>

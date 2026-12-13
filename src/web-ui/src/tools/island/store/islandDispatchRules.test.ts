@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   baiduNavigation, deterministicIntentGuard, directSearchQuery, historyNavigationUrl, navigationUrl, realtimeInfoQuery,
-  resolveJevDecision, type TextIntent,
+  allowChatSearch, clarificationSlot, resolveJevDecision, type TextIntent,
 } from './islandDispatchRules'
 
 describe('resolveJevDecision 语义调度', () => {
@@ -73,6 +73,101 @@ describe('resolveJevDecision 语义调度', () => {
   })
 })
 
+describe('版本化语义头', () => {
+  const dimension = (label: string, confidence = 0.96, labels = ['qa', 'search', 'desktop', 'navigate',
+    'delegate', 'projects', 'tasks', 'followup', 'clarify', 'cancel']) => ({
+    label, confidence,
+    probabilities: Object.fromEntries(labels.map(k => [k, k === label ? confidence : (1 - confidence) / (labels.length - 1)])),
+  })
+  const continuation = (label: string) => dimension(label, 0.96, ['new', 'followup'])
+  const completeness = (label: string) => dimension(label, 0.96, ['complete', 'missing'])
+  const task = { id: 't1', title: '周报' }
+  const base = {
+    text: '这个词怎么解释', hasMaterials: false, legacyThreshold: 0.5, locale: 'zh-CN',
+    tasks: [task], linkedTaskIds: [task.id],
+  }
+  const guess: TextIntent = {
+    label: 'chat', head: 'route-v1', probabilities: { chat: 0.94, tool: 0.02, workbench: 0.02, action: 0.02 }, latency_ms: 32,
+    feature_version: 'spec-base-seedq', semantic: dimension('followup'),
+    continuation: continuation('followup'), completeness: completeness('complete'),
+  }
+  const create = {
+    ...guess, continuation: continuation('new'), semantic: dimension('delegate'),
+    sub_label: 'delegate', sub_probabilities: { delegate: 0.94, projects: 0.04, tasks: 0.02 },
+  }
+  const decide = (patch: Partial<TextIntent>) => resolveJevDecision({ ...base, guess: { ...guess, ...patch } })
+
+  it('纯语义修改仍需真实且唯一的关联目标', () => {
+    expect(decide({})).toMatchObject({ hint: 'followup', taskId: task.id })
+    expect(resolveJevDecision({ ...base, guess, linkedTaskIds: [] }).hint).toBe('clarify')
+    expect(resolveJevDecision({ ...base, guess, tasks: [task, { ...task, id: 't2' }], linkedTaskIds: ['t1', 't2'] }).hint).toBe('clarify')
+    expect(decide({ continuation: continuation('new') }).hint).toBe('clarify')
+    expect(decide({ completeness: completeness('missing') }).hint).toBe('clarify')
+    expect(decide({ semantic: dimension('followup', 0.57) }).hint).toBe('clarify')
+  })
+
+  it('语义新建仍须二级确认，故障和维度冲突均拒绝写入', () => {
+    expect(decide(create).hint).toBe('delegate')
+    for (const broken of [
+      { head: 'legacy-v1' }, { sub_label: undefined }, { sub_probabilities: { delegate: 0.56 } },
+      { continuation: undefined }, { completeness: undefined }, { completeness: completeness('missing') },
+      { continuation: continuation('followup') }, { semantic: dimension('delegate', 0.49) },
+      { semantic: { label: 'delegate', confidence: 1, probabilities: { delegate: 1 } } },
+      { continuation: { label: 'new', confidence: 0.7, probabilities: { new: 0.7, followup: 0.6 } } },
+      { probabilities: { chat: 0.94, action: -0.02, tool: 0.04, workbench: 0.04 } },
+      { semantic: undefined, model_version: 'broken' },
+      { semantic: dimension('delegate', Number.NaN) }, { feature_version: 'wrong' },
+    ]) expect(decide({ ...create, ...broken }).hint).toMatch(/^(qa|clarify)$/)
+  })
+
+  it('追问按缺失的参数分流，不会让用户选择不存在的任务', () => {
+    const semantic = dimension('clarify', 0.8)
+    const slot = (label: string, tasks: number) => clarificationSlot({ ...guess, label, semantic }, tasks, false)
+    semantic.probabilities.search = 0.1
+    expect(slot('tool', 0)).toBe('search')
+    semantic.probabilities.navigate = 0.15
+    expect(slot('action', 0)).toBe('navigate')
+    semantic.probabilities.followup = 0.18
+    expect(slot('workbench', 2)).toBe('followup')
+    expect(slot('workbench', 0)).toBe('file')
+    expect(clarificationSlot(undefined, 0, true)).toBe('file')
+    expect(clarificationSlot(undefined, 2, true)).toBe('followup')
+  })
+
+  it('本轮已有语义结论、分类失败或带本地材料时，chat state 无权自行联网', () => {
+    const legacy = { ...guess, semantic: undefined, feature_version: undefined }
+    expect(allowChatSearch(legacy, false)).toBe(true)
+    expect(allowChatSearch(undefined, false)).toBe(false)
+    expect(allowChatSearch(guess, false)).toBe(false)
+    expect(allowChatSearch(legacy, true)).toBe(false)
+    expect(allowChatSearch({ ...legacy, model_version: 'missing-head' }, false)).toBe(false)
+    for (const label of ['search', 'desktop']) {
+      expect(resolveJevDecision({ ...base, hasMaterials: true,
+        guess: { ...guess, semantic: dimension(label) } }).hint).toBe('qa')
+    }
+  })
+
+  it('自然语言原文不能触发工具，中文辅助头不参与外语回退', () => {
+    expect(resolveJevDecision({ ...base, text: '帮我搜搜', guess: { ...guess, semantic: dimension('qa') } }).hint).toBe('qa')
+    expect(decide({ semantic: dimension('search', 0.51) }).hint).toBe('qa')
+    expect(decide({ semantic: dimension('search', 0.89) }).hint).toBe('qa')
+    expect(decide({ semantic: dimension('search', 0.90) }).hint).toBe('search')
+    expect(decide({ semantic: dimension('search'), completeness: dimension('missing', 0.55, ['complete', 'missing']) }).hint).toBe('clarify')
+    expect(decide({ semantic: dimension('search') }).hint).toBe('search')
+    expect(decide({ semantic: dimension('projects') }).hint).toBe('projects')
+    const fallback = { ...guess, continuation: undefined, completeness: undefined }
+    expect(resolveJevDecision({ ...base, locale: 'en-US', guess: fallback }).hint).toBe('followup')
+    expect(resolveJevDecision({ ...base, locale: 'zh_TW', guess: fallback }).hint).toBe('clarify')
+    expect(resolveJevDecision({ ...base, locale: undefined, guess: fallback }).hint).toBe('clarify')
+  })
+
+  it('取消只处理本话题有待补充参数的请求', () => {
+    const cancel = { ...guess, semantic: dimension('cancel') }
+    expect(resolveJevDecision({ ...base, guess: cancel, pending: 'navigate' }).hint).toBe('cancel')
+    expect(resolveJevDecision({ ...base, guess: cancel }).hint).toBe('qa')
+  })
+})
+
 describe('deterministicIntentGuard 意图守卫', () => {
   it('知识问句不被词面拉去操作类', () => {
     expect(deterministicIntentGuard('怎么打开浏览器的无痕模式？')?.label).toBe('qa')
@@ -140,7 +235,7 @@ describe('deterministicIntentGuard 边界', () => {
   })
 })
 
-// 现行入口的确定性规则回放（计划 §3.4/§7.1）。顺序：
+// 历史入口的确定性规则回放，不参与当前 JEV 调度。原顺序：
 // 1) IslandChat.send 先取本地启动/别名/UI 停止路由；
 // 2) 无路由时 directSearchQuery 直接构造 search，不经过模型；
 // 3) 其余进入 decideIslandRequest：baiduNavigation → 附件 URL →

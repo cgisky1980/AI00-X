@@ -20,7 +20,7 @@ const source = load('islandDispatchRules.ts') + '\n' +
     'export async function decideIslandRequest')
 const rules = await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(source)).toString('base64'))
 
-function replay({id, turns, context, guess}) {
+function replay({id, turns, context, guess, locale, effective_locale}) {
   const text = turns.at(-1).content
   const hasMaterials = Boolean(context.materials)
   const linkedTaskIds = context.tasks ?? []
@@ -36,7 +36,8 @@ function replay({id, turns, context, guess}) {
     if (hint === 'followup') hint = 'clarify' // original host always asked to pick a task
     else if (hint === 'clarify' && !/打开|访问|浏览|进入|网址|链接|网站|查|搜|找/.test(text)) hint = 'qa'
   } else {
-    const result = rules.resolveJevDecision({text, hasMaterials, tasks, linkedTaskIds, guess, legacyThreshold: 0.5})
+    const result = rules.resolveJevDecision({text, hasMaterials, tasks, linkedTaskIds, guess, legacyThreshold: 0.5,
+      locale: effective_locale ?? locale, pending: context.pending})
     hint = result.hint
     reason = result.reason
     target = result.taskId

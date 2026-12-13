@@ -41,7 +41,7 @@ export interface SearchOutcome {
 
 /** 调度入口仅导出模型决策和参数校验，旧词面规则保留用于基线测试。 */
 export {
-  navigationUrl, intentHint, intentNeedsTool, resolveJevDecision,
+  navigationUrl, intentHint, intentNeedsTool, resolveJevDecision, allowChatSearch, clarificationSlot, type PendingAction,
 } from './islandDispatchRules'
 
 /** 宿主侧纯检索（不抓正文）：灵动岛快问快答先搜再答。 */
@@ -115,8 +115,8 @@ export async function classifyIslandText(text: string, locale?: string): Promise
       request: { payload: JSON.stringify({ text }), locale },
     })
     if (guess) {
-      const label = guess.sub_label ? `${guess.label}/${guess.sub_label}` : guess.label
-      recordIslandIntent({ source: 'rwkv-text', label, confidence: guess.probabilities[guess.label] ?? 0, latencyMs: guess.latency_ms })
+      const label = guess.semantic?.label ?? (guess.sub_label ? `${guess.label}/${guess.sub_label}` : guess.label)
+      recordIslandIntent({ source: 'rwkv-text', label, confidence: guess.semantic?.confidence ?? guess.probabilities[guess.label] ?? 0, latencyMs: guess.latency_ms })
       return guess
     }
   } catch {

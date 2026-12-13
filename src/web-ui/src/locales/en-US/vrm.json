@@ -8,7 +8,10 @@
     "to": "Speak to {{title}}",
     "closed": "Task closed. Select New task.",
     "pick": "Select the task to follow up.",
-    "targetQuestion": "What specifically would you like me to work on?",
+    "targetQuestion": "What would you like me to work on? You can share the text, data or link.",
+    "taskQuestion": "Which task should I continue? Select its tab.",
+    "queryQuestion": "What should I look up? Please include the name or location.",
+    "requestCancelled": "Cancelled the pending request.",
     "urlQuestion": "Which site should I open? Send the link or domain.",
     "sent": "Sent to {{title}}.",
     "saved": "Added a note to {{title}}."
