@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { recallIslandMemories, saveIslandPreference } from '../src/tools/island/store/islandMemory'
+import { forgetIslandMemories, isIslandMemoryWithheld, recallIslandMemories, saveIslandPreference, setIslandMemoryWithheld } from '../src/tools/island/store/islandMemory'
 import { buildTurnContext } from '../src/tools/island/store/islandContext'
 import { getAllMemories } from '@/infrastructure/api/aiMemoryApi'
 
@@ -24,10 +24,16 @@ vi.mock('@/infrastructure/api/aiMemoryApi', () => ({
     memories.items[index] = request
     return true
   }),
+  deleteMemory: vi.fn(async (id: string) => {
+    const index = memories.items.findIndex(item => item.id === id)
+    if (index < 0) return false
+    memories.items.splice(index, 1)
+    return true
+  }),
 }))
 
 describe('灵动岛记忆管理', () => {
-  beforeEach(() => { vi.clearAllMocks(); memories.items = [] })
+  beforeEach(() => { vi.clearAllMocks(); memories.items = []; setIslandMemoryWithheld(false) })
 
   it('同一类称呼偏好会更新旧卡，不会并存冲突卡', async () => {
     await saveIslandPreference('记住，叫我小陈')
@@ -91,5 +97,25 @@ describe('灵动岛记忆管理', () => {
     const r = await buildTurnContext({ utterance: '周报', history: [{role:'user',content:'上一轮'}] })
     expect(r.text).toContain('上一轮')
     expect(r.stats.memoryIds).toEqual([])
+  })
+
+  it('会话级暂不使用会隔离历史与记忆，恢复后重新可用', async () => {
+    memories.items = [{ id: '1', title: '偏好', content: '回答简短', type: 'user_habit', tags: ['island'], importance: 3, enabled: true }]
+    setIslandMemoryWithheld(true)
+    expect(isIslandMemoryWithheld()).toBe(true)
+    expect(await recallIslandMemories('回答风格', '')).toEqual([])
+    const hidden = await buildTurnContext({ utterance: '继续', history: [{ role: 'user', content: '旧内容' }] })
+    expect(hidden.text).not.toContain('旧内容')
+    setIslandMemoryWithheld(false)
+    expect((await recallIslandMemories('回答风格', '')).map(item => item.id)).toEqual(['1'])
+  })
+
+  it('忘记操作只删除灵动岛拥有的卡片', async () => {
+    memories.items = [
+      { id: 'island', title: '偏好', content: '回答简短', type: 'user_habit', tags: ['island'], enabled: true },
+      { id: 'manual', title: '设置', content: '项目规则', type: 'decision', tags: ['project'], enabled: true },
+    ]
+    expect(await forgetIslandMemories()).toBe(1)
+    expect(memories.items.map(item => item.id)).toEqual(['manual'])
   })
 })

@@ -1,7 +1,9 @@
 //! AI Memory Points API
 
 use ai00_x_core::infrastructure::PathManager;
-use ai00_x_core::service::ai_memory::{AIMemory, AIMemoryManager, MemoryKind, MemoryScope, MemoryType};
+use ai00_x_core::service::ai_memory::{
+    AIMemory, AIMemoryManager, MemoryKind, MemoryScope, MemoryType,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::State;
@@ -66,8 +68,12 @@ pub async fn add_memory(
     if let Some(tags) = request.tags {
         memory.tags = tags;
     }
-    if let Some(kind) = request.kind { memory.kind = kind; }
-    if let Some(scope) = request.scope { memory.scope = scope; }
+    if let Some(kind) = request.kind {
+        memory.kind = kind;
+    }
+    if let Some(scope) = request.scope {
+        memory.scope = scope;
+    }
 
     manager.add_memory(memory).await.map_err(|e| e.to_string())
 }

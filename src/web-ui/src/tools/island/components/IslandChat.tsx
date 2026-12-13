@@ -12,7 +12,7 @@ import { refreshRegions } from '../../../infrastructure/overlay'
 import { useIslandMaterials, type IslandMaterial, type IslandScreenRect } from '../store/islandMaterials'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/DshAPI'
-import { saveIslandPreference, skipIslandMemory } from '../store/islandMemory'
+import { forgetIslandMemories, saveIslandPreference, setIslandMemoryWithheld, skipIslandMemory } from '../store/islandMemory'
 import {
   active, intentLabels, isAcceptanceRequest, isApprovalRequest, labels, transition,
   isPageSummary, submit, newTicket,
@@ -61,6 +61,10 @@ function preferenceKind(text: string): 'explicit' | 'confirm' | 'none' {
   if (WEAK_PREFERENCE_RE.test(text)) return 'confirm'
   return 'none'
 }
+
+const WITHHOLD_RE = /^(?:暂时|先|本次)?(?:不要|别|不用|禁止)(?:再)?(?:使用|参考|读取|调用|用)?(?:我的|之前的|历史|长期|已有|过去的)*(?:记忆|偏好)[。！!\s]*$/
+const RESUME_MEMORY_RE = /^(?:恢复|重新)(?:使用|读取|参考)(?:我的)?(?:记忆|偏好)[。！!\s]*$/
+const FORGET_MEMORY_RE = /^(?:忘掉|忘记|删除)(?:我在灵动岛保存的)?(?:所有)?(?:长期)?(?:记忆|偏好)[。！!\s]*$/
 
 interface CandidateAnswer {
   askKey: string
@@ -577,6 +581,20 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const singleControl = /^(?:停止播报|别念了|别读了|闭嘴|停止朗读)[。！!\s]*$/.test(text.trim())
     // 显式记忆指令直接写入，关于今后如何互动的偏好先确认。
     const preference = dest?.startsWith('ask:') || /[，,；;。].*(?:再|并且|然后|接着)/.test(text) ? 'none' : preferenceKind(text)
+
+    if (WITHHOLD_RE.test(text.trim())) {
+      setIslandMemoryWithheld(true)
+      return { text: '好的，本次对话暂不使用长期记忆。', speak: false, handled: true }
+    }
+    if (RESUME_MEMORY_RE.test(text.trim())) {
+      setIslandMemoryWithheld(false)
+      return { text: '已恢复使用长期记忆。', speak: false, handled: true }
+    }
+    if (FORGET_MEMORY_RE.test(text.trim())) {
+      const count = await forgetIslandMemories()
+      setIslandMemoryWithheld(false)
+      return { text: count ? `已删除 ${count} 条灵动岛记忆。` : '当前没有可删除的灵动岛记忆。', speak: false, handled: true }
+    }
 
     const baseDesk = useConcierge.getState().desk
     const selected = dest ? baseDesk.tickets.find(item => item.id === dest && !item.dismissed) : undefined

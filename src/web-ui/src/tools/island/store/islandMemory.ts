@@ -1,4 +1,4 @@
-import { addMemory, getAllMemories, updateMemory, type AIMemory } from '@/infrastructure/api/aiMemoryApi'
+import { addMemory, deleteMemory, getAllMemories, updateMemory, type AIMemory } from '@/infrastructure/api/aiMemoryApi'
 
 const normalize = (s: string) => s.normalize('NFKC').trim().toLowerCase()
 const prefix = /^(?:请帮我|帮我|请|你)?(?:记住|记一下|记下来|记着)[，,：:\s]*/
@@ -15,6 +15,24 @@ function preferenceSlot(text: string) {
 const owned = (m: AIMemory) => m.type === 'user_habit' && m.tags.includes('island')
 
 let pendingWrite = Promise.resolve()
+let withheldForSession = false
+
+/** 会话级 Withhold。只存在内存中，重启或显式恢复后失效。 */
+export function setIslandMemoryWithheld(withheld: boolean) {
+  withheldForSession = withheld
+}
+
+export function isIslandMemoryWithheld() {
+  return withheldForSession
+}
+
+/** 仅删除明确归属于灵动岛的偏好卡，避免误删用户在设置中维护的记忆。 */
+export async function forgetIslandMemories() {
+  const memories = await getAllMemories()
+  const ownedMemories = memories.filter(m => m.tags.includes('island'))
+  const results = await Promise.all(ownedMemories.map(memory => deleteMemory(memory.id)))
+  return results.filter(Boolean).length
+}
 
 export function saveIslandPreference(text: string) {
   const write = pendingWrite.then(() => persistPreference(text))
@@ -62,7 +80,7 @@ export function skipIslandMemory(query: string) {
 
 export async function recallIslandMemories(query: string, seen: string) {
   const input = normalize(query)
-  if (!input || skipIslandMemory(input)) return []
+  if (!input || withheldForSession || skipIslandMemory(input)) return []
   const keys = terms(input)
   const overlap = (s: string) => [...terms(s)].filter(t => keys.has(t)).length
   const memories = await getAllMemories()

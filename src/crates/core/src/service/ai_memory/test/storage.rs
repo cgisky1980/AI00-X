@@ -15,7 +15,8 @@ fn legacy_defaults_and_expired_memories_are_safe() {
         "id": "legacy", "title": "t", "content": "c", "type": "user_habit",
         "tags": [], "source": "legacy", "created_at": "2024-01-01T00:00:00Z",
         "updated_at": "2024-01-01T00:00:00Z", "importance": 3, "enabled": true
-    })).unwrap();
+    }))
+    .unwrap();
     assert_eq!(legacy.kind, MemoryKind::Fact);
     assert_eq!(legacy.scope, MemoryScope::User);
     assert!(legacy.is_valid_now());

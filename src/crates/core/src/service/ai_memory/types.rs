@@ -89,7 +89,9 @@ pub struct AIMemory {
     pub valid_until: Option<String>,
 }
 
-fn default_confidence() -> f32 { 1.0 }
+fn default_confidence() -> f32 {
+    1.0
+}
 
 impl AIMemory {
     /// Creates a new memory point.
@@ -118,10 +120,12 @@ impl AIMemory {
     pub fn is_valid_now(&self) -> bool {
         let now = chrono::Utc::now();
         let after_start = self.valid_from.as_deref().map_or(true, |value| {
-            chrono::DateTime::parse_from_rfc3339(value).map_or(true, |date| now >= date.with_timezone(&chrono::Utc))
+            chrono::DateTime::parse_from_rfc3339(value)
+                .map_or(true, |date| now >= date.with_timezone(&chrono::Utc))
         });
         let before_end = self.valid_until.as_deref().map_or(true, |value| {
-            chrono::DateTime::parse_from_rfc3339(value).map_or(true, |date| now <= date.with_timezone(&chrono::Utc))
+            chrono::DateTime::parse_from_rfc3339(value)
+                .map_or(true, |date| now <= date.with_timezone(&chrono::Utc))
         });
         after_start && before_end
     }
@@ -186,7 +190,10 @@ impl MemoryStorage {
 
     /// Returns enabled memory points.
     pub fn get_enabled_memories(&self) -> Vec<&AIMemory> {
-        self.memories.iter().filter(|m| m.enabled && m.is_valid_now()).collect()
+        self.memories
+            .iter()
+            .filter(|m| m.enabled && m.is_valid_now())
+            .collect()
     }
 
     /// Updates metadata.

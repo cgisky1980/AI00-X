@@ -10,7 +10,7 @@
  * 工具结果 / 附件等资料由调用方单独拼在后面，不参与这里的预算，
  * 避免旧实现 `.slice(0, 3000)` 把 <tool_result> 从中间截断。
  */
-import { recallIslandMemories, skipIslandMemory } from './islandMemory'
+import { isIslandMemoryWithheld, recallIslandMemories, skipIslandMemory } from './islandMemory'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
 import { stripIslandToolCalls } from './islandEmotion'
@@ -105,7 +105,7 @@ export async function buildTurnContext(input: {
   const budget = Math.max(0, Math.floor(input.budget ?? TURN_CONTEXT_BUDGET))
   // 预留四组 Markdown 围栏及组间的换行。
   const available = Math.max(0, budget - 4 * 12 - 3)
-  const skipHistory = skipIslandMemory(input.utterance)
+  const skipHistory = isIslandMemoryWithheld() || skipIslandMemory(input.utterance)
   const topic = skipHistory ? undefined : useIslandTopicStore.getState().getTopic(input.topicId ?? '')
   const caps = {
     p0: Math.min(300, Math.floor(available * 0.15)),
