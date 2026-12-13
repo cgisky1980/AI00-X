@@ -1,0 +1,90 @@
+import { addMemory, getAllMemories, updateMemory, type AIMemory } from '@/infrastructure/api/aiMemoryApi'
+
+const normalize = (s: string) => s.normalize('NFKC').trim().toLowerCase()
+const prefix = /^(?:请帮我|帮我|请|你)?(?:记住|记一下|记下来|记着)[，,：:\s]*/
+const generic = new Set(['以后', '今后', '默认', '记住', '帮我', '我的', '一下', '请用', '使用', '这个', '那个', '怎么', '什么', '可以', '今天', '之前', '不要', '需要', '喜欢', '灵动', '动岛', '偏好'])
+
+// 只合并整句无条件的偏好。带项目、时间或其他条件的原话独立保留。
+function preferenceSlot(text: string) {
+  const value = text.trim().replace(prefix, '').replace(/^(?:以后|今后|往后)[，,\s]*/, '')
+    .replace(/^(?:请|你)?(?:默认)?/, '').replace(/[。！!]+$/, '')
+  if (/^(?:叫我|称呼我)[\p{L}\d_-]{1,16}$/u.test(value)) return '称呼'
+  if (/^用(?:中文|汉语|英文|英语|日文|日语)(?:回答|回复|交流)(?:我)?$/.test(value)) return '回答语言'
+}
+
+const owned = (m: AIMemory) => m.type === 'user_habit' && m.tags.includes('island')
+
+let pendingWrite = Promise.resolve()
+
+export function saveIslandPreference(text: string) {
+  const write = pendingWrite.then(() => persistPreference(text))
+  pendingWrite = write.catch(() => {})
+  return write
+}
+
+async function persistPreference(text: string) {
+  const content = text.trim()
+  if (!content.replace(prefix, '').trim()) throw new Error('Empty preference')
+  const slot = preferenceSlot(content)
+  const existing = (await getAllMemories()).filter(m => m.enabled && owned(m))
+  const same = existing.filter(m => slot ? preferenceSlot(m.content) === slot : m.content.trim() === content)
+  if (same.length > 1 && slot) throw new Error('Ambiguous preference')
+  const previous = same[0]
+  if (previous?.content.trim() === content) return
+  const title = slot ? `灵动岛偏好·${slot}` : '灵动岛偏好'
+  if (previous) {
+    const ok = await updateMemory({ ...previous, title, content })
+    if (!ok) throw new Error('Preference no longer exists')
+  } else {
+    await addMemory({ title, content, type: 'user_habit', importance: 3, tags: ['island'] })
+  }
+}
+
+function terms(text: string) {
+  const result = new Set<string>()
+  for (const token of normalize(text).match(/\p{Script=Han}+|[\p{Script=Latin}\d_]+/gu) ?? []) {
+    if (token.length < 2) continue
+    if (!/\p{Script=Han}/u.test(token)) result.add(token)
+    else {
+      const letters = Array.from(token)
+      for (let i = 1; i < letters.length; i++) {
+        const pair = letters[i - 1] + letters[i]
+        if (!generic.has(pair)) result.add(pair)
+      }
+    }
+  }
+  return result
+}
+
+export function skipIslandMemory(query: string) {
+  return /(?:别|不要|不用|不许|禁止|暂不|不)(?:再)?(?:使用|参考|读取|调用|用)?(?:我的|之前的|历史|长期|已有|过去的)*(?:记忆|偏好)/.test(normalize(query))
+}
+
+export async function recallIslandMemories(query: string, seen: string) {
+  const input = normalize(query)
+  if (!input || skipIslandMemory(input)) return []
+  const keys = terms(input)
+  const overlap = (s: string) => [...terms(s)].filter(t => keys.has(t)).length
+  const memories = await getAllMemories()
+  const used = new Set<string>()
+  const background = normalize(seen)
+  return memories.filter(m => m.enabled && m.content.trim() && !background.includes(normalize(m.content)))
+    .map(m => {
+      const slot = owned(m) && preferenceSlot(m.content)
+      const personal = slot === '称呼' && /叫我|称呼|我叫什么/.test(input)
+        || slot === '回答语言' && /语言|用什么话|怎么回复/.test(input)
+      const title = m.title.startsWith('灵动岛偏好') ? '' : m.title
+      const tags = m.tags.filter(t => t !== 'island').join(' ')
+      const score = (personal ? 8 : 0) + 3 * overlap(tags) + 2 * overlap(title) + overlap(m.content.slice(0, 240))
+      return { m, score }
+    })
+    .filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score || b.m.importance - a.m.importance || b.m.updated_at.localeCompare(a.m.updated_at))
+    .map(item => item.m)
+    .filter(m => {
+      const key = normalize(m.content)
+      if (used.has(key)) return false
+      used.add(key)
+      return true
+    })
+}

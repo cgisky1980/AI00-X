@@ -12,7 +12,7 @@ import { refreshRegions } from '../../../infrastructure/overlay'
 import { useIslandMaterials, type IslandMaterial, type IslandScreenRect } from '../store/islandMaterials'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/DshAPI'
-import { addMemory } from '@/infrastructure/api/aiMemoryApi'
+import { saveIslandPreference, skipIslandMemory } from '../store/islandMemory'
 import {
   active, intentLabels, isAcceptanceRequest, isApprovalRequest, labels, transition,
   isPageSummary, submit, newTicket,
@@ -49,14 +49,14 @@ import {
 const TOOL_GATE_THRESHOLD = 0.5
 
 /** 「这次/本次/当前」类选择只属于当前题，绝不写长期偏好。 */
-const EPHEMERAL_RE = /这次|本次|当前|这一回/
+const EPHEMERAL_RE = /这次|本次|当前|这一回|(?:不要|别|不用|不必)(?:再)?记(?:住|录)?/
 /** 明确的长期偏好指令；只有「记住/记一下…」才是用户显式授权。 */
 const STRONG_PREFERENCE_RE = /^(?:请|请帮我|帮我|你)?(?:记住|记一下|记下来|记着)[，：:\s]*/
 /** 只说了「以后/今后…」但没有「记住」等明确指令：先确认。 */
 const WEAK_PREFERENCE_RE = /^(?:以后|今后|往后)[，,\s]*(?:请|你|叫我|称呼我|回答我时|回复我时|默认)/
 
 function preferenceKind(text: string): 'explicit' | 'confirm' | 'none' {
-  if (EPHEMERAL_RE.test(text)) return 'none'
+  if (EPHEMERAL_RE.test(text) || skipIslandMemory(text)) return 'none'
   if (STRONG_PREFERENCE_RE.test(text)) return 'explicit'
   if (WEAK_PREFERENCE_RE.test(text)) return 'confirm'
   return 'none'
@@ -273,13 +273,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   async function rememberPreference(text: string, source: '文字' | '语音', topicId: string) {
     let receipt: string
     try {
-      await addMemory({
-        title: '灵动岛偏好',
-        content: text.trim(),
-        type: 'user_habit',
-        importance: 3,
-        tags: ['island'],
-      })
+      await saveIslandPreference(text)
       receipt = `记住了：${text.trim()}`
     } catch {
       receipt = '没能写入长期记忆'
@@ -430,10 +424,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const turnContext = await buildTurnContext({
         topicId,
         utterance: requestText,
+        allowMemory: !vision && !isPageSummary(requestText) && !materials.some(item => item.image),
         history,
         slots: pendingSlot ? { pendingTool: `${pendingSlot.kind === 'navigate' ? '导航' : '搜索'}（等待参数）` } : undefined,
       })
-      const background = [buildTopicPrompt(topicId), turnContext.memoryText].filter(Boolean).join('\n\n')
+      const skipHistory = skipIslandMemory(requestText)
+      const background = skipHistory ? undefined : buildTopicPrompt(topicId)
       const persona = buildPersonaPrompt(getIslandPersona(), 'chat')
       const systemPrompt = [background, persona].filter(Boolean).join('\n\n')
       const page = isPageSummary(requestText)
@@ -454,7 +450,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         ...fileContents,
         ...(documentText ? [JSON.stringify({ 当前网页正文: documentText })] : []),
       ].join('\n')
-      const prompt = [requestText, materialText].filter(Boolean).join('\n\n')
+      const prompt = [turnContext.memoryText, requestText, materialText].filter(Boolean).join('\n\n')
       const images = materials.flatMap(item => item.image ? [{ type: 'image_url', image_url: { url: item.image } }] : []).slice(-4)
       if ((vision || page) && !images.length && !documentText && !hasSelection && window?.rect) {
         const png = await invoke<string>('island_capture_region', { ...window.rect })
@@ -552,7 +548,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               ? '上面的搜索结果状态不是 ok：只能如实说明这次没拿到可靠信息，不得给出具体事实、数字、价格、日期或来源，也不得声称已经查到。'
               : '',
         ].filter(Boolean).join('\n\n'),
-        history,
+        history: skipHistory ? [] : history,
       })).text
       answer = stripIslandToolCalls(answer)
       if (!speechLines(answer).length) throw new Error('Empty reply')
@@ -640,6 +636,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
 
     if (preference !== 'none') {
+      setPendingPreference(undefined)
       const { topicId } = beginTurn()
       if (preference === 'explicit') {
         const receipt = await rememberPreference(text, source, topicId)

@@ -1,6 +1,4 @@
 import { aiApi, type AiCompleteOnceRequest } from '@/infrastructure/api/service-api/AIApi'
-import { getAllMemories } from '@/infrastructure/api/aiMemoryApi'
-import { selectRelevantMemories } from '@/agent/orchestrator/delegation'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
 import { stripIslandToolCalls } from './islandEmotion'
@@ -48,31 +46,6 @@ export function buildTopicPrompt(topicId?: string): string | undefined {
   if (topic.decisions.length) lines.push(`已决定：${topic.decisions.join('；')}`)
   if (tasks.length) lines.push(`关联任务：${tasks.join('；')}`)
   return lines.join('\n')
-}
-
-/**
- * 长期偏好片段：只读已启用记忆，按当前话题文本挑最多 3 条相关项。
- * 读取失败不阻断回答。
- */
-export async function buildLongTermMemoryPrompt(topicId?: string, query = ''): Promise<string | undefined> {
-  const topic = useIslandTopicStore.getState().getTopic(topicId)
-  if (!topic) return undefined
-  try {
-    const enabled = (await getAllMemories()).filter(memory => memory.enabled !== false)
-    if (!enabled.length) return undefined
-    const haystack = [
-      topic.title,
-      topic.summary,
-      ...topic.messages.slice(-6).map(message => message.text),
-    ].filter(Boolean).join('\n')
-    const picked = selectRelevantMemories(enabled, query || haystack, false).slice(0, 3)
-    if (!picked.length) return undefined
-    return [
-      ...picked.map(memory => `- ${memory.title}：${memory.content}`),
-    ].join('\n')
-  } catch {
-    return undefined
-  }
 }
 
 function fallbackSummary(topic: IslandTopic, earlier: IslandTopic['messages']) {
