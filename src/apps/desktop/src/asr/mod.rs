@@ -1,4 +1,3 @@
-pub mod aligner;
 pub mod audio;
 mod dylib;
 pub mod engine;

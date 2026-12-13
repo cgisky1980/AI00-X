@@ -9,8 +9,6 @@ import { api } from '@/infrastructure/api/service-api/ApiClient';
 import { createTauriCommandError } from '@/infrastructure/api/errors/TauriCommandError';
 import { tokenManager } from '@/infrastructure/auth/TokenManager';
 import type {
-  AceStepAlignLyricsRequest,
-  AceStepAlignLyricsResult,
   AceStepCatalogEntry,
   AceStepDownloadProgress,
   AceStepGenerateRequest,
@@ -28,8 +26,6 @@ import type {
   AceStepSessionMeta,
   AceStepStatus,
   AceStepSynthLoadRequest,
-  AsrAlignerProgress,
-  AsrAlignerStatus,
   PackageSongRequest,
   PackageSongResult,
   SongEntry,
@@ -168,59 +164,6 @@ export class AceStepService {
       });
     } catch (error) {
       throw createTauriCommandError('acestep_web_search', error, { query });
-    }
-  }
-
-  /**
-   * Generate timestamped LRC lyrics for a generated song.
-   *
-   * Spawns `uv run scripts/align_lyrics.py` which uses the official
-   * `qwen-asr` package's Qwen3ForcedAligner to align the lyrics text to the
-   * generated audio. The first run downloads the model (~1.7 GB) to the
-   * HuggingFace cache; subsequent runs load from cache (~3-5 s).
-   *
-   * Returns the LRC text and the path where the .lrc file was saved.
-   */
-  async alignLyrics(
-    request: AceStepAlignLyricsRequest,
-  ): Promise<AceStepAlignLyricsResult> {
-    try {
-      return await api.invoke<AceStepAlignLyricsResult>('acestep_align_lyrics', {
-        request,
-      });
-    } catch (error) {
-      throw createTauriCommandError('acestep_align_lyrics', error, request);
-    }
-  }
-
-  // ---- ForcedAligner model download (Qwen3-ForcedAligner-0.6B GGUF) ----
-
-  /** Query the local ForcedAligner GGUF file presence + live download progress. */
-  async getAlignerStatus(): Promise<AsrAlignerStatus> {
-    try {
-      return await api.invoke<AsrAlignerStatus>('asr_get_aligner_status');
-    } catch (error) {
-      throw createTauriCommandError('asr_get_aligner_status', error);
-    }
-  }
-
-  /** Start downloading the ForcedAligner GGUF (~994 MB). Returns the task id. */
-  async downloadAligner(): Promise<string> {
-    try {
-      return await api.invoke<string>('asr_download_aligner');
-    } catch (error) {
-      throw createTauriCommandError('asr_download_aligner', error);
-    }
-  }
-
-  /** Poll the live download progress of the ForcedAligner GGUF. */
-  async pollAlignerProgress(): Promise<AsrAlignerProgress | null> {
-    try {
-      return await api.invoke<AsrAlignerProgress | null>(
-        'asr_poll_aligner_progress',
-      );
-    } catch (error) {
-      throw createTauriCommandError('asr_poll_aligner_progress', error);
     }
   }
 

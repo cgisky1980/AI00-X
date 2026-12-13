@@ -325,60 +325,6 @@ export interface AceStepSearchResult {
   snippet: string;
 }
 
-// ---- Lyrics alignment (Qwen3-ForcedAligner-0.6B pure-Rust inference) ----
-
-/** Request payload for the acestep_align_lyrics command. */
-export interface AceStepAlignLyricsRequest {
-  audioPath: string;
-  lyrics: string;
-  language?: string;
-  modelDir?: string;
-  outputDir?: string;
-}
-
-/** Result of the acestep_align_lyrics command. */
-export interface AceStepAlignLyricsResult {
-  /** LRC-formatted lyrics string (standard `[mm:ss.xx]line` format). */
-  lrc: string;
-  /** Path where the LRC file was saved. */
-  lrcPath: string;
-  /** Number of aligned word/character entries. */
-  wordCount: number;
-  /** Number of LRC lines emitted. */
-  lineCount: number;
-}
-
-// ---- ForcedAligner model download ----
-
-/** Status of the local ForcedAligner GGUF model file. */
-export interface AsrAlignerStatus {
-  /** Absolute local path where the file is expected. */
-  localPath: string;
-  /** True when the file exists on disk. */
-  exists: boolean;
-  /** File size in bytes (0 if not exists). */
-  localSize: number;
-  /** Expected file size in bytes (for progress display). */
-  expectedSize: number;
-  /** Download state: 'idle' | 'pending' | 'downloading' | 'completed' | 'failed'. */
-  downloadState: string;
-  /** Download progress in bytes. */
-  downloadProgress: number;
-  /** Download total in bytes (null if unknown / no download in progress). */
-  downloadTotal: number | null;
-  /** Last error message if the download failed. */
-  downloadError: string | null;
-}
-
-/** Live download progress for the ForcedAligner GGUF. */
-export interface AsrAlignerProgress {
-  taskId: string;
-  state: string;
-  progress: number;
-  total: number | null;
-  error: string | null;
-}
-
 /** Frontend chat message (extends the wire type with rendering metadata). */
 export interface ChatMessage {
   id: string;

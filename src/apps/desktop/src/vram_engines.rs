@@ -147,48 +147,12 @@ impl ManagedEngine for TtsEngine {
     worker_engine_impl!(TTS_CONTROL, 1);
 }
 
-// ---------------------------------------------------------------------------
-// qwen3_fa (forced aligner — status reporting only)
-//
-// 模型本身每次对齐 fa_create → 用完 drop(fa_destroy)，显存即用即释；
-// 进程生命周期常驻的只有 DLL 代码（系统内存，非显存）。
-// 因此 is_resident=false：不作为常驻显存引擎上报，也不参与驱逐候选
-// （此前 resident=true 使它成为必然失败的驱逐候选，还会中断
-// ensure_capacity 的驱逐循环——2026-09-01 Qwen3.8 27B 显存不足实测）。
-// ---------------------------------------------------------------------------
-
-struct Qwen3FaEngine;
-impl ManagedEngine for Qwen3FaEngine {
-    fn id(&self) -> &str {
-        "qwen3-fa"
-    }
-    fn display_name(&self) -> String {
-        "语音对齐".to_string()
-    }
-    fn priority(&self) -> i32 {
-        3
-    }
-    fn is_resident(&self) -> bool {
-        false
-    }
-    fn estimate_vram_bytes(&self) -> Option<u64> {
-        Some(300 * 1024 * 1024)
-    }
-    fn last_used_ms(&self) -> u64 {
-        0
-    }
-    fn evict(&self) -> Result<(), String> {
-        Err("qwen3-fa does not support eviction".to_string())
-    }
-}
-
 /// Register all governed engines with the VRAM manager (idempotent).
 pub fn register_worker_engines() {
     static DONE: std::sync::Once = std::sync::Once::new();
     DONE.call_once(|| {
         crate::vram_manager::register_engine(Arc::new(AsrEngine));
         crate::vram_manager::register_engine(Arc::new(TtsEngine));
-        crate::vram_manager::register_engine(Arc::new(Qwen3FaEngine));
     });
 }
 
