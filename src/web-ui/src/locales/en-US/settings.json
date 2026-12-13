@@ -255,7 +255,8 @@
       "configured": "Configured",
       "loaded": "Loaded",
       "model": "Backbone model",
-      "head": "Intent head"
+      "head": "Intent head",
+      "workbenchHead": "Workbench head"
     },
     "tts": {
       "title": "Speech synthesis (TTS)",

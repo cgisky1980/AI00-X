@@ -29,8 +29,7 @@ import { readBrowserPage, type BrowserPage } from '../store/browserContext'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { classifyIslandText, deterministicNavigation, directSearchQuery, navigationUrl, realtimeInfoQuery, runIslandTurn, searchWeb, fullLaunch, type Decision, type SearchOutcome } from '../store/islandDispatch'
-import { generateIslandAck } from '../store/islandAcks'
+import { classifyIslandText, deterministicIntentGuard, deterministicNavigation, directSearchQuery, historyNavigationUrl, intentHint, intentNeedsTool, isFollowupCue, navigationUrl, realtimeInfoQuery, runIslandTurn, searchWeb, fullLaunch, type Decision, type SearchOutcome } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -215,7 +214,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const [pendingTypedText, setPendingTypedText] = useState('')
   const [pendingPreference, setPendingPreference] = useState<{ text: string; source: '文字' | '语音'; topicId: string }>()
   const voiceStop = useRef<() => void>(() => {})
-  const voiceAck = useRef<(text: string) => void>(() => {})
   const input = useRef<HTMLInputElement>(null)
 
 
@@ -610,11 +608,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
 
   async function dispatch(text: string, source: '文字' | '语音', dest: string | undefined, intent: IntentGuess | undefined, requestId: string) {
     const singleControl = /^(?:停止播报|别念了|别读了|闭嘴|停止朗读)[。！!\s]*$/.test(text.trim())
-    /** 语音输入在 JEV/路由后先应一声：本地即时拼句，0 延迟。 */
-    function earlyAck(label?: string, target?: string) {
-      if (source !== '语音') return
-      voiceAck.current(generateIslandAck(text, label, target))
-    }
     // 显式记忆指令直接写入，关于今后如何互动的偏好先确认。
     const preference = dest?.startsWith('ask:') || /[，,；;。].*(?:再|并且|然后|接着)/.test(text) ? 'none' : preferenceKind(text)
 
@@ -716,7 +709,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const cuaReply = /^(?:停|停下|停止|取消|算了|别操作了|停止操作|允许|我允许|允许执行|拒绝|不允许|开始|继续|好|可以|对|开始操作)[。！!？?]*$/.test(text.trim())
     const conversation = selected?.cua && cuaReply ? selected : undefined
     if (conversation && !singleControl) {
-      earlyAck('desktop')
       const result = await answerIslandCua(conversation, text)
       if (result) return clarify(result, beginTurn().topicId)
     }
@@ -728,7 +720,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     const browserTask = selected && (selected.browserUrl || (selected.goal && !selected.taskId && !selected.cua && !selected.agentSessionId))
     if (selected && !browserTask && !globalBrowserCommand(text)) {
-      earlyAck('followup')
       const { topicId, materials } = beginTurn()
       if (selected.cua?.approval || selected.cua?.scope) return clarify(selected.waiting || labels.question, topicId)
       const prompt = [text, ...materials.map(item => JSON.stringify({ 附件: item.label, 路径: item.files, 选区: item.selection, 文件夹: item.folder }))].join('\n')
@@ -770,7 +761,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 显式「搜索/查一下」先本地取词条，省掉一次可能十几秒的语义路由。
     const fastQuery = !route || route.kind === 'none' ? directSearchQuery(text, materials.length > 0) : undefined
     if (slot && pending) {
-      earlyAck(pending.kind)
       if (pending.kind === 'search') {
         decision = { kind: 'search', steps: [], query: `${pending.base} ${slot}`.trim() }
       } else {
@@ -780,24 +770,37 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
     }
     if (!decision && fastQuery) {
-      earlyAck('search')
       decision = { kind: 'search', steps: [], query: fastQuery }
     }
     // 「就在这个页面/百度里搜索 X」：有当前浏览页就直接在该引擎里搜。
     if (!decision && browserPage) {
       const url = browserSearchTarget(browserPage, text)
       if (url) {
-        earlyAck('navigate')
         decision = { kind: 'navigate', url, steps: [] }
       }
     }
+    // 「回到刚才的网址」：历史里有链接就不再追问 URL。
+    if (!decision) {
+      const recalled = historyNavigationUrl(text, history)
+      if (recalled) decision = { kind: 'navigate', url: recalled, steps: [] }
+    }
     if (!decision && !fullLaunch(text, route) && route?.kind !== 'aliasSaved' && route?.kind !== 'uiStop') {
+      // 固定句式先过确定性守卫（知识问句/项目任务实体查询），再让线性头补位；
+      // 守卫命中时连带决定要不要工具，避免「怎么打开无痕模式」被词面拉去桌面操作。
+      const guard = deterministicIntentGuard(text, materials.length > 0)
       const guess = await classifyIslandText(text)
-      earlyAck(guess?.label ?? intent?.label, route?.kind === 'launch' ? route.target.label : undefined)
       route = undefined
-      const hint = guess?.label ?? intent?.label
-      // 第一层只判「要不要工具」：P(工具) = 1 - P(qa)。本地头不可用时按不要工具处理。
-      const needsTool = guess ? 1 - (guess.probabilities.qa ?? 0) >= TOOL_GATE_THRESHOLD : false
+      // 两级头把 workbench 细分成 delegate/projects/tasks；「继续/沿用上次」这类
+      // 跟进请求 JEV-2 分不出来，按确定性短语回落到 followup，避免误建新委托。
+      const guessHint = guess?.head === 'route-v1' && guess.label === 'workbench' && isFollowupCue(text)
+        ? 'followup'
+        : intentHint(guess, text)
+      if (guard && guessHint && guessHint !== guard.label) {
+        recordIslandIntent({ source: 'rule', label: `${guessHint}→${guard.label}（${guard.rule}）`, confidence: 1 })
+      }
+      const hint = guard?.label ?? guessHint ?? intent?.label
+      // 第一层只判「要不要工具」：新头 chat 直接本地 chat；旧头按 P(non-qa)。
+      const needsTool = guard ? guard.label !== 'qa' : intentNeedsTool(guess, TOOL_GATE_THRESHOLD)
       try {
         if (!needsTool) {
           // 不要工具：直接进本地 chat state。
@@ -1015,7 +1018,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
   const speak = useRef(voice.speak)
   speak.current = voice.speak
-  voiceAck.current = (text) => { void voice.speakAck(text) }
   useEffect(() => {
     const previous = workbenchPhases.current
     workbenchPhases.current = new Map(desk.tickets.map(item => [item.id, item.phase]))

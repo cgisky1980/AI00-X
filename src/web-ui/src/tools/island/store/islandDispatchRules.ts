@@ -72,6 +72,17 @@ const TASK_COUNT_RE = /几项任务|几个任务/
 const COMMISSION_RE = /委托.{0,10}(?:哪些|哪几个|有没有|显示|列出|找找|所有|几个)|(?:有哪些|哪几个|有没有|显示|列出|找找|所有|几个).{0,10}委托/
 const PROJECT_LIST_RE = /(?:所有|全部|列出|显示|看看|有哪些|哪些|多少个?|几个|拉一下|拉取).{0,6}项目|项目.{0,6}(?:总数|名称|简介|列表|多少个?|有多少)|有没有.{0,8}叫.{0,8}项目/
 const FOLLOWUP_CUE_RE = /继续|接着|沿用|照旧|原来|之前|上次|上一次|原计划/
+/** 工作台跟进语义：JEV-2 只分 delegate/projects/tasks，靠这条回落到 followup。 */
+export function isFollowupCue(text: string): boolean {
+  return FOLLOWUP_CUE_RE.test(text)
+}
+
+/** JEV-1 的 action 类混了导航与桌面操作；窗口/系统动作回桌面，其余按导航处理。 */
+const DESKTOP_CUE_RE = /窗口|屏幕|任务栏|托盘|系统设置|无痕|音量|亮度|安装|卸载|重命名|改名为|复制到|移动到/
+const WEB_OBJ_RE = /网址|网站|链接|网页|浏览器/
+export function isDesktopActionCue(text: string): boolean {
+  return DESKTOP_CUE_RE.test(text) && !WEB_OBJ_RE.test(text)
+}
 const STATUS_RE = /做了吗|完成了吗|做完了吗|好了吗|做到哪|进行到哪/
 const STATUS_OBJ_RE = /那项|这项|任务|委托|事项|项目/
 const WHERE_RE = /(?:那项|这项|那个任务|这个任务).{0,8}(?:在哪里|在哪|哪儿)/

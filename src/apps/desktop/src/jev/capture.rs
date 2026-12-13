@@ -28,6 +28,9 @@ struct CaptureRecord<'a> {
     payload: serde_json::Value,
     predicted: &'a str,
     probabilities: &'a std::collections::BTreeMap<String, f32>,
+    head: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sub_label: Option<&'a str>,
     latency_ms: u64,
     source: &'a str,
 }
@@ -66,14 +69,7 @@ fn rotate_if_needed(path: &Path) {
     }
 }
 
-pub fn record(
-    app: &tauri::AppHandle,
-    payload: &str,
-    predicted: &str,
-    probabilities: &std::collections::BTreeMap<String, f32>,
-    latency_ms: u64,
-    source: &str,
-) {
+pub fn record(app: &tauri::AppHandle, payload: &str, guess: &crate::jev::IntentGuess) {
     if !enabled() {
         return;
     }
@@ -93,10 +89,12 @@ pub fn record(
             .map(|value| value.as_millis())
             .unwrap_or(0),
         payload,
-        predicted,
-        probabilities,
-        latency_ms,
-        source,
+        predicted: &guess.label,
+        probabilities: &guess.probabilities,
+        head: &guess.head,
+        sub_label: guess.sub_label.as_deref(),
+        latency_ms: guess.latency_ms,
+        source: &guess.source,
     };
     let Ok(mut line) = serde_json::to_string(&record) else {
         return;

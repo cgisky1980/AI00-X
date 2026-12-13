@@ -7,7 +7,7 @@ import type { IslandRoute } from './desktop'
 import type { IslandTopic } from './islandTopicStore'
 import { recordIslandIntent } from './islandDiagnostics'
 import { allowedKindsForState, dispatchStateModeForHint, readIslandStateExperiment, type IslandStateMode } from './islandStateExperiment'
-import { baiduNavigation, navigationUrl } from './islandDispatchRules'
+import { baiduNavigation, isDesktopActionCue, navigationUrl } from './islandDispatchRules'
 
 export const islandModelKey = 'ai00-x:island-model'
 export function islandModel(): string {
@@ -41,7 +41,7 @@ export interface SearchOutcome {
 
 /** 显式「搜索/查一下」快路径与时效兜底、导航规则、意图守卫已提取到纯函数模块。 */
 export {
-  baiduNavigation, deterministicIntentGuard, directSearchQuery, historyNavigationUrl, navigationUrl, realtimeInfoQuery,
+  baiduNavigation, deterministicIntentGuard, directSearchQuery, historyNavigationUrl, isDesktopActionCue, isFollowupCue, navigationUrl, realtimeInfoQuery,
 } from './islandDispatchRules'
 
 /** 宿主侧纯检索（不抓正文）：灵动岛快问快答先搜再答。 */
@@ -110,6 +110,11 @@ interface TextIntent {
   label: string
   probabilities: Record<string, number>
   latency_ms: number
+  /** route-v1 = 两级头（chat/tool/action/workbench）；legacy-v1 = 旧九类头。 */
+  head?: string
+  /** 仅 route-v1 的 workbench 分支携带：delegate / projects / tasks。 */
+  sub_label?: string
+  sub_probabilities?: Record<string, number>
 }
 
 export async function classifyIslandText(text: string): Promise<TextIntent | undefined> {
@@ -121,12 +126,33 @@ export async function classifyIslandText(text: string): Promise<TextIntent | und
       request: { payload: JSON.stringify({ text }) },
     })
     if (guess) {
-      recordIslandIntent({ source: 'rwkv-text', label: guess.label, confidence: guess.probabilities[guess.label] ?? 0, latencyMs: guess.latency_ms })
+      const label = guess.sub_label ? `${guess.label}/${guess.sub_label}` : guess.label
+      recordIslandIntent({ source: 'rwkv-text', label, confidence: guess.probabilities[guess.label] ?? 0, latencyMs: guess.latency_ms })
       return guess
     }
   } catch {
     // Missing or unavailable local models fall back to the request text.
   }
+}
+
+/** 两级头的 route 标签映射回既有 hint 词表；legacy 头原样返回。 */
+export function intentHint(intent: TextIntent | undefined, text: string): string | undefined {
+  if (!intent) return undefined
+  if (intent.head !== 'route-v1') return intent.label
+  switch (intent.label) {
+    case 'chat': return 'qa'
+    case 'tool': return 'search'
+    case 'action': return isDesktopActionCue(text) ? 'desktop' : 'navigate'
+    case 'workbench': return intent.sub_label ?? 'delegate'
+    default: return undefined
+  }
+}
+
+/** chat 直接进本地 chat state；tool/action/workbench 都要工具或规则；legacy 沿用 P(non-qa) 门槛。 */
+export function intentNeedsTool(intent: TextIntent | undefined, legacyThreshold: number): boolean {
+  if (!intent) return false
+  if (intent.head === 'route-v1') return intent.label !== 'chat'
+  return 1 - (intent.probabilities.qa ?? 0) >= legacyThreshold
 }
 export interface EmotionGuess {
   label: string

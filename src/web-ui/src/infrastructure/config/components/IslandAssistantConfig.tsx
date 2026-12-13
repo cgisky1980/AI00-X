@@ -922,6 +922,8 @@ interface JevStatus {
   loaded: boolean;
   model?: string | null;
   head?: string | null;
+  workbench_head?: string | null;
+  legacy_head?: string | null;
   error?: string | null;
 }
 
@@ -1006,6 +1008,11 @@ export const IslandDiagnosticsPage: React.FC = () => {
           {jev?.head && (
             <ConfigPageRow label={t('islandDiagnostics.jev.head')} align="center">
               <span className="ai00-x-island-assistant-config__mono">{jev.head}</span>
+            </ConfigPageRow>
+          )}
+          {jev?.workbench_head && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.workbenchHead')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">{jev.workbench_head}</span>
             </ConfigPageRow>
           )}
           {jev?.error && <Alert type="error" message={jev.error} />}

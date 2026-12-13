@@ -8,7 +8,7 @@ pub mod capture;
 pub mod emotion;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -22,6 +22,11 @@ const LEGACY_LABELS: [&str; 9] = [
 pub const LABELS: [&str; 8] = [
     "qa", "desktop", "navigate", "delegate", "followup", "projects", "tasks", "clarify",
 ];
+/// 两级路由头：JEV-1 决定助手/工具/动作/工作台，JEV-2 只在工作台分支细分。
+const ROUTE_LABELS: [&str; 4] = ["chat", "tool", "action", "workbench"];
+const WORKBENCH_LABELS: [&str; 3] = ["delegate", "projects", "tasks"];
+/// route 头置信度低于该值时回退旧九类头（eval 330 条中约 2.1% 流量）。
+const ROUTE_MIN_CONFIDENCE: f32 = 0.5;
 const PROMPT_PREFIX: &str = "System: Classify the user's request for the desktop assistant. Use any supplied context.\n\nUser: ";
 const PROMPT_SUFFIX: &str = "\n\nAssistant: {\"label\": \"";
 /// 与训练特征提取的 MAX_TOKENS 同口径。
@@ -34,6 +39,12 @@ pub struct IntentGuess {
     pub label: String,
     pub probabilities: BTreeMap<String, f32>,
     pub source: String,
+    /// `route-v1` = 两级头；`legacy-v1` = 旧九类头（低置信度回退）。
+    pub head: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sub_probabilities: Option<BTreeMap<String, f32>>,
     pub latency_ms: u64,
     pub text_tokens: usize,
 }
@@ -44,6 +55,8 @@ pub struct JevStatus {
     pub loaded: bool,
     pub model: Option<String>,
     pub head: Option<String>,
+    pub workbench_head: Option<String>,
+    pub legacy_head: Option<String>,
     pub error: Option<String>,
 }
 
@@ -64,29 +77,52 @@ struct Head {
     labels: Vec<String>,
 }
 
-static HEAD: Mutex<Option<std::sync::Arc<Head>>> = Mutex::new(None);
+/// 三个头共享同一次 RWKV 前向：route 为主，workbench 只在工作台分支用，
+/// legacy 仅在 route 置信度不足时兜底。
+struct Heads {
+    route: Option<std::sync::Arc<Head>>,
+    workbench: Option<std::sync::Arc<Head>>,
+    legacy: Option<std::sync::Arc<Head>>,
+}
 
-fn head_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("AI00_X_ISLAND_INTENT_HEAD") {
+static HEADS: Mutex<Option<std::sync::Arc<Heads>>> = Mutex::new(None);
+
+fn head_path(env: &str, file: &str) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os(env) {
         let path = PathBuf::from(path);
         return path.is_file().then_some(path);
     }
-    let path = crate::runtime::get_models_dir()
-        .join("jev")
-        .join("island-intent-head.json");
+    let path = crate::runtime::get_models_dir().join("jev").join(file);
     path.is_file().then_some(path)
 }
 
+fn route_head_path() -> Option<PathBuf> {
+    head_path("AI00_X_ISLAND_ROUTE_HEAD", "island-route-head.json")
+}
+
+fn workbench_head_path() -> Option<PathBuf> {
+    head_path("AI00_X_ISLAND_WORKBENCH_HEAD", "island-workbench-head.json")
+}
+
+fn legacy_head_path() -> Option<PathBuf> {
+    head_path("AI00_X_ISLAND_INTENT_HEAD", "island-intent-head.json")
+}
+
 pub fn configured() -> bool {
-    rwkv_llm::has_local_model() && head_path().is_some()
+    rwkv_llm::has_local_model() && (route_head_path().is_some() || legacy_head_path().is_some())
 }
 
 pub fn status() -> JevStatus {
+    let route = route_head_path();
+    let legacy = legacy_head_path();
+    let head = route.clone().or_else(|| legacy.clone());
     JevStatus {
         configured: configured(),
         loaded: rwkv_llm::is_llm_initialized(),
         model: rwkv_llm::current_model_path(),
-        head: head_path().map(|path| path.display().to_string()),
+        head: head.map(|path| path.display().to_string()),
+        workbench_head: workbench_head_path().map(|path| path.display().to_string()),
+        legacy_head: legacy.map(|path| path.display().to_string()),
         error: None,
     }
 }
@@ -103,32 +139,76 @@ pub fn warmup() {
     });
 }
 
-fn load_head() -> Result<std::sync::Arc<Head>, String> {
-    let mut slot = HEAD.lock().map_err(|_| "Jev head lock poisoned")?;
-    if let Some(head) = &*slot {
-        return Ok(head.clone());
-    }
-    let path = head_path().ok_or("灵动岛意图头未安装")?;
-    let bytes = std::fs::read(&path).map_err(|e| format!("读取意图头失败: {e}"))?;
+fn load_head_file(path: &Path, expected: &[&str], allow_legacy: bool) -> Result<Head, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("读取意图头失败: {e}"))?;
     let file: HeadFile =
         serde_json::from_slice(&bytes).map_err(|e| format!("意图头格式无效: {e}"))?;
+    let labels_ok = file.labels == expected || (allow_legacy && file.labels == LEGACY_LABELS);
     let shape_ok = file.kind == "linear"
         && file.mean.len() == HIDDEN_DIM
         && file.scale.len() == HIDDEN_DIM
         && file.weight.len() == file.labels.len()
         && file.weight.iter().all(|row| row.len() == HIDDEN_DIM)
         && file.bias.len() == file.labels.len()
-        && (file.labels == LABELS || file.labels == LEGACY_LABELS);
+        && labels_ok;
     if !shape_ok {
-        return Err("意图头维度或标签与 RWKV 3B 不匹配".to_string());
+        return Err(format!(
+            "意图头维度或标签与 RWKV 3B 不匹配: {}",
+            path.display()
+        ));
     }
-    let head = std::sync::Arc::new(Head {
+    Ok(Head {
         weight: file.weight,
         bias: file.bias,
         labels: file.labels,
+    })
+}
+
+fn load_heads() -> Result<std::sync::Arc<Heads>, String> {
+    let mut slot = HEADS.lock().map_err(|_| "Jev head lock poisoned")?;
+    if let Some(heads) = &*slot {
+        return Ok(heads.clone());
+    }
+    let route = match route_head_path() {
+        Some(path) => Some(std::sync::Arc::new(load_head_file(
+            &path,
+            &ROUTE_LABELS,
+            false,
+        )?)),
+        None => None,
+    };
+    // JEV-2 头缺失或损坏不阻断主路由：前端按 delegate 兜底。
+    let workbench = match workbench_head_path() {
+        Some(path) => match load_head_file(&path, &WORKBENCH_LABELS, false) {
+            Ok(head) => Some(std::sync::Arc::new(head)),
+            Err(error) => {
+                log::warn!("[jev] workbench head ignored: {error}");
+                None
+            }
+        },
+        None => None,
+    };
+    // 旧九类头只做低置信度兜底，损坏时同样只告警。
+    let legacy = match legacy_head_path() {
+        Some(path) => match load_head_file(&path, &LABELS, true) {
+            Ok(head) => Some(std::sync::Arc::new(head)),
+            Err(error) => {
+                log::warn!("[jev] legacy intent head ignored: {error}");
+                None
+            }
+        },
+        None => None,
+    };
+    if route.is_none() && legacy.is_none() {
+        return Err("灵动岛意图头未安装".to_string());
+    }
+    let heads = std::sync::Arc::new(Heads {
+        route,
+        workbench,
+        legacy,
     });
-    *slot = Some(head.clone());
-    Ok(head)
+    *slot = Some(heads.clone());
+    Ok(heads)
 }
 
 fn validate_payload(payload: &str) -> Result<(), String> {
@@ -157,10 +237,46 @@ fn softmax(values: &mut [f32]) -> Vec<f32> {
     values.iter().map(|value| value / sum).collect()
 }
 
+fn score(head: &Head, hidden: &[f32]) -> Result<Vec<f32>, String> {
+    let mut logits: Vec<f32> = head
+        .weight
+        .iter()
+        .zip(&head.bias)
+        .map(|(row, bias)| {
+            bias + row
+                .iter()
+                .zip(hidden)
+                .map(|(weight, value)| weight * value)
+                .sum::<f32>()
+        })
+        .collect();
+    if !logits.iter().all(|x| x.is_finite()) {
+        return Err("意图分类 logits 非法".to_string());
+    }
+    Ok(softmax(&mut logits))
+}
+
+fn top_index(probabilities: &[f32]) -> Result<usize, String> {
+    probabilities
+        .iter()
+        .enumerate()
+        .max_by(|left, right| left.1.total_cmp(right.1))
+        .map(|(index, _)| index)
+        .ok_or_else(|| "意图分类无输出".to_string())
+}
+
+fn probability_map(labels: &[String], probabilities: &[f32]) -> BTreeMap<String, f32> {
+    labels
+        .iter()
+        .cloned()
+        .zip(probabilities.iter().copied())
+        .collect()
+}
+
 /// 文字意图分类。模型未加载时触发后台预热并立即返回错误，由前端回退到对话路由。
 pub async fn classify_island(payload: &str) -> Result<IntentGuess, String> {
     validate_payload(payload)?;
-    let head = load_head()?;
+    let heads = load_heads()?;
     if !rwkv_llm::is_llm_initialized() {
         warmup();
         return Err("RWKV 意图模型加载中".to_string());
@@ -174,51 +290,68 @@ pub async fn classify_island(payload: &str) -> Result<IntentGuess, String> {
             features.hidden.len()
         ));
     }
-    let mut logits: Vec<f32> = head
-        .weight
-        .iter()
-        .zip(&head.bias)
-        .map(|(row, bias)| {
-            bias + row
-                .iter()
-                .zip(&features.hidden)
-                .map(|(weight, hidden)| weight * hidden)
-                .sum::<f32>()
-        })
-        .collect();
-    if !logits.iter().all(|x| x.is_finite()) {
-        return Err("意图分类 logits 非法".to_string());
+
+    let mut head_name = "legacy-v1";
+    let mut sub_label = None;
+    let mut sub_probabilities = None;
+    let mut chosen: Option<(String, BTreeMap<String, f32>, f32)> = None;
+    if let Some(route) = &heads.route {
+        let probabilities = score(route, &features.hidden)?;
+        let top = top_index(&probabilities)?;
+        let confidence = probabilities[top];
+        // 低置信度且旧头可用时留给 legacy 兜底；旧头缺失则仍用 route 结果。
+        if confidence >= ROUTE_MIN_CONFIDENCE || heads.legacy.is_none() {
+            head_name = "route-v1";
+            let label = route.labels[top].clone();
+            if label == "workbench" {
+                if let Some(workbench) = &heads.workbench {
+                    let workbench_probabilities = score(workbench, &features.hidden)?;
+                    let sub_top = top_index(&workbench_probabilities)?;
+                    sub_label = Some(workbench.labels[sub_top].clone());
+                    sub_probabilities =
+                        Some(probability_map(&workbench.labels, &workbench_probabilities));
+                }
+            }
+            chosen = Some((
+                label,
+                probability_map(&route.labels, &probabilities),
+                confidence,
+            ));
+        }
     }
-    let mut probabilities = softmax(&mut logits);
-    if head.labels.len() == LEGACY_LABELS.len() {
-        let image_qa = probabilities.remove(1);
-        probabilities[0] += image_qa;
-    }
-    let (top, _) = probabilities
-        .iter()
-        .enumerate()
-        .max_by(|left, right| left.1.total_cmp(right.1))
-        .ok_or("意图分类无输出")?;
-    let probabilities: BTreeMap<_, _> = LABELS
-        .map(String::from)
-        .into_iter()
-        .zip(probabilities)
-        .collect();
+    let (label, probabilities, confidence) = match chosen {
+        Some(value) => value,
+        None => {
+            let legacy = heads.legacy.as_ref().ok_or("灵动岛意图头未安装")?;
+            let mut merged = score(legacy, &features.hidden)?;
+            if legacy.labels.len() == LEGACY_LABELS.len() {
+                let image_qa = merged.remove(1);
+                merged[0] += image_qa;
+            }
+            let top = top_index(&merged)?;
+            (
+                LABELS[top].to_string(),
+                probability_map(&LABELS.map(String::from), &merged),
+                merged[top],
+            )
+        }
+    };
     let guess = IntentGuess {
-        label: LABELS[top].into(),
+        label,
         probabilities,
         source: "rwkv-text".to_string(),
+        head: head_name.to_string(),
+        sub_label,
+        sub_probabilities,
         latency_ms: started.elapsed().as_millis() as u64,
         text_tokens: features.tokens,
     };
     log::info!(
-        "[jev] intent={} confidence={:.3} text_tokens={} latency={}ms",
+        "[jev] head={} intent={} confidence={:.3} sub={:?} text_tokens={} latency={}ms",
+        guess.head,
         guess.label,
-        guess
-            .probabilities
-            .get(&guess.label)
-            .copied()
-            .unwrap_or(0.0),
+        confidence,
+        guess.sub_label,
         guess.text_tokens,
         guess.latency_ms
     );

@@ -65,13 +65,6 @@ pub async fn jev_classify_island(
     }
     let captured = payload.clone();
     let guess = jev::classify_island(&payload).await?;
-    jev::capture::record(
-        &app,
-        &captured,
-        &guess.label,
-        &guess.probabilities,
-        guess.latency_ms,
-        &guess.source,
-    );
+    jev::capture::record(&app, &captured, &guess);
     Ok(Some(guess))
 }

@@ -255,7 +255,8 @@
       "configured": "已配置",
       "loaded": "已加载",
       "model": "骨干模型",
-      "head": "意图头"
+      "head": "意图头",
+      "workbenchHead": "工作台细分头"
     },
     "tts": {
       "title": "语音合成（TTS）",
