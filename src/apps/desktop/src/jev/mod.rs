@@ -6,6 +6,7 @@
 
 pub mod capture;
 pub mod emotion;
+mod release;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,6 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::rwkv_llm;
 
@@ -52,7 +52,9 @@ pub struct IntentGuess {
     pub continuation: Option<Dimension>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completeness: Option<Dimension>,
-    /// 可分发 JEV 包的版本元数据。旧的未带 manifest 的安装保持为空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<Dimension>,
+    /// 只有本次推理实际使用了已校验的版本包时才写入版本。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,28 +96,6 @@ struct HeadFile {
     labels: Vec<String>,
 }
 
-/// JEV 可分发包的清单。清单是可选的，旧安装没有它时继续使用既有文件布局。
-/// 带清单的安装必须通过哈希校验，避免只替换一个头文件造成模型/特征协议错配。
-#[derive(Debug, Clone, Default, Deserialize)]
-struct JevManifest {
-    #[serde(default)]
-    model_version: Option<String>,
-    #[serde(default)]
-    feature_version: Option<String>,
-    #[serde(default)]
-    locale: Option<String>,
-    #[serde(default)]
-    enabled: Option<bool>,
-    #[serde(default)]
-    files: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone)]
-struct ManifestInfo {
-    path: PathBuf,
-    value: JevManifest,
-}
-
 struct Head {
     weight: Vec<Vec<f32>>,
     bias: Vec<f32>,
@@ -131,88 +111,12 @@ struct Heads {
 
 static HEADS: Mutex<Option<std::sync::Arc<Heads>>> = Mutex::new(None);
 
-fn manifest_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("AI00_X_JEV_MANIFEST") {
-        let path = PathBuf::from(path);
-        return path.is_file().then_some(path);
-    }
-    let path = crate::runtime::get_models_dir()
-        .join("jev")
-        .join("manifest.json");
-    path.is_file().then_some(path)
-}
-
-fn valid_manifest_file_name(name: &str) -> bool {
-    let path = Path::new(name);
-    path.components().count() == 1
-        && path.file_name().and_then(|v| v.to_str()) == Some(name)
-        && !name.is_empty()
-}
-
-fn read_manifest() -> Result<Option<ManifestInfo>, String> {
-    let Some(path) = manifest_path() else {
-        return Ok(None);
-    };
-    let bytes = std::fs::read(&path).map_err(|e| format!("读取 JEV manifest 失败: {e}"))?;
-    let value: JevManifest =
-        serde_json::from_slice(&bytes).map_err(|e| format!("JEV manifest 格式无效: {e}"))?;
-    if value.enabled == Some(false) {
-        return Err("JEV manifest 已禁用候选版本".to_string());
-    }
-    if let Some(locale) = &value.locale {
-        let normalized = locale.split(['-', '_']).next().unwrap_or("");
-        if normalized.is_empty() || normalized.len() > 16 {
-            return Err("JEV manifest locale 无效".to_string());
-        }
-    }
-    let root = path.parent().unwrap_or_else(|| Path::new("."));
-    for (name, expected) in &value.files {
-        if !valid_manifest_file_name(name)
-            || expected.len() != 64
-            || !expected.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
-            return Err(format!("JEV manifest 文件项无效: {name}"));
-        }
-        let file = root.join(name);
-        let actual = std::fs::read(&file)
-            .map(|content| format!("{:x}", Sha256::digest(content)))
-            .map_err(|e| format!("读取 JEV manifest 文件 {name} 失败: {e}"))?;
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Err(format!("JEV manifest 哈希不匹配: {name}"));
-        }
-    }
-    Ok(Some(ManifestInfo { path, value }))
-}
-
-fn manifest_info() -> Option<ManifestInfo> {
-    match read_manifest() {
-        Ok(value) => value,
-        Err(error) => {
-            log::warn!("[jev] manifest ignored: {error}");
-            None
-        }
-    }
-}
-
 fn head_path(env: &str, file: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(env) {
         let path = PathBuf::from(path);
         return path.is_file().then_some(path);
     }
-    let path = match read_manifest() {
-        Ok(Some(manifest)) => manifest.value.files.get(file).map(|_| {
-            manifest
-                .path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(file)
-        }),
-        Ok(None) => Some(crate::runtime::get_models_dir().join("jev").join(file)),
-        Err(error) => {
-            log::warn!("[jev] refusing heads from invalid manifest: {error}");
-            None
-        }
-    }?;
+    let path = crate::runtime::get_models_dir().join("jev").join(file);
     path.is_file().then_some(path)
 }
 
@@ -229,14 +133,11 @@ fn legacy_head_path() -> Option<PathBuf> {
 }
 
 pub fn configured() -> bool {
-    rwkv_llm::has_local_model()
-        && read_manifest().is_ok()
-        && (route_head_path().is_some() || legacy_head_path().is_some())
+    rwkv_llm::has_local_model() && (route_head_path().is_some() || legacy_head_path().is_some())
 }
 
 pub fn status() -> JevStatus {
-    let manifest_info = manifest_info();
-    let manifest_error = read_manifest().err();
+    let package = release::installed();
     let route = route_head_path();
     let legacy = legacy_head_path();
     let head = route.clone().or_else(|| legacy.clone());
@@ -247,19 +148,14 @@ pub fn status() -> JevStatus {
         head: head.map(|path| path.display().to_string()),
         workbench_head: workbench_head_path().map(|path| path.display().to_string()),
         legacy_head: legacy.map(|path| path.display().to_string()),
-        manifest: manifest_info
+        manifest: package.path.as_ref().map(|p| p.display().to_string()),
+        model_version: package.version.clone(),
+        feature_version: package
+            .version
             .as_ref()
-            .map(|value| value.path.display().to_string()),
-        model_version: manifest_info
-            .as_ref()
-            .and_then(|value| value.value.model_version.clone()),
-        feature_version: manifest_info
-            .as_ref()
-            .and_then(|value| value.value.feature_version.clone()),
-        locale: manifest_info
-            .as_ref()
-            .and_then(|value| value.value.locale.clone()),
-        error: manifest_error,
+            .map(|_| release::FEATURE.to_owned()),
+        locale: package.version.as_ref().map(|_| "zh".to_owned()),
+        error: (!package.errors.is_empty()).then(|| package.errors.join(", ")),
     }
 }
 
@@ -277,21 +173,28 @@ pub fn warmup() {
 
 fn load_head_file(path: &Path, expected: &[&str], allow_legacy: bool) -> Result<Head, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("读取意图头失败: {e}"))?;
+    parse_head(&bytes, expected, allow_legacy).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn parse_head(bytes: &[u8], expected: &[&str], allow_legacy: bool) -> Result<Head, String> {
     let file: HeadFile =
-        serde_json::from_slice(&bytes).map_err(|e| format!("意图头格式无效: {e}"))?;
+        serde_json::from_slice(bytes).map_err(|e| format!("意图头格式无效: {e}"))?;
     let labels_ok = file.labels == expected || (allow_legacy && file.labels == LEGACY_LABELS);
     let shape_ok = file.kind == "linear"
         && file.mean.len() == HIDDEN_DIM
         && file.scale.len() == HIDDEN_DIM
         && file.weight.len() == file.labels.len()
-        && file.weight.iter().all(|row| row.len() == HIDDEN_DIM)
+        && file
+            .weight
+            .iter()
+            .all(|row| row.len() == HIDDEN_DIM && row.iter().all(|x| x.is_finite()))
         && file.bias.len() == file.labels.len()
+        && file.bias.iter().all(|x| x.is_finite())
+        && file.mean.iter().all(|x| x.is_finite())
+        && file.scale.iter().all(|x| x.is_finite() && *x > 0.0)
         && labels_ok;
     if !shape_ok {
-        return Err(format!(
-            "意图头维度或标签与 RWKV 3B 不匹配: {}",
-            path.display()
-        ));
+        return Err("意图头维度或标签与 RWKV 3B 不匹配".into());
     }
     Ok(Head {
         weight: file.weight,
@@ -327,9 +230,6 @@ fn dimension_head(name: &str, labels: &[&str]) -> Option<std::sync::Arc<Head>> {
 }
 
 fn load_heads() -> Result<std::sync::Arc<Heads>, String> {
-    // 先校验清单，再解析任何头文件。清单存在但禁用或损坏时整个候选包失效，
-    // 避免半套新头与旧头混用。
-    let _manifest = read_manifest()?;
     let mut slot = HEADS.lock().map_err(|_| "Jev head lock poisoned")?;
     if let Some(heads) = &*slot {
         return Ok(heads.clone());
@@ -415,7 +315,7 @@ fn probability_map(labels: &[String], probabilities: &[f32]) -> BTreeMap<String,
 fn dimension(head: Option<&Head>, hidden: &[f32]) -> Option<Dimension> {
     let head = head?;
     let mut scores = score(head, hidden).ok()?;
-    let labels = if head.labels.len() == LEGACY_LABELS.len() {
+    let labels = if head.labels == LEGACY_LABELS {
         let vision = scores.remove(1);
         scores[0] += vision;
         LABELS.map(String::from).to_vec()
@@ -461,12 +361,25 @@ pub async fn classify_island_for_locale(
         ));
     }
 
+    let installed = release::installed();
+    let package = installed.applies(locale).then_some(installed);
+    let zh = package.filter(|_| chinese_locale(locale));
+    let route = zh.and_then(|p| p.route.as_ref()).or(heads.route.as_deref());
+    // 损坏的工作台头不能由另一版本的 delegate 分数替代。
+    let workbench = match zh {
+        Some(p) if p.expects_workbench => p.workbench.as_ref(),
+        _ => heads.workbench.as_deref(),
+    };
     let mut head_name = "legacy-v1";
     let legacy = dimension(heads.legacy.as_deref(), &features.hidden);
+    let semantic = dimension(
+        package.and_then(|p| p.semantic_for(locale)),
+        &features.hidden,
+    );
     let mut sub_label = None;
     let mut sub_probabilities = None;
     let mut chosen: Option<(String, BTreeMap<String, f32>, f32)> = None;
-    if let Some(route) = &heads.route {
+    if let Some(route) = route {
         let probabilities = score(route, &features.hidden)?;
         let top = top_index(&probabilities)?;
         let confidence = probabilities[top];
@@ -474,21 +387,18 @@ pub async fn classify_island_for_locale(
         if confidence >= ROUTE_MIN_CONFIDENCE || heads.legacy.is_none() {
             head_name = "route-v1";
             let label = route.labels[top].clone();
-            if label == "action" {
+            if label == "workbench" || semantic.as_ref().is_some_and(|s| s.label == "delegate") {
+                if let Some(sub) = dimension(workbench, &features.hidden) {
+                    sub_label = Some(sub.label);
+                    sub_probabilities = Some(sub.probabilities);
+                }
+            } else if label == "action" {
                 if let Some(aux) = legacy
                     .as_ref()
                     .filter(|a| matches!(a.label.as_str(), "desktop" | "navigate"))
                 {
                     sub_label = Some(aux.label.clone());
                     sub_probabilities = Some(aux.probabilities.clone());
-                }
-            } else if label == "workbench" {
-                if let Some(workbench) = &heads.workbench {
-                    let workbench_probabilities = score(workbench, &features.hidden)?;
-                    let sub_top = top_index(&workbench_probabilities)?;
-                    sub_label = Some(workbench.labels[sub_top].clone());
-                    sub_probabilities =
-                        Some(probability_map(&workbench.labels, &workbench_probabilities));
                 }
             }
             chosen = Some((
@@ -510,7 +420,12 @@ pub async fn classify_island_for_locale(
         std::sync::OnceLock::new();
     static COMPLETENESS: std::sync::OnceLock<Option<std::sync::Arc<Head>>> =
         std::sync::OnceLock::new();
-    let (continuation, completeness) = if chinese_locale(locale) {
+    let (continuation, completeness) = if let Some(package) = zh {
+        (
+            dimension(package.continuation.as_ref(), &features.hidden),
+            dimension(package.completeness.as_ref(), &features.hidden),
+        )
+    } else if chinese_locale(locale) && installed.path.is_none() {
         let c = CONTINUATION.get_or_init(|| dimension_head("continuation", &["new", "followup"]));
         let m =
             COMPLETENESS.get_or_init(|| dimension_head("completeness", &["complete", "missing"]));
@@ -525,12 +440,9 @@ pub async fn classify_island_for_locale(
         legacy_probabilities: legacy.map(|a| a.probabilities),
         continuation,
         completeness,
-        model_version: manifest_info()
-            .as_ref()
-            .and_then(|value| value.value.model_version.clone()),
-        feature_version: manifest_info()
-            .as_ref()
-            .and_then(|value| value.value.feature_version.clone()),
+        semantic,
+        model_version: package.and_then(|p| p.version.clone()),
+        feature_version: package.map(|_| release::FEATURE.to_owned()),
         label,
         probabilities,
         source: "rwkv-text".to_string(),
