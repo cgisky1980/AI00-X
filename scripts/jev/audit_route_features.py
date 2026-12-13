@@ -1,53 +1,124 @@
-"""Audit route labels, prompts and frozen G1N feature rows before retraining."""
-from __future__ import annotations
-
+"""Rebuild route features in isolation and verify label, prompt and cache identity."""
 import argparse
+from hashlib import file_digest
 import json
+import math
+import os
 from pathlib import Path
+import subprocess
+
+from build_rwkv_intent_features import prompt
+
+HERE = Path(__file__).resolve().parent
+CLIENT = HERE.parents[1]
+DATA = HERE / "data/route"
+CACHE = CLIENT / ".ai00-x-dev/eval/m0-a09d3298/route-aligned"
+MODEL = CLIENT / ".ai00-x-dev/models/rwkv/rwkv-3B-int8.st"
+VOCAB = MODEL.with_name("vocab.json")
+EXTRACTOR = CLIENT.parent / "rwkv-rsv/target/release/examples/extract_router_features.exe"
+LABELS = ["chat", "tool", "action", "workbench"]
+STEMS = ("route-train-v1", "route-eval-v1")
 
 
-def rows(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+def digest(path):
+    with path.open("rb") as f:
+        return file_digest(f, "sha256").hexdigest()
 
 
-def prompt_text(value: str) -> str:
-    payload = value.split("\n\nUser: ", 1)[1].rsplit("\n\nAssistant:", 1)[0]
-    return json.loads(payload)["text"]
+def rows(path):
+    with path.open(encoding="utf-8-sig") as f:
+        for line in f:
+            yield json.loads(line)
 
 
-def make_prompts(stem: str, root: Path) -> None:
-    data = rows(root / f"{stem}.jsonl")
-    out = root / f"{stem}-prompts.aligned.jsonl"
-    prefix = "System: Classify the user's request for the desktop assistant. Use any supplied context."
-    out.write_text("".join(json.dumps({"text": f"{prefix}\n\nUser: {json.dumps(item['text'], ensure_ascii=False)}\n\nAssistant: {{\"label\": \"", "tier": 0}, ensure_ascii=False) + "\n" for item in data), encoding="utf8")
-    print(f"{stem}: wrote {len(data)} aligned prompts to {out.name}")
+def expected(item):
+    return dict(text=prompt({"text": item["text"]}, "spec-base-seedq"), tier=LABELS.index(item["label"]))
 
 
-def audit(stem: str, root: Path) -> None:
-    data = rows(root / f"{stem}.jsonl")
-    prompts = rows(root / f"{stem}-prompts.jsonl")
-    features = rows(root / f"{stem}.features.jsonl")
-    if len(data) != len(prompts) or len(data) != len(features):
-        raise ValueError(f"{stem}: rows={len(data)} prompts={len(prompts)} features={len(features)}")
-    for index, (item, prompt, feature) in enumerate(zip(data, prompts, features)):
-        if feature.get("idx") != index:
-            raise ValueError(f"{stem}: feature idx {feature.get('idx')} at row {index}")
-        if prompt_text(prompt["text"]) != item["text"]:
-            raise ValueError(f"{stem}: prompt text mismatch at row {index} ({item['id']})")
-        if not isinstance(feature.get("tier"), int):
-            raise ValueError(f"{stem}: invalid feature tier at row {index}")
-    print(f"{stem}: {len(data)} rows aligned")
+def audit(stem, source, cache, features=True):
+    data = list(rows(source / f"{stem}.jsonl"))
+    inputs = list(rows(cache / f"{stem}-prompts.jsonl"))
+    if not data or len(data) != len(inputs) or len({x["id"] for x in data}) != len(data):
+        raise ValueError(f"{stem}: rows={len(data)} prompts={len(inputs)} or duplicate IDs")
+    for i, (item, p) in enumerate(zip(data, inputs)):
+        if p != expected(item) or type(p["tier"]) is not int:
+            raise ValueError(f"{stem}: prompt or label drift at {i}")
+    if features:
+        seen = set()
+        for f in rows(cache / f"{stem}.features.jsonl"):
+            i = f["idx"]
+            if type(i) is not int or i in seen or not 0 <= i < len(data):
+                raise ValueError(f"{stem}: invalid feature index {i}")
+            if type(f["tier"]) is not int or f["tier"] != inputs[i]["tier"]:
+                raise ValueError(f"{stem}: feature label drift at {i}")
+            if len(f["hidden"]) != 2560 or not all(map(math.isfinite, f["hidden"])):
+                raise ValueError(f"{stem}: invalid hidden at {i}")
+            seen.add(i)
+        if len(seen) != len(data):
+            raise ValueError(f"{stem}: incomplete features")
+    print(stem, len(data), "prompts + features" if features else "prompts only", flush=True)
 
 
-def main() -> None:
+def prepare(stem, source, cache, extract):
+    cache.mkdir(parents=True, exist_ok=True)
+    inputs = cache / f"{stem}-prompts.jsonl"
+    features = cache / f"{stem}.features.jsonl"
+    if not inputs.exists():
+        with inputs.open("x", encoding="utf8", newline="\n") as f:
+            for item in rows(source / f"{stem}.jsonl"):
+                print(json.dumps(expected(item), ensure_ascii=False), file=f)
+    audit(stem, source, cache, False)
+    if not extract:
+        return
+    if features.exists():
+        raise ValueError(f"Use a new cache for extraction: {features}")
+    env = dict(os.environ, DATA=str(inputs), OUT=str(features), MODEL_PATH=str(MODEL),
+               VOCAB_JSON=str(VOCAB), MAX_TOKENS="512", BATCH="16")
+    subprocess.run([str(EXTRACTOR)], cwd=CLIENT, env=env, check=True)
+
+
+def identity(source, cache):
+    files = [MODEL, VOCAB, EXTRACTOR]
+    for stem in STEMS:
+        files.extend([source / f"{stem}.jsonl", cache / f"{stem}-prompts.jsonl"])
+    return {p.name: digest(p) for p in files}
+
+
+def verify(source, cache, create=False):
+    hashes = identity(source, cache)
+    baseline = json.loads((CACHE.parent / "manifest.json").read_text(encoding="utf-8-sig"))
+    for p in (MODEL, VOCAB):
+        entry = next(f for f in baseline["files"] if f["path"] == p.relative_to(CLIENT).as_posix())
+        if hashes[p.name] != entry["sha256"].lower():
+            raise ValueError(f"Unexpected backbone or vocab: {p.name}")
+    for stem in STEMS:
+        audit(stem, source, cache)
+        features = cache / f"{stem}.features.jsonl"
+        hashes[features.name] = digest(features)
+    manifest = cache / "manifest.json"
+    if create:
+        with manifest.open("x", encoding="utf8") as f:
+            json.dump(hashes, f, indent=2)
+    elif hashes != json.loads(manifest.read_text(encoding="utf8")):
+        raise ValueError("Route feature manifest mismatch")
+    return hashes
+
+
+def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--root", type=Path, default=Path(__file__).parent / "data" / "route")
-    parser.add_argument("--write-prompts", action="store_true")
+    parser.add_argument("--root", type=Path, default=DATA)
+    parser.add_argument("--cache", type=Path, default=CACHE)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write-prompts", action="store_true")
+    mode.add_argument("--extract", action="store_true")
     args = parser.parse_args()
-    if args.write_prompts:
-        make_prompts("route-train-v1", args.root)
-        make_prompts("route-eval-v1", args.root)
-    audit("route-eval-v1", args.root)
+    cache = args.cache.resolve()
+    if args.write_prompts or args.extract:
+        for stem in STEMS:
+            prepare(stem, args.root, cache, args.extract)
+        if not args.extract:
+            return
+    verify(args.root, cache, args.extract)
 
 
 if __name__ == "__main__":
