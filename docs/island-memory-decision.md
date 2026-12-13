@@ -8,7 +8,7 @@
 
 ## 决策
 
-优先按工作经历关联话题、材料、待答项、任务和验收结果。先按权限与有效期过滤，再找候选。确定性关联优先。文字默认沿用现有权重，model2vec-rs 0.6.1 与 Blink 多语种 INT8 作为小包候选，Shimmer 暂留实验。语义难例与用户授权的截图检索按需启用 EmbeddingGemma 2 Q4。SQLite 保存权威数据，热分片先用精确扫描。新图后台编码。模型推断只产生待确认更新。依据见[本机选型与实测](island-memory-local-bench.md)。
+优先按工作经历关联话题、材料、待答项、任务和验收结果。先按权限与有效期过滤，再找候选。确定性关联优先。文字默认沿用现有权重，model2vec-rs 0.6.1 与 Blink 多语种 INT8 作为小包候选，Shimmer 暂留实验。语义难例与用户授权的截图检索按需启用全模态 EmbeddingGemma 2 GGUF + mmproj，由 llama.cpp 运行，不引入 ort。SQLite 保存权威数据，热分片先用精确扫描。新图后台编码。模型推断只产生待确认更新。依据见[本机选型与实测](island-memory-local-bench.md)。
 
 ## 否决过的备选（及理由）
 

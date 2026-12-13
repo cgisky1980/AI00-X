@@ -35,7 +35,7 @@ RRF 用 1/(60 + 从 1 开始的名次)，并列取平均名次。两个静态稠
 
 [EmbeddingGemma 2 技术报告](https://arxiv.org/abs/2610.37364) 和[官方模型卡](https://huggingface.co/google/embeddinggemma-2)说明 270M 文本、170M 视觉、300M 音频模块，共享 768 维输出。支持前缀截断再归一化。[社区 ONNX 快照](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/tree/daa72c51243991dfcaf9f9137d2c573d8f7790c0) 标注 Apache-2.0。Q4 文字和视觉外置权重合计 269.9 MiB，加图文件和分词器约 301.2 MiB，未计运行库、内存和缓存。可选音频另约 180.3 MiB。
 
-ONNX Runtime 1.32.0 CPU，算子内 4 线程。用快照 tokenizer 和检索前缀，文档前缀为 title: none | text:，查询前缀为 task: search result | query:。手工按配置将 RGB 除以 255、切为 16×16 patch、给出二维位置，视觉图输出的 512 维中间特征填入主图对应图像占位，读取 sentence_embedding 后截断归一。未做与官方 processor 的逐元素一致性校验。Rust 接入前用相同样例对齐官方参考实现，核查 [ort](https://crates.io/crates/ort) 的预发布版本与运行库 ABI。不能假定 [fastembed](https://crates.io/crates/fastembed) 已实现该多图输入协议。
+ONNX Runtime 1.32.0 CPU，算子内 4 线程。用快照 tokenizer 和检索前缀，文档前缀为 title: none | text:，查询前缀为 task: search result | query:。手工按配置将 RGB 除以 255、切为 16×16 patch、给出二维位置，视觉图输出的 512 维中间特征填入主图对应图像占位，读取 sentence_embedding 后截断归一。未做与官方 processor 的逐元素一致性校验。此处仅记录历史对照实验。
 
 合成白底窗口各一张，内容为蓝色柱图、橙绿饼图、日历、404 弹窗、仅编号不同的 Build 1028 和 1029 进度条。图像候选不含标题提示。分别用六条中文描述和每张裁掉少量边框再缩放的图片查询。
 
@@ -45,6 +45,14 @@ ONNX Runtime 1.32.0 CPU，算子内 4 线程。用快照 tokenizer 和检索前�
 | 480×336，70 个视觉 token | 6/6 | 6/6 | 1.23 s |
 
 耗时含合成图绘制、预处理和两段推理。256 与 768 维均命中。仅说明管线跑通，不能证明擅长中文小字、多窗口遮挡或跨版本 UI。下一轮将同一页面的不同版本、主题、缩放、弹窗和相邻任务放在同一候选池，按应用与截图来源分组留出，另测无匹配与拒答。分别报告材料命中、关联任务命中和续办正确率。低预算漏细节先读获准 OCR 或选区，必要时对原图局部重新编码。
+
+### 产品方案采用 GGUF，排除 ort
+
+[Unsloth 固定快照](https://huggingface.co/unsloth/embeddinggemma-2-GGUF/tree/031f0d4b35536f69ab3509d4893c923264fcf253) 标注 Apache-2.0。本次通过 HTTP Range 核验两份文件前 512 KiB。embeddinggemma-2-UD-Q4_K_XL.gguf（167.5 MiB）声明架构 gemma-embedding2。mmproj-Q8_0.gguf（529.1 MiB）内 clip.has_vision_encoder 和 clip.has_audio_encoder 均为 true，投影类型为 gemma4v 和 gemma4a，有 v.blk.0 与 a.blk.0 张量。两份共 696.7 MiB。图像和音频编码器在同一个文件内。视频属于模型支持的输入，需另验采帧、顺序、多帧联合编码及声音处理。仅核验文件头，未运行 GGUF，上述 ONNX 结果不能作为 GGUF 指标。
+
+客户端锁定的 llama.cpp 5202104b5 只有 gemma-embedding，缺少 LLM_ARCH_GEMMA_EMBEDDING2 和 src/models/gemma-embedding2.cpp。[上游支持变更](https://github.com/ggml-org/llama.cpp/pull/30054)及[Unsloth 指南](https://unsloth.ai/docs/models/embeddinggemma-2)可作升级依据。指南给出的命令验证范围为文字和代码，并提醒避免 FP16。[上游服务器文档](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) 的通用多模态接口不能证明本模型全部模态已通。
+
+先在独立 release 构建验证主模型均值池化与学习投影，断言归一化后 768 个有限值且非零。再加载同快照 mmproj，分别测试中文找图、以图找图、文字找录音、调换帧序的视频对照，核对官方参考输出与近邻排序。独立开关按通过项启用。复用客户端推理层前需检查 ABI 和原模型回归。若只通过文字，保留 ASR、选区和已授权 OCR。禁止直接复用 ONNX 索引。
 
 未跑的对照包括 [SigLIP 2 INT8](https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX) 双塔权重合计约 360.5 MiB，单独 90.2 MiB 视觉塔无法中文搜图。[Mistral Multimodal Embed 1B](https://huggingface.co/mistralai/Mistral-Multimodal-Embed-1B) 原始权重约 2.31 GiB，可作图文视频质量对照。[Jina v5 Omni Nano](https://huggingface.co/jinaai/jina-embeddings-v5-omni-nano) 支持音视频，CC BY-NC 4.0，商用需另核授权。
 
