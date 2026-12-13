@@ -12,10 +12,17 @@ endif()
 
 find_package(Threads REQUIRED)
 
-# GGML library (shared, already built by inference/build.rs)
-# qwen3-fa-cpp is at src/crates/inference/qwen3-fa-cpp/, repo root is 4 levels up.
-set(GGML_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../llama.cpp/ggml")
-set(GGML_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../.llama-build")
+# GGML library (shared, already built by inference/build.rs).
+# The desktop runtime is prebuilt, so this helper must not reach into a Git
+# submodule. Callers provide the headers and import-library directory.
+set(AI00_GGML_DIR "" CACHE PATH "GGML source directory containing include/")
+set(AI00_GGML_BUILD_DIR "" CACHE PATH "GGML build directory containing libraries")
+if(NOT AI00_GGML_DIR OR NOT EXISTS "${AI00_GGML_DIR}/include/ggml.h")
+    message(FATAL_ERROR "AI00_GGML_DIR must point to a GGML source directory containing include/ggml.h")
+endif()
+if(NOT AI00_GGML_BUILD_DIR)
+    message(FATAL_ERROR "AI00_GGML_BUILD_DIR must point to the prebuilt GGML library directory")
+endif()
 
 # We link against the GGML shared libs (ggml-base, ggml, ggml-cuda, ...) that
 # were already built by the parent inference/build.rs. We only need the headers
@@ -45,13 +52,11 @@ add_library(qwen3_fa SHARED
 target_compile_definitions(qwen3_fa PRIVATE FA_EXPORTS)
 target_include_directories(qwen3_fa PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${GGML_DIR}/include
+    ${AI00_GGML_DIR}/include
 )
 target_link_directories(qwen3_fa PUBLIC
-    ${GGML_BUILD_DIR}/ggml/src/Release
-    ${GGML_BUILD_DIR}/ggml/src
-    ${GGML_BUILD_DIR}/bin/Release
-    ${GGML_BUILD_DIR}/bin
+    ${AI00_GGML_BUILD_DIR}
+    ${AI00_GGML_BUILD_DIR}/Release
 )
 target_link_libraries(qwen3_fa PUBLIC
     mel_spectrogram
