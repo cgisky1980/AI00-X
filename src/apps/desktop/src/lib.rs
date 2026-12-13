@@ -1,6 +1,12 @@
 #![allow(non_snake_case)]
 //! Ai00-X Desktop - Tauri-based desktop application with TransportAdapter architecture
 
+// The test runner imports TaskDialogIndirect, which requires the Common
+// Controls v6 manifest in Tauri's resource file before main can start.
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[link(name = "resource", kind = "static", modifiers = "-bundle")]
+extern "C" {}
+
 pub mod aa_avatar;
 pub mod ai_gateway;
 pub mod api;
