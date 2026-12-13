@@ -1,6 +1,23 @@
+//! Replay current turns through the desktop G1N pool and the installed JEV heads.
+//! Input is JSONL with either `text` or `turns`, and an optional UI `locale`.
+//! The UI locale selects the heads and is never included in the hidden-state prompt.
 use ai00_x_desktop_lib::{jev, rwkv_llm};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
+
+fn request(row: &Value) -> Result<(String, Option<&str>), &'static str> {
+    let text = row
+        .get("text")
+        .or_else(|| row.get("turns")?.as_array()?.last()?.get("content"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .ok_or("missing current user text")?;
+    let locale = row
+        .get("effective_locale")
+        .or_else(|| row.get("locale"))
+        .and_then(Value::as_str);
+    Ok((json!({ "text": text }).to_string(), locale))
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -16,8 +33,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for line in std::io::BufReader::new(input).lines() {
         let line = line?;
         let value: Value = serde_json::from_str(&line)?;
-        let guess = jev::classify_island(&line).await?;
+        let (payload, locale) = request(&value)?;
+        let guess = jev::classify_island_for_locale(&payload, locale).await?;
         writeln!(out, "{}", json!({"input": value,"guess":guess}))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_current_text_enters_the_prompt() {
+        let row = json!({"locale":"zh-CN", "effective_locale":"en",
+            "turns":[{"content":"previous"},{"content":"again"}],
+            "context":{"tasks":["linked"]},"expected":{"action":"followup"}});
+        let (payload, locale) = request(&row).unwrap();
+        assert_eq!(payload, r#"{"text":"again"}"#);
+        assert_eq!(locale, Some("en"));
+        let raw = json!({"text":"问候"});
+        assert_eq!(request(&raw).unwrap(), (raw.to_string(), None));
+        assert!(request(&json!({"turns":[]})).is_err());
+        assert!(request(&json!({"text":"  "})).is_err());
+    }
 }
