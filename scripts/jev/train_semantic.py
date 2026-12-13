@@ -18,7 +18,7 @@ import zh_requests
 import contrast_requests
 import intent_pairs
 from audit_route_features import CACHE, DATA, digest, verify
-from multidim_scenarios import dataset, normalized
+from multidim_scenarios import DOMAINS, FAMILIES, dataset, normalized
 from semantic_features import (CLIENT, FEATURE, LABELS, MODEL_SHA, VOCAB_SHA,
                                boundaries, encode, extract, reserved, unique, write_once)
 from train_route_heads import LABELS2, OUT, fit, load_features, load_rows
@@ -45,6 +45,24 @@ def task_label(r):
     if family in ("hard_negative", "full"):
         return "qa"
     raise ValueError(family)
+
+
+def historical_fallback():
+    """Reuse the pre-existing general templates without mixing them into zh heads."""
+    for locale, column, separator in (("en", 3, " "), ("ja", 4, "の")):
+        domains, subjects = DOMAINS[locale]
+        for kind, families in FAMILIES.items():
+            for family, spec in families.items():
+                if family in ("full", "contextual"):
+                    continue  # requires material annotations absent from this corpus
+                for index, pattern in enumerate(spec[column].split("|")):
+                    train = index < 3
+                    for i, domain in enumerate(domains[:14] if train else domains[14:]):
+                        topic = domain + separator + subjects[(i + index) % len(subjects)]
+                        item = dict(text=pattern.replace("@", topic), locale=locale,
+                                    group=f"general-{locale}-{kind}-{family}-{index}",
+                                    rationale=family, split="train" if train else "calibration")
+                        yield dict(item, action=task_label(item))
 
 
 def sources():
@@ -74,7 +92,7 @@ def sources():
         yield kind, [dict(r, action=task_label(r)) for r in items], matrix, {path.name: digest(path)}
     for name, records in (("v3-v4", boundaries()), ("massive", massive_requests.examples()),
                           ("fresh", zh_requests.examples()), ("contrast", contrast_requests.examples()),
-                          ("pairs", intent_pairs.examples())):
+                          ("pairs", intent_pairs.examples()), ("general", historical_fallback())):
         items = unique(records, reserved())
         vectors, identity = extract([r["text"] for r in items])
         yield name, items, torch.tensor(vectors), identity
@@ -111,7 +129,7 @@ def target(name, r):
     label = r["action"]
     if name == "fallback-semantic":
         # The common prior uses the historical multilingual sources only.
-        if r["source"] not in ("historical", "v3-v4", "massive"):
+        if r["source"] not in ("historical", "v3-v4", "massive", "general"):
             return None
     elif r["locale"] != "zh":
         return None
