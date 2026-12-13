@@ -4,45 +4,26 @@ use super::types::{AIMemory, MemoryStorage, MemoryType};
 use crate::infrastructure::filesystem::{acquire_file_write_lock, atomic_write};
 use crate::infrastructure::PathManager;
 use crate::util::errors::{Ai00XError, Ai00XResult};
-use log::debug;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::fs;
-use tokio::sync::RwLock;
 
 /// AI memory point manager
 pub struct AIMemoryManager {
-    /// Path manager
-    #[allow(dead_code)]
-    path_manager: Arc<PathManager>,
-    /// In-memory cache
-    storage: Arc<RwLock<MemoryStorage>>,
     /// Storage file path
     storage_path: PathBuf,
 }
+
+#[cfg(test)]
+#[path = "test/storage.rs"]
+mod tests;
 
 impl AIMemoryManager {
     /// Creates a new memory manager (user-level).
     pub async fn new(path_manager: Arc<PathManager>) -> Ai00XResult<Self> {
         let storage_path = path_manager.user_data_dir().join("ai_memories.json");
 
-        if let Some(parent) = storage_path.parent() {
-            fs::create_dir_all(parent).await.map_err(|e| {
-                Ai00XError::io(format!("Failed to create memory storage directory: {}", e))
-            })?;
-        }
-
-        let storage = if storage_path.exists() {
-            Self::load_storage(&storage_path).await?
-        } else {
-            MemoryStorage::new()
-        };
-
-        Ok(Self {
-            path_manager,
-            storage: Arc::new(RwLock::new(storage)),
-            storage_path,
-        })
+        Self::open(storage_path).await
     }
 
     /// Creates a new memory manager (project-level).
@@ -53,55 +34,54 @@ impl AIMemoryManager {
         let workspace_path = PathBuf::from(workspace_path);
         let storage_path = path_manager.project_ai_memories_file(&workspace_path);
 
-        if let Some(parent) = storage_path.parent() {
-            fs::create_dir_all(parent).await.map_err(|e| {
-                Ai00XError::io(format!("Failed to create memory storage directory: {}", e))
-            })?;
-        }
-
-        let storage = if storage_path.exists() {
-            Self::load_storage(&storage_path).await?
-        } else {
-            MemoryStorage::new()
-        };
-
-        Ok(Self {
-            path_manager,
-            storage: Arc::new(RwLock::new(storage)),
-            storage_path,
-        })
+        Self::open(storage_path).await
     }
 
-    /// Loads storage from disk.
-    async fn load_storage(path: &PathBuf) -> Ai00XResult<MemoryStorage> {
-        let content = fs::read_to_string(path)
-            .await
-            .map_err(|e| Ai00XError::io(format!("Failed to read memory storage file: {}", e)))?;
+    async fn open(storage_path: PathBuf) -> Ai00XResult<Self> {
+        if let Some(parent) = storage_path.parent() {
+            fs::create_dir_all(parent).await.map_err(|e| {
+                Ai00XError::io(format!("Failed to create memory storage directory: {e}"))
+            })?;
+        }
+        Ok(Self { storage_path })
+    }
 
-        let storage: MemoryStorage = serde_json::from_str(&content).map_err(|e| {
-            Ai00XError::Deserialization(format!("Failed to deserialize memory storage: {}", e))
+    async fn load_storage(&self) -> Ai00XResult<MemoryStorage> {
+        let bytes = match fs::read(&self.storage_path).await {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(MemoryStorage::new()),
+            Err(e) => {
+                return Err(Ai00XError::io(format!(
+                    "Failed to read memory storage: {e}"
+                )))
+            }
+        };
+        let mut storage: MemoryStorage = serde_json::from_slice(&bytes).map_err(|e| {
+            Ai00XError::Deserialization(format!("Failed to deserialize memory storage: {e}"))
         })?;
-
-        debug!("Loaded {} memory points from disk", storage.memories.len());
+        storage
+            .memories
+            .retain(|m| !storage.revoked.contains_key(&m.id));
         Ok(storage)
     }
 
-    /// Saves storage to disk.
-    async fn save_storage(&self) -> Ai00XResult<()> {
-        let storage = self.storage.read().await;
-        let content = serde_json::to_string_pretty(&*storage).map_err(|e| {
-            Ai00XError::serialization(format!("Failed to serialize memory storage: {}", e))
-        })?;
-
+    // Every Tauri request opens its own manager. Lock before reading, otherwise
+    // a stale snapshot can restore deleted records when another request saves.
+    async fn mutate<T>(
+        &self,
+        change: impl FnOnce(&mut MemoryStorage) -> Ai00XResult<Option<T>>,
+    ) -> Ai00XResult<Option<T>> {
         let lock = acquire_file_write_lock(&self.storage_path).await;
         let _guard = lock.lock().await;
-        atomic_write(&self.storage_path, content.as_bytes()).await?;
-
-        debug!(
-            "Memory points saved to disk: {}",
-            self.storage_path.display()
-        );
-        Ok(())
+        let mut storage = self.load_storage().await?;
+        let result = change(&mut storage)?;
+        if result.is_some() {
+            let bytes = serde_json::to_vec_pretty(&storage).map_err(|e| {
+                Ai00XError::serialization(format!("Failed to serialize memory storage: {e}"))
+            })?;
+            atomic_write(&self.storage_path, &bytes).await?;
+        }
+        Ok(result)
     }
 
     /// Returns the storage path (for debugging and logging).
@@ -111,61 +91,41 @@ impl AIMemoryManager {
 
     /// Adds a memory point.
     pub async fn add_memory(&self, memory: AIMemory) -> Ai00XResult<AIMemory> {
-        let mut storage = self.storage.write().await;
-        let memory_clone = memory.clone();
-        storage.add_memory(memory);
-        drop(storage);
-
-        self.save_storage().await?;
-        Ok(memory_clone)
+        self.mutate(|storage| {
+            if storage.revoked.contains_key(&memory.id)
+                || storage.memories.iter().any(|m| m.id == memory.id)
+            {
+                return Err(Ai00XError::validation("Duplicate or revoked memory ID"));
+            }
+            storage.add_memory(memory.clone());
+            Ok(Some(()))
+        })
+        .await?;
+        Ok(memory)
     }
 
-    /// Deletes a memory point.
     pub async fn delete_memory(&self, id: &str) -> Ai00XResult<bool> {
-        let mut storage = self.storage.write().await;
-        let removed = storage.remove_memory(id);
-        drop(storage);
-
-        if removed {
-            self.save_storage().await?;
-        }
-        Ok(removed)
+        self.mutate(|storage| Ok(storage.remove_memory(id).then_some(())))
+            .await
+            .map(|r| r.is_some())
     }
 
-    /// Updates a memory point.
     pub async fn update_memory(&self, memory: AIMemory) -> Ai00XResult<bool> {
-        let mut storage = self.storage.write().await;
-        let existing_created_at = storage
-            .memories
-            .iter()
-            .find(|item| item.id == memory.id)
-            .map(|item| item.created_at.clone());
-        let mut memory = memory;
-        if let Some(created_at) = existing_created_at {
-            memory.created_at = created_at;
-        }
-        let updated = storage.update_memory(memory);
-        drop(storage);
-
-        if updated {
-            self.save_storage().await?;
-        }
-        Ok(updated)
+        self.mutate(|storage| Ok(storage.update_memory(memory).then_some(())))
+            .await
+            .map(|r| r.is_some())
     }
 
-    /// Returns all memory points.
     pub async fn get_all_memories(&self) -> Ai00XResult<Vec<AIMemory>> {
-        let storage = self.storage.read().await;
-        Ok(storage.memories.clone())
+        Ok(self.load_storage().await?.memories)
     }
 
-    /// Returns enabled memory points.
     pub async fn get_enabled_memories(&self) -> Ai00XResult<Vec<AIMemory>> {
-        let storage = self.storage.read().await;
-        Ok(storage
-            .get_enabled_memories()
+        Ok(self
+            .get_all_memories()
+            .await?
             .into_iter()
-            .cloned()
+            .filter(|m| m.enabled)
             .collect())
     }
 
@@ -207,18 +167,15 @@ impl AIMemoryManager {
 
     /// Toggles whether a memory point is enabled.
     pub async fn toggle_memory(&self, id: &str) -> Ai00XResult<bool> {
-        let mut storage = self.storage.write().await;
-
-        if let Some(memory) = storage.memories.iter_mut().find(|m| m.id == id) {
+        self.mutate(|storage| {
+            let Some(memory) = storage.memories.iter_mut().find(|m| m.id == id) else {
+                return Ok(None);
+            };
             memory.enabled = !memory.enabled;
             memory.updated_at = chrono::Utc::now().to_rfc3339();
-            let new_state = memory.enabled;
-            drop(storage);
-
-            self.save_storage().await?;
-            Ok(new_state)
-        } else {
-            Ok(false)
-        }
+            Ok(Some(memory.enabled))
+        })
+        .await
+        .map(|r| r.unwrap_or(false))
     }
 }

@@ -1,0 +1,67 @@
+use super::*;
+
+fn path() -> PathBuf {
+    std::env::temp_dir().join(format!("ai00-memory-{}.json", uuid::Uuid::new_v4()))
+}
+
+fn card(text: &str) -> AIMemory {
+    AIMemory::new("test".into(), text.into(), MemoryType::UserHabit, 3)
+}
+
+#[tokio::test]
+async fn independent_writers_and_stale_replay() {
+    let file = path();
+    let a = AIMemoryManager::open(file.clone()).await.unwrap();
+    let b = AIMemoryManager::open(file.clone()).await.unwrap();
+    let (first, second) = tokio::join!(
+        a.add_memory(card("private-value")),
+        b.add_memory(card("keep"))
+    );
+    let first = first.unwrap();
+    let second = second.unwrap();
+    assert_eq!(a.get_all_memories().await.unwrap().len(), 2);
+    let (delete, toggle) = tokio::join!(a.delete_memory(&first.id), b.toggle_memory(&second.id));
+    assert!(delete.unwrap());
+    assert!(!toggle.unwrap());
+    assert!(!b.update_memory(first.clone()).await.unwrap());
+    assert!(b.add_memory(first.clone()).await.is_err());
+    let raw = fs::read_to_string(&file).await.unwrap();
+    assert!(!raw.contains("private-value"));
+    let mut snapshot: MemoryStorage = serde_json::from_str(&raw).unwrap();
+    assert!(snapshot.revoked.contains_key(&first.id));
+    snapshot.memories.push(first);
+    fs::write(&file, serde_json::to_vec(&snapshot).unwrap())
+        .await
+        .unwrap();
+    let reopened = AIMemoryManager::open(file.clone()).await.unwrap();
+    assert_eq!(reopened.get_all_memories().await.unwrap().len(), 1);
+    assert!(reopened.get_memories_for_prompt().await.unwrap().is_none());
+    fs::remove_file(file).await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_edit_preserves_creation_time() {
+    let file = path();
+    let mut original = card("old");
+    original.created_at = "2024-01-01T00:00:00Z".into();
+    let legacy = serde_json::json!({"memories":[original],"metadata":{}});
+    fs::write(&file, legacy.to_string()).await.unwrap();
+    let a = AIMemoryManager::open(file.clone()).await.unwrap();
+    let mut edit = card("new");
+    edit.id = original.id;
+    assert!(a.update_memory(edit).await.unwrap());
+    let saved = a.get_all_memories().await.unwrap().remove(0);
+    assert_eq!(saved.created_at, original.created_at);
+    assert_eq!(saved.content, "new");
+    fs::remove_file(file).await.unwrap();
+}
+
+#[tokio::test]
+async fn unreadable_snapshot_is_never_overwritten() {
+    let file = path();
+    fs::write(&file, "{").await.unwrap();
+    let a = AIMemoryManager::open(file.clone()).await.unwrap();
+    assert!(a.add_memory(card("new")).await.is_err());
+    assert_eq!(fs::read_to_string(&file).await.unwrap(), "{");
+    fs::remove_file(file).await.unwrap();
+}

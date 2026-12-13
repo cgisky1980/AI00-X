@@ -75,6 +75,9 @@ pub struct MemoryStorage {
     pub memories: Vec<AIMemory>,
     /// Metadata
     pub metadata: HashMap<String, String>,
+    /// Deleted IDs and UTC deletion times only. Legacy files have no ledger.
+    #[serde(default)]
+    pub revoked: HashMap<String, String>,
 }
 
 impl MemoryStorage {
@@ -83,6 +86,7 @@ impl MemoryStorage {
         Self {
             memories: vec![],
             metadata: HashMap::new(),
+            revoked: HashMap::new(),
         }
     }
 
@@ -98,6 +102,8 @@ impl MemoryStorage {
         self.memories.retain(|m| m.id != id);
         let removed = self.memories.len() != len_before;
         if removed {
+            self.revoked
+                .insert(id.to_owned(), chrono::Utc::now().to_rfc3339());
             self.update_metadata();
         }
         removed
@@ -107,6 +113,9 @@ impl MemoryStorage {
     pub fn update_memory(&mut self, memory: AIMemory) -> bool {
         if let Some(pos) = self.memories.iter().position(|m| m.id == memory.id) {
             let mut updated = memory;
+            updated
+                .created_at
+                .clone_from(&self.memories[pos].created_at);
             updated.updated_at = chrono::Utc::now().to_rfc3339();
             self.memories[pos] = updated;
             self.update_metadata();
