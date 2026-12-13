@@ -20,6 +20,10 @@ pub struct CreateMemoryRequest {
     pub kind: Option<MemoryKind>,
     #[serde(default)]
     pub scope: Option<MemoryScope>,
+    #[serde(default)]
+    pub confidence: Option<f32>,
+    #[serde(default)]
+    pub evidence: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,7 +78,18 @@ pub async fn add_memory(
     if let Some(scope) = request.scope {
         memory.scope = scope;
     }
-    if memory.tags.iter().any(|tag| tag == "island") && memory.memory_type == MemoryType::UserHabit
+    if let Some(confidence) = request.confidence {
+        memory.confidence = confidence.clamp(0.0, 1.0);
+    }
+    if let Some(evidence) = request.evidence {
+        memory.evidence = evidence;
+    }
+    if memory.kind == MemoryKind::Experience {
+        memory.source = "tool_observation".into();
+    }
+    if memory.kind == MemoryKind::Fact
+        && memory.tags.iter().any(|tag| tag == "island")
+        && memory.memory_type == MemoryType::UserHabit
     {
         memory.source = "user_explicit".into();
     }

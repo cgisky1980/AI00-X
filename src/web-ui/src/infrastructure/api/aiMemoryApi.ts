@@ -39,6 +39,8 @@ export interface CreateMemoryRequest {
   tags?: string[];
   kind?: MemoryKind;
   scope?: MemoryScope;
+  confidence?: number;
+  evidence?: string[];
 }
 
 export interface UpdateMemoryRequest {

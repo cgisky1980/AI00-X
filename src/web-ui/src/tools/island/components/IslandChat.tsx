@@ -21,6 +21,7 @@ import {
 import { updateTicket, useConcierge } from '../store/conciergeStore'
 import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
 import { buildConversationHistory, buildTopicPrompt, rollTopicSummary } from '../store/islandTopicContext'
+import { retainExperience, type ToolReceipt } from '../store/islandMemory'
 import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
@@ -274,9 +275,20 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
   }
 
-  async function reportTask(topicId: string, request: string, facts: unknown) {
+  async function reportTask(topicId: string, request: string, facts: ToolReceipt) {
     if (isIslandMemoryWithheld()) return
     const revision = memoryEpoch()
+    const observation = facts.error || facts.evidence
+    if (facts.verified != null && observation && !sensitiveMemory(request + ' ' + observation)
+      && useIslandTopicStore.getState().getTopic(topicId)) {
+      const id = crypto.randomUUID()
+      const brief = (value: string, max: number) => Array.from(value.replace(/\s+/g, ' ')).slice(0, max).join('')
+      useIslandTopicStore.getState().appendMessage(topicId, {
+        id, at: Date.now(), role: 'system', source: '系统', kind: 'progress', taskId: facts.taskId,
+        text: brief(request, 36) + ' · ' + (facts.verified ? '已验证' : '失败') + ' · ' + brief(observation, 84),
+      })
+      void retainExperience(topicId, id, facts).catch(() => {})
+    }
     const text = await narrateTask(request, facts)
     if (revision !== memoryEpoch()) return
     if (!text) return
@@ -442,6 +454,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 记忆管理层：固定预算装配 P0–P3；工具资料在下面单独拼，互不挤占。
       const turnContext = await buildTurnContext({
         topicId,
+        taskId: tasks.find(item => item.id === currentTaskId && item.goal?.topicId === topicId)?.taskId,
         utterance: requestText,
         allowMemory: !vision && !isPageSummary(requestText) && !materials.some(item => item.image),
         history,
@@ -865,13 +878,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         activity('网页已核验：' + result)
         updateTicket(item.id, current => current.phase === 'working'
           ? transition({ ...current, result, waiting: undefined }, 'done') : current)
-        void reportTask(turn.topicId, text, { verified: true, evidence: result })
+        void reportTask(turn.topicId, text, { verified: true, evidence: result, taskId: item.taskId })
       }).catch(error => {
         if (useConcierge.getState().desk.tickets.find(t => t.id === item.id)?.phase !== 'working') return
         activity(String(error))
         updateTicket(item.id, current => current.phase === 'working'
           ? transition({ ...current, waiting: String(error), notes: [...current.notes, String(error)] }, 'failed') : current)
-        void reportTask(turn.topicId, text, { verified: false, error: String(error) })
+        void reportTask(turn.topicId, text, { verified: false, error: String(error), taskId: item.taskId })
       })
       return { text: '', speak: false, handled: true }
     }
@@ -1010,7 +1023,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const acceptance = item.taskId ? useTodoStore.getState().data.tasks.find(task => task.id === item.taskId) : undefined
       if (!before || before === 'done' || item.phase !== 'done' || !acceptance?.completedAt || !item.goal?.topicId) continue
       const evidence = item.result || acceptance.notes
-      if (evidence) void reportTask(item.goal.topicId, item.goal.request, { verified: true, evidence })
+      if (evidence) void reportTask(item.goal.topicId, item.goal.request, { verified: true, evidence, taskId: item.taskId })
     }
   }, [desk.tickets])
   const notice = ticket?.cua && (ticket.phase === 'stopped' ? undefined : ticket.cua.approval

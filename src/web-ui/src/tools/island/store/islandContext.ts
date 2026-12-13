@@ -10,7 +10,7 @@
  * 工具结果 / 附件等资料由调用方单独拼在后面，不参与这里的预算，
  * 避免旧实现 `.slice(0, 3000)` 把 <tool_result> 从中间截断。
  */
-import { isIslandMemoryWithheld, recallIslandMemories, skipIslandMemory } from './islandMemory'
+import { isIslandMemoryWithheld, recallExperience, recallIslandMemories, skipIslandMemory } from './islandMemory'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
 import { stripIslandToolCalls } from './islandEmotion'
@@ -95,6 +95,7 @@ function linkedTaskTitles(topic?: IslandTopic) {
 
 export async function buildTurnContext(input: {
   topicId?: string
+  taskId?: string
   utterance: string
   /** beginTurn 在写入本轮用户消息前拍的快照，优先用它，避免 P1 重复当前原话。 */
   history?: { role: string; content: string }[]
@@ -149,7 +150,15 @@ export async function buildTurnContext(input: {
   let truncated = false
   if (!skipHistory && input.allowMemory !== false && caps.p3 > chars(heading).length) {
     const seen = [p0.text, p1.text, p2.text].join('\n')
-    const candidates = await recallIslandMemories(input.utterance, seen).catch(() => [])
+    const receipts = new Map(topic?.messages.filter(m => m.source === '系统' && m.kind === 'progress')
+      .map(m => [m.id, m.text]))
+    const [facts, experience] = await Promise.all([
+      recallIslandMemories(input.utterance, seen).catch(() => []),
+      topic && receipts.size ? recallExperience(topic.id, input.utterance, new Set(receipts.keys()), input.taskId).catch(() => undefined) : undefined,
+    ])
+    const ref = experience?.evidence?.find(value => value.startsWith('message:'))
+    const observation = ref && receipts.get(ref.slice(8))
+    const candidates = experience && observation ? [{ ...experience, title: '历史工具回执', content: observation }, ...facts] : facts
     let remaining = caps.p3 - chars(heading).length
     for (const memory of candidates) {
       const line = `- ${truncate(memory.title, 40)}：${memory.content.trim()}`

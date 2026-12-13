@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { forgetIslandMemories, planIslandForget, memoryCommand, isIslandMemoryWithheld, recallIslandMemories, saveIslandPreference, setIslandMemoryWithheld } from '../src/tools/island/store/islandMemory'
+import { recallExperience, retainExperience } from '../src/tools/island/store/islandMemory'
 import { buildTurnContext } from '../src/tools/island/store/islandContext'
 import { embedMemoryQuery, getAllMemories } from '@/infrastructure/api/aiMemoryApi'
 
@@ -139,6 +140,46 @@ describe('灵动岛记忆管理', () => {
     setIslandMemoryWithheld(true)
     setIslandMemoryWithheld(false)
     expect(await pending).toEqual([])
+  })
+
+  it('真实权重探针分数回放：只补充明显领先的候选，近似并列时拒绝', async () => {
+    await saveIslandPreference('截图保存在桌面')
+    await saveIslandPreference('导航时避开高速')
+    const version = memories.items[0].updated_at
+    for (const [first, second, expected] of [[0.538, 0.433, 1], [0.59, 0.58, 0], [0.464, 0.23, 0]]) {
+      vi.mocked(embedMemoryQuery).mockResolvedValueOnce([['1', version, first], ['2', version, second]])
+      expect(await recallIslandMemories('屏幕快照存在哪里', '')).toHaveLength(expected)
+    }
+  })
+
+  it('经验仅匹配同话题、同任务和仍存在的回执，未核验不入库', async () => {
+    await retainExperience('topic', 'missing', { evidence: '尚未核验' })
+    expect(memories.items).toHaveLength(0)
+    await retainExperience('topic', 'event', { verified: false, error: '原始错误', taskId: 'task' })
+    expect(JSON.stringify(memories.items)).not.toContain('原始错误')
+    memories.items[0].source = 'tool_observation'
+    const events = new Set(['event'])
+    expect((await recallExperience('topic', '上次失败在哪', events, 'task'))?.content).toBe('失败')
+    expect(await recallExperience('topic', '上次失败在哪', events, 'other')).toBeUndefined()
+    expect(await recallExperience('other', '上次失败在哪', events)).toBeUndefined()
+    expect(await recallExperience('topic', '上次失败在哪', new Set())).toBeUndefined()
+    expect(await recallIslandMemories('失败', '')).toEqual([])
+    setIslandMemoryWithheld(true)
+    expect(await recallExperience('topic', '上次失败在哪', events)).toBeUndefined()
+  })
+
+  it('合成回放：30 个实体分别检查证据命中、过期干扰、无关拒答与预算', async () => {
+    for (let i = 0; i < 30; i++) {
+      await saveIslandPreference('记住，K' + (1000 + i) + ' 的发布日是周五')
+    }
+    const expired = memories.items.map(m => ({ ...m, id: 'old-' + m.id, valid_until: '2000-01-01T00:00:00Z' }))
+    memories.items.push(...expired)
+    for (let i = 0; i < 30; i++) {
+      const result = await buildTurnContext({ utterance: '查询 K' + (1000 + i) + ' 的时间' })
+      expect(result.stats.memoryIds.slice(0, 3)).toEqual([String(i + 1)])
+      expect(result.stats.total).toBeLessThanOrEqual(result.stats.budget)
+      expect((await buildTurnContext({ utterance: '天气如何 Z' + i })).stats.memoryIds).toEqual([])
+    }
   })
 
   it('会话级暂不使用会隔离历史与记忆，恢复后重新可用', async () => {

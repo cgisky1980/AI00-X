@@ -94,6 +94,42 @@ async function persistPreference(text: string) {
   }
 }
 
+export interface ToolReceipt {
+  verified?: boolean
+  evidence?: string
+  error?: string
+  taskId?: string
+}
+
+/** Keep the observation in the topic. The card contains only status and references. */
+export async function retainExperience(topicId: string, messageId: string, receipt: ToolReceipt) {
+  if (withheldForSession || receipt.verified == null) return
+  const status = receipt.verified ? '已验证' : '失败'
+  await addMemory({
+    title: '工具回执', content: status, kind: 'experience', scope: 'episode', type: 'other',
+    importance: 2, confidence: receipt.verified ? 1 : 0.8, tags: ['island-receipt'],
+    evidence: ['topic:' + topicId, 'message:' + messageId, ...(receipt.taskId ? ['task:' + receipt.taskId] : [])],
+  })
+}
+
+export async function recallExperience(topicId: string, query: string, messageIds: Set<string>, taskId?: string) {
+  if (withheldForSession || skipIslandMemory(query) || !/刚才|上次|之前|继续|做到哪|失败|报错|进度|结果|完成了吗/.test(query)) return
+  const revision = epoch
+  const cards = await getAllMemories()
+  if (revision !== epoch) return
+  const failure = /失败|报错/.test(query)
+  const now = Date.now()
+  return cards.filter(m => m.kind === 'experience' && m.scope === 'episode' && m.enabled
+    && m.source === 'tool_observation' && m.tags.includes('island-receipt')
+    && (m.confidence ?? 0) > 0 && (m.valid_until == null || Date.parse(m.valid_until) > now)
+    && (m.valid_from == null || Date.parse(m.valid_from) <= now)
+    && m.evidence?.includes('topic:' + topicId)
+    && (!taskId || m.evidence.includes('task:' + taskId))
+    && m.evidence.some(ref => ref.startsWith('message:') && messageIds.has(ref.slice(8)))
+    && (m.content === '失败' || (!failure && m.content === '已验证')))
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]
+}
+
 function terms(text: string) {
   const result = new Set<string>()
   for (const token of normalize(text).match(/\p{Script=Han}+|[\p{Script=Latin}\d_]+/gu) ?? []) {
@@ -134,7 +170,8 @@ export async function recallIslandMemories(query: string, seen: string) {
   const input = normalize(query)
   if (!input || withheldForSession || skipIslandMemory(input) || sensitiveMemory(input)) return []
   const keys = terms(input)
-  const overlap = (s: string) => [...terms(s)].filter(t => keys.has(t)).length
+  // “截图保存在桌面”和“快照存在哪里”跨词边界都含“存在”，不能单凭它命中。
+  const overlap = (s: string) => [...terms(s)].filter(t => t !== '存在' && keys.has(t)).length
   const revision = epoch
   const memories = (await getAllMemories()).filter(m => eligibleMemory(m))
   if (!memories.length || revision !== epoch) return []
@@ -142,6 +179,14 @@ export async function recallIslandMemories(query: string, seen: string) {
     ? await similarities(query) : undefined
   if (revision !== epoch) return []
   const used = new Set<string>()
+  const semanticRows = memories.flatMap(m => {
+    const hit = scores?.get(m.id)
+    return hit && hit.version === m.updated_at ? [{ id: m.id, score: hit.score }] : []
+  }).sort((a, b) => b.score - a.score)
+  const [best, runnerUp] = semanticRows
+  // Provisional threshold from the local Chinese paraphrase probe.
+  const winner = best && best.score >= 0.52 && best.score - (runnerUp?.score ?? 0) >= 0.08
+    ? best.id : undefined
   const background = normalize(seen)
   const slots = new Set<string>()
   return memories.sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0))
@@ -153,15 +198,15 @@ export async function recallIslandMemories(query: string, seen: string) {
     })
     .map(m => {
       const slot = owned(m) && preferenceSlot(m.content)
-      const personal = slot === '称呼' && /叫我|称呼|我叫什么/.test(input)
-        || slot === '回答语言' && /语言|用什么话|怎么回复/.test(input)
+      const personal = slot === '称呼' && /叫我|称呼|我叫什么|我的名字|我的昵称/.test(input)
+        || slot === '回答语言' && /语言|用什么话|怎么回复|用哪种话/.test(input)
       const title = m.title.startsWith('灵动岛偏好') ? '' : m.title
       const tags = m.tags.filter(t => t !== 'island').join(' ')
       const confidence = Math.max(0, Math.min(1, m.confidence ?? 1))
       const relevance = (personal ? 8 : 0) + 3 * overlap(tags) + 2 * overlap(title) + overlap(m.content.slice(0, 240))
       const hit = scores?.get(m.id)
       const semantic = hit && hit.version === m.updated_at ? hit.score : 0
-      const score = relevance > 0 || semantic >= 0.72
+      const score = relevance > 0 || winner === m.id
         ? relevance + confidence + freshness(m.updated_at) + Math.max(0, semantic) * 3 : 0
       return { m, score, reason: personal ? '偏好匹配' : relevance ? '关键词匹配' : '本地语义匹配' }
     })
