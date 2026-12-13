@@ -29,7 +29,7 @@ import { readBrowserPage, type BrowserPage } from '../store/browserContext'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { classifyIslandText, deterministicIntentGuard, deterministicNavigation, directSearchQuery, historyNavigationUrl, intentHint, intentNeedsTool, isFollowupCue, navigationUrl, realtimeInfoQuery, runIslandTurn, searchWeb, fullLaunch, type Decision, type SearchOutcome } from '../store/islandDispatch'
+import { classifyIslandText, deterministicIntentGuard, deterministicNavigation, directSearchQuery, historyNavigationUrl, resolveJevDecision, navigationUrl, realtimeInfoQuery, runIslandTurn, searchWeb, fullLaunch, type Decision, type SearchOutcome } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -788,21 +788,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 固定句式先过确定性守卫（知识问句/项目任务实体查询），再让线性头补位；
       // 守卫命中时连带决定要不要工具，避免「怎么打开无痕模式」被词面拉去桌面操作。
       const guard = deterministicIntentGuard(text, materials.length > 0)
-      const guess = await classifyIslandText(text)
+      const guess = guard ? undefined : await classifyIslandText(text)
       route = undefined
-      // 两级头把 workbench 细分成 delegate/projects/tasks；「继续/沿用上次」这类
-      // 跟进请求 JEV-2 分不出来，按确定性短语回落到 followup，避免误建新委托。
-      const guessHint = guess?.head === 'route-v1' && guess.label === 'workbench' && isFollowupCue(text)
-        ? 'followup'
-        : intentHint(guess, text)
-      if (guard && guessHint && guessHint !== guard.label) {
-        recordIslandIntent({ source: 'rule', label: `${guessHint}→${guard.label}（${guard.rule}）`, confidence: 1 })
-      }
-      const hint = guard?.label ?? guessHint ?? intent?.label
-      // 第一层只判「要不要工具」：新头 chat 直接本地 chat；旧头按 P(non-qa)。
-      const needsTool = guard ? guard.label !== 'qa' : intentNeedsTool(guess, TOOL_GATE_THRESHOLD)
+      const linkedTaskIds = useIslandTopicStore.getState().topics.find(topic => topic.id === turn.topicId)?.linkedTaskIds ?? []
+      const tasks = useTodoStore.getState().data.tasks.filter(task =>
+        linkedTaskIds.includes(task.id) && task.origin === 'workbench' && !task.archivedAt && !task.completedAt)
+      const result = resolveJevDecision({
+        text, hasMaterials: materials.length > 0, guess, tasks, linkedTaskIds, legacyThreshold: TOOL_GATE_THRESHOLD,
+      })
+      const { hint } = result
+      if (guard) recordIslandIntent({ source: 'rule', label: `${hint}（${result.reason}）`, confidence: 1 })
       try {
-        if (!needsTool) {
+        if (hint === 'qa') {
           // 不要工具：直接进本地 chat state。
           decision = { kind: 'qa', steps: [] }
         } else if (hint === 'search') {
@@ -824,11 +821,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           // 桌面操作暂停：下面统一回固定话术。
           decision = { kind: 'desktop', steps: [] }
         } else if (hint === 'followup') {
-          decision = { kind: 'followup', steps: [] }
+          decision = { kind: 'followup', taskId: result.taskId, steps: [] }
         } else if (hint === 'delegate') {
           // 不再跑结构化 dispatch：直接按默认 tasks 工作台建卡，工作台计划卡里可改。
           decision = { kind: 'delegate', steps: [] }
         } else if (hint === 'clarify') {
+          if (result.questionKey) return clarify(t('islandTasks.pick'), turn.topicId)
+          if (result.reason === 'uncertain-task' || result.reason === 'missing-target') {
+            return clarify(t('islandTasks.targetQuestion'), turn.topicId)
+          }
           // 缺槽位：只对明显的工具请求追问，其余交给 chat（clarify 头最弱）。
           if (browserSearchQuery(text)) {
             const url = browserSearchTarget(browserPage, text)
@@ -916,7 +917,20 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         .map(t => t.title + ' · ' + (t.completedAt ? '已完成' : t.status || '待处理'))
       return clarify(names.join('\n') || '当前没有匹配的记录。', turn.topicId)
     }
-    if (decision?.kind === 'followup') return clarify(t('islandTasks.pick'), turn.topicId)
+    if (decision?.kind === 'followup') {
+      const id = decision.taskId
+      const topic = useIslandTopicStore.getState().topics.find(item => item.id === turn.topicId)
+      const task = data.tasks.find(item => item.id === id && item.origin === 'workbench' && !item.completedAt && !item.archivedAt)
+      if (!task || !topic?.linkedTaskIds.includes(task.id)) return clarify(t('islandTasks.pick'), turn.topicId)
+      if (task.agentSessionId) {
+        const prompt = [text, ...materials.map(item => JSON.stringify({ 附件: item.label, 路径: item.files, 选区: item.selection, 文件夹: item.folder }))].join('\n')
+        await dshSession.prompt(task.agentSessionId, prompt, { requestId })
+        return clarify(t('islandTasks.sent', { title: task.title }), turn.topicId)
+      }
+      if (materials.length) return clarify(t('islandTasks.pick'), turn.topicId)
+      useTodoStore.getState().updateTask(task.id, { notes: [task.notes, text].filter(Boolean).join('\n') })
+      return clarify(t('islandTasks.saved', { title: task.title }), turn.topicId)
+    }
     if (route?.kind === 'uiStop') return clarify(t('islandTasks.pick'), turn.topicId)
     if (route && route.kind !== 'none') {
       if (source === '语音') {

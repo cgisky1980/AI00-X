@@ -8,6 +8,7 @@
     "to": "Speak to {{title}}",
     "closed": "Task closed. Select New task.",
     "pick": "Select the task to follow up.",
+    "targetQuestion": "What specifically would you like me to work on?",
     "sent": "Sent to {{title}}.",
     "saved": "Added a note to {{title}}."
   },
