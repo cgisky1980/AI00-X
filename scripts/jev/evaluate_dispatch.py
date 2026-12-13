@@ -61,7 +61,8 @@ def load_candidates(folder):
             result[name] = read(path)
             check(result[name]["labels"] == expected, "candidate labels")
     check(set(result) in ({"task"}, {"route", "workbench"},
-                          {"continuation", "completeness"}), "invalid candidate set")
+                          {"continuation", "completeness"},
+                          {"route", "workbench", "continuation", "completeness"}), "invalid candidate set")
     check(manifest["locale"] == ("zh" if "task" in result or "continuation" in result else "baseline"),
           "candidate locale")
     return result
@@ -78,7 +79,11 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
     heads = {k: read(MODELS / f"island-{k}-head.json") for k in ("route", "workbench", "intent")}
     overrides = overrides or {}
     heads.update(overrides)
-    extra = {k: overrides[k] for k in ("continuation", "completeness") if k in overrides}
+    # Multidimensional heads are locale-specific JEV additions. Never attach
+    # them to the historical legacy replay, otherwise the old gate is no
+    # longer measuring the production baseline.
+    extra = ({k: overrides[k] for k in ("continuation", "completeness") if k in overrides}
+             if name == "jev" else {})
     if candidate and name == "jev":
         for k in ("continuation", "completeness"):
             path = candidate / f"island-{k}-head.json"
