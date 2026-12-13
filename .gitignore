@@ -40,6 +40,7 @@ scripts/router_head/router_head_v4*.json
 # External CMake build dirs (llama.cpp, etc.) — use short paths to avoid
 # Windows MAX_PATH issues. Cached across cargo clean for fast incremental builds.
 .llama-build/
+/llama.cpp/
 .acestep-build/
 
 # Monaco Editor - copied from node_modules

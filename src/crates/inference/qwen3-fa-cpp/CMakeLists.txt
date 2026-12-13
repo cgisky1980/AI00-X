@@ -12,21 +12,15 @@ endif()
 
 find_package(Threads REQUIRED)
 
-# GGML library (shared, already built by inference/build.rs).
-# The desktop runtime is prebuilt, so this helper must not reach into a Git
-# submodule. Callers provide the headers and import-library directory.
+# Standalone build. Use headers and libraries from the same GGML release.
 set(AI00_GGML_DIR "" CACHE PATH "GGML source directory containing include/")
 set(AI00_GGML_BUILD_DIR "" CACHE PATH "GGML build directory containing libraries")
 if(NOT AI00_GGML_DIR OR NOT EXISTS "${AI00_GGML_DIR}/include/ggml.h")
     message(FATAL_ERROR "AI00_GGML_DIR must point to a GGML source directory containing include/ggml.h")
 endif()
-if(NOT AI00_GGML_BUILD_DIR)
+if(NOT IS_DIRECTORY "${AI00_GGML_BUILD_DIR}")
     message(FATAL_ERROR "AI00_GGML_BUILD_DIR must point to the prebuilt GGML library directory")
 endif()
-
-# We link against the GGML shared libs (ggml-base, ggml, ggml-cuda, ...) that
-# were already built by the parent inference/build.rs. We only need the headers
-# and the .lib import libraries.
 
 # Mel spectrogram (pure C++, no GGML)
 add_library(mel_spectrogram STATIC

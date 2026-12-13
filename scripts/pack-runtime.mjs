@@ -6,13 +6,7 @@
  * into the installer. The desktop app runs these binaries directly. A local
  * source build may be supplied through LLAMA_PREBUILT_DIR for development.
  *
- * Source → Destination layout (matches `inference::runtime::init` lookups):
- *   .llama-build/bin/Release/llama.dll            → runtime/llama/<ver>-<backend>/llama.dll
- *   .llama-build/bin/Release/ggml-*.dll           → runtime/gguf/ggml-*.dll        (shared)
- *   .llama-build/bin/Release/qwen3_fa.dll         → runtime/gguf/qwen3_fa.dll
- *
- * llama + ggml are taken from the selected prebuilt runtime. qwen3_fa is an
- * optional separately-built helper and is collected when present.
+ * llama-server and shared libraries go into runtime/llama/<version>-<backend>.
  *
  * CUDA runtime (cudart/cublas/cublasLt) is a CUDA Toolkit dependency that is
  * NOT part of the local llama build output. It is downloaded from the official

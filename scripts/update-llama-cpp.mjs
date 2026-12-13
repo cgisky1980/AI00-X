@@ -3,13 +3,11 @@
  * update-llama-cpp.mjs
  *
  * Detects the latest stable release tag of ggml-org/llama.cpp, compares it
- * with the pinned version constant, and if a newer release exists, bumps the
- * llama.cpp submodule pointer and the version constants in
- * `downloader.rs` / `pack-runtime.mjs`.
+ * with llama-version.txt and updates the prebuilt runtime pin.
  *
  * Exit codes (used by the GitHub Actions workflow):
  *   0  already up to date (no change made)
- *   2  updated to a newer release (constants + submodule pointer changed)
+ *   2  updated to a newer release
  *   1  error (network failure, missing files, etc.)
  *
  * Usage:
@@ -32,8 +30,7 @@ function log(msg) {
   console.log(`[update-llama-cpp] ${msg}`);
 }
 
-// Read the pinned version from downloader.rs (single source of truth for the
-// version constant; pack-runtime.mjs mirrors it).
+// Shared by pack-runtime.mjs and inference/build.rs.
 function getPinnedVersion() {
   return readFileSync(PIN, 'utf8').trim();
 }
