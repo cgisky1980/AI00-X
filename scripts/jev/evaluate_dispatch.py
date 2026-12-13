@@ -1,0 +1,186 @@
+"""M0 offline gate replay, plus fail-closed validation of joint host traces."""
+import argparse
+from collections import Counter
+from hashlib import sha256
+import json
+import math
+from pathlib import Path
+import subprocess
+import time
+
+HERE = Path(__file__).resolve().parent
+CLIENT = HERE.parents[1]
+M0 = CLIENT / ".ai00-x-dev/eval/m0-a09d3298"
+BENCH = HERE / "benchmarks"
+MODELS = CLIENT / ".ai00-x-dev/models/jev"
+# The original importer filled missing locale with zh, even for these English turns.
+# Correct locale only for reporting and head selection. Never drop frozen rows.
+ENGLISH_LEGACY = set("navigate-26 tool-eval-50 qa-26 clarify-26 followup-26 tool-eval-48 tool-eval-58 tasks-26 desktop-26 vision-26 delegate-26 tool-eval-07 projects-26".split())
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def lines(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8-sig").splitlines()]
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def predict(head, h):
+    labels, w, b = head["labels"], head["weight"], head["bias"]
+    check(len(w) == len(b) == len(set(labels)) == len(labels), "head shape")
+    logits = [sum(x*y for x, y in zip(row, h, strict=True)) + bias for row, bias in zip(w, b)]
+    check(all(map(math.isfinite, logits)), "invalid logits")
+    p = [math.exp(x-max(logits)) for x in logits]
+    probs = dict(zip(labels, (v/sum(p) for v in p)))
+    if "vision" in probs:
+        probs["qa"] += probs.pop("vision")
+    label = max(probs, key=probs.get)
+    return dict(label=label, probabilities=probs, confidence=probs[label])
+
+
+def replay(name, baseline, candidate):
+    rows = lines(BENCH / (name + ".jsonl"))
+    legacy = name == "legacy"
+    features = lines(HERE / "data/route/route-eval-v1.features.jsonl" if legacy else M0 / "features.jsonl")
+    prompts = lines(HERE / "data/route/route-eval-v1-prompts.jsonl" if legacy else M0 / "inputs.jsonl")
+    count = 330 if legacy else 600
+    check(len(rows) == len(set(r["id"] for r in rows)) == len(features) == len(prompts) == count, name)
+    heads = {k: read(MODELS / f"island-{k}-head.json") for k in ("route", "workbench", "intent")}
+    extra = {k: read(candidate / f"island-{k}-head.json") for k in ("continuation", "completeness")} if candidate else {}
+    if legacy:
+        check(ENGLISH_LEGACY <= {r["id"] for r in rows}, "unknown locale override")
+    for k, labels in {"continuation": ["new", "followup"], "completeness": ["complete", "missing"]}.items():
+        if k in extra:
+            check(extra[k]["labels"] == labels, f"invalid {k} labels")
+    for idx, (row, feat, prompt) in enumerate(zip(rows, sorted(features, key=lambda x: x["idx"]), prompts)):
+        h = feat["hidden"]
+        check(len(h) == 2560 and idx == feat["idx"], row["id"])
+        payload = prompt["text"].split("\n\nUser: ", 1)[1].rsplit("\n\nAssistant:", 1)[0]
+        check(json.loads(payload)["text"] == row["turns"][-1]["content"], "stale input " + row["id"])
+        locale = "en" if legacy and row["id"] in ENGLISH_LEGACY else row["locale"]
+        row["effective_locale"] = locale
+        pred = predict(heads["route"], h)
+        row["primary"] = pred["label"]
+        prior = predict(heads["intent"], h)
+        if pred["confidence"] < .5:
+            pred = dict(head="legacy-v1", **prior)
+        else:
+            pred["head"] = "route-v1"
+            if not baseline:
+                if pred["label"] == "action" and prior["label"] in ("desktop", "navigate"):
+                    pred.update(sub_label=prior["label"], sub_probabilities=prior["probabilities"])
+            if pred["label"] == "workbench":
+                sub = predict(heads["workbench"], h)
+                pred.update(sub_label=sub["label"], sub_probabilities=sub["probabilities"])
+        if not baseline:
+            pred["legacy_probabilities"] = prior["probabilities"]
+        if locale == "zh":
+            pred.update({k: predict(head, h) for k, head in extra.items()})
+        row["guess"] = pred
+    proc = subprocess.run(["node", str(HERE / "replay_dispatch.mjs"), "baseline" if baseline else "current"],
+                          cwd=CLIENT, input=json.dumps(rows).encode(), stdout=subprocess.PIPE, check=True)
+    results = []
+    for row, out in zip(rows, json.loads(proc.stdout), strict=True):
+        check(out["id"] == row["id"], "out of order")
+        e = row["expected"]
+        ok = out["action"] == e["action"] and out.get("target") == e.get("target")
+        results.append(dict(out, expected=e, correct=ok, group=row["group"], locale=row["effective_locale"],
+                            primary=row["primary"], expected_route=row.get("route"),
+                            dimensions=[k for k in extra if k in row["guess"]]))
+    zh = [r for r in results if r["locale"] == "zh"]
+    check(len(zh) == (317 if legacy else 500), "unexpected Chinese benchmark count")
+    return dict(**summarize(results), zh=summarize(zh)), results
+
+
+def summarize(results):
+    counts = Counter()
+    for out in results:
+        gold, a, ok = out["expected"]["action"], out["action"], out["correct"]
+        counts["correct"] += ok
+        counts["followup_ok"] += ok and gold == "followup"
+        counts["followup"] += gold == "followup"
+        counts["followup_pred"] += a == "followup"
+        counts["missing_ok"] += ok and gold == "clarify"
+        counts["missing"] += gold == "clarify"
+        counts["wrong_ask"] += gold != "clarify" and a == "clarify"
+        counts["wrong_new"] += gold != "delegate" and a == "delegate"
+        counts["non_delegate"] += gold != "delegate"
+        counts["chat"] += gold == "qa"
+        counts["wrong_tool"] += gold == "qa" and a not in ("qa", "clarify")
+        counts["guard_forwards"] += bool(out.get("guard")) and out["plannedForwards"]
+    primary = sum(r["primary"] == r["expected_route"] for r in results) if results[0]["expected_route"] else None
+    return dict(total=len(results), primary=primary, **counts)
+
+
+def gates(c):
+    def ratio(key, n):
+        check(n > 0, f"no observations for {key}")
+        return c[key] / n
+    return (ratio("correct", c["total"]) >= .93 and ratio("wrong_new", c["non_delegate"]) <= .01
+            and ratio("wrong_tool", c["chat"]) <= .02 and ratio("followup_ok", c["followup"]) >= .90
+            and ratio("followup_ok", c["followup_pred"]) >= .95 and ratio("missing_ok", c["missing"]) >= .90
+            and ratio("wrong_ask", c["total"]-c["missing"]) <= .05)
+
+
+def joint(folder):
+    check(folder is not None, "joint requires --traces DIR with four real host recordings")
+    expected = {r["id"]: r["expected"] for r in lines(BENCH / "joint.jsonl")}
+    check(len(expected) == 80, "joint gold")
+    for combo in ("old-S0", "new-S0", "old-candidate", "new-candidate"):
+        rows = lines(folder / f"{combo}.jsonl")
+        check(len(rows) == 160 and {(r["id"], r["seed"]) for r in rows} ==
+              {(i, s) for i in expected for s in (42, 117)}, "missing or duplicate recordings")
+        failures = set()
+        for r in rows:
+            e = expected[r["id"]]
+            if not (r["action"] == e["action"] and r.get("target") == e.get("target")
+                    and r["calls"] == e["calls"] and r["parameters_ok"] is True
+                    and r["reply_ok"] is True and r["forwards"] in (0, 1)):
+                failures.add(r["id"])
+        print(combo, 80-len(failures), "/80", sorted(failures))
+        if combo == "new-candidate":
+            check(len(failures) <= 8, "joint gate failed")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--profile", required=True, choices=("baseline", "regression", "acceptance", "joint"))
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--traces", type=Path)
+    args = parser.parse_args()
+    if args.profile == "joint":
+        return joint(args.traces)
+    base = args.profile == "baseline"
+    check(not (base and args.candidate), "baseline cannot use candidate")
+    check(args.profile != "acceptance" or args.candidate, "acceptance requires --candidate DIR")
+    manifest = read(M0 / "manifest.json")
+    for f in manifest["files"]:
+        if "/jev/" in f["path"]:
+            check(sha256((CLIENT / f["path"]).read_bytes()).hexdigest().upper() == f["sha256"], f["path"])
+    dest = M0 / "runs" / f"{args.profile}-{time.time_ns()}"
+    dest.mkdir(parents=True)
+    reports = {}
+    for name in ("legacy", "jev"):
+        reports[name], rows = replay(name, base, args.candidate)
+        (dest / (name + ".jsonl")).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf8")
+    summary = json.dumps(reports, indent=2)
+    print(dest, summary)
+    (dest / "summary.json").write_text(summary, encoding="utf8")
+    if not base:
+        original, _ = replay("legacy", True, None)
+        for metric in ("primary", "correct"):
+            check(reports["legacy"][metric] >= original[metric], f"legacy {metric} regression")
+            check(reports["legacy"]["zh"][metric] >= original["zh"][metric], f"legacy zh {metric} regression")
+        if args.profile == "acceptance":
+            check(gates(reports["jev"]), "JEV acceptance failed")
+            check(gates(reports["jev"]["zh"]), "JEV zh acceptance failed")
+
+
+if __name__ == "__main__":
+    main()
