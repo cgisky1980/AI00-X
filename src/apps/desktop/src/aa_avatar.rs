@@ -179,8 +179,10 @@ fn validate_blob_path(path: &str, digest: &str) -> Result<(String, &'static str)
 fn digest_from_blob_path(path: &str) -> Result<String, ApiError> {
     let stem = path
         .strip_prefix("textures/")
-        .and_then(|name| name.strip_suffix(".webp"))
-        .and_then(|name| name.strip_suffix(".png"))
+        .and_then(|name| {
+            name.strip_suffix(".webp")
+                .or_else(|| name.strip_suffix(".png"))
+        })
         .or_else(|| {
             path.strip_prefix("shared-clips/")
                 .and_then(|name| name.strip_suffix(".clip.json"))
@@ -266,7 +268,7 @@ fn avatar_origin_allowed(value: &str) -> bool {
     if !matches!(url.scheme(), "http" | "https" | "tauri")
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.path() != "/"
+        || !(url.path() == "/" || (url.scheme() == "tauri" && url.path().is_empty()))
         || url.query().is_some()
         || url.fragment().is_some()
     {
@@ -1103,9 +1105,15 @@ impl AvatarStore {
             changed = true;
         }
 
-        // Staging is never an activation source after restart unless state.json
-        // contains the matching pending transaction.
+        // An interrupted activation can leave a verified staged record with
+        // no pending transaction. Preserve it without auto-activating it.
         if self.graphs_staging().exists() {
+            let staged_keys: BTreeSet<_> = state
+                .installations
+                .iter()
+                .filter(|record| record.state == InstallationState::Staged)
+                .map(|record| storage_key(&record.installation_id))
+                .collect();
             for entry in std::fs::read_dir(self.graphs_staging()).map_err(io_error)? {
                 let entry = entry.map_err(io_error)?;
                 let name = entry.file_name();
@@ -1119,7 +1127,7 @@ impl AvatarStore {
                     }) => storage_key(installation_id) == name,
                     _ => false,
                 };
-                if !protected {
+                if !protected && !staged_keys.contains(name) {
                     self.remove_path(&entry.path())?;
                     result.abandoned_graphs += 1;
                     changed = true;
@@ -2298,6 +2306,13 @@ mod tests {
             version: "1.0.0".into(),
             revision: format!("sha256:{}", "1".repeat(64)),
         };
+        let external_blobs: BTreeMap<_, _> = required
+            .iter()
+            .map(|path| {
+                let digest = format!("sha256:{}", digest_from_blob_path(path).unwrap());
+                (path.clone(), digest)
+            })
+            .collect();
         InstallPlan {
             plan_id: format!("plan-{id}"),
             root: reference.clone(),
@@ -2311,7 +2326,7 @@ mod tests {
                     "compatibility": {},
                     "dependencies": [],
                     "assets": [],
-                    "externalBlobs": {},
+                    "externalBlobs": external_blobs,
                     "signature": { "algorithm": "ed25519", "keyId": "test", "value": "unused-in-host-test" }
                 }),
                 depth: 0,
@@ -2354,6 +2369,11 @@ mod tests {
     #[test]
     fn blob_paths_are_digest_bound() {
         let digest = format!("sha256:{}", "a".repeat(64));
+        for extension in ["png", "webp"] {
+            let path = format!("textures/{}.{extension}", "a".repeat(64));
+            assert_eq!(digest_from_blob_path(&path).unwrap(), "a".repeat(64));
+        }
+        assert!(digest_from_blob_path(&format!("textures/{}.png.webp", "a".repeat(64))).is_err());
         assert!(validate_blob_path(&format!("textures/{}.webp", "a".repeat(64)), &digest).is_ok());
         assert!(validate_blob_path("../textures/x.webp", &digest).is_err());
         assert!(validate_blob_path(&format!("textures/{}.webp", "b".repeat(64)), &digest).is_err());
@@ -2445,6 +2465,9 @@ mod tests {
         assert!(avatar_origin_allowed("http://127.0.0.1:2100"));
         assert!(avatar_origin_allowed("http://localhost:1422"));
         assert!(avatar_origin_allowed("tauri://localhost"));
+        assert!(avatar_origin_allowed("tauri://localhost/"));
+        assert!(!avatar_origin_allowed("tauri://localhost/asset"));
+        assert!(!avatar_origin_allowed("tauri://example.com"));
         assert!(avatar_origin_allowed("http://tauri.localhost"));
         assert!(!avatar_origin_allowed("https://example.com"));
         assert!(!avatar_origin_allowed("http://127.0.0.1:9999"));
@@ -2669,6 +2692,7 @@ mod tests {
         assert_eq!(state.active_graph.unwrap().installation_id, "one");
         assert!(state.last_good_graph.is_none());
         assert!(state.pending.is_none());
+        assert_eq!(store.recover_locked().unwrap().abandoned_graphs, 0);
         assert!(store.graph_path("two", true).exists());
         assert!(!store.graph_path("two", false).exists());
         assert_eq!(
@@ -2716,7 +2740,7 @@ mod tests {
         std::fs::create_dir_all(store.graphs_staging()).unwrap();
         std::fs::create_dir_all(store.manifests_dir()).unwrap();
         for bytes in [b"first avatar".as_slice(), b"second avatar".as_slice()] {
-            let digest = sha256_bytes(bytes);
+            let digest = format!("sha256:{}", sha256_bytes(bytes));
             let path = format!("textures/{}.png", parse_digest(&digest).unwrap());
             store
                 .stage_bytes(StageBlobRequest {
@@ -2731,11 +2755,9 @@ mod tests {
                 .unwrap();
         }
         let first_bytes = b"first avatar";
-        let first_digest = sha256_bytes(first_bytes);
-        let first_path = format!("textures/{}.png", parse_digest(&first_digest).unwrap());
+        let first_path = format!("textures/{}.png", sha256_bytes(first_bytes));
         let second_bytes = b"second avatar";
-        let second_digest = sha256_bytes(second_bytes);
-        let second_path = format!("textures/{}.png", parse_digest(&second_digest).unwrap());
+        let second_path = format!("textures/{}.png", sha256_bytes(second_bytes));
         store
             .commit(commit_request("one", vec![first_path.clone()]))
             .await
@@ -2749,7 +2771,7 @@ mod tests {
         store
             .commit(CommitInstallationRequest {
                 expected_generation: 3,
-                ..commit_request("two", vec![second_path])
+                ..commit_request("two", vec![second_path.clone()])
             })
             .await
             .unwrap();
@@ -2766,23 +2788,32 @@ mod tests {
             })
             .await
             .is_err());
-        let status = store
-            .remove_prunable(RemovePrunableRequest {
-                installation_ids: vec!["one".into()],
+        // Only a third successful activation releases the first graph from
+        // last-good protection. Its sole blob can then be collected.
+        assert!(store.root.join("blobs").join(&first_path).exists());
+        store
+            .commit(CommitInstallationRequest {
                 expected_generation: 6,
+                ..commit_request("three", vec![second_path.clone()])
             })
             .await
             .unwrap();
-        assert_eq!(status.generation, 7);
+        store
+            .activate(GenerationRequest {
+                expected_generation: 7,
+            })
+            .await
+            .unwrap();
+        let status = store
+            .remove_prunable(RemovePrunableRequest {
+                installation_ids: vec!["one".into()],
+                expected_generation: 9,
+            })
+            .await
+            .unwrap();
+        assert_eq!(status.generation, 10);
         assert!(!store.root.join("blobs").join(first_path).exists());
-        assert!(store
-            .root
-            .join("blobs")
-            .join(format!(
-                "textures/{}.png",
-                parse_digest(&second_digest).unwrap()
-            ))
-            .exists());
+        assert!(store.root.join("blobs").join(second_path).exists());
         let _ = std::fs::remove_dir_all(root);
     }
 
