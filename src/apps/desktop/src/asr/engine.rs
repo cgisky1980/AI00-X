@@ -58,8 +58,7 @@ impl AsrEngine {
 
     /// Resolve the ASR model pair (text GGUF + mmproj GGUF) inside `model_dir`.
     ///
-    /// The directory also holds the forced-aligner GGUF, so the text model is
-    /// picked from known names instead of "first gguf".
+    /// Pick the ASR text model from known names instead of the first GGUF.
     fn resolve_model_paths(model_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
         const TEXT_CANDIDATES: &[&str] = &[
             "Qwen3-ASR-0.6B-Q8_0.gguf",
