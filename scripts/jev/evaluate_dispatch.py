@@ -63,12 +63,12 @@ def load_candidates(folder):
     return result
 
 
-def replay(name, baseline, candidate, overrides=None):
+def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0):
     rows = lines(BENCH / (name + ".jsonl"))
     legacy = name == "legacy"
     route_dir = M0 / "route-aligned" if (M0 / "route-aligned/manifest.json").exists() else HERE / "data/route"
-    features = lines(route_dir / "route-eval-v1.features.jsonl" if legacy else M0 / "features.jsonl")
-    prompts = lines(route_dir / "route-eval-v1-prompts.jsonl" if legacy else M0 / "inputs.jsonl")
+    features = lines(route_dir / "route-eval-v1.features.jsonl" if legacy else feature_dir / "features.jsonl")
+    prompts = lines(route_dir / "route-eval-v1-prompts.jsonl" if legacy else feature_dir / "inputs.jsonl")
     count = 330 if legacy else 600
     check(len(rows) == len(set(r["id"] for r in rows)) == len(features) == len(prompts) == count, name)
     heads = {k: read(MODELS / f"island-{k}-head.json") for k in ("route", "workbench", "intent")}
