@@ -13,6 +13,10 @@ describe('deterministicIntentGuard 意图守卫', () => {
     expect(deterministicIntentGuard('帮我总结一下这段话：周会改到周四。')?.label).toBe('qa')
     expect(deterministicIntentGuard('给我一个 Markdown 表格的最小示例。')?.label).toBe('qa')
     expect(deterministicIntentGuard('复制文件和移动文件，实际差在哪？')?.label).toBe('qa')
+    expect(deterministicIntentGuard('为什么不要在同一个任务上同时改两个版本？')?.label).toBe('qa')
+    expect(deterministicIntentGuard('打开一个网页会消耗多少流量？')?.label).toBe('qa')
+    expect(deterministicIntentGuard('你能解释一下签名链接多久会失效吗？')?.label).toBe('qa')
+    expect(deterministicIntentGuard('帮我查一下为什么打不开这个网页')).toBeUndefined()
   })
 
   it('项目/任务/委托实体查询改判到对应快路径', () => {

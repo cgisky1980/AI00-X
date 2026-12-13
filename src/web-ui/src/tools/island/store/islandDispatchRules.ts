@@ -52,6 +52,11 @@ export function baiduNavigation(text: string): { kind: 'navigate'; url: string; 
 export type GuardedIntent = 'qa' | 'desktop' | 'followup' | 'tasks' | 'projects'
 
 const HOWTO_RE = /怎么|如何|怎样/
+const WHY_RE = /^(?:请问|想问)?\s*(?:为什么|为何)/
+const PERSONAL_REQUEST_RE = /帮我|请你|麻烦你|替我|给我/
+const QUANTITY_RE = /多少|多久|多大|多长|几/
+const AUX_RE = /会|能|需要|消耗|占|花|用/
+const QUESTION_END_RE = /[？?]\s*$/
 const REQUEST_RE = /(?:帮我|请你|麻烦你|替我|给我).{0,6}(?:打开|操作|设置|调整|切换|复制|移动|删除|创建|新建|生成|制作|做|写|查|搜|安装|卸载)/
 const STANDARD_RE = /用什么标准|哪些标准|什么标准|衡量标准/
 const SUMMARY_RE = /总结(?:一下)?(?:这段话|这段|这段文字|上文|内容)/
@@ -79,11 +84,13 @@ export function deterministicIntentGuard(text: string, hasMaterials = false): { 
   const input = text.trim()
   if (!input) return
   if (HOWTO_RE.test(input) && !REQUEST_RE.test(input)) return { label: 'qa', rule: 'howto' }
+  if (WHY_RE.test(input) && !PERSONAL_REQUEST_RE.test(input)) return { label: 'qa', rule: 'why' }
   if (STANDARD_RE.test(input)) return { label: 'qa', rule: 'standard' }
   if (SUMMARY_RE.test(input)) return { label: 'qa', rule: 'summary' }
   if (EXAMPLE_RE.test(input) && !EXAMPLE_ACTION_RE.test(input)) return { label: 'qa', rule: 'example' }
   if (GENERAL_RE.test(input) && GENERAL_ASK_RE.test(input)) return { label: 'qa', rule: 'general' }
-  if (!hasMaterials && DEFINE_RE.test(input) && !ENTITY_RE.test(input)) return { label: 'qa', rule: 'define' }
+  if (!hasMaterials && DEFINE_RE.test(input) && !ENTITY_RE.test(input) && !PERSONAL_REQUEST_RE.test(input)) return { label: 'qa', rule: 'define' }
+  if (!hasMaterials && QUESTION_END_RE.test(input) && QUANTITY_RE.test(input) && AUX_RE.test(input) && !ENTITY_RE.test(input)) return { label: 'qa', rule: 'quantity' }
   if ((PROJECT_TASK_RE.test(input) || TASK_COUNT_RE.test(input)) && !TASK_ACTION_RE.test(input) && !FOLLOWUP_CUE_RE.test(input)) return { label: 'tasks', rule: 'project-task' }
   if (COMMISSION_RE.test(input)) return { label: 'tasks', rule: 'commission' }
   if (STATUS_RE.test(input) && STATUS_OBJ_RE.test(input)) return { label: 'tasks', rule: 'task-status' }
