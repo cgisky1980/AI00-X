@@ -177,9 +177,7 @@ export function resolveJevDecision(input: JevDecisionInput): JevDecision {
   const missing = guess.completeness
     ? guess.completeness.label === 'missing' && confident(guess.completeness.confidence, 0.70)
     : confident(legacy?.clarify, 0.70)
-  if (missing && (guess.completeness || input.tasks.length > 0)) {
-    return { hint: 'clarify', reason: 'missing-target' }
-  }
+  if (missing) return { hint: 'clarify', reason: 'missing-target' }
   const resume = continuation
     ? continuation.label === 'followup' && confident(continuation.confidence, 0.75)
     : confident(legacy?.followup, 0.75)
@@ -189,12 +187,6 @@ export function resolveJevDecision(input: JevDecisionInput): JevDecision {
     return { hint: 'clarify', reason: 'uncertain-task' }
   }
   if (hint === 'followup' || (taskRoute && resume && hint !== 'projects' && hint !== 'tasks')) {
-    return followupDecision(input)
-  }
-  // Continuation is an independent semantic dimension. It may recover a
-  // short follow-up that the coarse route head called chat, while the host
-  // still requires a unique task before binding it.
-  if (continuation && resume && (hint === 'qa' || hint === 'clarify' || workbench)) {
     return followupDecision(input)
   }
   if (hint === 'delegate' && (

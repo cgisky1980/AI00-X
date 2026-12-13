@@ -7,12 +7,22 @@ import math
 from pathlib import Path
 import subprocess
 import time
+from build_rwkv_intent_features import prompt as make_prompt
 
 HERE = Path(__file__).resolve().parent
 CLIENT = HERE.parents[1]
 M0 = CLIENT / ".ai00-x-dev/eval/m0-a09d3298"
 BENCH = HERE / "benchmarks"
 MODELS = CLIENT / ".ai00-x-dev/models/jev"
+FROZEN = {
+    "legacy": "af0254d84e689c9bc37b471163b8df5a07ebe98f6687d95d8ec13574f3f46487",
+    "jev": "a4cba2d2e7723db478d5f48ddc71d5f7d253b45cc1a456755683b726acfcbc75",
+}
+# Measured with the pre-experiment dispatcher at 69a00bb0. Also compare to M0.
+REFERENCE = {"primary": 295, "correct": 267, "zh": {"primary": 284, "correct": 256}}
+ROUTES = {"qa": "chat", "search": "tool", "desktop": "action", "navigate": "action",
+          "delegate": "workbench", "projects": "workbench", "tasks": "workbench",
+          "followup": "workbench", "clarify": "workbench"}
 # The original importer filled missing locale with zh, even for these English turns.
 # Correct locale only for reporting and head selection. Never drop frozen rows.
 ENGLISH_LEGACY = set("navigate-26 tool-eval-50 qa-26 clarify-26 followup-26 tool-eval-48 tool-eval-58 tasks-26 desktop-26 vision-26 delegate-26 tool-eval-07 projects-26".split())
@@ -69,22 +79,30 @@ def load_candidates(folder):
 
 
 def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=False, route_min_confidence=0.5):
-    rows = lines(BENCH / (name + ".jsonl"))
+    path = BENCH / (name + ".jsonl")
+    check(sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest() == FROZEN[name], "frozen data drift")
+    rows = lines(path)
     legacy = name == "legacy"
-    route_dir = M0 / "route-aligned" if (M0 / "route-aligned/manifest.json").exists() else HERE / "data/route"
-    features = lines(route_dir / "route-eval-v1.features.jsonl" if legacy else feature_dir / "features.jsonl")
-    prompts = lines(route_dir / "route-eval-v1-prompts.jsonl" if legacy else feature_dir / "inputs.jsonl")
+    route_dir = M0 / "route-aligned"
+    feature_file = route_dir / "route-eval-v1.features.jsonl" if legacy else feature_dir / "features.jsonl"
+    prompt_file = route_dir / "route-eval-v1-prompts.jsonl" if legacy else feature_dir / "inputs.jsonl"
+    if legacy or feature_dir == M0:
+        hashes = read(route_dir / "manifest.json") if legacy else {
+            "inputs.jsonl": "85b39dd4d810a5ff29eefeeddd111acf799afc462dd7d356d75fb115b957b2eb",
+            "features.jsonl": "36ba75efed377b8b4068de737e7c9f6787003cab21abd6d3a198c533bc98ff88",
+        }
+        for p in (feature_file, prompt_file):
+            check(sha256(p.read_bytes()).hexdigest() == hashes[p.name], f"input drift: {p}")
+    features, prompts = lines(feature_file), lines(prompt_file)
     count = 330 if legacy else 600
     check(len(rows) == len(set(r["id"] for r in rows)) == len(features) == len(prompts) == count, name)
     heads = {k: read(MODELS / f"island-{k}-head.json") for k in ("route", "workbench", "intent")}
     overrides = overrides or {}
     heads.update(overrides)
-    # Multidimensional heads are locale-specific JEV additions. Never attach
-    # them to the historical legacy replay, otherwise the old gate is no
-    # longer measuring the production baseline.
-    extra = ({k: overrides[k] for k in ("continuation", "completeness") if k in overrides}
-             if name == "jev" else {})
-    if candidate and name == "jev":
+    # Both frozen suites exercise the same runtime. Only the M0 comparison
+    # runs without the candidate. The locale is a host property, not a suite.
+    extra = {k: overrides[k] for k in ("continuation", "completeness") if k in overrides}
+    if candidate:
         for k in ("continuation", "completeness"):
             path = candidate / f"island-{k}-head.json"
             check(sha256(path.read_bytes()).hexdigest() == read(candidate / f"{k}.manifest.json")["sha256"], k)
@@ -96,13 +114,17 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
             check(extra[k]["labels"] == labels, f"invalid {k} labels")
     for idx, (row, feat, prompt) in enumerate(zip(rows, sorted(features, key=lambda x: x["idx"]), prompts)):
         h = feat["hidden"]
-        check(len(h) == 2560 and idx == feat["idx"], row["id"])
+        check(len(h) == 2560 and idx == feat["idx"] and feat["tier"] == prompt["tier"], row["id"])
         payload = prompt["text"].split("\n\nUser: ", 1)[1].rsplit("\n\nAssistant:", 1)[0]
         check(json.loads(payload)["text"] == row["turns"][-1]["content"], "stale input " + row["id"])
+        if legacy or feature_dir == M0:
+            check(prompt["text"] == make_prompt({"text": row["turns"][-1]["content"]}, "spec-base-seedq"),
+                  "prompt drift " + row["id"])
         locale = "en" if legacy and row["id"] in ENGLISH_LEGACY else row["locale"]
         row["effective_locale"] = locale
         pred = predict(heads["route"], h)
         row["primary"] = pred["label"]
+        row["primary_confidence"] = pred["confidence"]
         prior = predict(heads["intent"], h)
         if pred["confidence"] < route_min_confidence:
             pred = dict(head="legacy-v1", **prior)
@@ -130,16 +152,22 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
         e = row["expected"]
         ok = out["action"] == e["action"] and out.get("target") == e.get("target")
         results.append(dict(out, expected=e, correct=ok, group=row["group"], locale=row["effective_locale"],
-                            primary=row["primary"], expected_route=row.get("route"),
+                            primary=row["primary"], expected_route=row.get("route", ROUTES[e["action"]]),
+                            primary_confidence=row["primary_confidence"], guess=row["guess"],
                             dimensions=[k for k in extra if k in row["guess"]]))
     zh = [r for r in results if r["locale"] == "zh"]
     check(len(zh) == (317 if legacy else 500), "unexpected Chinese benchmark count")
-    return dict(**summarize(results), zh=summarize(zh)), results
+    check(all(set(r["dimensions"]) == (set(extra) if r["locale"] == "zh" else set())
+              for r in results), "dimension coverage")
+    return dict(**summarize(results), zh=summarize(zh),
+                groups={g: summarize([r for r in results if r["group"] == g])
+                        for g in sorted({r["group"] for r in results})}), results
 
 
 def summarize(results):
     counts = Counter()
     for out in results:
+        counts["multidim"] += bool(out["dimensions"])
         gold, a, ok = out["expected"]["action"], out["action"], out["correct"]
         counts["correct"] += ok
         counts["followup_ok"] += ok and gold == "followup"
@@ -197,6 +225,9 @@ def main():
     parser.add_argument("--route-min-confidence", type=float, default=0.5,
                         help="route confidence below which replay falls back to legacy")
     args = parser.parse_args()
+    if not 0 <= args.route_min_confidence <= 1 or (
+            args.profile != "regression" and args.route_min_confidence != 0.5):
+        parser.error("route threshold experiments are allowed only in regression")
     if args.heads and (args.profile in ("baseline", "joint") or args.candidate):
         parser.error("--heads requires a separate regression or acceptance run")
     if args.profile == "joint":
@@ -219,13 +250,15 @@ def main():
                                      route_min_confidence=args.route_min_confidence)
         (dest / (name + ".jsonl")).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf8")
     summary = json.dumps(reports, indent=2)
-    print(dest, summary)
+    print(dest, json.dumps({name: {k: v for k, v in report.items() if k != "groups"}
+                           for name, report in reports.items()}, indent=2))
     (dest / "summary.json").write_text(summary, encoding="utf8")
     if not base:
         original, _ = replay("legacy", True, None)
         for metric in ("primary", "correct"):
-            check(reports["legacy"][metric] >= original[metric], f"legacy {metric} regression")
-            check(reports["legacy"]["zh"][metric] >= original["zh"][metric], f"legacy zh {metric} regression")
+            check(reports["legacy"][metric] >= max(REFERENCE[metric], original[metric]), f"legacy {metric} regression")
+            check(reports["legacy"]["zh"][metric] >= max(REFERENCE["zh"][metric], original["zh"][metric]),
+                  f"legacy zh {metric} regression")
         if args.profile == "acceptance":
             check(gates(reports["jev"]), "JEV acceptance failed")
             check(gates(reports["jev"]["zh"]), "JEV zh acceptance failed")

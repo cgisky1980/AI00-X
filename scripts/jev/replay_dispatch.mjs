@@ -27,7 +27,7 @@ function replay({id, turns, context, guess}) {
   const tasks = linkedTaskIds.map(id => ({id, title: ''}))
   const fast = baseline && rules.directSearchQuery(text, hasMaterials)
   const guard = baseline && !fast && rules.deterministicIntentGuard(text, hasMaterials)
-  let hint, target
+  let hint, target, reason
   if (fast) hint = 'search'
   else if (baseline) {
     const tool = guard ? guard.label !== 'qa' : rules.intentNeedsTool(guess, 0.5)
@@ -38,6 +38,7 @@ function replay({id, turns, context, guess}) {
   } else {
     const result = rules.resolveJevDecision({text, hasMaterials, tasks, linkedTaskIds, guess, legacyThreshold: 0.5})
     hint = result.hint
+    reason = result.reason
     target = result.taskId
     // Offline ablation only. Do not relax missing-target, action or query checks.
     if (process.argv[3] === 'late' && hint === 'qa' && guess.label === 'chat' &&
@@ -55,7 +56,7 @@ function replay({id, turns, context, guess}) {
   }
   if (hint === 'navigate' && !(baseline ? rules.deterministicNavigation(text) : rules.navigationTarget(text))) hint = 'clarify'
   if (baseline && hint === 'qa' && rules.realtimeInfoQuery(text, hasMaterials)) hint = 'search'
-  return {id, action: hint, target, guard: guard?.rule, plannedForwards: fast ? 0 : 1}
+  return {id, action: hint, target, reason, guard: guard?.rule, plannedForwards: fast ? 0 : 1}
 }
 const inputs = JSON.parse(readFileSync(0, 'utf8'))
 process.stdout.write(JSON.stringify(inputs.map(replay)))
