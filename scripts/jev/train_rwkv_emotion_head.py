@@ -124,6 +124,11 @@ def main() -> None:
     for source in sorted(set(sources)):
         mask = sources == source
         by_source[source] = metrics(logits[mask], y_eval[mask])
+    by_lang = {}
+    langs = np.asarray([row.get("lang", "zh") for row in eval_rows])
+    for lang in sorted(set(langs)):
+        mask = langs == lang
+        by_lang[lang] = metrics(logits[mask], y_eval[mask])
 
     payload = {
         "kind": "linear",
@@ -142,7 +147,8 @@ def main() -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
     args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps({"backbone": args.backbone, "labels": LABELS, **report, "by_source": by_source},
+    args.report.write_text(json.dumps({"backbone": args.backbone, "labels": LABELS, **report,
+                                       "by_source": by_source, "by_lang": by_lang},
                                       ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"eval {report['correct']}/{report['count']} acc={report['accuracy']:.3f} F1={report['macro_f1']:.3f}")
     for label in LABELS:
@@ -150,6 +156,8 @@ def main() -> None:
         print(f"  {label:10s} {item['correct']:3d}/{item['count']:3d} f1={item['f1']:.3f}")
     for source, item in by_source.items():
         print(f"  [{source}] {item['correct']}/{item['count']} acc={item['accuracy']:.3f} F1={item['macro_f1']:.3f}")
+    for lang, item in by_lang.items():
+        print(f"  <{lang}> {item['correct']}/{item['count']} acc={item['accuracy']:.3f} F1={item['macro_f1']:.3f}")
 
 
 if __name__ == "__main__":

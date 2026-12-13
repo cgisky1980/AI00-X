@@ -1,0 +1,192 @@
+{"id": "manual-neutral-zh-01", "label": "neutral", "text": "文件已经保存好了。", "source": "manual", "lang": "zh"}
+{"id": "manual-neutral-zh-02", "label": "neutral", "text": "当前连接的是本地服务。", "source": "manual", "lang": "zh"}
+{"id": "manual-neutral-zh-03", "label": "neutral", "text": "页面已经打开。", "source": "manual", "lang": "zh"}
+{"id": "manual-neutral-zh-04", "label": "neutral", "text": "今天没有新的提醒。", "source": "manual", "lang": "zh"}
+{"id": "manual-neutral-zh-05", "label": "neutral", "text": "项目按名称排序。", "source": "manual", "lang": "zh"}
+{"id": "manual-neutral-zh-06", "label": "neutral", "text": "当前的版本是 1.4.2。", "source": "manual", "lang": "zh"}
+{"id": "manual-neutral-zh-07", "label": "neutral", "text": "目录里只有一个文件。", "source": "manual", "lang": "zh"}
+{"id": "manual-neutral-zh-08", "label": "neutral", "text": "任务已经归档。", "source": "manual", "lang": "zh"}
+{"id": "manual-neutral-en-01", "label": "neutral", "text": "The file is saved.", "source": "manual", "lang": "en"}
+{"id": "manual-neutral-en-02", "label": "neutral", "text": "The page is open.", "source": "manual", "lang": "en"}
+{"id": "manual-neutral-en-03", "label": "neutral", "text": "No new notifications today.", "source": "manual", "lang": "en"}
+{"id": "manual-neutral-en-04", "label": "neutral", "text": "You are connected to the local server.", "source": "manual", "lang": "en"}
+{"id": "manual-neutral-en-05", "label": "neutral", "text": "The tasks are sorted by name.", "source": "manual", "lang": "en"}
+{"id": "manual-neutral-en-06", "label": "neutral", "text": "The current version is 1.4.2.", "source": "manual", "lang": "en"}
+{"id": "manual-neutral-en-07", "label": "neutral", "text": "There is one file in the folder.", "source": "manual", "lang": "en"}
+{"id": "manual-neutral-en-08", "label": "neutral", "text": "The task has been archived.", "source": "manual", "lang": "en"}
+{"id": "manual-neutral-ja-01", "label": "neutral", "text": "ファイルを保存しました。", "source": "manual", "lang": "ja"}
+{"id": "manual-neutral-ja-02", "label": "neutral", "text": "ページを開きました。", "source": "manual", "lang": "ja"}
+{"id": "manual-neutral-ja-03", "label": "neutral", "text": "今日は新しい通知はありません。", "source": "manual", "lang": "ja"}
+{"id": "manual-neutral-ja-04", "label": "neutral", "text": "ローカルサーバーに接続しています。", "source": "manual", "lang": "ja"}
+{"id": "manual-neutral-ja-05", "label": "neutral", "text": "タスクは名前順です。", "source": "manual", "lang": "ja"}
+{"id": "manual-neutral-ja-06", "label": "neutral", "text": "現在のバージョンは 1.4.2 です。", "source": "manual", "lang": "ja"}
+{"id": "manual-neutral-ja-07", "label": "neutral", "text": "フォルダにはファイルが一つだけです。", "source": "manual", "lang": "ja"}
+{"id": "manual-neutral-ja-08", "label": "neutral", "text": "タスクはアーカイブ済みです。", "source": "manual", "lang": "ja"}
+{"id": "manual-happy-zh-01", "label": "happy", "text": "都弄好了，放心吧。", "source": "manual", "lang": "zh"}
+{"id": "manual-happy-zh-02", "label": "happy", "text": "已经按你的要求改好了。", "source": "manual", "lang": "zh"}
+{"id": "manual-happy-zh-03", "label": "happy", "text": "搜索到了，正是你要的。", "source": "manual", "lang": "zh"}
+{"id": "manual-happy-zh-04", "label": "happy", "text": "任务完成，辛苦了。", "source": "manual", "lang": "zh"}
+{"id": "manual-happy-zh-05", "label": "happy", "text": "文件找到了，开心。", "source": "manual", "lang": "zh"}
+{"id": "manual-happy-zh-06", "label": "happy", "text": "一切正常，可以继续。", "source": "manual", "lang": "zh"}
+{"id": "manual-happy-zh-07", "label": "happy", "text": "已经准备好，随时能用。", "source": "manual", "lang": "zh"}
+{"id": "manual-happy-zh-08", "label": "happy", "text": "这版效果不错。", "source": "manual", "lang": "zh"}
+{"id": "manual-happy-en-01", "label": "happy", "text": "All done — you're good to go.", "source": "manual", "lang": "en"}
+{"id": "manual-happy-en-02", "label": "happy", "text": "I've made the change you asked for.", "source": "manual", "lang": "en"}
+{"id": "manual-happy-en-03", "label": "happy", "text": "Found exactly what you needed.", "source": "manual", "lang": "en"}
+{"id": "manual-happy-en-04", "label": "happy", "text": "Task complete, nice work.", "source": "manual", "lang": "en"}
+{"id": "manual-happy-en-05", "label": "happy", "text": "The file is back, happy ending.", "source": "manual", "lang": "en"}
+{"id": "manual-happy-en-06", "label": "happy", "text": "Everything looks good, carry on.", "source": "manual", "lang": "en"}
+{"id": "manual-happy-en-07", "label": "happy", "text": "It's ready whenever you are.", "source": "manual", "lang": "en"}
+{"id": "manual-happy-en-08", "label": "happy", "text": "This version looks good.", "source": "manual", "lang": "en"}
+{"id": "manual-happy-ja-01", "label": "happy", "text": "全部できました、安心してください。", "source": "manual", "lang": "ja"}
+{"id": "manual-happy-ja-02", "label": "happy", "text": "ご要望どおりに直しました。", "source": "manual", "lang": "ja"}
+{"id": "manual-happy-ja-03", "label": "happy", "text": "探していたものが見つかりました。", "source": "manual", "lang": "ja"}
+{"id": "manual-happy-ja-04", "label": "happy", "text": "タスク完了、お疲れさまでした。", "source": "manual", "lang": "ja"}
+{"id": "manual-happy-ja-05", "label": "happy", "text": "ファイルが戻ってきました。", "source": "manual", "lang": "ja"}
+{"id": "manual-happy-ja-06", "label": "happy", "text": "問題ありません、続けて大丈夫です。", "source": "manual", "lang": "ja"}
+{"id": "manual-happy-ja-07", "label": "happy", "text": "いつでも使える状態です。", "source": "manual", "lang": "ja"}
+{"id": "manual-happy-ja-08", "label": "happy", "text": "この版はいい感じです。", "source": "manual", "lang": "ja"}
+{"id": "manual-excited-zh-01", "label": "excited", "text": "太棒了，一次就通过！", "source": "manual", "lang": "zh"}
+{"id": "manual-excited-zh-02", "label": "excited", "text": "哇，速度直接翻倍！", "source": "manual", "lang": "zh"}
+{"id": "manual-excited-zh-03", "label": "excited", "text": "终于搞定了，值得庆祝！", "source": "manual", "lang": "zh"}
+{"id": "manual-excited-zh-04", "label": "excited", "text": "绝了，这个结果太惊喜！", "source": "manual", "lang": "zh"}
+{"id": "manual-excited-zh-05", "label": "excited", "text": "成了，而且提前完成！", "source": "manual", "lang": "zh"}
+{"id": "manual-excited-zh-06", "label": "excited", "text": "厉害，所有检查全绿！", "source": "manual", "lang": "zh"}
+{"id": "manual-excited-zh-07", "label": "excited", "text": "太爽了，卡住的问题通了！", "source": "manual", "lang": "zh"}
+{"id": "manual-excited-zh-08", "label": "excited", "text": "漂亮，这版可以直接发！", "source": "manual", "lang": "zh"}
+{"id": "manual-excited-en-01", "label": "excited", "text": "Yes! Passed on the first try!", "source": "manual", "lang": "en"}
+{"id": "manual-excited-en-02", "label": "excited", "text": "Wow, the speed doubled!", "source": "manual", "lang": "en"}
+{"id": "manual-excited-en-03", "label": "excited", "text": "Finally done — worth celebrating!", "source": "manual", "lang": "en"}
+{"id": "manual-excited-en-04", "label": "excited", "text": "This result is amazing!", "source": "manual", "lang": "en"}
+{"id": "manual-excited-en-05", "label": "excited", "text": "Done, and ahead of schedule!", "source": "manual", "lang": "en"}
+{"id": "manual-excited-en-06", "label": "excited", "text": "All checks are green!", "source": "manual", "lang": "en"}
+{"id": "manual-excited-en-07", "label": "excited", "text": "The blocker is gone!", "source": "manual", "lang": "en"}
+{"id": "manual-excited-en-08", "label": "excited", "text": "This build is ready to ship!", "source": "manual", "lang": "en"}
+{"id": "manual-excited-ja-01", "label": "excited", "text": "やった、一発で通りました！", "source": "manual", "lang": "ja"}
+{"id": "manual-excited-ja-02", "label": "excited", "text": "すごい、速度が倍になりました！", "source": "manual", "lang": "ja"}
+{"id": "manual-excited-ja-03", "label": "excited", "text": "ついに完了、祝杯ものですね！", "source": "manual", "lang": "ja"}
+{"id": "manual-excited-ja-04", "label": "excited", "text": "この結果は最高です！", "source": "manual", "lang": "ja"}
+{"id": "manual-excited-ja-05", "label": "excited", "text": "完了、しかも前倒しです！", "source": "manual", "lang": "ja"}
+{"id": "manual-excited-ja-06", "label": "excited", "text": "全チェックがグリーンです！", "source": "manual", "lang": "ja"}
+{"id": "manual-excited-ja-07", "label": "excited", "text": "詰まっていた問題が解けました！", "source": "manual", "lang": "ja"}
+{"id": "manual-excited-ja-08", "label": "excited", "text": "この版は出せます！", "source": "manual", "lang": "ja"}
+{"id": "manual-curious-zh-01", "label": "curious", "text": "你指的是哪个文件？", "source": "manual", "lang": "zh"}
+{"id": "manual-curious-zh-02", "label": "curious", "text": "要现在执行还是先看看？", "source": "manual", "lang": "zh"}
+{"id": "manual-curious-zh-03", "label": "curious", "text": "需要中文还是英文？", "source": "manual", "lang": "zh"}
+{"id": "manual-curious-zh-04", "label": "curious", "text": "你说的“那个”是指哪项？", "source": "manual", "lang": "zh"}
+{"id": "manual-curious-zh-05", "label": "curious", "text": "想按什么顺序排列？", "source": "manual", "lang": "zh"}
+{"id": "manual-curious-zh-06", "label": "curious", "text": "这个链接是从哪来的？", "source": "manual", "lang": "zh"}
+{"id": "manual-curious-zh-07", "label": "curious", "text": "要我继续还是先停？", "source": "manual", "lang": "zh"}
+{"id": "manual-curious-zh-08", "label": "curious", "text": "你希望多久提醒一次？", "source": "manual", "lang": "zh"}
+{"id": "manual-curious-en-01", "label": "curious", "text": "Which file do you mean?", "source": "manual", "lang": "en"}
+{"id": "manual-curious-en-02", "label": "curious", "text": "Run it now or preview first?", "source": "manual", "lang": "en"}
+{"id": "manual-curious-en-03", "label": "curious", "text": "Chinese or English version?", "source": "manual", "lang": "en"}
+{"id": "manual-curious-en-04", "label": "curious", "text": "Which task is \"that one\"?", "source": "manual", "lang": "en"}
+{"id": "manual-curious-en-05", "label": "curious", "text": "How would you like it sorted?", "source": "manual", "lang": "en"}
+{"id": "manual-curious-en-06", "label": "curious", "text": "Where did this link come from?", "source": "manual", "lang": "en"}
+{"id": "manual-curious-en-07", "label": "curious", "text": "Continue or pause here?", "source": "manual", "lang": "en"}
+{"id": "manual-curious-en-08", "label": "curious", "text": "How often should I remind you?", "source": "manual", "lang": "en"}
+{"id": "manual-curious-ja-01", "label": "curious", "text": "どのファイルのことですか？", "source": "manual", "lang": "ja"}
+{"id": "manual-curious-ja-02", "label": "curious", "text": "今実行しますか、それとも確認しますか？", "source": "manual", "lang": "ja"}
+{"id": "manual-curious-ja-03", "label": "curious", "text": "中国語版と英語版、どちらにしますか？", "source": "manual", "lang": "ja"}
+{"id": "manual-curious-ja-04", "label": "curious", "text": "「あれ」はどのタスクですか？", "source": "manual", "lang": "ja"}
+{"id": "manual-curious-ja-05", "label": "curious", "text": "どの順番で並べますか？", "source": "manual", "lang": "ja"}
+{"id": "manual-curious-ja-06", "label": "curious", "text": "このリンクはどこから来ましたか？", "source": "manual", "lang": "ja"}
+{"id": "manual-curious-ja-07", "label": "curious", "text": "続けますか、それとも止めますか？", "source": "manual", "lang": "ja"}
+{"id": "manual-curious-ja-08", "label": "curious", "text": "どのくらいの頻度で通知しますか？", "source": "manual", "lang": "ja"}
+{"id": "manual-thinking-zh-01", "label": "thinking", "text": "我先看一下日志，稍等。", "source": "manual", "lang": "zh"}
+{"id": "manual-thinking-zh-02", "label": "thinking", "text": "让我理一下步骤。", "source": "manual", "lang": "zh"}
+{"id": "manual-thinking-zh-03", "label": "thinking", "text": "正在核对数据，马上有结果。", "source": "manual", "lang": "zh"}
+{"id": "manual-thinking-zh-04", "label": "thinking", "text": "需要先确认一下上下文。", "source": "manual", "lang": "zh"}
+{"id": "manual-thinking-zh-05", "label": "thinking", "text": "我在对比两个方案。", "source": "manual", "lang": "zh"}
+{"id": "manual-thinking-zh-06", "label": "thinking", "text": "正在读取项目结构。", "source": "manual", "lang": "zh"}
+{"id": "manual-thinking-zh-07", "label": "thinking", "text": "先做个小验证再铺开。", "source": "manual", "lang": "zh"}
+{"id": "manual-thinking-zh-08", "label": "thinking", "text": "我在整理候选方案。", "source": "manual", "lang": "zh"}
+{"id": "manual-thinking-en-01", "label": "thinking", "text": "Let me check the logs first.", "source": "manual", "lang": "en"}
+{"id": "manual-thinking-en-02", "label": "thinking", "text": "Give me a moment to plan the steps.", "source": "manual", "lang": "en"}
+{"id": "manual-thinking-en-03", "label": "thinking", "text": "Verifying the data now.", "source": "manual", "lang": "en"}
+{"id": "manual-thinking-en-04", "label": "thinking", "text": "I need to confirm the context first.", "source": "manual", "lang": "en"}
+{"id": "manual-thinking-en-05", "label": "thinking", "text": "Comparing two approaches.", "source": "manual", "lang": "en"}
+{"id": "manual-thinking-en-06", "label": "thinking", "text": "Reading the project structure.", "source": "manual", "lang": "en"}
+{"id": "manual-thinking-en-07", "label": "thinking", "text": "Running a small test before scaling.", "source": "manual", "lang": "en"}
+{"id": "manual-thinking-en-08", "label": "thinking", "text": "Collecting candidate solutions.", "source": "manual", "lang": "en"}
+{"id": "manual-thinking-ja-01", "label": "thinking", "text": "まずログを確認します、少々お待ちください。", "source": "manual", "lang": "ja"}
+{"id": "manual-thinking-ja-02", "label": "thinking", "text": "手順を整理します。", "source": "manual", "lang": "ja"}
+{"id": "manual-thinking-ja-03", "label": "thinking", "text": "データを照合しています。", "source": "manual", "lang": "ja"}
+{"id": "manual-thinking-ja-04", "label": "thinking", "text": "まず文脈を確認する必要があります。", "source": "manual", "lang": "ja"}
+{"id": "manual-thinking-ja-05", "label": "thinking", "text": "二つの案を比較しています。", "source": "manual", "lang": "ja"}
+{"id": "manual-thinking-ja-06", "label": "thinking", "text": "プロジェクト構成を読んでいます。", "source": "manual", "lang": "ja"}
+{"id": "manual-thinking-ja-07", "label": "thinking", "text": "小さく検証してから広げます。", "source": "manual", "lang": "ja"}
+{"id": "manual-thinking-ja-08", "label": "thinking", "text": "候補をまとめています。", "source": "manual", "lang": "ja"}
+{"id": "manual-concerned-zh-01", "label": "concerned", "text": "这个操作有风险，先备份。", "source": "manual", "lang": "zh"}
+{"id": "manual-concerned-zh-02", "label": "concerned", "text": "网络不太稳定，结果可能延迟。", "source": "manual", "lang": "zh"}
+{"id": "manual-concerned-zh-03", "label": "concerned", "text": "磁盘空间快满了。", "source": "manual", "lang": "zh"}
+{"id": "manual-concerned-zh-04", "label": "concerned", "text": "版本不一致，可能会出错。", "source": "manual", "lang": "zh"}
+{"id": "manual-concerned-zh-05", "label": "concerned", "text": "这份数据缺了关键字段。", "source": "manual", "lang": "zh"}
+{"id": "manual-concerned-zh-06", "label": "concerned", "text": "截止时间快到了，记得提交。", "source": "manual", "lang": "zh"}
+{"id": "manual-concerned-zh-07", "label": "concerned", "text": "这个改动会影响其他模块。", "source": "manual", "lang": "zh"}
+{"id": "manual-concerned-zh-08", "label": "concerned", "text": "搜索结果来源不明，慎用。", "source": "manual", "lang": "zh"}
+{"id": "manual-concerned-en-01", "label": "concerned", "text": "This is risky — back it up first.", "source": "manual", "lang": "en"}
+{"id": "manual-concerned-en-02", "label": "concerned", "text": "The network is unstable; results may lag.", "source": "manual", "lang": "en"}
+{"id": "manual-concerned-en-03", "label": "concerned", "text": "Disk space is almost full.", "source": "manual", "lang": "en"}
+{"id": "manual-concerned-en-04", "label": "concerned", "text": "Version mismatch may cause errors.", "source": "manual", "lang": "en"}
+{"id": "manual-concerned-en-05", "label": "concerned", "text": "The data is missing a key field.", "source": "manual", "lang": "en"}
+{"id": "manual-concerned-en-06", "label": "concerned", "text": "The deadline is close — submit soon.", "source": "manual", "lang": "en"}
+{"id": "manual-concerned-en-07", "label": "concerned", "text": "This change affects other modules.", "source": "manual", "lang": "en"}
+{"id": "manual-concerned-en-08", "label": "concerned", "text": "Search sources look unreliable.", "source": "manual", "lang": "en"}
+{"id": "manual-concerned-ja-01", "label": "concerned", "text": "この操作は危険です、先にバックアップを。", "source": "manual", "lang": "ja"}
+{"id": "manual-concerned-ja-02", "label": "concerned", "text": "ネットワークが不安定で、結果が遅れるかもしれません。", "source": "manual", "lang": "ja"}
+{"id": "manual-concerned-ja-03", "label": "concerned", "text": "ディスク容量がほぼ一杯です。", "source": "manual", "lang": "ja"}
+{"id": "manual-concerned-ja-04", "label": "concerned", "text": "バージョンが違うと問題が出るかもしれません。", "source": "manual", "lang": "ja"}
+{"id": "manual-concerned-ja-05", "label": "concerned", "text": "データに重要な項目が欠けています。", "source": "manual", "lang": "ja"}
+{"id": "manual-concerned-ja-06", "label": "concerned", "text": "締め切りが近いです、提出を忘れずに。", "source": "manual", "lang": "ja"}
+{"id": "manual-concerned-ja-07", "label": "concerned", "text": "この変更は他のモジュールに影響します。", "source": "manual", "lang": "ja"}
+{"id": "manual-concerned-ja-08", "label": "concerned", "text": "検索元が不明なので慎重に。", "source": "manual", "lang": "ja"}
+{"id": "manual-sad-zh-01", "label": "sad", "text": "抱歉，这次没成功。", "source": "manual", "lang": "zh"}
+{"id": "manual-sad-zh-02", "label": "sad", "text": "我没能找回那份文件。", "source": "manual", "lang": "zh"}
+{"id": "manual-sad-zh-03", "label": "sad", "text": "对不起，任务没有完成。", "source": "manual", "lang": "zh"}
+{"id": "manual-sad-zh-04", "label": "sad", "text": "很遗憾，方案没有通过。", "source": "manual", "lang": "zh"}
+{"id": "manual-sad-zh-05", "label": "sad", "text": "我没找到相关内容。", "source": "manual", "lang": "zh"}
+{"id": "manual-sad-zh-06", "label": "sad", "text": "抱歉，链接已经失效。", "source": "manual", "lang": "zh"}
+{"id": "manual-sad-zh-07", "label": "sad", "text": "数据恢复失败了。", "source": "manual", "lang": "zh"}
+{"id": "manual-sad-zh-08", "label": "sad", "text": "这次没能达到你的预期。", "source": "manual", "lang": "zh"}
+{"id": "manual-sad-en-01", "label": "sad", "text": "Sorry, it didn't work this time.", "source": "manual", "lang": "en"}
+{"id": "manual-sad-en-02", "label": "sad", "text": "I couldn't recover that file.", "source": "manual", "lang": "en"}
+{"id": "manual-sad-en-03", "label": "sad", "text": "Unfortunately, the task wasn't completed.", "source": "manual", "lang": "en"}
+{"id": "manual-sad-en-04", "label": "sad", "text": "The proposal was rejected.", "source": "manual", "lang": "en"}
+{"id": "manual-sad-en-05", "label": "sad", "text": "I couldn't find anything relevant.", "source": "manual", "lang": "en"}
+{"id": "manual-sad-en-06", "label": "sad", "text": "Sorry, the link is dead.", "source": "manual", "lang": "en"}
+{"id": "manual-sad-en-07", "label": "sad", "text": "Data recovery failed.", "source": "manual", "lang": "en"}
+{"id": "manual-sad-en-08", "label": "sad", "text": "I couldn't meet your expectations this time.", "source": "manual", "lang": "en"}
+{"id": "manual-sad-ja-01", "label": "sad", "text": "すみません、今回はうまくいきませんでした。", "source": "manual", "lang": "ja"}
+{"id": "manual-sad-ja-02", "label": "sad", "text": "あのファイルを取り戻せませんでした。", "source": "manual", "lang": "ja"}
+{"id": "manual-sad-ja-03", "label": "sad", "text": "申し訳ありません、タスクは未完了です。", "source": "manual", "lang": "ja"}
+{"id": "manual-sad-ja-04", "label": "sad", "text": "残念ながら、案は通りませんでした。", "source": "manual", "lang": "ja"}
+{"id": "manual-sad-ja-05", "label": "sad", "text": "関連する内容が見つかりませんでした。", "source": "manual", "lang": "ja"}
+{"id": "manual-sad-ja-06", "label": "sad", "text": "すみません、リンクが切れています。", "source": "manual", "lang": "ja"}
+{"id": "manual-sad-ja-07", "label": "sad", "text": "データ復旧に失敗しました。", "source": "manual", "lang": "ja"}
+{"id": "manual-sad-ja-08", "label": "sad", "text": "今回は期待に応えられませんでした。", "source": "manual", "lang": "ja"}
+{"id": "manual-surprised-zh-01", "label": "surprised", "text": "咦，这里怎么多了一个选项？", "source": "manual", "lang": "zh"}
+{"id": "manual-surprised-zh-02", "label": "surprised", "text": "居然和文档写的不一样。", "source": "manual", "lang": "zh"}
+{"id": "manual-surprised-zh-03", "label": "surprised", "text": "没想到一次就命中了。", "source": "manual", "lang": "zh"}
+{"id": "manual-surprised-zh-04", "label": "surprised", "text": "奇怪，配置自己变了。", "source": "manual", "lang": "zh"}
+{"id": "manual-surprised-zh-05", "label": "surprised", "text": "原来入口藏在这里。", "source": "manual", "lang": "zh"}
+{"id": "manual-surprised-zh-06", "label": "surprised", "text": "这个数值突然跳了一下。", "source": "manual", "lang": "zh"}
+{"id": "manual-surprised-zh-07", "label": "surprised", "text": "居然没有报错。", "source": "manual", "lang": "zh"}
+{"id": "manual-surprised-zh-08", "label": "surprised", "text": "有点意外，结果反过来了。", "source": "manual", "lang": "zh"}
+{"id": "manual-surprised-en-01", "label": "surprised", "text": "Huh, there's an extra option here.", "source": "manual", "lang": "en"}
+{"id": "manual-surprised-en-02", "label": "surprised", "text": "It doesn't match the docs at all.", "source": "manual", "lang": "en"}
+{"id": "manual-surprised-en-03", "label": "surprised", "text": "It hit on the first try — unexpected.", "source": "manual", "lang": "en"}
+{"id": "manual-surprised-en-04", "label": "surprised", "text": "Odd, the config changed by itself.", "source": "manual", "lang": "en"}
+{"id": "manual-surprised-en-05", "label": "surprised", "text": "So the entry was hidden here.", "source": "manual", "lang": "en"}
+{"id": "manual-surprised-en-06", "label": "surprised", "text": "The number jumped suddenly.", "source": "manual", "lang": "en"}
+{"id": "manual-surprised-en-07", "label": "surprised", "text": "It didn't throw an error at all.", "source": "manual", "lang": "en"}
+{"id": "manual-surprised-en-08", "label": "surprised", "text": "Surprisingly, the result is reversed.", "source": "manual", "lang": "en"}
+{"id": "manual-surprised-ja-01", "label": "surprised", "text": "え、ここに選択肢が増えています。", "source": "manual", "lang": "ja"}
+{"id": "manual-surprised-ja-02", "label": "surprised", "text": "ドキュメントと全然違いますね。", "source": "manual", "lang": "ja"}
+{"id": "manual-surprised-ja-03", "label": "surprised", "text": "一発で当たるとは思いませんでした。", "source": "manual", "lang": "ja"}
+{"id": "manual-surprised-ja-04", "label": "surprised", "text": "おかしい、設定が勝手に変わっています。", "source": "manual", "lang": "ja"}
+{"id": "manual-surprised-ja-05", "label": "surprised", "text": "入口はここに隠れていたんですね。", "source": "manual", "lang": "ja"}
+{"id": "manual-surprised-ja-06", "label": "surprised", "text": "数値が急に跳ねました。", "source": "manual", "lang": "ja"}
+{"id": "manual-surprised-ja-07", "label": "surprised", "text": "エラーが出なかったのが意外です。", "source": "manual", "lang": "ja"}
+{"id": "manual-surprised-ja-08", "label": "surprised", "text": "意外と結果が逆になっています。", "source": "manual", "lang": "ja"}

@@ -37,8 +37,8 @@ def emit(rows, out_dir: Path, name: str) -> None:
         "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in features), encoding="utf-8"
     )
     (out_dir / f"{name}.labels.json").write_text(
-        json.dumps([{"id": row["id"], "label": row["label"], "source": row.get("source", "synthetic")} for row in rows],
-                   ensure_ascii=False, indent=2) + "\n",
+        json.dumps([{"id": row["id"], "label": row["label"], "source": row.get("source", "synthetic"),
+                     "lang": row.get("lang", "zh")} for row in rows], ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     print(f"{name}: {len(features)} rows -> {out_dir}")
@@ -56,11 +56,13 @@ def main() -> None:
     supplement = {"concerned", "thinking", "excited", "sad", "surprised"}
     synthetic_train = [row for row in read_jsonl(data / "island-emotion-train-v1.jsonl") if row["label"] in supplement]
     real_train = read_jsonl(data / "island-emotion-real-train-v1.jsonl")
+    manual_train = read_jsonl(data / "island-emotion-manual-train-v1.jsonl")
     real_eval = read_jsonl(data / "island-emotion-real-eval-v1.jsonl")
+    manual_eval = read_jsonl(data / "island-emotion-manual-eval-v1.jsonl")
     covered = {row["label"] for row in real_eval}
     synthetic_eval = [row for row in read_jsonl(data / "island-emotion-eval-v1.jsonl") if row["label"] not in covered]
-    emit(real_train + synthetic_train, out, "train-v1")
-    emit(real_eval + synthetic_eval, out, "eval-v1")
+    emit(real_train + synthetic_train + manual_train, out, "train-v1")
+    emit(real_eval + synthetic_eval + manual_eval, out, "eval-v1")
 
 
 if __name__ == "__main__":
