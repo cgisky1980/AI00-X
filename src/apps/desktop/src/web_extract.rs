@@ -1366,7 +1366,7 @@ fn focus_evidence(text: &str, focus: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// 文档长度 → 切块大小：40k 以内恒 1K；更长按 40 块上限放大（≤4K）。
+/// 文档长度 → 切块大小：32k 以内恒 1K；更长按 32 块上限放大（≤4K）。
 fn chunk_chars_for(char_count: usize) -> usize {
     SUMMARIZE_CHUNK_CHARS
         .max(char_count.div_ceil(SUMMARIZE_MAX_CHUNKS))
@@ -2054,11 +2054,13 @@ mod tests {
         assert!(ev.contains("The registered code is EN42AB."), "{ev}");
     }
 
-    /// 块长自适应：40k 以内恒 1K；更长按 32 块上限放大，最大 4K。
+    /// 块长自适应：32k 以内恒 1K；更长按 32 块上限放大，最大 4K。
     #[test]
     fn chunk_chars_adapts_to_size() {
         assert_eq!(chunk_chars_for(12_000), 1000);
-        assert_eq!(chunk_chars_for(40_000), 1000);
+        assert_eq!(chunk_chars_for(32_000), 1000);
+        assert_eq!(chunk_chars_for(32_001), 1001);
+        assert_eq!(chunk_chars_for(40_000), 1250);
         assert_eq!(chunk_chars_for(60_000), 1875);
         assert_eq!(chunk_chars_for(200_000), 4000);
     }

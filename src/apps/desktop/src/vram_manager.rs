@@ -633,7 +633,10 @@ mod tests {
     fn default_policy_table() {
         assert_eq!(default_policy("rwkv-llm"), (0, -1));
         assert_eq!(default_policy("llama-gguf"), (0, 300));
-        assert_eq!(default_policy("asr"), (1, 180));
+        assert_eq!(default_policy("tts"), (1, 180));
+        assert_eq!(default_policy("asr"), (1, 600));
+        assert_eq!(default_policy("acestep"), (2, 600));
+        assert_eq!(default_policy("audio-gen"), (2, 180));
         assert_eq!(default_policy("unknown-engine"), (5, 180));
     }
 
