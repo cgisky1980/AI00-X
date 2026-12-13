@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import time
 from build_rwkv_intent_features import prompt as make_prompt
+from semantic_features import LABELS, MODEL_SHA, VOCAB_SHA, FEATURE
 
 HERE = Path(__file__).resolve().parent
 CLIENT = HERE.parents[1]
@@ -62,6 +63,7 @@ def load_candidates(folder):
     labels = {"route": ["chat", "tool", "action", "workbench"],
               "workbench": ["delegate", "projects", "tasks"],
               "task": ["delegate", "projects", "tasks", "followup", "clarify"],
+              "semantic": LABELS, "fallback-semantic": LABELS,
               "continuation": ["new", "followup"],
               "completeness": ["complete", "missing"]}
     for name, expected in labels.items():
@@ -70,6 +72,13 @@ def load_candidates(folder):
             check(sha256(path.read_bytes()).hexdigest() == manifest["files"][path.name], "candidate drift")
             result[name] = read(path)
             check(result[name]["labels"] == expected, "candidate labels")
+    if "semantic" in result:
+        check(manifest["feature_version"] == FEATURE and manifest["model_sha256"] == MODEL_SHA and
+              manifest["vocab_sha256"] == VOCAB_SHA and manifest["locale"] == "zh", "semantic metadata")
+        check(set(manifest["files"]) == {f"island-{k}-head.json" for k in result}, "unknown head")
+        check({"continuation", "completeness", "workbench"} <= set(result) and "task" not in result,
+              "incomplete semantic release")
+        return result
     check(set(result) in ({"task"}, {"route", "workbench"},
                           {"continuation", "completeness"},
                           {"route", "workbench", "continuation", "completeness"}), "invalid candidate set")
@@ -98,7 +107,7 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
     check(len(rows) == len(set(r["id"] for r in rows)) == len(features) == len(prompts) == count, name)
     heads = {k: read(MODELS / f"island-{k}-head.json") for k in ("route", "workbench", "intent")}
     overrides = overrides or {}
-    heads.update(overrides)
+    shared = not ("task" in overrides or "continuation" in overrides or "semantic" in overrides)
     # Both frozen suites exercise the same runtime. Only the M0 comparison
     # runs without the candidate. The locale is a host property, not a suite.
     extra = {k: overrides[k] for k in ("continuation", "completeness") if k in overrides}
@@ -122,7 +131,10 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
                   "prompt drift " + row["id"])
         locale = "en" if legacy and row["id"] in ENGLISH_LEGACY else row["locale"]
         row["effective_locale"] = locale
-        pred = predict(heads["route"], h)
+        selected = heads | overrides if shared or locale == "zh" else heads
+        specialist = overrides.get("semantic" if locale == "zh" else "fallback-semantic")
+        semantic = predict(specialist, h) if specialist else None
+        pred = predict(selected["route"], h)
         row["primary"] = pred["label"]
         row["primary_confidence"] = pred["confidence"]
         prior = predict(heads["intent"], h)
@@ -133,15 +145,18 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
             if not baseline:
                 if pred["label"] == "action" and prior["label"] in ("desktop", "navigate"):
                     pred.update(sub_label=prior["label"], sub_probabilities=prior["probabilities"])
-            if pred["label"] == "workbench":
-                sub = predict(heads["workbench"], h)
+            if pred["label"] == "workbench" or (semantic and semantic["label"] == "delegate"):
+                sub = predict(selected["workbench"], h)
                 pred.update(sub_label=sub["label"], sub_probabilities=sub["probabilities"])
         if not baseline:
             pred["legacy_probabilities"] = prior["probabilities"]
+            if semantic:
+                pred["semantic"] = semantic
+                pred["feature_version"] = FEATURE
         if locale == "zh":
             pred.update({k: predict(head, h) for k, head in extra.items()})
             if "task" in overrides and pred["label"] in ("workbench", "followup", "delegate"):
-                pred["task"] = predict(heads["task"], h)
+                pred["task"] = predict(selected["task"], h)
         row["guess"] = pred
     proc = subprocess.run(["node", str(HERE / "replay_dispatch.mjs"), "baseline" if baseline else "current",
                            "late" if late else "default"],
