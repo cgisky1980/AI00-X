@@ -53,7 +53,16 @@ describe('resolveJevDecision 语义调度', () => {
     const tasks = [task, { id: 'b', title: '月报' }]
     const input = { ...base, tasks, text: '继续季度报告', guess: { ...guess, legacy_probabilities: { followup: 0.99 } } }
     expect(resolveJevDecision(input).hint).toBe('clarify')
-    expect(resolveJevDecision({ ...input, guess: { ...guess, sub_label: undefined } }).hint).toBe('clarify')
+    expect(resolveJevDecision({ ...input, guess: { ...input.guess, sub_label: undefined } }).hint).toBe('clarify')
+  })
+
+  it('续办独立于新建头，主路由不足、查询和缺参仍分别保护', () => {
+    const resume = { ...guess, sub_label: undefined, legacy_probabilities: { followup: 0.92 } }
+    const decide = (patch: Partial<TextIntent>) => resolveJevDecision({ ...base, linkedTaskIds: [task.id], guess: { ...resume, ...patch } })
+    expect(decide({})).toMatchObject({ hint: 'followup', taskId: task.id })
+    expect(decide({ probabilities: { workbench: 0.6 } }).hint).toBe('clarify')
+    expect(decide({ sub_label: 'tasks', sub_probabilities: { tasks: 0.97 } }).hint).toBe('tasks')
+    expect(decide({ completeness: { label: 'missing', confidence: 0.96, probabilities: { missing: 0.96 } } }).hint).toBe('clarify')
   })
 
   it('新增头识别隐式续办和信息缺失', () => {

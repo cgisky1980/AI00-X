@@ -181,7 +181,12 @@ export function resolveJevDecision(input: JevDecisionInput): JevDecision {
   const resume = continuation
     ? continuation.label === 'followup' && confident(continuation.confidence, 0.75)
     : confident(legacy?.followup, 0.75)
-  if (hint === 'followup' || (workbench && resume && hint === 'delegate')) {
+  // 二级头只见过新建和查询，不能用新建委托的门槛否决续办。
+  const taskRoute = workbench && confident(guess.probabilities.workbench, WORKBENCH_MIN)
+  if (hint === 'followup' && continuation && !resume) {
+    return { hint: 'clarify', reason: 'uncertain-task' }
+  }
+  if (hint === 'followup' || (taskRoute && resume && hint !== 'projects' && hint !== 'tasks')) {
     return followupDecision(input)
   }
   if (hint === 'delegate' && (
