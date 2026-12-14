@@ -134,6 +134,15 @@ export async function buildTurnContext(input: {
     `${roleLabel(message.role)}${truncate(
       message.role === 'assistant' ? stripIslandToolCalls(message.text) : message.text, MESSAGE_CHARS,
     )}`)
+  // 同一句助手回复在窗口内只保留最新一次，阻断兜底追问/复读的自我强化。
+  const seenReplies = new Set<string>()
+  for (let index = p1Lines.length - 1; index >= 0; index--) {
+    const line = p1Lines[index]
+    if (!line.startsWith('A: ')) continue
+    const reply = line.slice(3).trim()
+    if (seenReplies.has(reply)) p1Lines.splice(index, 1)
+    else seenReplies.add(reply)
+  }
 
   // memory：摘要、决定、任务、页面、待补参数与长期记忆共用一组 - 行。
   const summary = relevantSummary(topic?.summary, input.utterance, Math.max(0, caps.p2 - 5))

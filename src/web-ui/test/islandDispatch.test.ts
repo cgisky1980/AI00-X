@@ -141,6 +141,19 @@ describe('灵动岛对话回放', () => {
     expect(buildConversationHistory(timeline).map(m => m.content)).toEqual(['2', '3', '4', '5'])
   })
 
+  it('澄清提示不进接续历史', () => {
+    const topic: IslandTopic = {
+      id: 'clarify', title: 't', createdAt: 0, updatedAt: 3, summary: '',
+      decisions: [], linkedTaskIds: [], linkedSessionIds: [],
+      messages: [
+        { id: '1', at: 1, role: 'user', kind: 'chat', source: '文字', text: '我让你搜一下' },
+        { id: '2', at: 2, role: 'assistant', kind: 'clarify', source: '文字', text: '你想处理哪个对象？' },
+        { id: '3', at: 3, role: 'user', kind: 'chat', source: '文字', text: '就是刚才那个' },
+      ],
+    }
+    expect(buildConversationHistory(topic).map(m => m.content)).toEqual(['我让你搜一下', '就是刚才那个'])
+  })
+
   it('接续历史保留角色和原话，过滤调度进度与失败提示', () => {
     const topic: IslandTopic = {
       id: 'chat', title: '近况', createdAt: 1, updatedAt: 4, summary: '',

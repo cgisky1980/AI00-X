@@ -274,6 +274,18 @@ describe('灵动岛记忆管理', () => {
     expect(prompt.split('</context>')).toEqual([expect.not.stringContaining(utterance), '\n' + utterance])
   })
 
+  it('P1 同一句助手回复只保留最新一次，阻止复读', async () => {
+    const history = [
+      { role: 'assistant', content: '你想处理哪个对象？可以发来原文、数据或链接。' },
+      { role: 'user', content: '刚才让你搜什么' },
+      { role: 'assistant', content: '你想处理哪个对象？可以发来原文、数据或链接。' },
+      { role: 'user', content: '你是不是傻了' },
+      { role: 'assistant', content: '你想处理哪个对象？可以发来原文、数据或链接。' },
+    ]
+    const r = await buildTurnContext({ utterance: '你好', history })
+    expect(r.text.match(/你想处理哪个对象/g)).toHaveLength(1)
+  })
+
   it('短期预算不足优先保留最新一轮', async () => {
     const history = ['旧'.repeat(150), '最新一轮'].map(content => ({ role: 'user', content }))
     const r = await buildTurnContext({ utterance: '接着说', history, budget: 220 })

@@ -751,7 +751,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     /** 归属不清时先澄清，不自动切话题、不继续分发。 */
     function clarify(blocked: string, topicId?: string) {
       appendButler(blocked, source)
-      appendTopic(topicId, { role: 'assistant', source, text: blocked, kind: 'chat' })
+      appendTopic(topicId, { role: 'assistant', source, text: blocked, kind: 'clarify' })
       queueSummary(topicId)
       return { text: blocked, speak: false, handled: true }
     }
@@ -793,7 +793,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const notice = `没听准：是「${match.candidates.join('」还是「')}」？`
         setCandidates({ askKey: match.askKey, questionId: match.questionId, text, labels: match.candidates })
         appendButler(notice, source)
-        appendTopic(turn.topicId, { role: 'assistant', source, text: notice, kind: 'chat' })
+        appendTopic(turn.topicId, { role: 'assistant', source, text: notice, kind: 'clarify' })
         queueSummary(turn.topicId)
         return { text: '', speak: false, handled: true }
       }

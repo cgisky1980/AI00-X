@@ -5,8 +5,8 @@ import { persist } from 'zustand/middleware'
 export type IslandMessageRole = 'user' | 'assistant' | 'system'
 /** 消息来源：文字输入、语音、系统写入。 */
 export type IslandMessageSource = '文字' | '语音' | '系统'
-/** 消息类型：普通对话 / 动作回执 / 已答问题 / 进展。 */
-export type IslandMessageKind = 'chat' | 'action' | 'answer' | 'progress'
+/** 消息类型：普通对话 / 澄清提示 / 动作回执 / 已答问题 / 进展。 */
+export type IslandMessageKind = 'chat' | 'clarify' | 'action' | 'answer' | 'progress'
 
 export interface IslandTopicMessage {
   attachments?: string[]
