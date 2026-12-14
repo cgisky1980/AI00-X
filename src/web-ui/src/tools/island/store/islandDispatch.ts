@@ -102,8 +102,8 @@ const facetPrompt = [
   'control：要你闭嘴/别念了/停止播报=stop-speech；批准或同意已给出的计划=approve；验收或确认交付=accept；其余=none。',
   'statusQuestion：在问已在进行中的委托做到哪了、还剩什么、谁在忙。',
   'pageSummary：要求总结当前网页/页面/截图的内容。',
-  'preference：明确让记住长期偏好=explicit；只说「以后/今后」但没让记=confirm；只针对本次或否定记忆=none。',
-  'askChoice：用「第二个/上一个」这类指代回答选项=second 或 previous；在下命令=command；其余=none。',
+  'preference：明确让记住长期偏好=explicit；只说「以后/今后」但没让记=confirm；只针对本次或否定记忆=none；同一句里还夹着别的请求时一律 none。',
+  'askChoice：回答待选问题时的指代或操作（第二个/上一个/让它继续），其余=none。',
   '按语义判断，不要求出现某个固定词；用户可能用任何语言或口语。',
 ].join('\n')
 
