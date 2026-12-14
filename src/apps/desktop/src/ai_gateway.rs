@@ -985,7 +985,12 @@ async fn local_rwkv_sse(
     // 且实测 3B 在 Instruction 形态下会自由续写、不出 JSON。零态/模式态共用
     // 同一模板，A/B 才只差初始 state。
     let prompt =
-        openai_messages_to_rwkv_prompt_ex(&messages, tools.as_deref(), state_mode.is_some());
+        openai_messages_to_rwkv_prompt_ex(
+            &messages,
+            tools.as_deref(),
+            state_mode.is_some(),
+            matches!(state_mode, Some(StateMode::Dispatch)),
+        );
     let is_instruction_format = prompt.starts_with("Instruction: ");
 
     let mut stop = rwkv_stop_sequences(is_instruction_format, has_tools);
@@ -2271,15 +2276,18 @@ fn clamp_prompt_body(body: &str) -> String {
 
 /// OpenAI 格式消息（role/content/tool_calls/tool_call_id）→ RWKV World/Instruction 格式。
 fn openai_messages_to_rwkv_prompt(messages: &[Value], tools: Option<&[Value]>) -> String {
-    openai_messages_to_rwkv_prompt_ex(messages, tools, false)
+    openai_messages_to_rwkv_prompt_ex(messages, tools, false, false)
 }
 
 /// `force_chatml`：跳过单轮 Instruction 特例，固定渲染 `System/User/Assistant` 块。
 /// 分模式请求用它保证训练与推理模板同源（见计划 §3.3）。
+///
+/// `dispatch_mode`：dispatch state 只输出参数 JSON，生成点固定 `Assistant: ```json`。
 fn openai_messages_to_rwkv_prompt_ex(
     messages: &[Value],
     tools: Option<&[Value]>,
     force_chatml: bool,
+    dispatch_mode: bool,
 ) -> String {
     // 本地工人不需要引擎注入的 `working_directory`（人设已要求相对路径）。
     // 它的 schema 每轮都进 prefill，还会挤进 few-shot 示例；实测合成探针
@@ -2477,6 +2485,9 @@ fn openai_messages_to_rwkv_prompt_ex(
         // 预填前缀后它只需要续写工具名；解析时由 TOOL_CALL_PREFILL 补回。
         prompt.push_str("Assistant: ```json\n");
         prompt.push_str(TOOL_CALL_PREFILL);
+    } else if dispatch_mode {
+        // dispatch state 只输出参数 JSON，生成点与 post-jev-v7 训练数据一致。
+        prompt.push_str("Assistant: ```json");
     } else {
         prompt.push_str("Assistant: ");
     }
@@ -4803,13 +4814,13 @@ mod tests {
             json!({"role": "system", "content": "SYS"}),
             json!({"role": "user", "content": "{\"text\":\"hi\"}"}),
         ];
-        let prompt = openai_messages_to_rwkv_prompt_ex(&messages, None, true);
+        let prompt = openai_messages_to_rwkv_prompt_ex(&messages, None, true, false);
         assert_eq!(
             prompt,
             "System: SYS\n\nUser: {\"text\":\"hi\"}\n\nAssistant: "
         );
         // 未指定 state_mode 时保持现行 Instruction 特例（零回归）。
-        let plain = openai_messages_to_rwkv_prompt_ex(&messages, None, false);
+        let plain = openai_messages_to_rwkv_prompt_ex(&messages, None, false, false);
         assert_eq!(
             plain,
             "Instruction: SYS\n\nInput: {\"text\":\"hi\"}\n\nResponse: "

@@ -47,7 +47,12 @@ pub async fn send_stream(
         .and_then(|value| value.as_str())
         .map(str::to_string);
     let island_chat = state_mode.as_deref() == Some("chat") && tools.is_none();
-    let prompt = messages_to_prompt_ex(&messages, tools.as_deref(), state_mode.is_some());
+    let prompt = messages_to_prompt_ex(
+        &messages,
+        tools.as_deref(),
+        state_mode.is_some(),
+        state_mode.as_deref() == Some("dispatch"),
+    );
     // Single-turn extraction tasks render as the official Instruction format
     // (see messages_to_prompt). Their response is compact structured output;
     // any role marker the model invents AFTER the answer is runaway
@@ -229,15 +234,18 @@ fn find_matching_json_end(json_start: &str) -> Option<usize> {
 /// 测试用便捷入口（生产路径走 `messages_to_prompt_ex`）。
 #[cfg(test)]
 fn messages_to_prompt(messages: &[Message], tools: Option<&[ToolDefinition]>) -> String {
-    messages_to_prompt_ex(messages, tools, false)
+    messages_to_prompt_ex(messages, tools, false, false)
 }
 
 /// `force_chatml`：跳过单轮 Instruction 特例，固定 `System/User/Assistant` 块
 /// （分模式 state 请求用，保证训练/推理模板同源）。
+///
+/// `dispatch_mode`：dispatch state 只输出参数 JSON，生成点固定 `Assistant: ```json`。
 fn messages_to_prompt_ex(
     messages: &[Message],
     tools: Option<&[ToolDefinition]>,
     force_chatml: bool,
+    dispatch_mode: bool,
 ) -> String {
     // RWKV official prompt guidelines (RWKV-wiki "Prompting Format
     // Guidelines"): RWKV is an RNN variant and is ORDER-SENSITIVE.
@@ -340,6 +348,8 @@ fn messages_to_prompt_ex(
         }
     } else if has_tools {
         prompt.push_str("Assistant: {\"name\":\"");
+    } else if dispatch_mode {
+        prompt.push_str("Assistant: ```json");
     } else {
         prompt.push_str("Assistant: ");
     }
@@ -608,7 +618,7 @@ mod tests {
                 is_error: Some(false),
             },
         ];
-        let prompt = messages_to_prompt_ex(&msgs, None::<&[ToolDefinition]>, true);
+        let prompt = messages_to_prompt_ex(&msgs, None::<&[ToolDefinition]>, true, false);
         assert_eq!(
             prompt,
             "System: SYS\n\nUser: {\"text\":\"hi\"}\n\nAssistant: "
@@ -630,7 +640,7 @@ mod tests {
                 Message::user(row["user"].as_str().unwrap().to_owned()),
             ];
             assert_eq!(
-                messages_to_prompt_ex(&msgs, None, true),
+                messages_to_prompt_ex(&msgs, None, true, false),
                 row["expected"].as_str().unwrap()
             );
             count += 1;

@@ -28,28 +28,57 @@ const host = await import('data:text/javascript;base64,' + Buffer.from(stripType
 const hash = text => createHash('sha256').update(text).digest('hex')
 const splits = {
   train: {
-    cities: '武汉 南京 长沙 苏州 无锡 合肥 青岛 天津 宁波 杭州 成都 西安 重庆 济南 厦门 郑州 广州 北京 上海 深圳',
-    subjects: '图书馆 地铁 博物馆 体育馆 美术馆 科技馆 公园 机场 剧院 文化馆',
-    queries: ['查一下@今天的开放情况', '帮我搜搜@的最新公告', '网上查查@周末的安排', '@最近有什么变动，帮忙查一下', '我想知道@明天是否正常开放，帮我查查'],
-    open: ['请打开@', '帮我访问@', '在浏览器里进入@', '切换到 @ 看看', '打开这个链接：@'],
-    resume: ['把刚才的@再精简一点', '继续完善@，补上日期', '@沿用上次的结构，删掉最后一段', '接着处理@，把结果分成两段', '给之前的@补一份简短说明'],
-    titles: '展览介绍 场馆说明 参观指南 活动预告 路线说明 交通提示 开放公告 预约须知 购票说明 服务清单',
+    cities: '武汉 南京 长沙 苏州 无锡 合肥 青岛 天津 宁波 杭州 成都 西安 重庆 济南 厦门 郑州 广州 北京 上海 深圳 石家庄 长春 哈尔滨 昆明',
+    subjects: '图书馆 地铁 博物馆 体育馆 美术馆 科技馆 公园 机场 剧院 文化馆 展览馆 音乐厅',
+    queries: [
+      '查一下@今天的开放情况', '帮我搜搜@的最新公告', '网上查查@周末的安排',
+      '@最近有什么变动，帮忙查一下', '我想知道@明天是否正常开放，帮我查查',
+      '@这几天的预约政策有变化吗，查一下', '帮我核实@今天是否临时关闭',
+      '@最新价格和优惠活动，网上搜搜', '查查@的交通管制或停运通知', '@下周有什么活动安排，联网看看',
+      '@最近有没有调整营业时间，帮我查查', '搜搜@的实时情况',
+    ],
+    open: [
+      '请打开@', '帮我访问@', '在浏览器里进入@', '打开这个链接：@',
+      '用内置浏览器打开@', '帮我在浏览器里看看@', '跳转到 @ 这个地址', '打开 @ 首页', '浏览一下 @ 的内容',
+    ],
+    resume: [
+      '把刚才的@再精简一点', '继续完善@，补上日期',
+      '给之前的@补一份简短说明', '上次那份@改一下标题', '@接着写，补上联系人',
+      '之前整理的@再加一列备注', '把@的结尾换成结论段',
+    ],
+    titles: '展览介绍 场馆说明 参观指南 活动预告 路线说明 交通提示 开放公告 预约须知 购票说明 服务清单 导览手册 讲座纪要',
   },
   dev: {
-    cities: '温州 兰州 海口 贵阳 佛山',
-    subjects: '码头 渡口 客运站 火车站 高铁站',
-    queries: ['替我核实@今天的运行消息', '能查到@这周的通知吗'],
-    open: ['用浏览器载入@', '带我去这个网页@'],
-    resume: ['上回那份@还得加个标题', '沿着前文改一下@的结尾'],
-    titles: '乘车手册 站点列表 换乘备忘 行程简报 发车提醒',
+    cities: '温州 兰州 海口 贵阳 佛山 泉州 洛阳 株洲',
+    subjects: '码头 渡口 客运站 火车站 高铁站 汽车站',
+    queries: [
+      '替我核实@今天的运行消息', '能查到@这周的通知吗',
+      '@明早几点开始运营，帮我确认', '@有没有临时调整，网上查查',
+    ],
+    open: [
+      '用浏览器载入@', '带我去这个网页@', '打开 @ 看看班次', '在浏览器里进入 @ 查询窗口',
+    ],
+    resume: [
+      '上回那份@还得加个标题', '沿着前文改一下@的结尾',
+      '上次的@再补一份时刻表', '@继续完善，加上联系电话',
+    ],
+    titles: '乘车手册 站点列表 换乘备忘 行程简报 发车提醒 值班安排',
   },
   eval: {
     cities: '南昌 珠海 福州 太原 大连',
-    subjects: '植物园 动物园 海洋馆 湿地园 森林公园',
-    queries: ['搜一下有没有关于@近期闭园的消息', '@节假日怎么安排的，帮我联网确认'],
-    open: ['麻烦把 @ 这个页面调出来', '我要浏览@'],
-    resume: ['那篇@的第一段换个说法', '之前写的@保留正文，去掉附录'],
-    titles: '游园攻略 观赏指引 园区概览 植物名录 亲子游记',
+    subjects: '植物园 动物园 海洋馆 湿地园 森林公园 花卉园',
+    queries: [
+      '搜一下有没有关于@近期闭园的消息', '@节假日怎么安排的，帮我联网确认',
+      '@门票现在多少钱，网上查查', '@这周有没有夜间开放，帮我核实',
+    ],
+    open: [
+      '麻烦把 @ 这个页面调出来', '我要浏览@', '打开 @ 的预约页面', '用浏览器访问 @ 看看公告',
+    ],
+    resume: [
+      '那篇@的第一段换个说法', '之前写的@保留正文，去掉附录',
+      '之前那份@补上开放时间', '@的结尾再简洁一些',
+    ],
+    titles: '游园攻略 观赏指引 园区概览 植物名录 亲子游记 赏花地图',
   },
 }
 const labels = ['qa','search','desktop','navigate','delegate','projects','tasks','followup','clarify','cancel']
@@ -115,9 +144,11 @@ for (const [split, data] of Object.entries(splits)) {
         add('search', template, place, { kind: 'search', query: template.replace('@', place) }, snapshot)
       }
       for (const template of data.open) {
-        const domain = 'site-' + key + '.example.org'
-        const link = i % 2 ? domain : 'https://' + domain + '/info'
-        add('navigate', template, link, { kind: 'navigate', url: new URL(i % 2 ? 'https://' + link : link).href }, snapshot)
+        const tld = ['example.org', 'example.com', 'example.net'][i % 3]
+        const domain = 'site-' + key + '.' + tld
+        const withPath = i % 2 === 0
+        const link = withPath ? 'https://' + domain + ['/info', '/notice', '/guide'][i % 3] : domain
+        add('navigate', template, link, { kind: 'navigate', url: new URL(withPath ? link : 'https://' + link).href }, snapshot)
       }
       for (const template of data.resume) {
         add('followup', template, title, { kind: 'followup', taskId },
@@ -125,6 +156,8 @@ for (const [split, data] of Object.entries(splits)) {
       }
     }
   }
+  // 训练集按 prompt 哈希确定性打乱，避免动作/模板成块导致 batch 内分布偏斜。
+  if (split === 'train') rows.sort((a, b) => hash(a.segments[0].text).localeCompare(hash(b.segments[0].text)))
   const payload = rows.map(row => JSON.stringify(row) + '\n').join('')
   writeFileSync(join(output, split + '.jsonl'), payload)
   writeFileSync(join(output, split + '.audit.jsonl'), audit.map(row => JSON.stringify(row) + '\n').join(''))

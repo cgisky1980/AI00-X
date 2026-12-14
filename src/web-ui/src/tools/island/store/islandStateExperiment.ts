@@ -77,27 +77,15 @@ export function setStateArm(mode: IslandStateMode, arm: IslandStateArm): IslandS
 /** JEV hint → 候选模式。qa 不进入 dispatch（qa 由 chat 模式负责）。 */
 export function dispatchStateModeForHint(hint?: string): IslandStateMode | undefined {
   switch (hint) {
-    case 'delegate': return 'delegate'
-    case 'clarify': return 'clarify'
-    case 'search':
-    case 'vision':
-    case 'desktop':
-    case 'navigate':
-    case 'followup':
-    case 'projects':
-    case 'tasks':
-      return 'dispatch'
-    case 'qa':
-      return undefined
-    default:
-      return 'dispatch'
+    case 'qa': return undefined
+    default: return 'dispatch'
   }
 }
 
-/** 模式允许输出的 Decision.kind 集合（dispatch 允许用 clarify 纠正边界歧义）。 */
+/** 模式允许输出的 Decision.kind 集合（dispatch 一个 state 覆盖全部动作）。 */
 export function allowedKindsForState(mode: IslandStateMode): string[] | undefined {
   switch (mode) {
-    case 'dispatch': return ['search', 'vision', 'desktop', 'navigate', 'followup', 'projects', 'tasks', 'clarify']
+    case 'dispatch': return ['search', 'vision', 'desktop', 'navigate', 'followup', 'projects', 'tasks', 'clarify', 'delegate']
     case 'delegate': return ['delegate']
     case 'clarify': return ['clarify']
     case 'chat': return ['qa']

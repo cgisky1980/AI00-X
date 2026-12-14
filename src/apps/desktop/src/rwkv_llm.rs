@@ -156,6 +156,17 @@ fn batch_length_spread() -> usize {
 const EXPECTED_PROTOCOL_SHA256: &str =
     "2e2bdccc565184731d1ae168d92e00e699d8e41280c2234b0a809bbe2ec345a1";
 
+/// dispatch 协议（post-jev-v7 官方 function call 参数模板，只输出参数 JSON）。
+const EXPECTED_DISPATCH_PROTOCOL_SHA256: &str =
+    "5430a13e8385f2572399652549cc53dd026ce9f227e9a1479a1e65d1426b770b";
+
+fn expected_protocol_sha256(mode: StateMode) -> &'static str {
+    match mode {
+        StateMode::Dispatch => EXPECTED_DISPATCH_PROTOCOL_SHA256,
+        _ => EXPECTED_PROTOCOL_SHA256,
+    }
+}
+
 /// 分模式请求是否在首个完整 JSON 对象后停止（`AI00_X_RWKV_JSON_STOP=0` 关闭；
 /// 默认开启）。读一次即缓存，A/B 须重启进程换档。
 ///
@@ -1544,10 +1555,11 @@ impl PoolEngine {
             rwkv_rsv::state_io::load_mode_state(&path, mode.as_str(), dims, &vocab_sha, &model_sha);
         match result {
             Ok(loaded) => {
-                if loaded.metadata.protocol_sha256 != EXPECTED_PROTOCOL_SHA256 {
+                if loaded.metadata.protocol_sha256 != expected_protocol_sha256(mode) {
                     let error = format!(
                         "state_mode_unavailable: protocol_sha256 mismatch: state={} expected={}",
-                        loaded.metadata.protocol_sha256, EXPECTED_PROTOCOL_SHA256
+                        loaded.metadata.protocol_sha256,
+                        expected_protocol_sha256(mode)
                     );
                     log::warn!(
                         "[rwkv] mode state rejected: {} path={}",
