@@ -30,7 +30,7 @@ import { imageCommand, runImageCommand } from '../store/islandImages'
 import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
-import { chatAnswerGuide, chatLanguageLabel, directSearchReply, groundedSearchReply, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence } from '../store/islandSingleTurn'
+import { chatLanguageLabel, directSearchReply, groundedSearchReply, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
@@ -112,9 +112,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const [tabPage, setTabPage] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyQuery, setHistoryQuery] = useState('')
-  const [deleting, setDeleting] = useState<IslandTopicMessage>()
   useEffect(() => {
-    if (!historyOpen) { setHistoryQuery(''); setDeleting(undefined) }
+    if (!historyOpen) setHistoryQuery('')
   }, [historyOpen])
   useEffect(() => { if (!visible) setHistoryOpen(false) }, [visible])
   // 岛打开即预热本地 RWKV 意图模型（只触发后台加载，失败静默）。
@@ -395,7 +394,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     history?: ReturnType<typeof buildConversationHistory>,
     search?: SearchOutcome,
     allowLegacyChatSearch = false,
-    localQuestion = false,
   ) {
     const response = outcome.desk.messages.at(-1)
     // 问答的临时消息只用于本轮推理，聊天原文仅由时间线持久化。
@@ -462,15 +460,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     try {
       const requestText = outcome.desk.messages.at(-2)?.text ?? ''
       const pendingSlot = pendingTool.current?.topicId === topicId ? pendingTool.current : undefined
-      // 记忆管理层：固定预算装配 P0–P3；工具资料在下面单独拼，互不挤占。
-      const turnContext = await buildTurnContext({
-        topicId,
-        taskId: tasks.find(item => item.id === target && item.goal?.topicId === topicId)?.taskId,
-        utterance: requestText,
-        allowMemory: !vision && !isPageSummary(requestText) && !materials.some(item => item.image),
-        history,
-        slots: pendingSlot ? { pendingTool: `${pendingSlot.kind}（等待参数）` } : undefined,
-      })
       const skipHistory = isIslandMemoryWithheld() || skipIslandMemory(requestText)
       const persona = buildPersonaPrompt(getIslandPersona(), 'chat')
       const page = isPageSummary(requestText)
@@ -481,16 +470,31 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const hasSelection = materials.some(item => item.selection?.trim())
       const paths = [...new Set(materials.flatMap(item => item.files ?? []))]
       const fileContents = paths.length ? await invoke<string[]>('island_read_attachments', { paths }) : []
+      // 工具/附件资料统一成 ```tool_back 围栏，与 S2/S3 训练协议一致。
       const materialText = [
         ...(searchPages.length
           ? [renderSearchResult(search!.query || requestText, search!.status, searchPages)]
           : search
             ? [renderSearchResult(search.query || requestText, search.status, [])]
             : []),
-        ...materials.map(item => JSON.stringify({ 来源: item.label, 窗口: item.window?.title, 文件夹: item.folder, 路径: item.files, 选区: item.selection })),
-        ...fileContents,
-        ...(documentText ? [JSON.stringify({ 当前网页正文: documentText })] : []),
+        ...materials.map(item => renderToolResult('material', 'ok', JSON.stringify({
+          来源: item.label, 窗口: item.window?.title, 文件夹: item.folder, 路径: item.files, 选区: item.selection,
+        }))),
+        ...fileContents.map(text => renderToolResult('attachment', 'ok', text)),
+        ...(documentText ? [renderToolResult('page', 'ok', documentText)] : []),
       ].join('\n')
+      // 工具资料单独限长，避免整块被上下文预算截断。
+      const material = materialText ? fitChars(materialText, 1200) : { text: '', truncated: false }
+      // 记忆管理层：固定预算装配 time/history/memory；工具资料按训练顺序放在 time 之后。
+      const turnContext = await buildTurnContext({
+        topicId,
+        taskId: tasks.find(item => item.id === target && item.goal?.topicId === topicId)?.taskId,
+        utterance: requestText,
+        allowMemory: !vision && !isPageSummary(requestText) && !materials.some(item => item.image),
+        history,
+        slots: pendingSlot ? { pendingTool: `${pendingSlot.kind}（等待参数）` } : undefined,
+        toolBack: material.text,
+      })
       const prompt = [turnContext.memoryText, requestText, materialText].filter(Boolean).join('\n\n')
       const images = materials.flatMap(item => item.image ? [{ type: 'image_url', image_url: { url: item.image } }] : []).slice(-4)
       if ((vision || page) && !images.length && !documentText && !hasSelection && window?.rect) {
@@ -505,15 +509,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           && stateArm('chat') === 'enabled' ? 'chat' : undefined
         if (images.length) return aiApi.completeOnce(request)
         if (!chatMode) {
-          const context = [turnContext.text, materialText].filter(Boolean).join('\n')
-          return aiApi.completeOnce({ ...request, history: [], userPrompt: renderChatUser(context, requestText) })
+          return aiApi.completeOnce({ ...request, history: [], userPrompt: renderChatUser(turnContext.text, requestText) })
         }
         let fallbackRequest: Parameters<typeof aiApi.completeOnce>[0] | undefined
         try {
-          // 工具资料使用独立预算，保证 <tool_result> 不会被整体截断切掉。
-          const material = materialText ? fitChars(materialText, 1200) : { text: '', truncated: false }
-          const guide = chatAnswerGuide(localQuestion && !materialText && !page, turnContext.stats)
-          const context = [turnContext.text, guide, material.text].filter(Boolean).join('\n')
+          // 工具资料已按独立预算放进 tool_back 块，context 不再二次拼接。
+          const context = turnContext.text
           recordContextBuild({
             topicId,
             budget: turnContext.stats.budget,
@@ -848,7 +849,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     let decision: Decision | undefined = slot ? { kind: 'navigate', url: slot, steps: [] } : undefined
     const guess = decision ? undefined : await classifyIslandText(text, currentLanguage)
     let route: Awaited<ReturnType<typeof routeIslandInput>>
-    let localQuestion = false
     if (!decision) {
       if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
       const linkedTaskIds = useIslandTopicStore.getState().getTopic(turn.topicId)?.linkedTaskIds ?? []
@@ -859,7 +859,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         locale: currentLanguage, pending: pending?.kind, legacyThreshold: TOOL_GATE_THRESHOLD,
       })
       const { hint } = result
-      localQuestion = result.reason === 'semantic-chat' && !pending && !materials.length
       if (hint === 'desktop') route = await routeIslandInput(text, intent)
       try {
         if (hint === 'qa') {
@@ -1000,7 +999,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (decision?.kind !== 'delegate') {
       const outcome = submit(baseDesk, text, source, { request: requestId, semantic: true })
       const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, decision?.kind === 'vision', materials, history,
-        undefined, allowChatSearch(guess, materials.length > 0), localQuestion)
+        undefined, allowChatSearch(guess, materials.length > 0))
       return { ...reply, handled: false, chatOnly: true }
     }
     const kind = decision.kind
@@ -1267,7 +1266,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
 
   const history = <div className="island-history">
     <input type="search" aria-label={t('islandTasks.searchHistory')} placeholder={t('islandTasks.searchHistory')}
-      value={historyQuery} onChange={e => { setHistoryQuery(e.target.value); setDeleting(undefined) }} />
+      value={historyQuery} onChange={e => setHistoryQuery(e.target.value)} />
     <div ref={historyLog} role="log" aria-label="对话记录"
       onScroll={e => { const log = e.currentTarget; stickToEnd.current = log.scrollHeight - log.clientHeight - log.scrollTop < 8 }}
       onPointerDown={e => {
@@ -1280,15 +1279,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       onLostPointerCapture={() => { historyDrag.current = null }}>
       {timeline.length ? timeline.map(({ topicId, message }) => <p key={topicId + ':' + message.id} data-kind={message.kind} data-role={message.role}>{conversationText(message)}
         {message.attachments?.map((label, index) => <small key={index}>📎 {label}</small>)}
-        {message.kind === 'chat' && !message.sessionId && !message.taskId && <small>
-          {deleting === message ? <>
-            <button type="button" disabled={!!pendingTypedText || processing} onClick={() => {
-              useIslandTopicStore.getState().deleteChatMessage(topicId, message.id)
-              setDeleting(undefined)
-            }}>{t('islandTasks.confirmDelete')}</button>
-            <button type="button" onClick={() => setDeleting(undefined)}>{t('islandTasks.cancelDelete')}</button>
-          </> : <button type="button" onClick={() => setDeleting(message)}>{t('islandTasks.deleteMessage')}</button>}
-        </small>}
       </p>) : <p>{t(historyQuery ? 'islandTasks.noMatch' : 'islandTasks.noHistory')}</p>}
     </div>
   </div>

@@ -1,6 +1,5 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { invalidateIslandHistory } from './islandMemory'
 
 /** 话题消息角色：用户 / 助手 / 系统。 */
 export type IslandMessageRole = 'user' | 'assistant' | 'system'
@@ -40,7 +39,6 @@ interface TimelineState {
   timeline: IslandTopic
   getTopic: (id?: string) => IslandTopic | undefined
   appendMessage: (topicId: string, message: IslandTopicMessage) => void
-  deleteChatMessage: (topicId: string, messageId: string) => void
   updateSummary: (topicId: string, summary: string) => void
   addDecision: (topicId: string, decision: string) => void
   linkTask: (topicId: string, taskId: string, sessionId?: string) => void
@@ -64,14 +62,6 @@ export const useIslandTopicStore = create<TimelineState>()(persist((set, get) =>
       const { timeline } = get()
       return id === undefined || timeline.id === id ? timeline : undefined
     },
-    deleteChatMessage: (id, messageId) => update(id, timeline => {
-      const message = timeline.messages.find(m => m.id === messageId)
-      if (!message || message.kind !== 'chat' || message.taskId || message.sessionId) return timeline
-      invalidateIslandHistory()
-      const messages = timeline.messages.filter(m => m !== message)
-      const title = titleOf(messages.find(m => m.role === 'user' && m.kind === 'chat')?.text ?? '')
-      return { ...timeline, title, messages, summary: '' }
-    }),
     appendMessage: (id, message) => update(id, timeline => ({
       ...timeline,
       title: !timeline.messages.length && message.role === 'user' ? titleOf(message.text) : timeline.title,

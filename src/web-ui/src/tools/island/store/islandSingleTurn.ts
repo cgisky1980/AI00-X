@@ -4,33 +4,24 @@ export function renderChatUser(context: string, utterance: string): string {
     .replace(/^(System|User|Assistant):/gm, '$1：')
   const escape = (text: string) => normalize(text)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  // 上下文里的 ```json 工具结果必须保持原样（URL 里的 & 不能被转义），只拦角色标记；
+  // 上下文里的 ```tool_back 工具结果必须保持原样（URL 里的 & 不能被转义），只拦角色标记；
   // 用户原话仍做 HTML 转义，避免把用户输入当成协议标记。
   const body = normalize(context)
   return `<context>\n${body ? body + '\n' : ''}</context>\n${escape(utterance)}`
 }
 import rules from './chatStateRules.json'
 import type { SearchOutcome, ToolStatus, WebSearchResult } from './islandDispatch'
-import type { TurnContextStats } from './islandContext'
 
-/** 只在语义头确认的独立问答中传递简短的答复要求，不改 v6 的协议或用户原话。 */
-export function chatAnswerGuide(localQuestion: boolean, stats: TurnContextStats): string {
-  if (!localQuestion || stats.p0.items !== 1 || stats.p1.items || stats.p2.items || stats.p3.items) return ''
-  return '```text\n请简洁、准确地直接回答。给出具体的内容，避免空泛的解释。\n```'
-}
+const fenceJson = (value: unknown) => '```tool_back\n' + String(JSON.stringify(value)).replace(/```/g, "'''") + '\n```'
 
-const fenceJson = (value: unknown) => '```json\n' + String(JSON.stringify(value)).replace(/```/g, "'''") + '\n```'
-
-/** 通用工具出口：任务回执等统一成 ```json 围栏（tool/status/body）。 */
+/** 通用工具出口：任务回执等统一成 ```tool_back 围栏（tool/status/body）。 */
 export function renderToolResult(tool: string, status: ToolStatus, body: string, attrs: Record<string, string> = {}): string {
   return fenceJson({ tool, status, ...attrs, body: body.trim() })
 }
 
 /**
- * 搜索工具结果：统一围栏 JSON，训练/推理同源：
- * ```json
+ * 搜索工具结果：统一 ```tool_back 围栏，训练/推理同源：
  * {"tool":"search","status":"ok","query":"…","results":[…]}
- * ```
  * 训练集没有 `failed`，归入 timeout；最多 3 条、字段截断控制长度。
  */
 export function renderSearchResult(query: string, status: ToolStatus, pages: WebSearchResult[]): string {
