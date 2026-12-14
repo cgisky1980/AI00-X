@@ -14,7 +14,8 @@ import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/DshAPI'
 import {
   forgetIslandMemories, isIslandMemoryWithheld, memoryCommand, memoryEpoch, planIslandForget,
-  browserOperation, preferenceQuestion, readPreference, previousReceipt, previousReceiptQuery, retainExperience, saveIslandPreference, sensitiveMemory,
+  browserOperation, correctionNeedsConfirmation, preferenceQuestion, readPreference, previousReceipt, previousReceiptQuery,
+  retainExperience, saveIslandPreference, sensitiveMemory,
   setIslandMemoryWithheld, skipIslandMemory, type ToolReceipt,
 } from '../store/islandMemory'
 import {
@@ -63,7 +64,7 @@ const WEAK_PREFERENCE_RE = /^(?:以后|今后|往后)[，,\s]*(?:请|你|叫我|
 function preferenceKind(text: string): 'explicit' | 'confirm' | 'none' {
   if (EPHEMERAL_RE.test(text) || skipIslandMemory(text)) return 'none'
   if (STRONG_PREFERENCE_RE.test(text)) return 'explicit'
-  if (WEAK_PREFERENCE_RE.test(text)) return 'confirm'
+  if (WEAK_PREFERENCE_RE.test(text) || correctionNeedsConfirmation(text)) return 'confirm'
   return 'none'
 }
 
@@ -553,7 +554,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             })
             const call = readChatSearch(response.text)
             // 宿主本轮已经跑过工具（含失败/超时）就不再让 chat state 重试，避免重复检索。
-            if (call && !search && allowLegacyChatSearch) {
+            if (call && !search && allowLegacyChatSearch && !turnContext.stats.memoryIds.length) {
               const ack = call.acknowledgement || '我查一下。[calm]'
               if (topicId) {
                 const caption = speechLines(ack).map(line => line.text).join(' ')
@@ -643,11 +644,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       setTaskReport(undefined)
       setCandidates(undefined)
       if (command === 'pause' || command === 'private') {
-        setIslandMemoryWithheld(true)
+        if (!await setIslandMemoryWithheld(true)) return done('已暂停记忆，但未能确认在途截图保存已取消。')
         return done('已暂停记忆。仅本地单轮问答，不保存到话题，不调用工具。说“恢复使用记忆”退出。')
       }
       if (command === 'resume' || command === 'exit') {
-        setIslandMemoryWithheld(false)
+        await setIslandMemoryWithheld(false)
         return done('已恢复正常对话。')
       }
       if (command === 'forget') {

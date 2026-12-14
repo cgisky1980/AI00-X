@@ -1,10 +1,10 @@
 import { imageCommand, runImageCommand } from '../src/tools/island/store/islandImages'
 import { invoke } from '@tauri-apps/api/core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined) }))
 import { forgetIslandMemories, planIslandForget, memoryCommand, isIslandMemoryWithheld, recallIslandMemories, saveIslandPreference, setIslandMemoryWithheld } from '../src/tools/island/store/islandMemory'
 import { previousReceipt, previousReceiptQuery, recallExperience, retainExperience } from '../src/tools/island/store/islandMemory'
-import { browserOperation, preferenceQuestion, readPreference, receiptSummary } from '../src/tools/island/store/islandMemory'
+import { browserOperation, correctionNeedsConfirmation, preferenceQuestion, readPreference, receiptSummary } from '../src/tools/island/store/islandMemory'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
 import { buildTurnContext } from '../src/tools/island/store/islandContext'
 import { embedMemoryQuery, getAllMemories } from '@/infrastructure/api/aiMemoryApi'
@@ -79,7 +79,24 @@ describe('灵动岛记忆管理', () => {
     expect(invoke).toHaveBeenCalledWith('island_images_query', { topic: 'a', text: '蓝色柱状图', save: false, image: null })
     setIslandMemoryWithheld(true)
     expect(await runImageCommand(command, 'a', [], () => true)).toBe('')
-    expect(invoke).toHaveBeenCalledTimes(1)
+    expect(invoke).toHaveBeenLastCalledWith('island_images_cancel_pending')
+    expect(invoke).toHaveBeenCalledTimes(2)
+  })
+
+  it('独立截图通道故障不阻断已确认的偏好删除', async () => {
+    await saveIslandPreference('记住，叫我小李')
+    const plan = await planIslandForget()
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('offline'))
+    expect(await forgetIslandMemories(plan)).toBe(1)
+    expect(memories.items).toHaveLength(0)
+    expect(isIslandMemoryWithheld()).toBe(true)
+  })
+
+  it('截图取消失败仍保持暂停，不声称已取消', async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('offline'))
+    expect(await setIslandMemoryWithheld(true)).toBe(false)
+    expect(isIslandMemoryWithheld()).toBe(true)
+    expect(await recallIslandMemories('我的时区', '')).toEqual([])
   })
 
   it('读取当前字段，不从条件偏好、已停用版本和旧记录猜答案', async () => {
@@ -97,6 +114,22 @@ describe('灵动岛记忆管理', () => {
     expect(await recallIslandMemories('我叫什么', '')).toEqual([])
     setIslandMemoryWithheld(true)
     expect(await readPreference('浏览器')).toBe('')
+  })
+
+  it('同字段按明确项目更新，项目偏好优先，语义高分也不能跨项目', async () => {
+    for (const text of ['用中文回答', '项目甲用英文回答', '项目乙用日语回答', '项目甲改用日语回答']) {
+      await saveIslandPreference('记住，' + text)
+    }
+    expect(memories.items).toHaveLength(3)
+    vi.mocked(embedMemoryQuery).mockResolvedValueOnce([['3', '2026-01-01', 0.99]])
+    expect((await recallIslandMemories('项目甲的回答语言', '')).map(m => m.id)).toEqual(['2'])
+    expect((await recallIslandMemories('回答语言', '')).map(m => m.id)).toEqual(['1'])
+    expect((await recallIslandMemories('乙项目的回答语言', '')).map(m => m.id)).toEqual(['3'])
+    expect(await readPreference('回答语言')).toContain('中文')
+    expect(correctionNeedsConfirmation('改叫我小安')).toBe(true)
+    expect(correctionNeedsConfirmation('默认浏览器改成Firefox')).toBe(true)
+    expect(correctionNeedsConfirmation('这次改用英文回答')).toBe(false)
+    expect(correctionNeedsConfirmation('帮我把文件改成英文')).toBe(false)
   })
 
   it('同一类称呼偏好会更新旧卡，不会并存冲突卡', async () => {

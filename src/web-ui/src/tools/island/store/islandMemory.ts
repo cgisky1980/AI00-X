@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core'
 import type { IslandTopic } from './islandTopicStore'
 import { clearContextLog } from './islandContextLog'
 import { eligibleMemory } from '../../../infrastructure/api/memoryPolicy'
@@ -7,16 +8,44 @@ const normalize = (s: string) => s.normalize('NFKC').trim().toLowerCase()
 const prefix = /^(?:请帮我|帮我|请|你)?(?:记住|记一下|记下来|记着)[，,：:\s]*/
 const generic = new Set(['以后', '今后', '默认', '记住', '帮我', '我的', '一下', '请用', '使用', '这个', '那个', '怎么', '什么', '可以', '今天', '之前', '不要', '需要', '喜欢', '灵动', '动岛', '偏好'])
 
+// Only explicit, bounded project labels qualify. Never infer a project from a similar vector.
+function projectPreference(text: string) {
+  const value = text.trim().replace(prefix, '').replace(/^(?:以后|今后|往后)[，,\s]*/, '')
+  if (!value.includes('项目')) return
+  const match = value.match(/^(?:仅限|仅在|在|针对)?(?:项目[「【“]?([\w.-]+|[甲乙丙丁戊己庚辛壬癸]|[\p{Script=Han}]{2,12}(?=[，,：:」】”]))[」】”]?|([\w.-]+|[\p{Script=Han}]{1,12}?)项目)(?:里|中)?[，,：:\s]*(.+)$/u)
+  if (!match) return
+  const name = normalize(match[1] || match[2])
+  if (/^(?:这个|当前|所有|每个|该|任何|本|我的|不同)$/.test(name)) return
+  return { name, body: match[3] }
+}
+
+function matchesProject(name: string, query: string) {
+  const compact = query.replace(/[「【“」】”\s]/g, '')
+  return compact.includes(name + '项目') || compact.split('项目').slice(1).some(rest =>
+    rest.startsWith(name) && !/^[\w.-]/.test(rest.slice(name.length)))
+}
+
+function preferenceKey(text: string) {
+  const project = projectPreference(text)
+  const slot = preferenceSlot(project?.body ?? text)
+  return project && slot ? project.name + '/' + slot : slot
+}
+
 // 只合并整句无条件的偏好。带项目、时间或其他条件的原话独立保留。
 function preferenceSlot(text: string) {
   const value = text.trim().replace(prefix, '').replace(/^(?:以后|今后|往后)[，,\s]*/, '')
     .replace(/^(?:请|你)?(?:默认)?/, '').replace(/[。！!]+$/, '')
   if (/如果|仅限|除非|项目|临时|今天|明天|本周|时候|但是|或者|并且|的话|时请|然后/.test(value)) return
-  if (/^(?:改叫我|叫我|称呼我|我的昵称(?:是|改为|改成))[\p{L}\d_-]{1,16}$/u.test(value)) return '称呼'
+  if (/^(?:改叫我|叫我|称呼我|我的昵称(?:是|改为|改成))[\p{L}\d_-]{1,16}$/u.test(value)
+    && !/不要|别再|而是|改成了|一下|帮忙|去做|可以吗|好吗/.test(value)) return '称呼'
   if (/^(?:改用|用)(?:中文|汉语|英文|英语|日文|日语)(?:回答|回复|交流)(?:我)?$/.test(value)) return '回答语言'
   const field = value.match(/^(?:我的)?(时区|常住城市|默认浏览器|浏览器|编辑器|默认编辑器|回复语言|回答语言|周报格式|周报提交日)(?:是|改为|改成|设为|换成)([\p{L}\d_+./ -]{1,32})$/u)
   if (!field || !field[2].trim()) return
   return field[1].replace(/^默认/, '').replace('回复语言', '回答语言')
+}
+
+export function correctionNeedsConfirmation(text: string) {
+  return /改叫我|改用|改为|改成|换成|设为/.test(text) && !!preferenceKey(text)
 }
 
 const owned = (m: AIMemory) => m.type === 'user_habit' && m.tags.includes('island')
@@ -63,6 +92,8 @@ export const memoryEpoch = () => epoch
 export function setIslandMemoryWithheld(withheld: boolean) {
   withheldForSession = withheld
   epoch++
+  if (withheld) return invoke<void>('island_images_cancel_pending').then(() => true, () => false)
+  return Promise.resolve(true)
 }
 
 export function isIslandMemoryWithheld() {
@@ -76,7 +107,7 @@ export async function planIslandForget() {
 }
 
 export async function forgetIslandMemories(plan: Awaited<ReturnType<typeof planIslandForget>>) {
-  setIslandMemoryWithheld(true)
+  void setIslandMemoryWithheld(true)
   clearContextLog()
   await pendingWrite
   return forgetPreferences(Object.fromEntries(plan.map(m => [m.id, m.updated_at])))
@@ -107,10 +138,10 @@ export function saveIslandPreference(text: string) {
 async function persistPreference(text: string, revision: number) {
   const content = text.trim()
   if (!content.replace(prefix, '').trim()) throw new Error('Empty preference')
-  const slot = preferenceSlot(content)
+  const slot = preferenceKey(content)
   const existing = (await getAllMemories()).filter(m => eligibleMemory(m) && owned(m))
   if (epoch !== revision) throw new Error('偏好写入已取消')
-  const same = existing.filter(m => slot ? preferenceSlot(m.content) === slot : m.content.trim() === content)
+  const same = existing.filter(m => slot ? preferenceKey(m.content) === slot : m.content.trim() === content)
   if (same.length > 1 && slot) throw new Error('Ambiguous preference')
   const previous = same[0]
   if (previous?.content.trim() === content) return
@@ -280,13 +311,19 @@ export async function recallIslandMemories(query: string, seen: string, read = g
   const revision = epoch
   const codes = identifiers(input)
   const slots = new Map<string, AIMemory>()
+  const scoped = new Set<string>()
   const cards = await read()
   if (revision !== epoch) return []
   const candidates = cards.filter(m => {
-    const slot = owned(m) && preferenceSlot(m.content)
+    if (!owned(m)) return true
+    const project = projectPreference(m.content)
+    if (project && !matchesProject(project.name, input)) return false
+    const slot = preferenceSlot(project?.body ?? m.content)
     if (!slot) return true
     const previous = slots.get(slot)
-    if (!previous || newestFirst(m, previous) < 0) slots.set(slot, m)
+    if (!previous || (project && !scoped.has(slot))
+      || (!!project === scoped.has(slot) && newestFirst(m, previous) < 0)) slots.set(slot, m)
+    if (project) scoped.add(slot)
     return false
   })
   const memories = candidates.concat([...slots.values()]).filter(m => {
@@ -313,7 +350,7 @@ export async function recallIslandMemories(query: string, seen: string, read = g
   const background = normalize(seen)
   return memories.filter(m => m.content.trim() && !background.includes(normalize(m.content)))
     .map(m => {
-      const slot = owned(m) && preferenceSlot(m.content)
+      const slot = owned(m) && preferenceSlot(projectPreference(m.content)?.body ?? m.content)
       const personal = slot === '称呼' && /叫我|称呼|我叫什么|我的名字|我的昵称/.test(input)
         || slot === '回答语言' && /语言|用什么话|怎么回复|用哪种话/.test(input)
         || !!slot && input.includes(slot)
