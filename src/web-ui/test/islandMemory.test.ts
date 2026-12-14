@@ -8,6 +8,7 @@ import { previousReceipt, previousReceiptQuery, recallExperience, retainExperien
 import { browserOperation, correctionNeedsConfirmation, preferenceQuestion, readPreference, receiptSummary } from '../src/tools/island/store/islandMemory'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
 import { buildTurnContext } from '../src/tools/island/store/islandContext'
+import { renderChatUser } from '../src/tools/island/store/islandSingleTurn'
 import { buildTopicPrompt, buildConversationHistory } from '../src/tools/island/store/islandTopicContext'
 vi.mock('@/infrastructure/api/service-api/AIApi', () => ({ aiApi: {} }))
 import { embedMemoryQuery, getAllMemories } from '@/infrastructure/api/aiMemoryApi'
@@ -258,6 +259,17 @@ describe('灵动岛记忆管理', () => {
     expect(r.stats.memoryIds).toEqual(['1', '2'])
     expect(r.text).toContain(r.memoryText)
     expect(r.memoryText).not.toContain('不要标题')
+  })
+
+  it('短期对话与长期偏好共用一个 context，当前原话只出现在块后', async () => {
+    await saveIslandPreference('记住，周报先说结论')
+    const utterance = '帮我写周报'
+    const context = await buildTurnContext({ utterance, history: [{ role: 'user', content: '本周完成验收' }] })
+    const prompt = renderChatUser(context.text, utterance)
+    expect(prompt.match(/<context>/g)).toHaveLength(1)
+    expect(prompt).toContain('最近四轮对话：\n用户：本周完成验收')
+    expect(prompt).toContain('周报先说结论')
+    expect(prompt.split('</context>')).toEqual([expect.not.stringContaining(utterance), '\n' + utterance])
   })
 
   it('图片路径禁用长期记忆且不读存储', async () => {
