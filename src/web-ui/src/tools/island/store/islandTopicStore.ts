@@ -103,7 +103,7 @@ export const useIslandTopicStore = create<IslandTopicState>()(persist((set, get)
   },
   switchTopic: (topicId) => set((state) => (
     state.topics.some(t => t.id === topicId) && state.currentTopicId !== topicId
-      ? { currentTopicId: topicId }
+      ? { currentTopicId: topicId, previousTopicId: state.currentTopicId }
       : {}
   )),
   appendMessage: (topicId, message) => set((state) => {

@@ -12,7 +12,11 @@ import { refreshRegions } from '../../../infrastructure/overlay'
 import { useIslandMaterials, type IslandMaterial, type IslandScreenRect } from '../store/islandMaterials'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/DshAPI'
-import { forgetIslandMemories, isIslandMemoryWithheld, memoryCommand, memoryEpoch, planIslandForget, saveIslandPreference, sensitiveMemory, setIslandMemoryWithheld, skipIslandMemory } from '../store/islandMemory'
+import {
+  forgetIslandMemories, isIslandMemoryWithheld, memoryCommand, memoryEpoch, planIslandForget,
+  previousReceipt, previousReceiptQuery, retainExperience, saveIslandPreference, sensitiveMemory,
+  setIslandMemoryWithheld, skipIslandMemory, type ToolReceipt,
+} from '../store/islandMemory'
 import {
   active, intentLabels, isAcceptanceRequest, isApprovalRequest, labels, transition,
   isPageSummary, submit, newTicket,
@@ -22,7 +26,6 @@ import { updateTicket, useConcierge } from '../store/conciergeStore'
 import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
 import { buildConversationHistory, buildTopicPrompt, rollTopicSummary } from '../store/islandTopicContext'
 import { imageCommand, runImageCommand } from '../store/islandImages'
-import { retainExperience, type ToolReceipt } from '../store/islandMemory'
 import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
@@ -667,6 +670,19 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const answer = await invoke<string>('island_private_chat', { prompt: renderChatUser('', text) })
         return done(stripIslandToolCalls(answer) || '本地模型未返回可显示的回答。')
       } catch { return done('本地临时问答不可用，未转发到其他模型。') }
+    }
+    if (!dest?.startsWith('ask:') && previousReceiptQuery(text)) {
+      const topics = useIslandTopicStore.getState()
+      const previous = topics.previousTopicId ? topics.getTopic(topics.previousTopicId) : undefined
+      const current = topics.getTopic()
+      const valid = () => {
+        const state = useIslandTopicStore.getState()
+        return turn === privateTurn.current && state.getTopic() === current
+          && state.previousTopicId === topics.previousTopicId && (!previous || state.getTopic(previous.id) === previous)
+      }
+      const receipt = await previousReceipt(text, previous, current, valid).catch(() => '暂时无法读取工具回执。')
+      if (valid()) setPrivateReply(receipt)
+      return { text: '', speak: false, handled: true }
     }
     const action = imageCommand(text)
     if (action) {

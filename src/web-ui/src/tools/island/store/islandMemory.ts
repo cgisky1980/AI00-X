@@ -1,3 +1,4 @@
+import type { IslandTopic } from './islandTopicStore'
 import { clearContextLog } from './islandContextLog'
 import { eligibleMemory } from '../../../infrastructure/api/memoryPolicy'
 import { addMemory, deleteMemory, embedMemoryQuery, getAllMemories, updateMemory, type AIMemory } from '@/infrastructure/api/aiMemoryApi'
@@ -110,6 +111,31 @@ export async function retainExperience(topicId: string, messageId: string, recei
     importance: 2, confidence: receipt.verified ? 1 : 0.8, tags: ['island-receipt'],
     evidence: ['topic:' + topicId, 'message:' + messageId, ...(receipt.taskId ? ['task:' + receipt.taskId] : [])],
   })
+}
+
+export const previousReceiptQuery = (query: string) =>
+  /^(?:请问|帮我看一下|回顾一下)?上(?:一|个|一个)(?:话题|对话)(?:的)?(?:做到哪(?:里)?了|进度(?:如何|怎么样)?|结果(?:如何|是什么)?|完成了吗|失败在哪(?:里)?|为什么失败|报错是什么)[？?。！!]*$/.test(query.trim())
+
+/** Only disclose the referenced observation. Do not import the other topic's history. */
+export async function previousReceipt(query: string, previous: IslandTopic | undefined,
+  current: IslandTopic | undefined, stillCurrent: () => boolean) {
+  const missing = '没有可用的上一话题回执。'
+  if (!previousReceiptQuery(query) || withheldForSession || !previous || !current
+    || previous.id === current.id || !stillCurrent()) return missing
+  const taskId = previous.linkedTaskIds[0]
+  if (previous.linkedSessionIds.length > 1 || current.linkedSessionIds.length > 1
+    || previous.linkedSessionIds[0] !== current.linkedSessionIds[0]) return '会话范围不同或不明确，请切回原话题查看。'
+  if (previous.linkedTaskIds.length > 1 || current.linkedTaskIds.length > 1
+    || taskId !== current.linkedTaskIds[0]) return '任务范围不同或不明确，请切回原话题查看。'
+  const receipts = previous.messages.filter(m => m.source === '系统' && m.role === 'system'
+    && m.kind === 'progress' && m.taskId === taskId)
+  if (!receipts.length) return missing
+  const revision = epoch
+  const hit = await recallExperience(previous.id, query, new Set(receipts.map(m => m.id)), taskId)
+  if (!hit || revision !== epoch || !stillCurrent()) return missing
+  const event = receipts.find(m => hit.evidence?.includes('message:' + m.id))
+  if (!event || sensitiveMemory(event.text)) return missing
+  return '上一话题 · ' + new Date(event.at).toLocaleString() + ' · ' + Array.from(event.text).slice(0, 140).join('')
 }
 
 export async function recallExperience(topicId: string, query: string, messageIds: Set<string>, taskId?: string) {
