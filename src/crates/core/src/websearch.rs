@@ -312,7 +312,15 @@ impl WebSearchTool {
         };
         let mut last_error: Option<Ai00XError> = None;
         match self.search_anysearch(&params).await {
-            Ok(results) if !results.is_empty() => return Ok(results),
+            Ok(results) if !results.is_empty() => {
+                // 付费后端同样要过一道串词校验：接口异常时也可能返回与查询无关的默认结果。
+                if results_match_query(query, &results) {
+                    return Ok(results);
+                }
+                warn!(
+                    "WebSearch::search_simple: AnySearch results unrelated to query {query:?}, falling back"
+                );
+            }
             Ok(_) => warn!("WebSearch::search_simple: AnySearch returned empty"),
             Err(error) => {
                 warn!("WebSearch::search_simple: AnySearch failed: {error}");
@@ -324,7 +332,21 @@ impl WebSearchTool {
                 .search_searxng(query, max_results, language, "general")
                 .await
             {
-                Ok(results) if !results.is_empty() => return Ok(results),
+                Ok(results) if !results.is_empty() => {
+                    // 引擎被限流时会返回默认页/别的查询结果（实测「React 19 新特性」拿到
+                    // Outlook 帮助页、「苹果发布会」拿到吉他教程）。非空不等于有用，
+                    // 逐条剔掉串进来的无关页；整批都不相关再走百度兜底。
+                    let relevant: Vec<SearchResultItem> = results
+                        .into_iter()
+                        .filter(|item| item_matches_query(query, item))
+                        .collect();
+                    if !relevant.is_empty() {
+                        return Ok(relevant);
+                    }
+                    warn!(
+                        "WebSearch::search_simple: SearXNG results unrelated to query {query:?}, falling back"
+                    );
+                }
                 Ok(_) => warn!("WebSearch::search_simple: SearXNG returned empty"),
                 Err(error) => {
                     warn!("WebSearch::search_simple: SearXNG failed: {error}");
@@ -339,7 +361,16 @@ impl WebSearchTool {
                     "WebSearch::search_simple: Baidu fallback returned {} results",
                     results.len()
                 );
-                Ok(results)
+                let relevant: Vec<SearchResultItem> = results
+                    .into_iter()
+                    .filter(|item| item_matches_query(query, item))
+                    .collect();
+                if relevant.is_empty() {
+                    warn!(
+                        "WebSearch::search_simple: Baidu results unrelated to query {query:?}, dropping"
+                    );
+                }
+                Ok(relevant)
             }
             Ok(_) => Ok(Vec::new()),
             Err(error) => {
@@ -630,6 +661,53 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+/// 结果与查询是否沾边（引擎串词/默认页的最低防线）。
+///
+/// 引擎被限流时，SearXNG 会拿到默认页或别的查询的结果：实测「React 19 新特性」返回
+/// Outlook 帮助页、「苹果发布会」返回吉他教程、「杭州限行」返回香港服装公司。
+/// 中文查询要求标题/摘要与查询共享至少两个汉字（去重后）；其他查询要求出现一个
+/// ≥2 字符的查询词。这只是把明显的串词挡掉，相关性仍由摘要模型判断。
+fn results_match_query(query: &str, results: &[SearchResultItem]) -> bool {
+    results.iter().any(|item| item_matches_query(query, item))
+}
+
+/// 单条结果是否与查询沾边；用于把串进同一批的无关页逐条剔掉。
+///
+/// 中文按**相邻二字组**计数：只共享一个词（「苹果」发布会 vs 苹果这种水果）会被挡掉；
+/// 单字查询退化成单字包含。英文只认 ≥3 且含字母的词，避免「19」「2025」这类纯数字
+/// 在任意页面出现就放行。
+fn item_matches_query(query: &str, item: &SearchResultItem) -> bool {
+    use std::collections::HashSet;
+    let haystack = format!("{} {}", item.title, item.snippet).to_lowercase();
+    let is_cjk = |c: char| ('\u{3400}'..='\u{9fff}').contains(&c);
+    let cjk: Vec<char> = query.chars().filter(|c| is_cjk(*c)).collect();
+    if !cjk.is_empty() {
+        if cjk.len() == 1 {
+            if haystack.contains(cjk[0]) {
+                return true;
+            }
+        } else {
+            let bigrams: HashSet<String> = cjk
+                .windows(2)
+                .map(|pair| pair.iter().collect::<String>())
+                .collect();
+            let needed = bigrams.len().clamp(1, 2);
+            let shared = bigrams
+                .iter()
+                .filter(|pair| haystack.contains(pair.as_str()))
+                .count();
+            if shared >= needed {
+                return true;
+            }
+        }
+    }
+    query
+        .split(|c: char| !c.is_alphanumeric())
+        .map(|word| word.to_lowercase())
+        .filter(|word| word.chars().count() >= 3 && word.chars().any(|c| c.is_alphabetic()))
+        .any(|word| haystack.contains(&word))
+}
+
 #[cfg(test)]
 mod decode_tests {
     use super::*;
@@ -677,5 +755,61 @@ mod decode_tests {
         assert_eq!(items[0].url, "http://www.baidu.com/link?url=abc");
         assert!(items[0].snippet.contains("夜间"), "{:?}", items[0].snippet);
         assert_eq!(items[1].source.as_deref(), Some("baidu"));
+    }
+
+    /// 引擎串词：中文查询拿到无关英文默认页要判为不相关，正常结果要放过。
+    #[test]
+    fn relevance_gate_rejects_crossed_engine_results() {
+        let item = |title: &str, snippet: &str| SearchResultItem {
+            title: title.to_string(),
+            url: "https://example.com".to_string(),
+            snippet: snippet.to_string(),
+            source: None,
+            published_at: None,
+        };
+        // 「React 19 新特性」拿到 Outlook 帮助页 → 拒绝
+        assert!(!results_match_query(
+            "React 19 新特性",
+            &[item("Outlook Log In | Microsoft 365", "Microsoft Outlook")]
+        ));
+        // 同名查询拿到真正的 React 文档 → 放行（英文词命中）
+        assert!(results_match_query(
+            "React 19 新特性",
+            &[item("React v19 – React", "React 19 release notes")]
+        ));
+        // 中文查询与中文结果 → 放行
+        assert!(results_match_query(
+            "今日金价",
+            &[item("今日金价 (实时更新)", "黄金价格走势")]
+        ));
+        // 中文查询拿到无关中文页（共享不足两个汉字）→ 拒绝
+        assert!(!results_match_query(
+            "杭州限行",
+            &[item("明緯企業股份有限公司", "交換式電源供應器製造商")]
+        ));
+        // 只共享一个词也算串词：「苹果发布会时间」≠ 苹果（水果）
+        assert!(!results_match_query(
+            "苹果发布会时间",
+            &[item(
+                "苹果（蔷薇科苹果属植物）_百度百科",
+                "开花期和结实期间温度降至-2.2℃"
+            )]
+        ));
+        // 纯数字不应当作英文关键词放行（「React 19 新特性」≠ Gemini 文章）
+        assert!(!results_match_query(
+            "React 19 新特性 2025",
+            &[item(
+                "《记忆革命：Gemini 1.5如何让Transformer突破百万级",
+                "2025 年的大模型"
+            )]
+        ));
+        // 真正的本地宝限行页 → 放行
+        assert!(results_match_query(
+            "杭州限行规定 2026",
+            &[item(
+                "2026年杭州限号表(每周更新)- 杭州本地宝",
+                "限行时间:工作日7:00-9:00"
+            )]
+        ));
     }
 }
