@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { speechLines } from './islandEmotion'
+import { createSpeechChunker, speechLines } from './islandEmotion'
 
 describe('speechLines emotion contract', () => {
   it('parses sentence-end emotion tags', () => {
-    expect(speechLines('今天辛苦了。[calm]\n明天见。[happy]')).toEqual([
-      { text: '今天辛苦了。', emotion: 'calm' },
-      { text: '明天见。', emotion: 'happy' },
+    expect(speechLines('今天大家真的辛苦了。[calm]\n明天早上我们再见面。[happy]')).toEqual([
+      { text: '今天大家真的辛苦了。', emotion: 'calm' },
+      { text: '明天早上我们再见面。', emotion: 'happy' },
     ])
   })
 
@@ -19,5 +19,33 @@ describe('speechLines emotion contract', () => {
     expect(speechLines('好，我查一下。', 'happy')).toEqual([
       { text: '好，我查一下。', emotion: 'happy' },
     ])
+  })
+})
+
+describe('createSpeechChunker streamed speech', () => {
+  it('merges short sentences across tokens', () => {
+    const chunker = createSpeechChunker()
+    expect(chunker.push('你好。')).toEqual([])
+    expect(chunker.push('今天天气不错。')).toEqual([])
+    expect(chunker.push('那走吧。')).toEqual([
+      { text: '你好。今天天气不错。', emotion: 'neutral' },
+    ])
+    expect(chunker.flush()).toEqual([{ text: '那走吧。', emotion: 'neutral' }])
+  })
+
+  it('waits for an emotion tag split across tokens', () => {
+    const chunker = createSpeechChunker()
+    expect(chunker.push('今天天气真不错啊[ha')).toEqual([])
+    expect(chunker.push('ppy]')).toEqual([
+      { text: '今天天气真不错啊', emotion: 'happy' },
+    ])
+  })
+
+  it('caps long punctuation-free text before the stream ends', () => {
+    const chunker = createSpeechChunker()
+    const segments = chunker.push('很长的句子'.repeat(16))
+    expect(segments.length).toBe(1)
+    expect(Array.from(segments[0].text).length).toBe(60)
+    expect(chunker.flush()).toEqual([{ text: '很长的句子'.repeat(4), emotion: 'neutral' }])
   })
 })

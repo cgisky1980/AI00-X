@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { useAudioPlaybackStore } from '../../vrm/store/audioPlaybackStore'
-import { playReply, prepareIslandVoice } from './localVoice'
-import { emotionInstructs, emotionRates, speechLines, type IslandEmotion } from '../store/islandEmotion'
+import { playReply, prepareIslandVoice, prewarmReply } from './localVoice'
+import { emotionInstructs, emotionRates, createSpeechChunker, speechLines, type IslandEmotion, type SpeechSegment } from '../store/islandEmotion'
 import { getIslandPersona } from '../store/islandPersona'
 import { listen as listenEvent } from '@tauri-apps/api/event'
 import { type IntentGuess } from '../store/concierge'
@@ -33,26 +33,22 @@ export function useIslandVoice(
   const [mode, setMode] = useState<'idle' | 'listening' | 'processing' | 'speaking'>('idle')
   const [emotion, setEmotion] = useState<IslandEmotion>('neutral')
   const session = useRef<AbortController | null>(null)
-  const ackSession = useRef<AbortController | null>(null)
-  const ackDone = useRef<Promise<void> | null>(null)
   const request = useRef(0)
   const timeout = useRef<number | undefined>(undefined)
   const callback = useRef(onText)
   callback.current = onText
   const modeRef = useRef(mode)
   modeRef.current = mode
-  function cancel() {
+  function cancel(keepLine = false) {
     setLevel(0)
     if (request.current) void invoke('set_island_voice_target', { request: request.current, clear: true }).catch(() => {})
     request.current = 0
     window.clearTimeout(timeout.current)
     session.current?.abort()
     session.current = null
-    ackSession.current?.abort()
-    ackSession.current = null
     setRecordingStatus('')
     setTranscript('')
-    setSpokenLine('')
+    if (!keepLine) setSpokenLine('')
     setMode('idle')
     setEmotion('neutral')
   }
@@ -64,19 +60,24 @@ export function useIslandVoice(
     return cancel
   }, [visible])
   const duck = mode !== 'idle'
+  const streaming = useRef(false)
+  async function playLine(line: SpeechSegment, signal: AbortSignal, speaker: string) {
+    signal.throwIfAborted()
+    // 当前句先上屏，再开始合成；下一句开始时替换上一句。
+    setEmotion(line.emotion)
+    setSpokenLine(line.text)
+    await playReply(line.text, signal, {
+      speaker,
+      rate: emotionRates[line.emotion],
+      instruct: emotionInstructs[line.emotion],
+      onStart: () => {
+        setEmotion(line.emotion)
+        setSpokenLine(line.text)
+      },
+    })
+  }
   async function playLines(text: string, signal: AbortSignal, speaker: string, fallback: IslandEmotion = 'neutral') {
-    for (const line of speechLines(text, fallback)) {
-      signal.throwIfAborted()
-      await playReply(line.text, signal, {
-        speaker,
-        rate: emotionRates[line.emotion],
-        instruct: emotionInstructs[line.emotion],
-        onStart: () => {
-          setEmotion(line.emotion)
-          setSpokenLine(line.text)
-        },
-      })
-    }
+    for (const line of speechLines(text, fallback)) await playLine(line, signal, speaker)
   }
   async function speak(text: string) {
     const persona = getIslandPersona()
@@ -87,25 +88,70 @@ export function useIslandVoice(
     setMode('speaking')
     try { await playLines(text, controller.signal, persona.speaker) }
     catch (e) { if (!controller.signal.aborted) setError(String(e)) }
-    finally { if (session.current === controller) cancel() }
+    finally { if (session.current === controller) cancel(!controller.signal.aborted) }
   }
   /**
-   * 语音转写后先播一句承接短句，不打断当前处理会话。
-   * 只做填充静默，不承诺结果；失败静默忽略。
+   * 流式播报：生成与播报解耦。
+   *
+   * 生成侧只做切句入队，绝不等播放——模型这一句生成完立刻继续下一句；
+   * 播报侧从生成列表里取句，当前句出声时就把下一句预合成好，句间不留空档。
+   * 字幕仍在每句开始播报时替换，保持「说一句显示一句」。
    */
-  async function speakAck(text: string) {
+  async function speakStream(tokens: AsyncIterable<string>, speaker: string) {
     const persona = getIslandPersona()
-    if (!persona.speak || !isTauri() || modeRef.current === 'listening' || modeRef.current === 'speaking') return
-    ackSession.current?.abort()
+    if (!persona.speak || !isTauri()) return
+    cancel()
     const controller = new AbortController()
-    ackSession.current = controller
-    const task = (async () => {
-      try { await playLines(text, controller.signal, persona.speaker, 'happy') }
-      catch { /* filler is best-effort */ }
-      finally { if (ackSession.current === controller) ackSession.current = null }
+    session.current = controller
+    streaming.current = true
+    setMode('speaking')
+    const signal = controller.signal
+    const list: SpeechSegment[] = []
+    let wake: (() => void) | undefined
+    let ended = false
+    const notify = () => { const resume = wake; wake = undefined; resume?.() }
+    const enqueue = (line: SpeechSegment) => { list.push(line); notify() }
+    const onAbort = () => notify()
+    signal.addEventListener('abort', onAbort, { once: true })
+    // 生成侧：token 到了就切句入队，不等播放，模型可以一直往下生成。
+    const produce = (async () => {
+      const chunker = createSpeechChunker()
+      try {
+        for await (const token of tokens) {
+          if (signal.aborted) return
+          for (const line of chunker.push(token)) enqueue(line)
+        }
+        for (const line of chunker.flush()) enqueue(line)
+      } catch {
+        // token 流异常：已经生成的句子照常播完。
+      } finally {
+        ended = true
+        notify()
+      }
     })()
-    ackDone.current = task
-    await task
+    try {
+      for (;;) {
+        if (signal.aborted) break
+        const line = list.shift()
+        if (!line) {
+          if (ended) break
+          await new Promise<void>(resolve => { wake = resolve })
+          continue
+        }
+        // 当前句出声的同时把下一句合成好，播放时直接从缓存取，句间无缝。
+        const next = list[0]
+        if (next) void prewarmReply(next.text, speaker, emotionInstructs[next.emotion])
+        await playLine(line, signal, speaker)
+      }
+    } catch (e) {
+      if (!signal.aborted) setError(String(e))
+    } finally {
+      signal.removeEventListener('abort', onAbort)
+      // 播放提前结束时生成侧会自己收尾；它只在 token 到达时工作，不阻塞。
+      void produce
+      streaming.current = false
+      if (session.current === controller) cancel(!signal.aborted)
+    }
   }
   useEffect(() => {
     if (!duck) return
@@ -141,13 +187,11 @@ export function useIslandVoice(
         const persona = getIslandPersona()
         if (text && speak && persona.speak && !controller.signal.aborted) {
           setMode('speaking')
-          // 先让承接短句播完，避免与最终回答叠音。
-          await ackDone.current?.catch(() => {})
           if (!controller.signal.aborted) await playLines(text, controller.signal, persona.speaker)
         }
       } catch (e) {
         if (!controller.signal.aborted) setError(String(e))
-      } finally { if (session.current === controller) cancel() }
+      } finally { if (session.current === controller) cancel(!controller.signal.aborted) }
     }
     const transcript = listenEvent<IslandVoiceTranscript>('island_voice_transcript', ({ payload }) => {
       if (closed || !request.current || payload.request !== request.current) return
@@ -197,6 +241,8 @@ export function useIslandVoice(
   }
   function stopSpeaking() {
     cancel()
+    // 生成还在跑就一起停，避免后台继续推理。
+    if (streaming.current) void invoke('rwkv_chat_stream_cancel').catch(() => {})
   }
-  return { mode, level, emotion, error, recordingStatus, transcript, spokenLine, listen, release, cancel, stopSpeaking, speak, speakAck }
+  return { mode, level, emotion, error, recordingStatus, transcript, spokenLine, listen, release, cancel, stopSpeaking, speak, speakStream }
 }

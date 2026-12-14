@@ -137,6 +137,11 @@ function splitLongSpeech(segment: { text: string; emotion: IslandEmotion }) {
   return parts.map(text => ({ text, emotion: segment.emotion }))
 }
 
+export interface SpeechSegment {
+  text: string
+  emotion: IslandEmotion
+}
+
 /**
  * 短句并入下一句，结尾短句向前并，最后再给长句封顶。
  * 情绪取合并后最后一句的标签，和「句子[emotion]」的训练口径一致。
@@ -170,4 +175,104 @@ function chunkSpeechSegments(segments: { text: string; emotion: IslandEmotion }[
     }
   }
   return merged.flatMap(splitLongSpeech)
+}
+
+/** 句末边界：中英文句末标点、分号和换行（逗号留给长句封顶时切）。 */
+const SPEECH_BOUNDARY = /[。！？!?；;\n]/
+
+/** 标点后是否可能紧跟情绪标签：是的话先别切，等标签到齐再用对情绪。 */
+function tagAhead(rest: string) {
+  if (!rest.startsWith('[')) return false
+  if (/^\[[a-z\u4e00-\u9fff]{0,4}\]?$/i.test(rest)) return true
+  return new RegExp(`^\\[(${EMOTIONS})\\]`, 'i').test(rest)
+}
+
+/** 无标点长文本的强制切点：优先逗号/空格，且不切开未完成的情绪标签。 */
+function safeCut(text: string, limit: number) {
+  const chars = Array.from(text)
+  let cut = Math.min(chars.length, limit)
+  for (let index = cut - 1; index >= Math.floor(limit / 2); index--) {
+    if ('，,、：:；; '.includes(chars[index])) {
+      cut = index + 1
+      break
+    }
+  }
+  const head = chars.slice(0, cut).join('')
+  const open = head.lastIndexOf('[')
+  if (open >= 0 && !head.slice(open).includes(']')) {
+    cut = Array.from(head.slice(0, open)).length
+  }
+  return cut
+}
+
+/**
+ * 流式播报分片：模型边生成边喂 token，这里按句交出可播段。
+ *
+ * 规则与 speechLines 一致（短句并入下一句、长句在逗号处封顶），只是把
+ * 「整段一次性切」改成有状态：凑不够最短长度的句子先留在缓冲里，等下一句
+ * 一起播；情绪标签可能被 token 拆开（`[ha` + `ppy]`），只在标签完整后切。
+ * `flush()` 交出模型结束时的尾段。
+ */
+export function createSpeechChunker(fallback: IslandEmotion = 'neutral') {
+  let buffer = ''
+  const tag = new RegExp(`\\[(${EMOTIONS})\\]`, 'i')
+
+  /** `from` 之后的可切边界（截到边界字符/标签之后），没有返回 -1。 */
+  function boundary(from = 0) {
+    for (let index = from; index < buffer.length; index++) {
+      if (SPEECH_BOUNDARY.test(buffer[index])) {
+        // 句末标点可能只是句子的一半：标签还没到就多等一个 token。
+        if (index + 1 >= buffer.length || tagAhead(buffer.slice(index + 1))) continue
+        return index + 1
+      }
+      if (buffer[index] === '[') {
+        const hit = tag.exec(buffer.slice(index))
+        if (hit?.index === 0) return index + hit[0].length
+      }
+    }
+    return -1
+  }
+
+  /** 切下头部；整段还不够最短播报长度时原样留在缓冲里等后续 token。 */
+  function take(cut: number): SpeechSegment[] {
+    const head = buffer.slice(0, cut)
+    const lines = speechLines(head, fallback)
+    if (!lines.length) return []
+    if (lines.reduce((sum, line) => sum + speechLength(line.text), 0) < MIN_SPEECH_CHARS) return []
+    buffer = buffer.slice(cut)
+    return lines
+  }
+
+  function push(token: string): SpeechSegment[] {
+    if (!token) return []
+    buffer += token
+    const segments: SpeechSegment[] = []
+    // 上一处边界太短就继续找下一处，让短句和后一句一起交出去。
+    let from = 0
+    for (;;) {
+      const cut = boundary(from)
+      if (cut < 0) break
+      const lines = take(cut)
+      if (!lines.length) {
+        from = cut
+        continue
+      }
+      segments.push(...lines)
+      from = 0
+    }
+    // 长时间没有标点也要及时开口，避免等整段生成完。
+    if (!segments.length && speechLength(buffer) > MAX_SPEECH_CHARS) {
+      const head = safeCut(buffer, MAX_SPEECH_CHARS)
+      if (head > 0) segments.push(...take(head))
+    }
+    return segments
+  }
+
+  function flush(): SpeechSegment[] {
+    const head = buffer
+    buffer = ''
+    return head.trim() ? speechLines(head, fallback) : []
+  }
+
+  return { push, flush }
 }

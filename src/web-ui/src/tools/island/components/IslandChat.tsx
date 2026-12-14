@@ -11,6 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@ai00-x/design-system/r
 import { refreshRegions } from '../../../infrastructure/overlay'
 import { useIslandMaterials, type IslandMaterial, type IslandScreenRect } from '../store/islandMaterials'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
+import type { AiCompleteOnceStreamRequest } from '@/infrastructure/api/service-api/AIApi'
 import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/DshAPI'
 import {
   forgetIslandMemories, isIslandMemoryWithheld, memoryCommand, memoryEpoch, planIslandForget,
@@ -109,6 +110,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const pendingTool = useRef<{ topicId: string; kind: PendingAction; base: string } | undefined>(undefined)
   const ticket = tasks.find(item => item.id === target)
   const stopPending = useRef(new Set<string>())
+  // finish() 在 hook 之前定义，流式播报通过这个 ref 取到最新的 voice。
+  const voiceRef = useRef<ReturnType<typeof useIslandVoice> | null>(null)
   const [tabPage, setTabPage] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyQuery, setHistoryQuery] = useState('')
@@ -457,6 +460,22 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (stale()) return discarded
     let answer: string
     let retry = false
+    // 本轮是否已边生成边播报过；是的话落库后不再整段重播。
+    let spoken = false
+    // 本地 RWKV 流式：token 边到边交给 TTS 按句播报，结束时拿完整文本落库。
+    async function streamOnce(request: AiCompleteOnceStreamRequest) {
+      const stream = await aiApi.completeOnceStream(request)
+      const persona = getIslandPersona()
+      const playback = persona.speak && voiceRef.current
+        ? voiceRef.current.speakStream(stream.tokens, persona.speaker)
+        : undefined
+      if (playback) {
+        spoken = true
+        // 播放异常已在 voice hook 内落到错误条；不阻塞本轮落库，也允许边播边打字。
+        void playback
+      }
+      return stream.text
+    }
     try {
       const requestText = outcome.desk.messages.at(-2)?.text ?? ''
       const pendingSlot = pendingTool.current?.topicId === topicId ? pendingTool.current : undefined
@@ -540,7 +559,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             userPrompt: renderChatUser(context, requestText),
           }
           fallbackRequest = { ...singleTurn, stateMode: undefined, modelId: 'rwkv-local' }
-          const response = await aiApi.completeOnce(singleTurn)
+          // 旧版搜索回退要等完整文本判断工具调用，无法边播边定稿；其余走流式。
+          const response = allowLegacyChatSearch || !isTauri()
+            ? await aiApi.completeOnce(singleTurn)
+            : await streamOnce(singleTurn)
           if (stale()) throw new Error('Cancelled')
           if (response.stateMode) {
             recordIslandIntent({
@@ -618,7 +640,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const caption = speechLines(answer).map(line => line.text).join(' ')
     appendTopic(topicId, { role: 'assistant', source: retry ? '系统' : source, text: caption, kind: 'chat' })
     queueSummary(topicId)
-    return { text: answer, speak: !retry, retry }
+    return { text: answer, speak: !retry && !spoken, retry }
   }
 
   async function send(text: string, source: '文字' | '语音', dest: string | undefined, intent?: IntentGuess, requestId: string = crypto.randomUUID()) {
@@ -1081,6 +1103,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
 
   const voice = useIslandVoice(visible, async (text, intent, options) =>
     send(text, '语音', recordingRecipient.current, intent, options?.requestId))
+  voiceRef.current = voice
   function startRecording() {
     recordingRecipient.current = openAskKey ? 'ask:' + openAskKey : undefined
     recordingTask.current = target
@@ -1252,7 +1275,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   for (let index = messages.length - 1; index >= 0 && (!userCaption || !assistantCaption); index--) {
     const message = messages[index]
     if (!userCaption && message.role === 'user') userCaption = message.text
-    if (!assistantCaption && message.role === 'assistant' && message.kind !== 'progress') assistantCaption = conversationText(message)
+    if (voice.mode === 'idle' && !assistantCaption && message.role === 'assistant' && message.kind !== 'progress') assistantCaption = conversationText(message)
   }
   const directed = directedTicket.current
   const recipientTask = directed && directed.text === draft.trim() ? tasks.find(item => item.id === directed.id) : undefined
@@ -1449,7 +1472,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         onKeyUp={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); voice.release() } }}
         onContextMenu={e => e.preventDefault()}
         onPointerDown={e => { if (e.isPrimary && e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); startRecording() } }}
-        onPointerUp={e => { if (e.isPrimary) voice.release() }} onPointerCancel={voice.cancel}
+        onPointerUp={e => { if (e.isPrimary) voice.release() }} onPointerCancel={() => voice.cancel()}
         onBlur={() => { if (voice.mode === 'listening') voice.cancel() }}>
         <span className="island-chat__halo" aria-hidden="true" style={{ transform: `scale(${1 + (listening ? voice.level * .48 : 0)})` }} />
         <Mic aria-hidden="true" />
