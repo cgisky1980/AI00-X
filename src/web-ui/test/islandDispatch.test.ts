@@ -13,7 +13,7 @@ import type { IslandRoute } from '../src/tools/island/store/desktop'
 import { buildConversationHistory, islandTimeline } from '../src/tools/island/store/islandTopicContext'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
 import { speechLines, stripIslandToolCalls } from '../src/tools/island/store/islandEmotion'
-import { groundedSearchReply, renderChatUser, renderToolResult, searchEvidence } from '../src/tools/island/store/islandSingleTurn'
+import { groundedSearchReply, readChatToolCall, renderChatUser, renderToolResult, searchEvidence } from '../src/tools/island/store/islandSingleTurn'
 
 describe('本地问答上下文', () => {
   it('独立问答只包 context，不改写用户问题或更换单轮协议', () => {
@@ -37,6 +37,41 @@ describe('TTS 分片', () => {
     expect(lines.length).toBeGreaterThan(1)
     expect(lines.every(line => Array.from(line.text).length <= 60)).toBe(true)
     expect(lines.every(line => line.emotion === 'calm')).toBe(true)
+  })
+})
+
+describe('工具调用解析容错', () => {
+  it('JSON 形式（对象参数、字符串参数、内联参数都认）', () => {
+    expect(readChatToolCall('<tool_call>{"name":"web_search","arguments":{"query":"今天金价"}}</tool_call>'))
+      .toMatchObject({ name: 'web_search', value: '今天金价' })
+    expect(readChatToolCall('<tool_call>{"name":"web_search","arguments":"{\\"query\\":\\"今天金价\\"}"}</tool_call>'))
+      .toMatchObject({ name: 'web_search', value: '今天金价' })
+    expect(readChatToolCall('<tool_call>{"name":"web_extract","url":"https://example.org/a"}</tool_call>'))
+      .toMatchObject({ name: 'web_extract', value: 'https://example.org/a' })
+  })
+
+  it('原生格式（arg_key/arg_value）与别名、多参数都认', () => {
+    // 实测 Spark 的原生输出：arg_key 是 query，参数值不是 JSON。
+    expect(readChatToolCall('<tool_call>web_search<arg_key>query</arg_key><arg_value>今天金价</arg_value></tool_call>'))
+      .toMatchObject({ name: 'web_search', value: '今天金价' })
+    expect(readChatToolCall('<tool_call>web_extract<arg_key>url</arg_key><arg_value>https://example.org/a</arg_value></tool_call>'))
+      .toMatchObject({ name: 'web_extract', value: 'https://example.org/a' })
+    expect(readChatToolCall('<tool_call>search<arg_key>arguments</arg_key><arg_value>{"query":"北京天气"}</arg_value></tool_call>'))
+      .toMatchObject({ name: 'web_search', value: '北京天气' })
+  })
+
+  it('漏结束标签、代码围栏、前后带话术都还能解析', () => {
+    expect(readChatToolCall('我查一下。\n<tool_call>{"name":"web_search","arguments":{"query":"金价"}}'))
+      .toMatchObject({ acknowledgement: '我查一下。', name: 'web_search', value: '金价' })
+    expect(readChatToolCall('<tool_call>\n```json\n{"name":"web_search","arguments":{"query":"金价"}}\n```\n</tool_call>'))
+      .toMatchObject({ name: 'web_search', value: '金价' })
+  })
+
+  it('没有调用、或只有零散标记时当作没调用', () => {
+    expect(readChatToolCall('今天金价 612 元。')).toBeUndefined()
+    expect(readChatToolCall('结果在 </tool_result> 里')).toBeUndefined()
+    expect(readChatToolCall('<tool_call>{"name":"web_search"}</tool_call>')).toBeUndefined()
+    expect(readChatToolCall('<tool_call>{"name":"shell","arguments":{"query":"ls"}}</tool_call>')).toBeUndefined()
   })
 })
 

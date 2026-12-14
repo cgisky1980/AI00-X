@@ -71,34 +71,88 @@ export function groundedSearchReply(answer: string, pages: WebSearchResult[], st
   return cleaned
 }
 
-/** 解析模型给的检索参数：兼容 JSON 协议与模型原生工具格式（实测 Spark 两种都会出）。 */
-function chatSearchQuery(body: string): string | undefined {
-  const trimmed = body.trim()
-  if (trimmed.startsWith('{')) {
-    const call = JSON.parse(trimmed) as { name?: string; arguments?: { query?: string } | string }
-    if (call?.name !== 'web_search' || call.arguments === undefined) return
-    const args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments
-    return typeof args?.query === 'string' ? args.query : undefined
-  }
-  // 原生格式：web_search<arg_key>arguments</arg_key><arg_value>{"query":"…"}</arg_value>
-  const native = /^web_search\s*<arg_key>arguments<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>$/i.exec(trimmed)
-  if (!native) return
-  const args = JSON.parse(native[1]) as { query?: string }
-  return typeof args?.query === 'string' ? args.query : undefined
+export type ChatToolName = 'web_search' | 'web_extract'
+
+export interface ChatToolCall {
+  acknowledgement: string
+  name: ChatToolName
+  /** web_search 的检索词 / web_extract 的网址。 */
+  value: string
 }
 
-export function readChatSearch(text: string) {
-  const start = text.indexOf('<tool_call>')
-  if (start < 0) {
-    if (/\[(?:\/?tool_call|tool_result|web_search|searching)(?:[:_\s\]>]|$)|<\/?tool_result\b/i.test(text))
-      throw new Error('Unexpected chat tool markup')
-    return undefined
+const TOOL_ALIASES: Record<string, ChatToolName> = {
+  web_search: 'web_search', websearch: 'web_search', 'web-search': 'web_search', search: 'web_search',
+  web_extract: 'web_extract', webextract: 'web_extract', 'web-extract': 'web_extract',
+  extract: 'web_extract', read_url: 'web_extract', web_fetch: 'web_extract', fetch: 'web_extract',
+}
+
+const ARG_KEYS = ['query', 'url', 'q', 'link', 'href', 'keyword', 'keywords', 'text', 'input', 'target']
+
+function pickArg(args: Record<string, unknown>): string | undefined {
+  for (const key of ARG_KEYS) {
+    const value = args[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
   }
-  const match = /^<tool_call>([\s\S]+?)<\/tool_call>\s*$/.exec(text.slice(start))
-  if (!match) throw new Error('Incomplete chat search call')
-  const query = chatSearchQuery(match[1])
-  if (!query?.trim()) throw new Error('Invalid chat search call')
-  return { acknowledgement: text.slice(0, start).trim(), query: query.trim() }
+  const first = Object.values(args).find(value => typeof value === 'string' && value.trim())
+  return typeof first === 'string' ? first.trim() : undefined
+}
+
+/**
+ * 宽松解析模型输出的工具调用。
+ *
+ * 实测同一个 Spark 会在 JSON 与原生 `<arg_key>` 两种格式之间漂移，还会漏 `</tool_call>`、
+ * 把 arguments 写成字符串、带上代码围栏——这些都是格式问题，不该让整轮回答失败，
+ * 认不出来就按「没有调用工具」处理，由模型正常回答。
+ */
+export function readChatToolCall(text: string): ChatToolCall | undefined {
+  const start = text.indexOf('<tool_call>')
+  if (start < 0) return undefined
+  const acknowledgement = text.slice(0, start).trim()
+  const rest = text.slice(start + '<tool_call>'.length)
+  const end = rest.indexOf('</tool_call>')
+  const body = (end >= 0 ? rest.slice(0, end) : rest)
+    .replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, '').trim()
+  const jsonStart = body.search(/[{[]/)
+  if (jsonStart >= 0) {
+    try {
+      const parsed = JSON.parse(body.slice(jsonStart)) as Record<string, unknown>
+      const name = TOOL_ALIASES[String(parsed.name ?? parsed.tool ?? parsed.tool_name ?? '').trim().toLowerCase()]
+      const rawArgs = parsed.arguments
+      // 没有 arguments 时按内联参数读，但要排除工具名本身，否则会把 "web_search" 当成参数值。
+      const inline = { ...parsed }
+      delete inline.name
+      delete inline.tool
+      delete inline.tool_name
+      delete inline.arguments
+      const args = (typeof rawArgs === 'string' ? JSON.parse(rawArgs)
+        : rawArgs && typeof rawArgs === 'object' ? rawArgs : inline) as Record<string, unknown>
+      const value = pickArg(args)
+      if (name && value) return { acknowledgement, name, value }
+    } catch {
+      // 不是合法 JSON：继续按原生格式解析。
+    }
+  }
+  const native = /^\s*([A-Za-z_-]+)/.exec(body)?.[1]
+  const name = native ? TOOL_ALIASES[native.toLowerCase()] : undefined
+  const values = [...body.matchAll(/<arg_value>([\s\S]*?)<\/arg_value>/gi)].map(match => match[1].trim())
+  if (!name || !values.length) return undefined
+  for (const raw of values) {
+    try {
+      const value = pickArg(JSON.parse(raw) as Record<string, unknown>)
+      if (value) return { acknowledgement, name, value }
+    } catch {
+      if (raw) return { acknowledgement, name, value: raw }
+    }
+  }
+  return undefined
+}
+
+/** 旧 chat state 回退仍只认检索；其他工具调用一律当作无效。 */
+export function readChatSearch(text: string) {
+  const call = readChatToolCall(text)
+  if (!call) return undefined
+  if (call.name !== 'web_search') throw new Error('Invalid chat search call')
+  return { acknowledgement: call.acknowledgement, query: call.value }
 }
 
 /** 设置页语气 → chat state 训练口径（训练集只有 13 种性格 + 默认「简洁」）。 */

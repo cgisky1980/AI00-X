@@ -145,6 +145,42 @@ export async function classifyIslandFacets(text: string, modelId = islandModel()
   }
 }
 
+/** 读单页正文：复用 /web/extract 的 url 直达模式（web_fetch 替代）。 */
+export async function extractWebPage(url: string): Promise<SearchOutcome> {
+  if (!isTauri()) return { status: 'failed', results: [], error: '仅桌面端可用' }
+  const base = import.meta.env.DEV ? 'http://127.0.0.1:2100' : window.location.origin
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Ai00-Internal-Token': await getAi00sInternalToken(),
+  }
+  try {
+    const response = await fetch(`${base}/ai00-internal/web/extract`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ url }),
+      signal: AbortSignal.timeout(60000),
+    })
+    if (!response.ok) return { status: 'failed', results: [], error: `web extract failed: ${response.status}` }
+    const data = await response.json() as {
+      pages?: Array<{ title?: string; url?: string; summary?: string; degraded?: boolean }>
+    }
+    const pages = (data.pages ?? []).filter(page => page && typeof page.url === 'string' && typeof page.summary === 'string' && page.summary.trim())
+    if (!pages.length) return { status: 'failed', results: [], error: '没有读到正文' }
+    return {
+      status: pages.every(page => page.degraded) ? 'partial' : 'ok',
+      results: pages.map(page => ({
+        title: page.title || page.url || '',
+        url: page.url as string,
+        snippet: page.summary as string,
+        source: page.url as string,
+      })),
+    }
+  } catch (error) {
+    const timeout = /timeout|aborted/i.test(String(error))
+    return { status: timeout ? 'timeout' : 'failed', results: [], error: String(error) }
+  }
+}
+
 /** 宿主侧纯检索（不抓正文）：灵动岛快问快答先搜再答。 */
 export async function searchWeb(query: string, maxResults = 5): Promise<SearchOutcome> {
   if (!isTauri()) return { status: 'failed', results: [], error: '仅桌面端可用' }
