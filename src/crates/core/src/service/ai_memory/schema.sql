@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS vectors(
     card TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
     space TEXT NOT NULL, vector BLOB NOT NULL CHECK(length(vector)=3072)
 );
+CREATE TABLE IF NOT EXISTS memory_relations(
+    card TEXT PRIMARY KEY REFERENCES cards(id) ON DELETE CASCADE,
+    version TEXT NOT NULL, extractor TEXT NOT NULL, triple TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS invalidate_relation AFTER UPDATE OF body ON cards BEGIN
+    DELETE FROM memory_relations WHERE card=old.id;
+END;
 CREATE TRIGGER IF NOT EXISTS invalidate_vector AFTER UPDATE OF body ON cards BEGIN
     DELETE FROM vectors WHERE card=old.id;
 END;

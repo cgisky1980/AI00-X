@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{path::PathBuf, sync::Arc};
 use tokio::fs;
 
+#[derive(Clone)]
 pub struct AIMemoryManager {
     storage_path: PathBuf,
 }
@@ -213,6 +214,48 @@ impl AIMemoryManager {
 
     pub async fn get_all_memories(&self) -> Ai00XResult<Vec<AIMemory>> {
         self.run(false, Self::all).await
+    }
+
+    /// Empty output records an abstention so a rejected proposal isn't retried every turn.
+    pub async fn store_relation(
+        &self,
+        card: &AIMemory,
+        extractor: &'static str,
+        triple: String,
+    ) -> Ai00XResult<bool> {
+        if !card.is_island_preference() || !card.enabled || !card.is_valid_now() {
+            return Ok(false);
+        }
+        let id = card.id.clone();
+        let version = card.updated_at.clone();
+        self.run(true, move |db| {
+            Ok(db
+                .execute(
+                    "INSERT OR REPLACE INTO memory_relations
+                SELECT id,version,?3,?4 FROM cards WHERE id=?1 AND version=?2
+                AND scope='user' AND kind='fact' AND json_extract(body,'$.enabled')=1",
+                    params![id, version, extractor, triple],
+                )
+                .map_err(sql)?
+                == 1)
+        })
+        .await
+    }
+
+    pub async fn relations(
+        &self,
+        extractor: &'static str,
+    ) -> Ai00XResult<std::collections::HashMap<(String, String), String>> {
+        self.run(false, move |db| {
+            let mut stmt = db
+                .prepare("SELECT card,version,triple FROM memory_relations WHERE extractor=?1")
+                .map_err(sql)?;
+            let rows = stmt
+                .query_map([extractor], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))
+                .map_err(sql)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(sql)
+        })
+        .await
     }
 
     pub async fn text_vectors(

@@ -27,6 +27,30 @@ fn legacy_defaults_and_expired_memories_are_safe() {
 }
 
 #[tokio::test]
+async fn derived_relations_follow_the_source_version() {
+    let file = path();
+    let db = AIMemoryManager::open(file.clone()).await.unwrap();
+    let mut m = card("白鹭由小何负责");
+    m.tags.push("island".into());
+    db.add_memory(m.clone()).await.unwrap();
+    let triple = "白鹭|负责人|小何";
+    assert!(db.store_relation(&m, "r1", triple.into()).await.unwrap());
+    assert!(db.relations("r2").await.unwrap().is_empty());
+    assert_eq!(db.relations("r1").await.unwrap().len(), 1);
+    db.edit_memory_at(&m.id, None, |m| m.content = "白鹭由小王负责".into())
+        .await
+        .unwrap();
+    assert!(db.relations("r1").await.unwrap().is_empty());
+    assert!(!db.store_relation(&m, "r1", triple.into()).await.unwrap());
+    let next = db.get_all_memories().await.unwrap().remove(0);
+    assert!(db.store_relation(&next, "r1", String::new()).await.unwrap());
+    db.delete_memory(&m.id).await.unwrap();
+    assert!(db.relations("r1").await.unwrap().is_empty());
+    assert!(!db.store_relation(&next, "r1", String::new()).await.unwrap());
+    fs::remove_file(file).await.unwrap();
+}
+
+#[tokio::test]
 async fn vector_space_update_and_delete_are_atomic() {
     let file = path();
     let a = AIMemoryManager::open(file.clone()).await.unwrap();
