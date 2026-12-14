@@ -2787,17 +2787,15 @@ fn hinted_file_path(messages: &[Value]) -> Option<String> {
                 continue;
             }
             match counts.iter_mut().find(|(name, _, _)| name == token) {
-                Some((_, count, last)) => {
-                    *count += 1;
-                    *last = index;
-                }
+                Some((_, count, _)) => *count += 1,
                 None => counts.push((token.to_string(), 1, index)),
             }
         }
     }
+    // 同频时优先正文先提到的材料，避免后附的参考文件替换了原目标。
     counts
         .into_iter()
-        .max_by_key(|(_, count, last)| (*count, *last))
+        .max_by_key(|(_, count, first)| (*count, std::cmp::Reverse(*first)))
         .map(|(name, _, _)| name)
 }
 
@@ -3299,6 +3297,21 @@ fn spaced_json(value: &Value) -> String {
 /// （3 步解码/块）实测首字节被拖到 1.25s。改成前缀感知后，普通正文每 token
 /// 即可发出，只有真的出现 `User` / `\n\nInstruction` 这类前缀时才短暂扣留。
 fn safe_emit_len(text: &str, stops: &[String]) -> usize {
+    // 与 rwkv_llm 的 match_stop / strip_special_markers 对齐。一个 token 内
+    // 可能同时带有角色标记和下一轮内容，不能等到 Done 时才截掉已经发出的文字。
+    const MARKERS: [&str; 5] = ["<|", "</assistant>", "</user>", "<assistant>", "<user>"];
+    let embedded_stops = stops
+        .iter()
+        .map(String::as_str)
+        .filter(|stop| stop.ends_with(':') || matches!(*stop, "\n\n" | "</tool_call>"));
+    if let Some(cut) = MARKERS
+        .into_iter()
+        .chain(embedded_stops)
+        .filter_map(|marker| text.find(marker))
+        .min()
+    {
+        return text[..cut].chars().count();
+    }
     let tail: Vec<char> = text.chars().collect();
     let mut hold = 0usize;
     for stop in stops {
@@ -3317,7 +3330,6 @@ fn safe_emit_len(text: &str, stops: &[String]) -> usize {
     // 特殊标记：词表里没有单 token 词条时模型会逐字符拼出来（实测 `<|end|` 与
     // `</assistant>\n<user>` 都被当正文吐给用户）。尾部若正拼某个标记就先扣住，
     // 下一 token 证明不是标记再发；生成结束仍残留时由 Done 文本（已 strip）补发。
-    const MARKERS: [&str; 5] = ["<|", "</assistant>", "</user>", "<assistant>", "<user>"];
     for marker in MARKERS {
         let chars: Vec<char> = marker.chars().collect();
         for k in (1..=chars.len().min(tail.len())).rev() {
@@ -4070,7 +4082,13 @@ fn apply_path_hint(name: &str, arguments: String, hint: Option<&str>) -> String 
     // write 的输出文件就是 hint（权威值）；read/edit/read_image 只在模型把
     // hint 写**截断**（`section-2-` 之于 `section-2.md`）时补全，不覆盖
     // 模型明确写出的别的文件（可能是有意读源文件）。
-    let truncated = !cur_base.is_empty() && cur_base.len() >= 3 && hint.starts_with(cur_base);
+    let truncated = cur_base.len() >= 3
+        && (hint.starts_with(cur_base)
+            || cur_base.strip_suffix('-').is_some_and(|stem| {
+                stem.len() >= 3
+                    && hint.rsplit_once('.').is_some_and(|(base, _)| base == stem)
+                    && looks_like_known_file(hint)
+            }));
     let replace = if name == "write" { !same } else { truncated };
     if !replace {
         return arguments;
@@ -4872,8 +4890,10 @@ mod tests {
         assert_eq!(safe_emit_len("你好，世界", &stops), 5);
         // 结尾正好是 stop 前缀 → 扣住该前缀（7 字符里扣 4）
         assert_eq!(safe_emit_len("你好 User", &stops), 3);
+        assert_eq!(safe_emit_len("你好 User:下一轮", &stops), 3);
         // 前缀被下一个字符打断，但顺带命中了 ``` 的前缀（8 字符里扣 3）
         assert_eq!(safe_emit_len("Users```", &stops), 5);
+        assert_eq!(safe_emit_len("```json", &stops), 7);
         // 多行前缀（最长匹配优先，9 字符里扣 7）
         assert_eq!(safe_emit_len("正文\n\nInstr", &stops), 2);
         assert_eq!(safe_emit_len("", &stops), 0);
@@ -4881,11 +4901,13 @@ mod tests {
         assert_eq!(safe_emit_len("a < b", &stops), 5);
         assert_eq!(safe_emit_len("正文<", &stops), 2);
         assert_eq!(safe_emit_len("正文<|", &stops), 2);
-        assert_eq!(safe_emit_len("正文<|e", &stops), 4);
-        assert_eq!(safe_emit_len("正文<div>", &stops), 8);
+        assert_eq!(safe_emit_len("正文<|e", &stops), 2);
+        assert_eq!(safe_emit_len("正文<|end|>尾巴", &stops), 2);
+        assert_eq!(safe_emit_len("正文<div>", &stops), 7);
         // HTML 风格对话标记同样扣住前缀（s4 实测吐过 </assistant>\n<user>）
         assert_eq!(safe_emit_len("正文</assist", &stops), 2);
         assert_eq!(safe_emit_len("正文</assistant>", &stops), 2);
+        assert_eq!(safe_emit_len("正文</assistant>\n<user>下一轮", &stops), 2);
         assert_eq!(safe_emit_len("正文<us", &stops), 2);
     }
 
@@ -4927,6 +4949,10 @@ mod tests {
         assert_eq!(
             apply_path_hint("read", truncated.to_string(), Some("section-2.md")),
             r#"{"file_path":"section-2.md"}"#
+        );
+        assert_eq!(
+            apply_path_hint("read", truncated.to_string(), Some("section-20.md")),
+            truncated
         );
     }
 
@@ -5095,8 +5121,17 @@ mod tests {
         // 工具清单拼在同一个 System 块内（G1 只允许一个 System 块），
         // 因此是 `System: <persona>\nTools:`，不是独立的 `System: Tools:`。
         assert!(prompt.contains("System: You are helpful\nTools:"));
-        assert!(prompt.contains("\"name\": \"Read\""));
-        assert!(prompt.contains("\"description\": \"Read a UTF-8 text file\""));
+        assert_eq!(prompt.lines().nth(1), Some("Tools:"));
+        let definitions: Value = serde_json::from_str(prompt.lines().nth(2).unwrap()).unwrap();
+        assert_eq!(
+            definitions,
+            json!([{
+                "name": "Read",
+                "description": "Read a UTF-8 text file",
+                "arguments": { "file_path": { "type": "string" } },
+                "required": []
+            }])
+        );
         assert!(prompt.contains("Return only a JSON function call."));
         assert!(prompt.ends_with("Assistant: ```json\n{\"name\": \""));
         // 对话式 few-shot：System 之后、真实 User 之前，示例工具来自工具表
@@ -5151,7 +5186,10 @@ mod tests {
         // 参数键必须与引擎 schema 同名（排序由 serde_json map 决定，不约束顺序）
         assert!(prompt.contains("\"name\": \"write\""), "{prompt}");
         assert!(prompt.contains("\"file_path\": \"note.txt\""), "{prompt}");
-        assert!(prompt.contains("\"content\": \"hello\""), "{prompt}");
+        assert!(
+            prompt.contains("\"content\": \"Hello from the local worker.\""),
+            "{prompt}"
+        );
         assert!(!prompt.contains("justification"), "{prompt}");
         // 第二个示例仍要有（覆盖两个工具）
         assert!(prompt.contains("User: Use the pwsh tool."), "{prompt}");
@@ -5403,9 +5441,16 @@ mod tests {
         // 引擎把工具结果渲染进 user 正文时同样算证据（不依赖 role=tool）
         let folded = vec![json!({
             "role":"user",
+            "content":"Function output:\n<path>hello.txt</path> <content>hello</content>"
+        })];
+        let done = finalize_exhausted_text(model_text, &folded);
+        assert!(done.starts_with("DONE: ") && done.contains("hello.txt"));
+        // A user quoting an old summary is not a new tool receipt.
+        let quoted = vec![json!({
+            "role":"user",
             "content":"[工具] read({\"file_path\":\"hello.txt\"}) → <path>hello.txt</path> <content>hello</content>"
         })];
-        assert!(finalize_exhausted_text(model_text, &folded).starts_with("DONE: "));
+        assert!(finalize_exhausted_text(model_text, &quoted).starts_with("BLOCKED: "));
     }
 
     #[test]
@@ -5681,8 +5726,10 @@ mod tests {
             1,
             "consecutive user turns must merge: {prompt}"
         );
-        assert!(prompt.contains("The working directory changed to C:/ws"));
-        assert!(prompt.contains("Current runtime context snapshot."));
+        assert!(!prompt.contains("The working directory changed to C:/ws"));
+        assert!(
+            prompt.contains("User: Working directory: C:/ws\nCurrent runtime context snapshot.")
+        );
         assert!(
             rwkv_rsv::prompt_format::scan_violations(&prompt).is_empty(),
             "{prompt}"
