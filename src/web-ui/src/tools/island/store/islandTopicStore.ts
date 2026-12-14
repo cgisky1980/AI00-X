@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { invoke } from '@tauri-apps/api/core'
+import { invalidateIslandHistory } from './islandMemory'
 
 /** 话题消息角色：用户 / 助手 / 系统。 */
 export type IslandMessageRole = 'user' | 'assistant' | 'system'
@@ -53,6 +54,7 @@ interface IslandTopicState {
   createTopic: (title: string, links?: IslandTopicLinks) => string
   switchTopic: (topicId: string) => void
   appendMessage: (topicId: string, message: IslandTopicMessage) => void
+  deleteChatMessage: (topicId: string, messageId: string) => void
   updateSummary: (topicId: string, summary: string) => void
   addDecision: (topicId: string, decision: string) => void
   linkTask: (topicId: string, taskId: string, sessionId?: string) => void
@@ -106,6 +108,15 @@ export const useIslandTopicStore = create<IslandTopicState>()(persist((set, get)
       ? { currentTopicId: topicId, previousTopicId: state.currentTopicId }
       : {}
   )),
+  deleteChatMessage: (topicId, messageId) => set(state => {
+    const topic = state.topics.find(t => t.id === topicId)
+    const message = topic?.messages.find(m => m.id === messageId)
+    if (!topic || !message || message.kind !== 'chat' || message.taskId || message.sessionId) return {}
+    invalidateIslandHistory()
+    const messages = topic.messages.filter(m => m !== message)
+    const title = titleOf(messages.find(m => m.role === 'user' && m.kind === 'chat')?.text ?? '')
+    return { topics: state.topics.map(t => t === topic ? { ...topic, title, messages, summary: '' } : t) }
+  }),
   appendMessage: (topicId, message) => set((state) => {
     const index = state.topics.findIndex(t => t.id === topicId)
     if (index < 0) return {}

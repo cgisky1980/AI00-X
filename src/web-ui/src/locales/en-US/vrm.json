@@ -1,6 +1,12 @@
 {
   "islandTasks": { "active": "{{count}} tasks", "stop": "Stop", "clear": "Dismiss task",
     "chat": "Talk to the island",
+    "searchHistory": "Search messages or attachment names",
+    "deleteMessage": "Delete",
+    "confirmDelete": "Confirm deleting this message",
+    "cancelDelete": "Cancel",
+    "noMatch": "No matching records",
+    "noHistory": "No messages yet",
     "waitingReply": "Waiting for reply",
     "nextTabs": "Next group of tabs ({{page}} / {{total}})",
     "answer": "Answer current question",

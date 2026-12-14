@@ -108,6 +108,10 @@ let pendingWrite = Promise.resolve()
 let withheldForSession = false
 let epoch = 0
 export const memoryEpoch = () => epoch
+export function invalidateIslandHistory() {
+  epoch++
+  clearContextLog()
+}
 
 /** 会话级 Withhold。只存在内存中，重启或显式恢复后失效。 */
 export function setIslandMemoryWithheld(withheld: boolean) {

@@ -27,9 +27,22 @@ function linkedTaskTitles(topic: IslandTopic) {
     .filter((title): title is string => !!title)
 }
 
-export function buildConversationHistory(topic?: IslandTopic): NonNullable<AiCompleteOnceRequest['history']> {
-  const messages = (topic?.messages ?? [])
-    .filter(message => message.kind === 'chat' && message.source !== '系统' && message.text.trim() && usableHistoryLine(message.text))
+export function islandTimeline(topics: IslandTopic[], query = '') {
+  const term = query.trim().toLowerCase()
+  return topics.flatMap(topic => topic.messages
+    .filter(m => !term || m.text.toLowerCase().includes(term) || m.attachments?.some(label => label.toLowerCase().includes(term)))
+    .map(message => ({ topicId: topic.id, message })))
+    .sort((a, b) => a.message.at - b.message.at)
+}
+
+export function buildConversationHistory(source?: IslandTopic | IslandTopic[]): NonNullable<AiCompleteOnceRequest['history']> {
+  // 每个存储分段最多贡献四轮，避免对全部历史做全量排序。
+  const recent = (Array.isArray(source) ? source : source ? [source] : []).flatMap(topic => {
+    const chat = topic.messages.filter(m => m.kind === 'chat' && m.role !== 'system' && m.source !== '系统'
+      && !m.taskId && !m.sessionId && m.text.trim() && usableHistoryLine(m.text))
+    return chat.slice(recentStart(chat))
+  }).sort((a, b) => a.at - b.at)
+  const messages = recent
     .flatMap(({ role, text }) => {
       const content = truncate(role === 'assistant' ? stripIslandToolCalls(text) : text, 2000)
       return role === 'system' || !content ? [] : [{ role, content }]

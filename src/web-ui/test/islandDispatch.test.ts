@@ -10,7 +10,7 @@ vi.mock('../src/tools/todo/store/todoStore', () => ({
 import { fullLaunch, navigationTarget, navigationUrl, runIslandTurn, validateDecision, type Decision } from '../src/tools/island/store/islandDispatch'
 import { baiduNavigation, directSearchQuery, realtimeInfoQuery } from '../src/tools/island/store/islandDispatchRules'
 import type { IslandRoute } from '../src/tools/island/store/desktop'
-import { buildConversationHistory } from '../src/tools/island/store/islandTopicContext'
+import { buildConversationHistory, islandTimeline } from '../src/tools/island/store/islandTopicContext'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
 import { stripIslandToolCalls } from '../src/tools/island/store/islandEmotion'
 import { chatAnswerGuide, directSearchReply, groundedSearchReply, renderChatUser, searchEvidence } from '../src/tools/island/store/islandSingleTurn'
@@ -105,6 +105,22 @@ describe('灵动岛对话回放', () => {
     expect(realtimeInfoQuery('金价')).toBeUndefined()
     expect(realtimeInfoQuery('今天有点累，陪我聊会儿')).toBeUndefined()
     expect(realtimeInfoQuery('写一份金价分析报告')).toBeUndefined()
+  })
+
+  it('跨存储分段按时间保留最近四轮，搜索附件不改变记忆', () => {
+    const topic: IslandTopic = {
+      id: 'a', title: '旧记录', createdAt: 0, updatedAt: 5, summary: '',
+      decisions: [], linkedTaskIds: [], linkedSessionIds: [],
+      messages: [1, 3, 5].map(at => ({ id: String(at), at, role: 'user', kind: 'chat', source: '文字', text: String(at) })),
+    }
+    const other: IslandTopic = { ...topic, id: 'b', messages: [
+      { ...topic.messages[0], at: 2, text: '2', attachments: ['Report.pdf'] },
+      { ...topic.messages[1], at: 4, text: '4', source: '语音' },
+      { ...topic.messages[2], at: 6, text: '任务追问', sessionId: 'dsh' },
+      { ...topic.messages[2], at: 7, text: '验证码' },
+    ] }
+    expect(islandTimeline([other, topic], 'REPORT').map(row => row.topicId)).toEqual(['b'])
+    expect(buildConversationHistory([other, topic]).map(m => m.content)).toEqual(['2', '3', '4', '5'])
   })
 
   it('接续历史保留角色和原话，过滤调度进度与失败提示', () => {

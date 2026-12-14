@@ -272,6 +272,14 @@ describe('灵动岛记忆管理', () => {
     expect(prompt.split('</context>')).toEqual([expect.not.stringContaining(utterance), '\n' + utterance])
   })
 
+  it('短期预算不足优先保留最新一轮', async () => {
+    const history = ['旧'.repeat(150), '最新一轮'].map(content => ({ role: 'user', content }))
+    const r = await buildTurnContext({ utterance: '接着说', history, budget: 220 })
+    expect(r.stats.p1.truncated).toBe(true)
+    expect(r.text).toContain('最新一轮')
+    expect(r.text).not.toContain('旧')
+  })
+
   it('图片路径禁用长期记忆且不读存储', async () => {
     expect((await buildTurnContext({ utterance: '周报', allowMemory: false })).memoryText).toBe('')
     expect(getAllMemories).not.toHaveBeenCalled()

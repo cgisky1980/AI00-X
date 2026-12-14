@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Lightbulb, LightbulbOff, Briefcase, Clipboard, Crop, FilePlus, FileText, Keyboard, Mic, Monitor, Paperclip, X } from 'lucide-react'
 import { IslandCaption, IslandSidecar } from './IslandSidecar'
 import { emotionPrompt, speechLines, stripIslandToolCalls, type IslandEmotion } from '../store/islandEmotion'
@@ -25,7 +25,7 @@ import {
 } from '../store/concierge'
 import { updateTicket, useConcierge } from '../store/conciergeStore'
 import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
-import { buildConversationHistory, buildTopicPrompt, rollTopicSummary } from '../store/islandTopicContext'
+import { buildConversationHistory, buildTopicPrompt, islandTimeline, rollTopicSummary } from '../store/islandTopicContext'
 import { imageCommand, runImageCommand } from '../store/islandImages'
 import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
@@ -112,6 +112,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const stopPending = useRef(new Set<string>())
   const [tabPage, setTabPage] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyQuery, setHistoryQuery] = useState('')
+  const [deleting, setDeleting] = useState<IslandTopicMessage>()
+  useEffect(() => {
+    if (!historyOpen) { setHistoryQuery(''); setDeleting(undefined) }
+  }, [historyOpen])
   useEffect(() => { if (!visible) setHistoryOpen(false) }, [visible])
   // 岛打开即预热本地 RWKV 意图模型（只触发后台加载，失败静默）。
   useEffect(() => {
@@ -752,7 +757,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const store = useIslandMaterials.getState()
       const materials = store.entries[topicId] ?? []
       const topic = topics.getTopic(topicId)
-      const history = buildConversationHistory(topic)
+      const history = buildConversationHistory(selected || askDest || materials.some(item => item.image || item.window)
+        ? topic : topics.topics)
       appendTopic(topicId, {
         role: 'user',
         source,
@@ -1239,6 +1245,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       {lastPage > 0 && <button type="button" title={t('islandTasks.nextTabs', { page: page + 1, total: lastPage + 1 })}
         onClick={() => setTabPage(page === lastPage ? 0 : page + 1)}>›</button>}
     </nav>
+  const timeline = useMemo(() => historyOpen ? islandTimeline(topics, historyQuery) : [], [historyOpen, topics, historyQuery])
   if (!visible) return null
   const shell = anchor?.closest('.island-shell')
   const character = anchor?.closest('.island-character') ?? shell
@@ -1261,7 +1268,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             ? '等你回答'
             : '待命'
   const messages = currentTopic?.messages ?? []
-  const timeline = historyOpen ? topics.flatMap(topic => topic.messages).sort((a, b) => a.at - b.at) : []
   let userCaption = voice.transcript || pendingTypedText || draft
   let assistantCaption = voice.spokenLine
   for (let index = messages.length - 1; index >= 0 && (!userCaption || !assistantCaption); index--) {
@@ -1280,19 +1286,30 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
 
   const history = <div className="island-history">
+    <input type="search" aria-label={t('islandTasks.searchHistory')} placeholder={t('islandTasks.searchHistory')}
+      value={historyQuery} onChange={e => { setHistoryQuery(e.target.value); setDeleting(undefined) }} />
     <div ref={historyLog} role="log" aria-label="对话记录"
       onScroll={e => { const log = e.currentTarget; stickToEnd.current = log.scrollHeight - log.clientHeight - log.scrollTop < 8 }}
       onPointerDown={e => {
-        if (e.pointerType !== 'mouse' || e.button !== 0 || !e.isPrimary) return
+        if (e.pointerType !== 'mouse' || e.button !== 0 || !e.isPrimary || (e.target as Element).closest('button')) return
         e.stopPropagation()
         historyDrag.current = { y: e.clientY, top: e.currentTarget.scrollTop }
         e.currentTarget.setPointerCapture(e.pointerId)
       }}
       onPointerMove={e => { if (historyDrag.current) e.currentTarget.scrollTop = historyDrag.current.top + historyDrag.current.y - e.clientY }}
       onLostPointerCapture={() => { historyDrag.current = null }}>
-      {timeline.length ? timeline.map(message => <p key={message.id} data-kind={message.kind} data-role={message.role}>{conversationText(message)}
+      {timeline.length ? timeline.map(({ topicId, message }) => <p key={topicId + ':' + message.id} data-kind={message.kind} data-role={message.role}>{conversationText(message)}
         {message.attachments?.map((label, index) => <small key={index}>📎 {label}</small>)}
-      </p>) : <p>暂无对话记录</p>}
+        {message.kind === 'chat' && !message.sessionId && !message.taskId && <small>
+          {deleting === message ? <>
+            <button type="button" disabled={!!pendingTypedText || processing} onClick={() => {
+              useIslandTopicStore.getState().deleteChatMessage(topicId, message.id)
+              setDeleting(undefined)
+            }}>{t('islandTasks.confirmDelete')}</button>
+            <button type="button" onClick={() => setDeleting(undefined)}>{t('islandTasks.cancelDelete')}</button>
+          </> : <button type="button" onClick={() => setDeleting(message)}>{t('islandTasks.deleteMessage')}</button>}
+        </small>}
+      </p>) : <p>{t(historyQuery ? 'islandTasks.noMatch' : 'islandTasks.noHistory')}</p>}
     </div>
   </div>
   const attachments = [...(pendingMaterial?.window || pendingMaterial?.image ? [pendingMaterial] : []), ...(currentTopic ? materialEntries[currentTopic.id] ?? [] : [])]

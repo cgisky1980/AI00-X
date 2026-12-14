@@ -145,7 +145,17 @@ export async function buildTurnContext(input: {
   ].filter(Boolean)
 
   const p0 = fit(p0Lines.join('\n'), caps.p0)
-  const p1 = fit(p1Lines.length ? ['最近四轮对话：', ...p1Lines].join('\n') : '', caps.p1)
+  // 超预算时先移除最早一轮，保留最近的指代对象。
+  const headingP1 = '最近四轮对话：'
+  let dropped = false
+  while (chars([headingP1, ...p1Lines].join('\n')).length > caps.p1) {
+    const next = p1Lines.findIndex((line, index) => index > 0 && line.startsWith('用户：'))
+    if (next < 0) break
+    p1Lines.splice(0, next)
+    dropped = true
+  }
+  const p1 = fit(p1Lines.length ? [headingP1, ...p1Lines].join('\n') : '', caps.p1)
+  p1.truncated ||= dropped
   const p2 = fit(p2Lines.join('\n'), caps.p2)
   const memoryIds: string[] = []
   const p3Lines: string[] = []
