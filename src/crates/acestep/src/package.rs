@@ -188,8 +188,7 @@ pub struct SongMeta {
     /// v1.3.0+. Absent when not yet generated.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tags: Option<Vec<String>>,
-    /// Vector embedding of tags + metadata (256-dim, model2vec).
-    /// v1.3.0+. Absent when embedding service unavailable.
+    /// Optional vector supplied by the archive producer.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub embedding: Option<Vec<f32>>,
     /// Tags generation timestamp (Unix ms). v1.3.0+.

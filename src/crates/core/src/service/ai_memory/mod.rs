@@ -4,4 +4,4 @@ pub mod manager;
 pub mod types;
 
 pub use manager::AIMemoryManager;
-pub use types::{AIMemory, MemoryKind, MemoryScope, MemoryStorage, MemoryType};
+pub use types::{AIMemory, MemoryKind, MemoryScope, MemoryType};

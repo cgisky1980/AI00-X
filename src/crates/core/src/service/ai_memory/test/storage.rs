@@ -2,7 +2,7 @@ use super::*;
 use crate::service::ai_memory::{MemoryKind, MemoryScope};
 
 fn path() -> PathBuf {
-    std::env::temp_dir().join(format!("ai00-memory-{}.json", uuid::Uuid::new_v4()))
+    std::env::temp_dir().join(format!("ai00-memory-{}.sqlite3", uuid::Uuid::new_v4()))
 }
 
 fn card(text: &str) -> AIMemory {
@@ -23,9 +23,29 @@ fn legacy_defaults_and_expired_memories_are_safe() {
 
     let mut expired = card("expired");
     expired.valid_until = Some("2020-01-01T00:00:00Z".into());
-    let mut storage = MemoryStorage::new();
-    storage.add_memory(expired);
-    assert!(storage.get_enabled_memories().is_empty());
+    assert!(!expired.is_valid_now());
+}
+
+#[tokio::test]
+async fn vector_space_update_and_delete_are_atomic() {
+    let file = path();
+    let a = AIMemoryManager::open(file.clone()).await.unwrap();
+    let card = a.add_memory(card("before")).await.unwrap();
+    let v = vec![0.1; 768];
+    assert!(a.store_vector(&card, "eg", &v).await.unwrap());
+    assert!(a.text_vectors("other").await.unwrap()[0].1.is_none());
+    assert_eq!(a.text_vectors("eg").await.unwrap()[0].1.as_ref(), Some(&v));
+    a.edit_memory_at(&card.id, None, |m| m.content = "after".into())
+        .await
+        .unwrap();
+    assert!(!a.store_vector(&card, "eg", &v).await.unwrap());
+    let (new, empty) = a.text_vectors("eg").await.unwrap().remove(0);
+    assert!(empty.is_none());
+    assert!(a.store_vector(&new, "eg", &v).await.unwrap());
+    a.delete_memory(&card.id).await.unwrap();
+    assert!(!a.store_vector(&new, "eg", &v).await.unwrap());
+    assert!(a.text_vectors("eg").await.unwrap().is_empty());
+    fs::remove_file(file).await.unwrap();
 }
 
 #[tokio::test]
@@ -38,7 +58,7 @@ async fn edits_do_not_publish_private_or_invalid_records() {
     private.confidence = 0.5;
     manager.add_memory(private.clone()).await.unwrap();
     manager
-        .edit_memory(&private.id, |m| m.title = "edited".into())
+        .edit_memory_at(&private.id, None, |m| m.title = "edited".into())
         .await
         .unwrap();
     let saved = manager.get_all_memories().await.unwrap().remove(0);
@@ -74,7 +94,7 @@ async fn deleting_topic_revokes_receipts_and_rejects_late_writes() {
     let reopened = AIMemoryManager::open(file.clone()).await.unwrap();
     assert!(reopened.add_memory(receipt("one")).await.is_err());
     assert_eq!(reopened.forget_island_receipts("one").await.unwrap(), 0);
-    let raw = fs::read_to_string(&file).await.unwrap();
+    let raw = String::from_utf8_lossy(&fs::read(&file).await.unwrap()).into_owned();
     assert!(!raw.contains("one-event"));
     assert!(raw.contains("other-event") && raw.contains("preference"));
     fs::remove_file(file).await.unwrap();
@@ -90,13 +110,20 @@ async fn corrections_keep_inactive_versions_until_atomic_forget() {
     manager.add_memory(card("unrelated")).await.unwrap();
     let stale = std::collections::HashMap::from([(old.id.clone(), "obsolete".to_string())]);
     manager
-        .edit_memory(&old.id, |m| m.content = "new-name".into())
+        .edit_memory_at(&old.id, None, |m| m.content = "new-name".into())
         .await
         .unwrap();
     let current = manager.get_all_memories().await.unwrap().remove(0);
     assert_ne!(current.supersedes.as_ref(), Some(&current.id));
-    let snapshot = manager.load_storage().await.unwrap();
-    let archived = &snapshot.revisions[&old.id][0];
+    let archived = manager
+        .run(false, |db| {
+            decode(
+                db.query_row("SELECT body FROM revisions", [], |r| r.get(0))
+                    .map_err(sql)?,
+            )
+        })
+        .await
+        .unwrap();
     assert_eq!(current.supersedes.as_ref(), Some(&archived.id));
     assert!(!archived.enabled);
     assert!(manager.add_memory(archived.clone()).await.is_err());
@@ -114,7 +141,7 @@ async fn corrections_keep_inactive_versions_until_atomic_forget() {
     assert_eq!(manager.get_all_memories().await.unwrap().len(), 2);
     let plan = std::collections::HashMap::from([(old.id.clone(), current.updated_at)]);
     assert_eq!(manager.forget_island_preferences(plan).await.unwrap(), 1);
-    let raw = fs::read_to_string(&file).await.unwrap();
+    let raw = String::from_utf8_lossy(&fs::read(&file).await.unwrap()).into_owned();
     assert!(raw.contains("unrelated") && !raw.contains("old-name") && !raw.contains("new-name"));
     assert!(manager.add_memory(old).await.is_err());
     fs::remove_file(file).await.unwrap();
@@ -135,16 +162,13 @@ async fn independent_writers_and_stale_replay() {
     let (delete, toggle) = tokio::join!(a.delete_memory(&first.id), b.toggle_memory(&second.id));
     assert!(delete.unwrap());
     assert!(!toggle.unwrap());
-    assert!(!b.update_memory(first.clone()).await.unwrap());
-    assert!(b.add_memory(first.clone()).await.is_err());
-    let raw = fs::read_to_string(&file).await.unwrap();
-    assert!(!raw.contains("private-value"));
-    let mut snapshot: MemoryStorage = serde_json::from_str(&raw).unwrap();
-    assert!(snapshot.revoked.contains_key(&first.id));
-    snapshot.memories.push(first);
-    fs::write(&file, serde_json::to_vec(&snapshot).unwrap())
+    assert!(!b
+        .edit_memory_at(&first.id, None, |m| m.content.clear())
         .await
-        .unwrap();
+        .unwrap());
+    assert!(b.add_memory(first.clone()).await.is_err());
+    let raw = String::from_utf8_lossy(&fs::read(&file).await.unwrap()).into_owned();
+    assert!(!raw.contains("private-value"));
     let reopened = AIMemoryManager::open(file.clone()).await.unwrap();
     assert_eq!(reopened.get_all_memories().await.unwrap().len(), 1);
     assert!(reopened.get_memories_for_prompt().await.unwrap().is_none());
@@ -152,16 +176,16 @@ async fn independent_writers_and_stale_replay() {
 }
 
 #[tokio::test]
-async fn legacy_edit_preserves_creation_time() {
+async fn edit_preserves_creation_time() {
     let file = path();
     let mut original = card("old");
     original.created_at = "2024-01-01T00:00:00Z".into();
-    let legacy = serde_json::json!({"memories":[original],"metadata":{}});
-    fs::write(&file, legacy.to_string()).await.unwrap();
     let a = AIMemoryManager::open(file.clone()).await.unwrap();
-    let mut edit = card("new");
-    edit.id = original.id;
-    assert!(a.update_memory(edit).await.unwrap());
+    a.add_memory(original.clone()).await.unwrap();
+    assert!(a
+        .edit_memory_at(&original.id, None, |m| m.content = "new".into())
+        .await
+        .unwrap());
     let saved = a.get_all_memories().await.unwrap().remove(0);
     assert_eq!(saved.created_at, original.created_at);
     assert_eq!(saved.content, "new");

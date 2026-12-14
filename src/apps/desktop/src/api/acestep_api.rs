@@ -21,47 +21,8 @@ use serde::Serialize;
 /// metadata into a ZIP container.
 #[tauri::command]
 pub async fn acestep_package_song(
-    mut request: acestep::package::PackageSongRequest,
+    request: acestep::package::PackageSongRequest,
 ) -> Result<acestep::package::PackageSongResult, String> {
-    // v1.3.0+: generate embedding from tags + title + genre before packaging.
-    // EmbeddingService runs on the desktop side (model2vec 256-dim).
-    if request.embedding.is_none() {
-        // Pre-generate tags if not provided, so embedding can use them.
-        let tags = if let Some(t) = request.song.tags.as_ref() {
-            t.clone()
-        } else {
-            acestep::package::generate_song_tags(
-                request.creation_request.as_ref(),
-                &request.song.title,
-                request.song.artist.as_deref().unwrap_or(""),
-                request.song.genre.as_deref().unwrap_or(""),
-                0.0, // duration unknown yet, will be filled by package_song
-            )
-        };
-
-        if !tags.is_empty() {
-            let combined = format!(
-                "{} {} {} {}",
-                request.song.title,
-                request.song.artist.as_deref().unwrap_or(""),
-                request.song.genre.as_deref().unwrap_or(""),
-                tags.join(" ")
-            );
-            match crate::embedding::embed_text(&combined) {
-                Ok(emb) => {
-                    request.embedding = Some(emb);
-                    log::info!(
-                        "[acestep] Generated embedding for song ({} tags)",
-                        tags.len()
-                    );
-                }
-                Err(e) => {
-                    log::warn!("[acestep] Failed to generate embedding: {}", e.0);
-                    // Continue without embedding — song.json will omit the field.
-                }
-            }
-        }
-    }
 
     // spawn_blocking: WAV read + FLAC encode + ZIP write are all CPU/IO heavy.
     tokio::task::spawn_blocking(move || {

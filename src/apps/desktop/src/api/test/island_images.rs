@@ -1,5 +1,61 @@
 use super::*;
 
+#[tokio::test]
+#[ignore = "requires precompiled b12977 CPU and the EG2 text GGUF"]
+async fn local_text_retrieval() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/release");
+    let dir = root.join("models/embedding/embeddinggemma-2-031f0d4b");
+    let exe = root.join("runtime/llama/b12977-cpu/llama-server.exe");
+    let run = |q: &str, doc| encode_input(dir.clone(), exe.clone(), q.to_owned(), None, false, doc);
+    let mut docs = Vec::new();
+    let start = std::time::Instant::now();
+    for text in [
+        "出差通常坐高铁",
+        "周报先写结论",
+        "默认使用中文回复",
+        "会议开始前十分钟提醒",
+        "截图保存在桌面",
+        "咖啡不加糖",
+        "我的称呼是小周",
+        "导航时避开高速",
+    ] {
+        docs.push(run(text, true).await.unwrap());
+    }
+    println!("cold + eight documents {:?}", start.elapsed());
+    assert!(!ENCODER.lock().await.as_ref().unwrap().vision);
+    let mut hits = 0;
+    for (i, text) in [
+        "商务旅行选哪种交通工具",
+        "每周总结的开头怎么写",
+        "和我交流用哪种语言",
+        "开会提前多久通知我",
+        "屏幕快照存在哪里",
+        "喝拿铁喜欢甜的吗",
+        "我叫什么名字",
+        "开车路线有什么偏好",
+        "明天会下雨吗",
+        "讲个笑话",
+        "吃饭了吗",
+        "怎么炒鸡蛋",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let start = std::time::Instant::now();
+        let q = run(text, false).await.unwrap();
+        let mut scores: Vec<_> = docs
+            .iter()
+            .enumerate()
+            .map(|(n, d)| (n, d.iter().zip(&q).map(|(a, b)| a * b).sum::<f32>()))
+            .collect();
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+        println!("{i} {:?} {:?} {:?}", scores[0], scores[1], start.elapsed());
+        hits += usize::from(scores[0].0 == i);
+    }
+    shutdown_encoder();
+    assert!(hits >= 6, "only {hits}/8 correct");
+}
+
 #[test]
 fn paused_save_cannot_commit_after_resume() {
     let epoch = std::sync::Mutex::new(0);

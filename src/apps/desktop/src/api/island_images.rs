@@ -30,6 +30,7 @@ struct RunningEncoder {
     dir: PathBuf,
     exe: PathBuf,
     last_used: tokio::time::Instant,
+    vision: bool,
 }
 
 static ENCODER: Mutex<Option<RunningEncoder>> = Mutex::const_new(None);
@@ -117,6 +118,29 @@ async fn encode(
     text: String,
     image: Option<String>,
 ) -> Result<Vec<f32>, String> {
+    encode_input(dir, exe, text, image, true, false).await
+}
+
+pub(crate) async fn encode_text(text: String, document: bool) -> Result<Vec<f32>, String> {
+    let dir = crate::embedding::get_embedding_dir().join("embeddinggemma-2-031f0d4b");
+    let exe = crate::runtime::get_runtime_dir()
+        .join("llama/b12977-cpu")
+        .join(if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        });
+    encode_input(dir, exe, text, None, false, document).await
+}
+
+async fn encode_input(
+    dir: PathBuf,
+    exe: PathBuf,
+    text: String,
+    image: Option<String>,
+    vision: bool,
+    document: bool,
+) -> Result<Vec<f32>, String> {
     if let Some(data) = &image {
         validate_image(data)?;
     }
@@ -127,6 +151,7 @@ async fn encode(
     let mut cached = slot.take();
     let warm = cached.as_mut().is_some_and(|worker| {
         worker.dir == dir
+            && worker.vision == vision
             && worker.exe == exe
             && worker.last_used.elapsed() < IDLE
             && matches!(worker.child.try_wait(), Ok(None))
@@ -141,10 +166,13 @@ async fn encode(
                 &models.join(MODEL),
                 "ea905fd08e8061db77a0031cbb5096d459d7cfd2bdd0ad2ba66e483f16719493",
             )?;
-            verify(
-                &models.join(PROJ),
-                "90e7b0238009e2954f856f2081dcf7f35af026b64c765e98f4777053e1754460",
-            )
+            if vision {
+                verify(
+                    &models.join(PROJ),
+                    "90e7b0238009e2954f856f2081dcf7f35af026b64c765e98f4777053e1754460",
+                )?;
+            }
+            Ok::<_, String>(())
         })
         .await
         .map_err(|_| "增强包校验失败")??;
@@ -157,11 +185,11 @@ async fn encode(
         let mut command = Command::new(&exe);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
+        command.arg("-m").arg(dir.join(MODEL));
+        if vision {
+            command.arg("--mmproj").arg(dir.join(PROJ));
+        }
         let child = command
-            .arg("-m")
-            .arg(dir.join(MODEL))
-            .arg("--mmproj")
-            .arg(dir.join(PROJ))
             .args([
                 "--host",
                 "127.0.0.1",
@@ -201,6 +229,7 @@ async fn encode(
             .build()
             .map_err(|_| "本地连接失败")?;
         RunningEncoder {
+            vision,
             dir,
             exe,
             last_used: tokio::time::Instant::now(),
@@ -239,6 +268,7 @@ async fn encode(
             Some(data) => {
                 json!({"prompt_string":format!("title: none | text: {}", running.marker), "multimodal_data":[data]})
             }
+            None if document => json!(format!("title: none | text: {text}")),
             None => json!(format!("task: search result | query: {text}")),
         };
         let response = running

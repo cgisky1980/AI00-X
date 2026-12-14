@@ -27,7 +27,6 @@ base64 = { workspace = true }
 urlencoding = { workspace = true }
 
 # Engine dependencies
-model2vec-rs = "0.1.4"
 tokenizers = "0.22"
 kbnf = "0.5.7"
 half = "2"

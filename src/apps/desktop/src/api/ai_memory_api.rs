@@ -109,7 +109,7 @@ pub async fn update_memory(
         .map_err(|e| e.to_string())?;
 
     let changed = manager
-        .edit_memory_at(&request.id, request.updated_at.as_deref(), |memory| {
+        .edit_memory_at(&request.id, request.updated_at.as_deref(), move |memory| {
             memory.title = request.title;
             memory.content = request.content;
             memory.memory_type = request.memory_type;
@@ -119,87 +119,20 @@ pub async fn update_memory(
         })
         .await
         .map_err(|e| e.to_string())?;
-    invalidate_index();
     Ok(changed)
 }
 
-// Process-local only. The encoder is immutable for its lifetime, so changing
-// weights on restart also discards every previous vector.
-use crate::embedding::{cosine_similarity, embed_texts, EMBEDDING_DIMENSION};
 use std::collections::HashMap;
-use std::sync::Mutex;
-type Index = HashMap<(String, String), Vec<f32>>;
-static INDEX: Mutex<Option<Index>> = Mutex::new(None);
-static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-use std::sync::atomic::Ordering::SeqCst;
-
-fn invalidate_index() {
-    REVISION.fetch_add(1, SeqCst);
-    if let Ok(mut index) = INDEX.lock() {
-        *index = None;
-    }
-}
 
 #[tauri::command]
 pub async fn embed_memory_query(
     path_manager: State<'_, Arc<PathManager>>,
     text: String,
 ) -> Result<Vec<(String, String, f32)>, String> {
-    let revision = REVISION.load(SeqCst);
     let manager = AIMemoryManager::new(path_manager.inner().clone())
         .await
         .map_err(|e| e.to_string())?;
-    let cards = manager
-        .get_enabled_memories()
-        .await
-        .map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || {
-        let mut guard = INDEX.try_lock().map_err(|_| "index busy")?;
-        if revision != REVISION.load(SeqCst) {
-            return Err("stale index".into());
-        }
-        let index = guard.get_or_insert_with(HashMap::new);
-        let mut inputs = vec![text.chars().take(512).collect::<String>()];
-        let mut missing = Vec::new();
-        let mut keys = Vec::new();
-        for card in cards {
-            if card.content.chars().count() > 140 {
-                continue;
-            }
-            let key = (card.id, card.updated_at);
-            if !index.contains_key(&key) {
-                inputs.push(card.content);
-                missing.push(key.clone());
-            }
-            keys.push(key);
-        }
-        let mut vectors = embed_texts(&inputs)
-            .map_err(|_| "encoder unavailable")?
-            .into_iter();
-        if vectors.len() != inputs.len()
-            || vectors
-                .as_slice()
-                .iter()
-                .any(|v| v.len() != EMBEDDING_DIMENSION || !v.iter().all(|x| x.is_finite()))
-        {
-            return Err("invalid embedding batch".into());
-        }
-        let query = vectors.next().ok_or("empty query")?;
-        index.extend(missing.into_iter().zip(vectors));
-        let results = keys
-            .into_iter()
-            .map(|key| {
-                let similarity = cosine_similarity(&query, &index[&key]);
-                (key.0, key.1, similarity)
-            })
-            .collect();
-        if revision != REVISION.load(SeqCst) {
-            return Err("stale index".into());
-        }
-        Ok(results)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    crate::embedding::search(manager, text).await
 }
 
 /// Bypass routing, cloud fallback, session state and prompt dumps.
@@ -251,7 +184,6 @@ pub async fn forget_island_preferences(
         .forget_island_preferences(plan)
         .await
         .map_err(|e| e.to_string())?;
-    invalidate_index();
     Ok(count)
 }
 
@@ -264,9 +196,7 @@ pub async fn delete_memory(
         .await
         .map_err(|e| e.to_string())?;
 
-    let result = manager.delete_memory(&id).await.map_err(|e| e.to_string());
-    invalidate_index();
-    result
+    manager.delete_memory(&id).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -278,7 +208,5 @@ pub async fn toggle_memory(
         .await
         .map_err(|e| e.to_string())?;
 
-    let result = manager.toggle_memory(&id).await.map_err(|e| e.to_string());
-    invalidate_index();
-    result
+    manager.toggle_memory(&id).await.map_err(|e| e.to_string())
 }

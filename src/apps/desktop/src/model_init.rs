@@ -12,7 +12,6 @@ use crate::runtime;
 pub static ASR_ENGINE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 pub static TTS_ENGINE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 pub static LLM_ENGINE_INITIALIZED: AtomicBool = AtomicBool::new(false);
-pub static EMBEDDING_ENGINE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 static ASR_REINITTING: AtomicBool = AtomicBool::new(false);
 
@@ -795,7 +794,6 @@ pub struct EngineInitStatus {
     pub asr_initialized: bool,
     pub tts_initialized: bool,
     pub llm_initialized: bool,
-    pub embedding_initialized: bool,
 }
 
 #[tauri::command]
@@ -804,7 +802,6 @@ pub fn get_engine_init_status() -> EngineInitStatus {
         asr_initialized: ASR_ENGINE_INITIALIZED.load(Ordering::SeqCst),
         tts_initialized: TTS_ENGINE_INITIALIZED.load(Ordering::SeqCst),
         llm_initialized: LLM_ENGINE_INITIALIZED.load(Ordering::SeqCst),
-        embedding_initialized: EMBEDDING_ENGINE_INITIALIZED.load(Ordering::SeqCst),
     }
 }
 
@@ -1024,25 +1021,7 @@ pub async fn init_llm_engine(
     Ok(result)
 }
 
-#[tauri::command]
-pub async fn init_embedding_engine() -> Result<(), String> {
-    log::info!("[model_init] init_embedding_engine called");
-    if EMBEDDING_ENGINE_INITIALIZED.load(Ordering::SeqCst) {
-        log::info!("[model_init] Embedding engine already initialized");
-        return Ok(());
-    }
 
-    tokio::task::spawn_blocking(|| {
-        crate::embedding::init_embedding_service()
-            .map_err(|e| format!("Embedding init failed: {}", e.0))
-    })
-    .await
-    .map_err(|e| format!("Embedding init task failed: {}", e))??;
-
-    EMBEDDING_ENGINE_INITIALIZED.store(true, Ordering::SeqCst);
-    log::info!("[model_init] Embedding engine initialized successfully");
-    Ok(())
-}
 
 #[tauri::command]
 pub fn get_speakers(

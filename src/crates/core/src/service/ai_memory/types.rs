@@ -1,7 +1,6 @@
 //! AI memory point type definitions
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// Memory type
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -137,116 +136,5 @@ impl AIMemory {
             chrono::DateTime::parse_from_rfc3339(value).is_ok_and(|date| now < date)
         });
         after_start && before_end && self.confidence > 0.0 && self.confidence <= 1.0
-    }
-}
-
-/// Memory storage
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct MemoryStorage {
-    /// All memory points
-    pub memories: Vec<AIMemory>,
-    /// Metadata
-    pub metadata: HashMap<String, String>,
-    /// Deleted IDs and UTC deletion times only. Legacy files have no ledger.
-    #[serde(default)]
-    pub revoked: HashMap<String, String>,
-    /// Inactive versions grouped by stable card ID. Never exposed to recall.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub revisions: HashMap<String, Vec<AIMemory>>,
-    /// Topic IDs only. Prevent in-flight receipts from recreating deleted history.
-    #[serde(default, skip_serializing_if = "std::collections::HashSet::is_empty")]
-    pub deleted_topics: std::collections::HashSet<String>,
-}
-
-impl MemoryStorage {
-    /// Creates a new storage.
-    pub fn new() -> Self {
-        Self {
-            memories: vec![],
-            metadata: HashMap::new(),
-            revoked: HashMap::new(),
-            revisions: HashMap::new(),
-            deleted_topics: std::collections::HashSet::new(),
-        }
-    }
-
-    /// Adds a memory point.
-    pub fn add_memory(&mut self, memory: AIMemory) {
-        self.memories.push(memory);
-        self.update_metadata();
-    }
-
-    /// Removes a memory point.
-    pub fn remove_memory(&mut self, id: &str) -> bool {
-        self.remove_matching(|m| m.id == id) > 0
-    }
-
-    pub(super) fn remove_matching(&mut self, matches: impl Fn(&AIMemory) -> bool) -> usize {
-        let len_before = self.memories.len();
-        let now = chrono::Utc::now().to_rfc3339();
-        self.memories.retain(|m| {
-            if !matches(m) {
-                return true;
-            }
-            self.revisions.remove(&m.id);
-            self.revoked.insert(m.id.clone(), now.clone());
-            false
-        });
-        let removed = len_before - self.memories.len();
-        if removed > 0 {
-            self.update_metadata();
-        }
-        removed
-    }
-
-    /// Updates a memory point.
-    pub fn update_memory(&mut self, memory: AIMemory) -> bool {
-        if let Some(pos) = self.memories.iter().position(|m| m.id == memory.id) {
-            let mut updated = memory;
-            let current = &self.memories[pos];
-            updated.supersedes.clone_from(&current.supersedes);
-            if current.content != updated.content && current.is_island_preference() {
-                let mut old = current.clone();
-                old.id = uuid::Uuid::new_v4().to_string();
-                old.enabled = false;
-                self.revoked
-                    .insert(old.id.clone(), chrono::Utc::now().to_rfc3339());
-                updated.supersedes = Some(old.id.clone());
-                self.revisions
-                    .entry(current.id.clone())
-                    .or_default()
-                    .push(old);
-            }
-            updated
-                .created_at
-                .clone_from(&self.memories[pos].created_at);
-            let now = chrono::Utc::now();
-            updated.updated_at = chrono::DateTime::parse_from_rfc3339(&current.updated_at)
-                .ok()
-                .and_then(|t| t.checked_add_signed(chrono::Duration::nanoseconds(1)))
-                .map_or(now, |t| now.max(t.to_utc()))
-                .to_rfc3339();
-            self.memories[pos] = updated;
-            self.update_metadata();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Returns enabled memory points.
-    pub fn get_enabled_memories(&self) -> Vec<&AIMemory> {
-        self.memories
-            .iter()
-            .filter(|m| m.enabled && m.is_valid_now())
-            .collect()
-    }
-
-    /// Updates metadata.
-    fn update_metadata(&mut self) {
-        self.metadata
-            .insert("updated_at".to_string(), chrono::Utc::now().to_rfc3339());
-        self.metadata
-            .insert("count".to_string(), self.memories.len().to_string());
     }
 }

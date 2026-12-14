@@ -614,7 +614,6 @@ pub async fn run() {
             model_init::tts_queue_stop,
             model_init::tts_preview,
             model_init::init_llm_engine,
-            model_init::init_embedding_engine,
             crate::rwkv_llm::rwkv_init_webrwkv,
             crate::rwkv_llm::rwkv_chat,
             crate::rwkv_llm::rwkv_chat_stream,

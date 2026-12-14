@@ -85,7 +85,6 @@ export interface EngineInitStatus {
   asr_initialized: boolean
   tts_initialized: boolean
   llm_initialized: boolean
-  embedding_initialized: boolean
 }
 
 export interface TtsChunkEvent {

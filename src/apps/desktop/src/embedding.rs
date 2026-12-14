@@ -1,153 +1,56 @@
-use model2vec_rs::model::StaticModel;
-use once_cell::sync::OnceCell;
+//! Local EmbeddingGemma 2 text retrieval. The model process is shared with the
+//! media adapter, but text-only requests do not load a projection.
+use crate::api::island_images::encode_text;
+use ai00_x_core::service::ai_memory::AIMemoryManager;
 use std::path::PathBuf;
-use std::sync::Mutex;
-
-pub const EMBEDDING_MODEL_NAME: &str = "embeddinggemma-model2vec-256d";
-pub const EMBEDDING_DIMENSION: usize = 256;
-
-static EMBEDDING_SERVICE: OnceCell<Mutex<EmbeddingService>> = OnceCell::new();
-
-#[derive(Debug)]
-pub struct EmbeddingError(pub String);
-
-impl std::fmt::Display for EmbeddingError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl std::error::Error for EmbeddingError {}
-
-impl From<String> for EmbeddingError {
-    fn from(s: String) -> Self {
-        EmbeddingError(s)
-    }
-}
-
-pub struct EmbeddingService {
-    model: StaticModel,
-    model_path: PathBuf,
-}
-
-impl EmbeddingService {
-    pub fn new(model_path: PathBuf) -> Result<Self, EmbeddingError> {
-        let model = Self::load_model(&model_path)?;
-        Ok(Self { model, model_path })
-    }
-
-    fn load_model(model_path: &PathBuf) -> Result<StaticModel, EmbeddingError> {
-        if !model_path.exists() {
-            return Err(EmbeddingError(format!(
-                "Embedding model not found at {:?}",
-                model_path
-            )));
-        }
-
-        log::info!("[Embedding] Loading model from: {:?}", model_path);
-
-        StaticModel::from_pretrained(
-            model_path.to_string_lossy().to_string(),
-            None,
-            Some(true),
-            None,
-        )
-        .map_err(|e| EmbeddingError(format!("Failed to load model: {}", e)))
-    }
-
-    pub fn embed(&self, text: &str) -> Result<Vec<f32>, EmbeddingError> {
-        let embeddings = self.model.encode(&[text.to_string()]);
-        embeddings
-            .into_iter()
-            .next()
-            .ok_or_else(|| EmbeddingError("Failed to encode text".to_string()))
-    }
-
-    pub fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
-        if texts.is_empty() {
-            return Ok(vec![]);
-        }
-        Ok(self.model.encode(texts))
-    }
-
-    pub fn model_path(&self) -> &PathBuf {
-        &self.model_path
-    }
-}
 
 pub fn get_embedding_dir() -> PathBuf {
     crate::runtime::get_models_dir().join("embedding")
 }
 
-pub fn get_embedding_model_path() -> PathBuf {
-    get_embedding_dir().join(EMBEDDING_MODEL_NAME)
-}
+const SPACE: &str = "eg2:031f0d4b:q4_k_xl:b12977:mean:768:search:v1";
+static QUERY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub fn is_embedding_model_available() -> bool {
-    get_embedding_model_path().exists()
-}
-
-pub fn init_embedding_service() -> Result<(), EmbeddingError> {
-    let model_path = get_embedding_model_path();
-    log::info!("[Embedding] Model path: {:?}", model_path);
-
-    if !model_path.exists() {
-        log::warn!(
-            "[Embedding] Model not found at {:?}, skipping initialization",
-            model_path
-        );
-        return Err(EmbeddingError(format!(
-            "Embedding model not found at {:?}",
-            model_path
-        )));
+pub async fn search(
+    manager: AIMemoryManager,
+    query: String,
+) -> Result<Vec<(String, String, f32)>, String> {
+    let _guard = QUERY.try_lock().map_err(|_| "index busy")?;
+    let query = encode_text(query.chars().take(512).collect(), false).await?;
+    let mut rows = manager
+        .text_vectors(SPACE)
+        .await
+        .map_err(|_| "memory index unavailable")?;
+    let mut results = Vec::new();
+    // Bounded catch-up after first launch or a model revision change.
+    let mut remaining = 8;
+    for (card, cached) in rows.drain(..).rev() {
+        if !card.enabled || !card.is_valid_now() || card.content.chars().count() > 140 {
+            continue;
+        }
+        let vector = match cached {
+            Some(v) => v,
+            None if remaining > 0 => {
+                remaining -= 1;
+                let v = encode_text(card.content.clone(), true).await?;
+                if !manager
+                    .store_vector(&card, SPACE, &v)
+                    .await
+                    .map_err(|_| "memory index unavailable")?
+                {
+                    continue;
+                }
+                v
+            }
+            None => continue,
+        };
+        if vector.len() != query.len() {
+            continue;
+        }
+        let score = query.iter().zip(&vector).map(|(a, b)| a * b).sum::<f32>();
+        if score.is_finite() {
+            results.push((card.id, card.updated_at, score.clamp(-1., 1.)));
+        }
     }
-
-    let service = EmbeddingService::new(model_path)?;
-    EMBEDDING_SERVICE
-        .set(Mutex::new(service))
-        .map_err(|_| EmbeddingError("Embedding service already initialized".to_string()))?;
-
-    log::info!("[Embedding] Service initialized successfully");
-    Ok(())
-}
-
-pub fn get_embedding_service() -> Result<&'static Mutex<EmbeddingService>, EmbeddingError> {
-    if let Some(service) = EMBEDDING_SERVICE.get() {
-        return Ok(service);
-    }
-    // 启动不再预初始化 Embedding（首次使用懒加载）。模型缺失时 init 返回
-    // Err，向下落到未初始化错误——与过去的失败语义一致，只是延后。
-    let _ = init_embedding_service();
-    EMBEDDING_SERVICE
-        .get()
-        .ok_or_else(|| EmbeddingError("Embedding service not initialized".to_string()))
-}
-
-pub fn embed_text(text: &str) -> Result<Vec<f32>, EmbeddingError> {
-    let service = get_embedding_service()?;
-    let service = service
-        .lock()
-        .map_err(|e| EmbeddingError(format!("Lock error: {}", e)))?;
-    service.embed(text)
-}
-
-pub fn embed_texts(texts: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
-    let service = get_embedding_service()?;
-    let service = service
-        .lock()
-        .map_err(|e| EmbeddingError(format!("Lock error: {}", e)))?;
-    service.embed_batch(texts)
-}
-
-pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() || a.is_empty() {
-        return 0.0;
-    }
-    let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
-    let norm_a: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let norm_b: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm_a == 0.0 || norm_b == 0.0 {
-        return 0.0;
-    }
-    dot / (norm_a * norm_b)
+    Ok(results)
 }

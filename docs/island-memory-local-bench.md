@@ -2,31 +2,22 @@
 
 2026-12-14 · [返回设计](island-memory-design.md) · Windows，i9-13980HX，CPU。以下为小样本可行性测试，未测产品端到端、GPU、音频或真实用户材料。模型下载到临时目录，测试仅用合成数据。
 
-## 1. MinishLab 的新选择
+## 1. 当前文字编码器
 
-[model2vec-rs v0.6.1](https://github.com/MinishLab/model2vec-rs/releases/tag/v0.6.1) 在 12 月 12 日发布。[上游文档](https://github.com/MinishLab/model2vec-rs/tree/v0.6.1) 支持静态稠密编码、INT8、连续输出 encode_flat 和 SparseStaticModel。新版能把文本编码得很轻，不能把像素或声音直接映射到文字空间。
-
-| 模型 | 本地文件量 | 适用范围 |
-|---|---:|---|
-| [现有 qhoxie 256d](https://huggingface.co/qhoxie/embeddinggemma-model2vec-256d) | 133.1 MiB | 现有静态蒸馏文字权重，保留对照 |
-| [Blink Multilingual 64M INT8](https://huggingface.co/minishlab/blink-multilingual-64M-int8/tree/6221f95907a4522e78e9e7663ec65bf86edcffa7) | 72.1 MiB | MIT，多语种 256d，小包优先候选。卡片基准来自浮点版 |
-| [Shimmer Multilingual](https://huggingface.co/minishlab/shimmer-multilingual/tree/0d2f5d5c8001f6f7e6ac66c7c803b0b0a19d9d3d) | 32.0 MiB | MIT，25 万词表稀疏表示，encode_query 和 encode_document 分开，CSR 点积。不得展开成稠密向量 |
-| [Blink 8M](https://huggingface.co/minishlab/blink-8M) / [Blink Code INT8](https://huggingface.co/minishlab/blink-code-16M-int8) | 未实测 | 前者主打英文，后者可做代码片段专项，两者均不作为中文助手通用默认 |
-
-文件量按 safetensors 和 tokenizer.json 合计。客户端 desktop 与 inference 两份 Cargo.toml 和锁文件仍用 0.1.4。应先在隔离测试中仅升级库、固定旧权重回放，再换权重。核对归一化、批处理、空串、截断、Windows 打包和离线加载。现有 embedding.rs 的全局 OnceCell、互斥锁及其他调用方保持不变，灵动岛单独注入编码器。升级失败只关闭新通道。不要在相同目录覆盖旧模型。
+客户端只使用 EmbeddingGemma 2 031f0d4b 的 UD-Q4_K_XL GGUF。文字路径使用预编译 b12977 CPU，mean pooling、768 维和 L2 归一化，独立于媒体投影。SQLite 按卡片 ID 和编码空间保存向量。更改卡片时在同一事务中失效，延迟到达的编码结果须匹配版本。
 
 ## 2. 中文短句对照
 
-Python 3.12 使用 model2vec-rs 0.6.1 的 Rust 绑定加载三份本地模型。34 条合成记录各配一个改写查询，在相同 34 条记录中检索。含朗读与静音、操作先后、项目甲乙、E1024/E1042、会议音频与纪要、翻译方向、谁发给谁等。无过滤、无词法加分。唯一金标，若同分组跨过 K 则从严记未命中，容差 1e−6。单条热查询编码计时 340 次，含绑定调用，不含数据库。
+历史对照采用三份静态权重。34 条合成记录各配一个改写查询，在相同 34 条记录中检索。含朗读与静音、操作先后、项目甲乙、E1024/E1042、会议音频与纪要、翻译方向、谁发给谁等。无过滤、无词法加分。唯一金标，若同分组跨过 K 则从严记未命中，容差 1e−6。单条热查询编码计时 340 次，含绑定调用，不含数据库。
 
 | 模型 | 严格 Top 1 | 严格 Top 3 | 编码中位数 |
 |---|---:|---:|---:|
-| 现有权重 | 16/34 | 31/34 | 16.7 µs |
+| 旧静态权重 | 16/34 | 31/34 | 16.7 µs |
 | Blink 多语种 INT8 | 18/34 | 29/34 | 2.3 µs |
 | Shimmer 多语种 | 16/34 | 25/34 | 2.6 µs |
 | Blink + Shimmer 等权 RRF | 15/34 | 27/34 | 未单测 |
 | EmbeddingGemma 2 Q4 前 256 维 | 29/34 | 32/34 | 另一次 10 条查询约 26–29 ms |
-| 现有权重 + EmbeddingGemma 2 等权 RRF | 23/34 | 32/34 | 未单测 |
+| 旧静态权重 + EmbeddingGemma 2 等权 RRF | 23/34 | 32/34 | 未单测 |
 | Blink + EmbeddingGemma 2 等权 RRF | 24/34 | 30/34 | 未单测 |
 
 RRF 用 1/(60 + 从 1 开始的名次)，并列取平均名次。两个静态稠密模型对“先导出再校对”和“先校对再导出”余弦均约 1。增强模型仍错过客户端错误码、只存草稿、构建失败、翻译方向和文件收件人各一例。由此决定保留确定性槽位与原句核对，暂不默认融合所有模型。样本少且单金标有歧义，不能据两条差距宣称普遍领先。
@@ -58,7 +49,7 @@ ONNX Runtime 1.32.0 CPU，算子内 4 线程。用快照 tokenizer 和检索前�
 
 b12977 服务端默认随机生成媒体占位符。以 prompt_string + multimodal_data 请求 /v1/embeddings 时，直接套用文档示例的固定占位符曾返回 500。测试进程用 LLAMA_MEDIA_MARKER 显式约定一致的值后通过。产品集成应为独立子进程生成唯一标记，避免与用户文本混淆，独立管理聊天和记忆实例。
 
-尚未验收真实录音语义检索、视频、多后端推理、应用内调度及跨版本回归。保留 Model2Vec、选区与 ASR 退路。不得把 ONNX 探针指标当作 GGUF 结果。
+尚未验收真实录音语义检索、视频、多后端推理、应用内调度及跨版本回归。保留选区与 ASR 退路。不得把 ONNX 探针指标当作 GGUF 结果。
 
 ## 4. 本地索引选择
 
@@ -72,22 +63,15 @@ b12977 服务端默认随机生成媒体占位符。以 prompt_string + multimod
 
 随机高维数据对近似检索不利，结果仅描述此配置。万条 256d f32 每空间约 9.77 MiB。首版无需另装向量服务。真实授权分片精确扫描持续超过 10 ms P95 时，才评估 USearch 或 [hnsw_rs](https://crates.io/crates/hnsw_rs)，要求相对精确结果 Recall@5 ≥ 98%，重建期间撤销仍即时生效。Python 实测不代表 Rust 或客户端延迟。
 
-## 5. 桌面端静态模型的中文补召回校准
+## 5. 文字召回复测
 
-2026-12-14 用客户端 release 依赖中的 Rust StaticModel 加载本机 embeddinggemma-model2vec-256d，开启归一化，检查每个输出含 256 个有限值。同批 8 张卡片按点积降序排列，以下列出最接近的两项和目标的实际名次。
+运行 `cargo test --release -p ai00-x-desktop --lib local_text_retrieval -- --ignored --nocapture`。测试按检索任务分别格式化文档与问题，记录八个中文改写和四个无关问句的前两名。
 
-| 卡片 | 查询 | 第一名 | 第二名 | 目标名次 |
-|---|---|---:|---:|---:|
-| 出差通常坐高铁 | 商务旅行选哪种交通工具 | .506 | .411 | 2 |
-| 周报先写结论 | 每周总结的开头怎么写 | .556 | .327 | 1 |
-| 默认使用中文回复 | 和我交流用哪种语言 | .458 | .341 | 2 |
-| 会议开始前十分钟提醒 | 开会提前多久通知我 | .539 | .347 | 1 |
-| 截图保存在桌面 | 屏幕快照存在哪里 | .538 | .433 | 1 |
-| 咖啡不加糖 | 喝拿铁喜欢甜的吗 | .598 | .382 | 1 |
-| 我的称呼是小周 | 我叫什么名字 | .543 | .128 | 1 |
-| 导航时避开高速 | 开车路线有什么偏好 | .376 | .371 | 2 |
+本机 768 维 EG2 纯文字实测，冷启动及八条文档共 1.268 秒，随后 12 次查询编码 10.83 至 17.44 ms。八条改写中七条 Top1，八条都在 Top2。导航问题的第一名为出差交通，领先仅 0.0039。四条无关问题最高相似度达 0.7731。纯语义补充暂要求至少 0.75 且领先 0.08，只有一条候选时至少 0.80。小样本参与调参，不属于盲测。
 
-无关查询“明天会下雨吗”“讲个笑话”“吃饭了吗”“怎么炒鸡蛋”的最高分依次为 .398、.454、.391、.464。纯语义补充暂要求最高分 ≥ 0.52 且领先 ≥ 0.08。这组数据用于调参，不能替代盲测。以上名次只描述原始向量，未经过产品的关键词融合、语义门槛或上下文预算。前端的 30 组编号回放使用模拟接口，单独验证无向量降级。
+### 5.1 TriviumDB 0.9.5 对照
+
+Windows Rust release 独立探针，768 维 f32，三个节点 A、B、C，范围依次为 a、b、a。边 A → B → C。查询向量等于 A，与 B、C 正交。`search_hybrid_grouped` 使用精确检索，top_k、recall_k、rerank_k 均为 1，min_score 为 0.01。深度 0 仅返回 A。深度 2 无过滤时图结果为 B，加上范围等于 a 的 payload_filter 后图结果为 C。删除 B、flush 重开后无图结果。过滤返回节点不能保证路径隔离。若引入该库，需按授权域隔离或在宿主逐跳筛选。正文索引登记与 payload 分开，故障恢复要有可重建来源。见[稳定版接口](https://github.com/Astrmira/TriviumDB/blob/v0.9.5/docs/api-reference.md)和[持久化说明](https://github.com/Astrmira/TriviumDB/blob/v0.9.5/docs/security.md)。
 
 ## 6. 灵动岛截图索引实测
 
