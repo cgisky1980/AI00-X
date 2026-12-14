@@ -18,9 +18,12 @@ export async function getDefaultPrimaryModel(): Promise<string | null> {
 
     
     const allModels = await configManager.getConfig<any[]>('ai.models') || [];
+    const isLocalRef = primaryModelId === 'rwkv-local'
+      || primaryModelId.startsWith('gguf-local:')
+      || primaryModelId.startsWith('local-model:');
     const targetModel = allModels.find(m => m.id === primaryModelId);
 
-    if (!targetModel) {
+    if (!targetModel && !isLocalRef) {
       log.error('Model configuration not found', { 
         primaryModelId, 
         availableIds: allModels.map(m => m.id) 

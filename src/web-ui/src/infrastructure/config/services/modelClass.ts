@@ -8,6 +8,8 @@
  * 数据层（ai.models）不变，仅 UI 层按此分类呈现。
  */
 import type { AIModelConfig } from '../types';
+import { invoke } from '@tauri-apps/api/core';
+import { configManager } from './ConfigManager';
 
 export type ModelClass = 'local' | 'ai00-api' | 'custom';
 
@@ -29,4 +31,42 @@ export const classifyModel = (m: AIModelConfig): ModelClass =>
 export const getGgufModelDisplayName = (modelName: string): string => {
   const fileName = modelName.split(/[\\/]/).pop() || modelName;
   return fileName.replace(/\.gguf$/i, '');
+};
+
+/** 是否为本地模型引用（RWKV / llama.cpp GGUF / curated 本地包）。 */
+export const isLocalModelRef = (ref: string | null | undefined): ref is string => {
+  const value = (ref ?? '').trim();
+  return value === 'rwkv-local'
+    || value.startsWith('gguf-local:')
+    || value.startsWith('local-model:');
+};
+
+/**
+ * 当前用户选择的本地对话模型引用（灵动岛等固定本地入口使用）。
+ *
+ * 优先级：
+ * 1. 用户显式选了本地槽位 → 沿用（Spark 的 `gguf-local:<路径>` 或 RWKV 的
+ *    `rwkv-local`）；
+ * 2. 否则默认用已就绪的 GGUF 本地模型（Spark-X2.6），实现「本地对话默认
+ *    Spark」；
+ * 3. 都没有 → 回落到 RWKV，保持旧机器可用。
+ */
+export const resolveLocalChatRef = async (): Promise<string> => {
+  try {
+    const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models');
+    const ref = (defaults?.primary ?? '').trim();
+    if (isLocalModelRef(ref)) return ref;
+  } catch {
+    // 配置尚未就绪：继续走默认本地模型
+  }
+  try {
+    const catalog = await invoke<Array<{ key: string; downloaded: boolean; resolved_path?: string | null }>>(
+      'gguf_builtin_catalog',
+    );
+    const ready = catalog.find(entry => entry.downloaded && entry.resolved_path);
+    if (ready) return `local-model:${ready.key}`;
+  } catch {
+    // 非 Tauri 环境或目录不可用：回落 RWKV
+  }
+  return 'rwkv-local';
 };

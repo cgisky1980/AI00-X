@@ -74,6 +74,19 @@ async fn call_once(
         }
         (Some(mode), _) => Some(serde_json::json!({"state_mode": mode})),
     };
+    // GGUF 本地（Spark 等）：一次性调用都是短任务（岛上闲聊/摘要/旁白），
+    // 默认关闭 thinking，避免几十秒推理拖慢交互；调用方自定义 body 优先。
+    let extra_body = if model_id.starts_with("gguf-local:") {
+        let mut map = match extra_body {
+            Some(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+        map.entry("chat_template_kwargs".to_string())
+            .or_insert_with(|| serde_json::json!({"enable_thinking": false}));
+        Some(serde_json::Value::Object(map))
+    } else {
+        extra_body
+    };
     let call = client.send_message_with_extra_body(messages, None, extra_body);
     let response = tokio::time::timeout(Duration::from_secs(timeout_secs), call)
         .await
@@ -146,6 +159,19 @@ pub async fn ai_complete_once(
     // AI00S_AUTH_TOKEN 是进程内存态——从 Vault 兜底恢复（幂等，已有则秒回）。
     let _ = crate::auth::ensure_auth_synced().await;
 
+    // 显式本地模型引用（Spark 等 GGUF / curated 本地包）：先确保引擎已加载该模型
+    // 并写入 client_factory 的全局 base URL，否则解析会直接报未启动。
+    // 激活返回的是 client_factory 能解析的引用（如 local-model:spark → gguf-local:路径）。
+    let model_id = if request.model_id.starts_with("gguf-local:")
+        || request.model_id.starts_with("local-model:")
+    {
+        crate::local_models::activate(&request.model_id)
+            .await
+            .map_err(|error| format!("local model unavailable: {error}"))?
+    } else {
+        request.model_id.clone()
+    };
+
     let mut messages: Vec<AIMessage> = Vec::new();
     let system_prompt = request
         .system_prompt
@@ -170,7 +196,7 @@ pub async fn ai_complete_once(
     let mode = request.state_mode.as_deref();
     let (text, model, effective_mode) = match call_once(
         factory,
-        &request.model_id,
+        &model_id,
         messages.clone(),
         request.timeout_secs,
         mode,
@@ -190,14 +216,7 @@ pub async fn ai_complete_once(
                 "[ai-once] auth failure recovered (refresh={:?}), retrying once",
                 refreshed.is_ok()
             );
-            call_once(
-                factory,
-                &request.model_id,
-                messages,
-                request.timeout_secs,
-                mode,
-            )
-            .await?
+            call_once(factory, &model_id, messages, request.timeout_secs, mode).await?
         }
         Err(error) => return Err(error),
     };

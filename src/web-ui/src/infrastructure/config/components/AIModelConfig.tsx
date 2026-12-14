@@ -977,7 +977,13 @@ const AIModelConfig: React.FC = () => {
       if (!editingConfig.id) {
         try {
           const currentDefaultModels = await configManager.getConfig<Record<string, unknown>>('ai.default_models') || {};
-          const primaryModelExists = currentDefaultModels.primary && fullModels.some(m => m.id === currentDefaultModels.primary);
+          const primaryRef = typeof currentDefaultModels.primary === 'string' ? currentDefaultModels.primary : '';
+          // 本地槽位（rwkv-local / gguf-local:<路径> / local-model:<id>）不在 ai.models 里，
+          // 但同样是合法 primary，不能被新增自定义模型覆盖。
+          const isLocalPrimary = primaryRef === 'rwkv-local'
+            || primaryRef.startsWith('gguf-local:')
+            || primaryRef.startsWith('local-model:');
+          const primaryModelExists = primaryRef && (isLocalPrimary || fullModels.some(m => m.id === primaryRef));
           if (!primaryModelExists) {
             await configManager.setConfig('ai.default_models', {
               ...currentDefaultModels,

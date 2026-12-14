@@ -14,6 +14,9 @@ export interface ModelSelectionRadioProps {
   size?: 'small' | 'medium';
 }
 
+const isLocalRef = (value: string): boolean =>
+  value === 'rwkv-local' || value.startsWith('gguf-local:') || value.startsWith('local-model:');
+
 const isSpecialModel = (value: string): value is 'primary' | 'fast' | 'rwkv-local' => {
   return value === 'primary' || value === 'fast' || value === 'rwkv-local';
 };
@@ -33,12 +36,12 @@ export const ModelSelectionRadio: React.FC<ModelSelectionRadioProps> = ({
   const selectionType = useMemo<'primary' | 'fast' | 'local' | 'custom'>(() => {
     if (value === 'primary') return 'primary';
     if (value === 'fast') return 'fast';
-    if (value === 'rwkv-local') return 'local';
+    if (isLocalRef(value)) return 'local';
     return 'custom';
   }, [value]);
 
   const customModelId = useMemo(() => {
-    return isSpecialModel(value) ? undefined : value;
+    return isSpecialModel(value) || isLocalRef(value) ? undefined : value;
   }, [value]);
 
   const handleSelectionChange = (selection: 'primary' | 'fast' | 'local' | 'custom') => {
@@ -46,7 +49,8 @@ export const ModelSelectionRadio: React.FC<ModelSelectionRadioProps> = ({
       const newModelId = customModelId || models[0]?.id || 'primary';
       onChange(newModelId);
     } else if (selection === 'local') {
-      onChange('rwkv-local');
+      // 保留已选的本地槽位（RWKV / GGUF），没有时才回落到 RWKV。
+      onChange(isLocalRef(value) ? value : 'rwkv-local');
     } else {
       onChange(selection);
     }

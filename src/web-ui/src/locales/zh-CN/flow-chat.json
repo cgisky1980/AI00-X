@@ -1016,7 +1016,8 @@
       "downloading": "下载中",
       "defaultBadge": "默认",
       "downloaded": "已下载",
-      "unavailable": "暂未提供"
+      "unavailable": "暂未提供",
+      "localFileMissing": "本地文件缺失（放入 models/llm 后重启）"
     },
     "customModels": {
       "sectionTitle": "自定义模型API",

@@ -11,6 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@ai00-x/design-system/r
 import { refreshRegions } from '../../../infrastructure/overlay'
 import { useIslandMaterials, type IslandMaterial, type IslandScreenRect } from '../store/islandMaterials'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
+import { resolveLocalChatRef } from '@/infrastructure/config/services/modelClass'
 import type { AiCompleteOnceStreamRequest } from '@/infrastructure/api/service-api/AIApi'
 import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/DshAPI'
 import {
@@ -260,7 +261,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
 
   function queueSummary(topicId?: string) {
-    if (topicId && !isIslandMemoryWithheld()) void rollTopicSummary(topicId, 'rwkv-local')
+    if (topicId && !isIslandMemoryWithheld()) {
+      // 摘要跟随用户当前选择的本地对话模型（Spark / RWKV）。
+      void resolveLocalChatRef().then(ref => rollTopicSummary(topicId, ref))
+    }
   }
 
   async function narrateTask(request: string, facts: unknown): Promise<string> {
@@ -270,12 +274,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const body = record.error ? `错误：${String(record.error)}`
         : `已完成：${String(record.evidence || '没有更多细节。')}`
       const p = getIslandPersona()
+      const localRef = await resolveLocalChatRef()
       // v6 chat state 只有中文数据：非中文界面退回无 state 的本地推理，
       // 避免英文 prompt 落到中文 state 上答出中文/中英混杂。
-      const chatState = chatLanguageLabel(currentLanguage) === 'Chinese' ? 'chat' as const : undefined
+      // state 只属于 RWKV（Spark 走 llama.cpp 无状态协议）。
+      const chatState = localRef === 'rwkv-local' && chatLanguageLabel(currentLanguage) === 'Chinese'
+        ? 'chat' as const : undefined
       // 工具结果统一进 chat state：与搜索同一条「tool_result → 最终回答」出口。
       const reply = await aiApi.completeOnce({
-        modelId: 'rwkv-local',
+        modelId: localRef,
         timeoutSecs: 45,
         stateMode: chatState,
         history: [],
@@ -472,6 +479,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       return stream.text
     }
+    // 本轮本地模型（Spark / RWKV）：catch 分支也要用于诊断，放在 try 外。
+    const localRef = await resolveLocalChatRef()
     try {
       const requestText = outcome.desk.messages.at(-2)?.text ?? ''
       const pendingSlot = pendingTool.current?.topicId === topicId ? pendingTool.current : undefined
@@ -550,7 +559,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const completeChat = async (request: Parameters<typeof aiApi.completeOnce>[0]) => {
         if (stale()) throw new Error('Cancelled')
         // v6 chat state 只有中文数据：非中文界面不装载 state（见 narrateTask 同口径）。
-        const chatMode = images.length === 0 && chatLanguageLabel(currentLanguage) === 'Chinese'
+        const chatMode = localRef === 'rwkv-local' && images.length === 0
+          && chatLanguageLabel(currentLanguage) === 'Chinese'
           && stateArm('chat') === 'enabled' ? 'chat' : undefined
         if (images.length) return aiApi.completeOnce(request)
         // 回答一律本地生成；只有“网页总结”这类总结任务交远端。远端失败回退本地。
@@ -592,13 +602,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           // chat state 的 system 逐行对齐 v6 训练集（身份/语言/性格语气/用户资料/
           // Speaking style）；情绪与动作由 JEV 负责，state 只输出纯文本。
           const singleTurn = {
-            // state_mode 只对本地 RWKV 生效；分模式 chat 必须把回答落到本地，
-            // 路由仍可用设置里的远程模型，二者互不牵连。
-            ...request, modelId: 'rwkv-local', stateMode: chatMode, history: [],
+            // state_mode 只对本地 RWKV 生效；Spark 走 llama.cpp 无状态协议。
+            ...request, modelId: localRef, stateMode: chatMode, history: [],
             systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', chatLanguageLabel(currentLanguage)),
             userPrompt: renderChatUser(context, requestText),
           }
-          fallbackRequest = { ...singleTurn, stateMode: undefined, modelId: 'rwkv-local' }
+          fallbackRequest = { ...singleTurn, stateMode: undefined, modelId: localRef }
           // 旧版搜索回退要等完整文本判断工具调用；中文检索回答会被 groundedSearchReply
           // 按证据改写，边播原文会和落库文本不一致——这两类都等定稿后再播。
           const response = allowLegacyChatSearch || chineseSearch || !isTauri()
@@ -607,7 +616,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           if (stale()) throw new Error('Cancelled')
           if (response.stateMode) {
             recordIslandIntent({
-              source: response.model ?? 'rwkv-local',
+              source: response.model ?? localRef,
               label: 'chat',
               confidence: 1,
               stateMode: response.stateMode,
@@ -639,17 +648,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           }
           return response
         } catch {
-          recordIslandIntent({ source: 'rwkv-local', label: 'state:chat 回退', confidence: 0, stateMode: chatMode })
-          // 回退也用紧凑的 singleTurn，避免整段 JSON 资料让本地 3B 超时。
+          recordIslandIntent({ source: localRef, label: 'state:chat 回退', confidence: 0, stateMode: chatMode })
+          // 回退也用紧凑的 singleTurn，避免整段 JSON 资料让本地模型超时。
           if (stale()) throw new Error('Cancelled')
-          return aiApi.completeOnce(fallbackRequest ?? { ...request, modelId: 'rwkv-local' })
+          return aiApi.completeOnce(fallbackRequest ?? { ...request, modelId: localRef })
         }
       }
       const direct = chineseSearch && directSearchReply(searchPages, chineseSearch.status)
       answer = direct ?? (page && !documentText && !images.length && !hasSelection
         ? '我读不到当前网页的正文。可以截取网页或选中正文后再让我总结。'
         : (await completeChat({
-        modelId: images.length ? 'image_understanding' : 'rwkv-local',
+        modelId: images.length ? 'image_understanding' : localRef,
         // 本地 3B 的 chat state 首轮/长上下文经常超过 15s 默认超时，统一给 45s。
         timeoutSecs: 45,
         userPrompt: images.length ? JSON.stringify([{ type: 'text', text: prompt }, ...images]) : prompt,
@@ -674,7 +683,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       if (stale()) return discarded
       retry = true
       if (source === '语音') setDraft(value => value || outcome.desk.messages.at(-2)?.text || '')
-      recordIslandIntent({ source: 'rwkv-local', label: '回答失败', confidence: 0 })
+      recordIslandIntent({ source: localRef, label: '回答失败', confidence: 0 })
       answer = '模型回答失败，原话已保留，可以切换模型后重试。'
     }
     if (stale()) return discarded

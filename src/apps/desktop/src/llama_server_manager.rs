@@ -235,11 +235,18 @@ fn read_gguf_meta(path: &Path) -> (String, u64) {
     }
 }
 
+/// 本地 GGUF 运行时上下文上限。
+///
+/// 模型训练上下文可能远大于本机可承受的 KV cache（Spark-X2.6 标称 1M），
+/// llama-server 会按 `-c` 实际分配显存，因此通告/启动统一截到该档位。
+const LOCAL_GGUF_MAX_CONTEXT: u32 = 32768;
+
 pub fn gguf_context_window(path: &Path) -> Option<u32> {
     let (_, trained_context) = read_gguf_meta(path);
     u32::try_from(trained_context)
         .ok()
         .filter(|tokens| *tokens > 0)
+        .map(|tokens| tokens.min(LOCAL_GGUF_MAX_CONTEXT))
 }
 
 /// GGUF 是否含 MTP（nextn）投机解码层。b10837 起 llama-server 带
@@ -935,6 +942,8 @@ pub struct BuiltinGgufEntry {
     /// 就绪时可直接使用的 GGUF 绝对路径（models/llm 落盘即就绪）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_path: Option<String>,
+    /// 是否提供内置下载（false = 仅本机手动放置，缺失时前端不拉起下载）。
+    pub downloadable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -950,10 +959,20 @@ struct BuiltinCatalogModel {
     download_dir: &'static str,
 }
 
-/// 内置 GGUF 目录。对话模型支持已收窄为仅 RWKV 3B（.st 走 rwkv 引擎，
-/// 见 rwkv_llm::BUILTIN_RWKV）；GGUF 对话模型（Qwen3.8/Spark-X2.5/MiniCPM5）
-/// 的内置登记已移除（2026-09-10），已下载文件保留但不再出现在目录/下载列表。
-const BUILTIN_GGUF: &[BuiltinCatalogModel] = &[];
+/// 内置 GGUF 目录（本地对话模型切换档）。
+///
+/// 2026-12-14 起提供 Spark-X2.6-4B-Q8 本地槽位，与 RWKV 3B 并列可切换；
+/// 用户决策「仅本机使用」：`download_repo` 留空 → 不提供内置下载，只按
+/// `models/llm/<file>` 就绪判定。原有 Qwen3.8/MiniCPM5 等登记保持移除。
+const BUILTIN_GGUF: &[BuiltinCatalogModel] = &[BuiltinCatalogModel {
+    key: "spark-x2.6-4b-q8",
+    display: "Spark-X2.6 4B",
+    file_rel: "llm/Spark-X2.6-4B-Q8_0.gguf",
+    size_bytes: 4_375_021_824,
+    gguf_file: "Spark-X2.6-4B-Q8_0.gguf",
+    download_repo: "",
+    download_dir: "",
+}];
 
 /// 仓库内相对路径（空 download_dir = 仓库根）。
 fn builtin_repo_path(entry: &BuiltinCatalogModel) -> String {
@@ -1002,6 +1021,7 @@ pub fn gguf_builtin_catalog() -> Vec<BuiltinGgufEntry> {
                 size_bytes: m.size_bytes,
                 downloaded: resolved_path.is_some(),
                 resolved_path,
+                downloadable: !m.download_repo.is_empty(),
             }
         })
         .collect()
@@ -1014,6 +1034,12 @@ pub async fn gguf_builtin_download(key: String) -> Result<String, String> {
         .iter()
         .find(|m| m.key == key)
         .ok_or_else(|| format!("unknown builtin gguf model: {key}"))?;
+    if entry.download_repo.is_empty() {
+        return Err(format!(
+            "{} 仅支持本机手动放置：请把 {} 放入 models/llm/ 后重启客户端",
+            entry.display, entry.gguf_file
+        ));
+    }
     let (primary, fallback) = builtin_urls(entry);
     // ModelScope 与 HF 同仓镜像（sync-models.py 双推），国内直连最稳
     let ms_url = format!(

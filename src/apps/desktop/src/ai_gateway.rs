@@ -984,13 +984,12 @@ async fn local_rwkv_sse(
     // 分模式请求固定 ChatML（`System:/User:/Assistant: `）：与岛上训练数据同源，
     // 且实测 3B 在 Instruction 形态下会自由续写、不出 JSON。零态/模式态共用
     // 同一模板，A/B 才只差初始 state。
-    let prompt =
-        openai_messages_to_rwkv_prompt_ex(
-            &messages,
-            tools.as_deref(),
-            state_mode.is_some(),
-            matches!(state_mode, Some(StateMode::Dispatch)),
-        );
+    let prompt = openai_messages_to_rwkv_prompt_ex(
+        &messages,
+        tools.as_deref(),
+        state_mode.is_some(),
+        matches!(state_mode, Some(StateMode::Dispatch)),
+    );
     let is_instruction_format = prompt.starts_with("Instruction: ");
 
     let mut stop = rwkv_stop_sequences(is_instruction_format, has_tools);

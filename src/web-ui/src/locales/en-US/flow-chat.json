@@ -1018,7 +1018,8 @@
       "downloading": "Downloading",
       "defaultBadge": "Default",
       "downloaded": "Downloaded",
-      "unavailable": "Not available yet"
+      "unavailable": "Not available yet",
+      "localFileMissing": "Local file missing (place it in models/llm and restart)"
     },
     "customModels": {
       "sectionTitle": "Custom Model APIs",

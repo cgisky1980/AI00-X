@@ -10,6 +10,19 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 const BUNDLED: &str = include_str!("../../../../local-models-manifest.json");
+/// 内置 GGUF 对话模型（仅本机放置，不在 curated 清单里）：虚拟 `local-model:` id。
+///
+/// 会话/组合持久化用这个稳定 id，不把本机绝对路径写进配置；激活时再解析到
+/// `models/llm/` 实际文件，缺失则回退 RWKV（保证未放模型的环境仍可用）。
+pub const BUILTIN_SPARK_REF: &str = "local-model:spark-x2.6-4b-q8";
+const BUILTIN_SPARK_FILE: &str = "llm/Spark-X2.6-4B-Q8_0.gguf";
+const BUILTIN_SPARK_CONTEXT: u32 = 32768;
+
+fn builtin_spark_path() -> Option<PathBuf> {
+    let path = crate::runtime::get_models_dir().join(BUILTIN_SPARK_FILE);
+    path.is_file().then_some(path)
+}
+
 const SOURCES: &[&str] = &[
     "https://modelscope.cn/models/cgisky/Ai00-X/resolve/master/local-models-manifest.json",
     "https://huggingface.co/cgisky/ai00-x/resolve/main/local-models-manifest.json",
@@ -251,7 +264,7 @@ pub async fn local_model_catalog(refresh: bool) -> Vec<CatalogEntry> {
 
 pub fn installed_models() -> Vec<(String, String, Option<u32>)> {
     let bundled = parse_catalog(BUNDLED.as_bytes()).expect("valid bundled model manifest");
-    cached_catalog()
+    let mut out: Vec<(String, String, Option<u32>)> = cached_catalog()
         .into_iter()
         .filter_map(|release| {
             let (installed_release, path) = installed(&release.id)?;
@@ -278,7 +291,15 @@ pub fn installed_models() -> Vec<(String, String, Option<u32>)> {
                 context_window,
             ))
         })
-        .collect()
+        .collect();
+    if builtin_spark_path().is_some() {
+        out.push((
+            BUILTIN_SPARK_REF.to_string(),
+            "Spark-X2.6 4B".to_string(),
+            Some(BUILTIN_SPARK_CONTEXT),
+        ));
+    }
+    out
 }
 
 #[tauri::command]
@@ -415,6 +436,13 @@ async fn install(release: &ModelRelease) -> Result<(), String> {
 }
 
 pub async fn activate(reference: &str) -> Result<String, String> {
+    if reference == BUILTIN_SPARK_REF {
+        // 本机放置的 Spark：缺失时回退 RWKV，保证组合/会话在未放模型的环境仍可用。
+        return match builtin_spark_path() {
+            Some(path) => activate_gguf(&path.to_string_lossy()).await,
+            None => Ok("rwkv-local".into()),
+        };
+    }
     if let Some(id) = reference.strip_prefix("local-model:") {
         if !valid_id(id) {
             return Err("Invalid local model ID".into());

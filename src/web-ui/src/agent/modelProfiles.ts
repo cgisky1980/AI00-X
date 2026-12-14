@@ -56,11 +56,13 @@ export interface AgentModelProfile {
 
 const PROFILES_KEY = 'ai00x.agent.modelProfiles.v1';
 const ACTIVE_KEY = 'ai00x.agent.activeProfile.v1';
-/** 默认组合迁移标记（v3：默认从「全远程」改为「本地RWKV+远程」两条混合组合）。 */
-const DEFAULT_MIGRATED_KEY = 'ai00x.agent.defaultProfileMigrated.v3';
+/** 默认组合迁移标记（v4：默认从「本地 RWKV + 远程」改为「本地 Spark + 远程」）。 */
+const DEFAULT_MIGRATED_KEY = 'ai00x.agent.defaultProfileMigrated.v4';
 
 export const MODEL_REMOTE = 'ai00-api';
 export const MODEL_RWKV = 'rwkv-local';
+/** 本地 Spark 虚拟引用：激活时解析到本机 GGUF，缺失回退 RWKV。 */
+export const MODEL_SPARK = 'local-model:spark-x2.6-4b-q8';
 /** 智能路由入口：保留为引擎引用（存量会话/配置兼容），不再作为可选预设。 */
 export const MODEL_AUTO = 'ai00-auto';
 
@@ -69,10 +71,10 @@ export const REMOTE_DEEPSEEK = 'ai00s:deepseek-v4.1-flash';
 export const REMOTE_QWEN = 'ai00s:qwen3.8-flash';
 
 /**
- * 内置组合（2026-11-22 起）：两条「本地 RWKV + 远程强模型」混合组合。
+ * 内置组合（2026-12-14 起）：两条「本地 Spark + 远程强模型」混合组合。
  *
- * 分工一致：远端强模型负责规划/终审与失败兜底，本地 RWKV 负责执行/评审/调研。
- * 两条只差远端模型（DeepSeek / Qwen3.8-Flash），默认第一条。
+ * 分工一致：远端强模型负责规划/终审与失败兜底，本地 Spark 负责执行/评审/调研。
+ * Spark 缺失时虚拟引用回退 RWKV；RWKV 仍可在单一模型/自定义组合里选择。
  */
 export const PROFILE_LOCAL_DEEPSEEK = 'local-rwkv-deepseek';
 export const PROFILE_LOCAL_QWEN = 'local-rwkv-qwen';
@@ -81,23 +83,23 @@ export const PROFILE_LOCAL_QWEN = 'local-rwkv-qwen';
 function mixedModels(remote: string): Record<AgentStage, string> {
   return {
     plan: remote,
-    execute: MODEL_RWKV,
-    review: MODEL_RWKV,
+    execute: MODEL_SPARK,
+    review: MODEL_SPARK,
     fallback: remote,
-    research: MODEL_RWKV,
+    research: MODEL_SPARK,
   };
 }
 
 export const BUILTIN_PROFILES: AgentModelProfile[] = [
   {
     id: PROFILE_LOCAL_DEEPSEEK,
-    name: '本地RWKV+远程DeepSeek',
+    name: '本地Spark+远程DeepSeek',
     builtin: true,
     models: mixedModels(REMOTE_DEEPSEEK),
   },
   {
     id: PROFILE_LOCAL_QWEN,
-    name: '本地RWKV+远程Qwen3.8 flash',
+    name: '本地Spark+远程Qwen3.8 flash',
     builtin: true,
     models: mixedModels(REMOTE_QWEN),
   },
@@ -201,10 +203,11 @@ export function setActiveProfileId(id: string | null): void {
 
 /**
  * 一次性迁移：旧内置组合都是「全远程」（另有上一版临时 id `local-remote`），
- * 现改为两条「本地RWKV+远程」混合组合。
+ * 现改为两条「本地 Spark + 远程」混合组合。
  *
  * 只迁移「没有选过组合」与「选的是旧内置组合」两种情况；用户自建组合原样保留。
- * 标记写入后不再干预用户后续选择。
+ * v3 曾把旧默认迁到本地 RWKV 组合；v4 只换组合内模型（id 不变），所以这里
+ * 只需处理更老的「全远程」入口。
  */
 function migrateDefaultProfile(): void {
   try {
@@ -221,7 +224,7 @@ function migrateDefaultProfile(): void {
   }
 }
 
-/** 当前生效组合；没有则回落到默认「本地RWKV+远程DeepSeek」。 */
+/** 当前生效组合；没有则回落到默认「本地Spark+远程DeepSeek」。 */
 export function getActiveProfile(): AgentModelProfile {
   migrateDefaultProfile();
   return getProfile(getActiveProfileId()) ?? BUILTIN_PROFILES[0];
@@ -236,9 +239,11 @@ export function isEngineModelRef(ref: string): boolean {
   return (
     ref === MODEL_REMOTE ||
     ref === MODEL_RWKV ||
+    ref === MODEL_SPARK ||
     ref === MODEL_AUTO ||
     ref.startsWith('ai00s:') ||
-    ref.startsWith('gguf-local:')
+    ref.startsWith('gguf-local:') ||
+    ref.startsWith('local-model:')
   );
 }
 
@@ -262,6 +267,7 @@ export interface AgentModelOption {
  */
 export async function loadAgentModelOptions(): Promise<AgentModelOption[]> {
   const options: AgentModelOption[] = [
+    { value: MODEL_SPARK, label: '本地 Spark-X2.6 4B', group: '本地' },
     { value: MODEL_RWKV, label: '本地 RWKV', group: '本地' },
   ];
 
