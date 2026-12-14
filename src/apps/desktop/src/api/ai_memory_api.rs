@@ -96,7 +96,10 @@ pub async fn add_memory(
         memory.source = "user_explicit".into();
     }
 
-    let saved = manager.add_memory(memory).await.map_err(|e| e.to_string())?;
+    let saved = manager
+        .add_memory(memory)
+        .await
+        .map_err(|e| e.to_string())?;
     if saved.is_island_preference() {
         crate::embedding::relations::wake();
     }

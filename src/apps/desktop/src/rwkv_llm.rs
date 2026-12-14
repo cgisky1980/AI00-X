@@ -567,7 +567,8 @@ pub(crate) fn preload_idle_model() -> bool {
 }
 
 pub(crate) fn memory_worker_available() -> bool {
-    is_llm_initialized() && !LLM_BUSY.load(Ordering::SeqCst)
+    is_llm_initialized()
+        && !LLM_BUSY.load(Ordering::SeqCst)
         && std::env::var_os("AI00X_RWKV_PROMPT_DEBUG").is_none()
 }
 
