@@ -30,7 +30,7 @@ import { imageCommand, runImageCommand } from '../store/islandImages'
 import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
-import { chatLanguageLabel, directSearchReply, groundedSearchReply, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence } from '../store/islandSingleTurn'
+import { chatAnswerGuide, chatLanguageLabel, directSearchReply, groundedSearchReply, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
@@ -404,6 +404,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     history?: ReturnType<typeof buildConversationHistory>,
     search?: SearchOutcome,
     allowLegacyChatSearch = false,
+    localQuestion = false,
   ) {
     update(current => {
       if (current === base) return outcome.desk
@@ -517,7 +518,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         try {
           // 工具资料使用独立预算，保证 <tool_result> 不会被整体截断切掉。
           const material = materialText ? fitChars(materialText, 1200) : { text: '', truncated: false }
-          const context = [turnContext.text, material.text].filter(Boolean).join('\n')
+          const guide = chatAnswerGuide(localQuestion && !materialText && !page, turnContext.stats)
+          const context = [turnContext.text, guide, material.text].filter(Boolean).join('\n')
           recordContextBuild({
             topicId,
             budget: turnContext.stats.budget,
@@ -874,6 +876,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     let decision: Decision | undefined = slot ? { kind: 'navigate', url: slot, steps: [] } : undefined
     const guess = decision ? undefined : await classifyIslandText(text, currentLanguage)
     let route: Awaited<ReturnType<typeof routeIslandInput>>
+    let localQuestion = false
     if (!decision) {
       if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
       const linkedTaskIds = useIslandTopicStore.getState().topics.find(topic => topic.id === turn.topicId)?.linkedTaskIds ?? []
@@ -884,6 +887,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         locale: currentLanguage, pending: pending?.kind, legacyThreshold: TOOL_GATE_THRESHOLD,
       })
       const { hint } = result
+      localQuestion = result.reason === 'semantic-chat' && !pending && !materials.length
       if (hint === 'desktop') route = await routeIslandInput(text, intent)
       try {
         if (hint === 'qa') {
@@ -1033,7 +1037,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     await materialize(created)
     for (const item of created) if (turn.topicId && item.taskId) useIslandTopicStore.getState().linkTask(turn.topicId, item.taskId)
     const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, decision?.kind === 'vision', materials, history,
-      undefined, allowChatSearch(guess, materials.length > 0))
+      undefined, allowChatSearch(guess, materials.length > 0), localQuestion)
     if (created.length) select(created[0].id)
     return { ...reply, speak: created.length ? false : reply.speak, handled: false }
   }

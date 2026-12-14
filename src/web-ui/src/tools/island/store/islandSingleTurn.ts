@@ -11,6 +11,13 @@ export function renderChatUser(context: string, utterance: string): string {
 }
 import rules from './chatStateRules.json'
 import type { SearchOutcome, ToolStatus, WebSearchResult } from './islandDispatch'
+import type { TurnContextStats } from './islandContext'
+
+/** 只在语义头确认的独立问答中传递简短的答复要求，不改 v6 的协议或用户原话。 */
+export function chatAnswerGuide(localQuestion: boolean, stats: TurnContextStats): string {
+  if (!localQuestion || stats.p0.items !== 1 || stats.p1.items || stats.p2.items || stats.p3.items) return ''
+  return '```text\n请简洁、准确地直接回答。给出具体的内容，避免空泛的解释。\n```'
+}
 
 const fenceJson = (value: unknown) => '```json\n' + String(JSON.stringify(value)).replace(/```/g, "'''") + '\n```'
 

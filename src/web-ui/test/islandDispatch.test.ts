@@ -13,7 +13,23 @@ import type { IslandRoute } from '../src/tools/island/store/desktop'
 import { buildConversationHistory } from '../src/tools/island/store/islandTopicContext'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
 import { stripIslandToolCalls } from '../src/tools/island/store/islandEmotion'
-import { directSearchReply, groundedSearchReply, searchEvidence } from '../src/tools/island/store/islandSingleTurn'
+import { chatAnswerGuide, directSearchReply, groundedSearchReply, renderChatUser, searchEvidence } from '../src/tools/island/store/islandSingleTurn'
+
+describe('本地问答上下文', () => {
+  const empty = { items: 0, chars: 0, truncated: false }
+  const fresh = { p0: { ...empty, items: 1 }, p1: empty, p2: empty, p3: empty, memoryIds: [], budget: 1800, total: 44 }
+  it('独立问答只增加上下文，不改写用户问题或更换单轮协议', () => {
+    const guide = chatAnswerGuide(true, fresh)
+    expect(guide).toContain('请简洁')
+    expect(renderChatUser(guide, '你好')).toBe('<context>\n' + guide + '\n</context>\n你好')
+    expect(chatAnswerGuide(false, fresh)).toBe('')
+  })
+  it('有额外槽位、历史、摘要或记忆时沿用已有提示词', () => {
+    for (const key of ['p0', 'p1', 'p2', 'p3'] as const) {
+      expect(chatAnswerGuide(true, { ...fresh, [key]: { ...empty, items: 2 } })).toBe('')
+    }
+  })
+})
 
 describe('检索回执', () => {
   const item = { title: '站点公告', url: 'https://example.org/a', snippet: '工作日 08:25 发车，票价 18 元。' }
