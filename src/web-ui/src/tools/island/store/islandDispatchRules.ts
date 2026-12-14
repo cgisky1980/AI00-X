@@ -98,6 +98,7 @@ export interface TextIntent {
   continuation?: JevHeadResult
   completeness?: JevHeadResult
   semantic?: JevHeadResult
+  lookup?: JevHeadResult
   model_version?: string
   feature_version?: string
 }
@@ -210,7 +211,8 @@ export function allowChatSearch(guess: TextIntent | undefined, hasMaterials: boo
 
 /** 十类动作头区分口头问答、查询和写入，宿主始终保留目标和权限检查。 */
 function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: JevHeadResult): JevDecision {
-  const { continuation, completeness } = guess
+  const { continuation, completeness, lookup } = guess
+  const chinese = input.locale?.split(/[-_]/)[0].toLowerCase() === 'zh'
   const { label, confidence } = semantic
   const unsure = { hint: 'clarify', reason: 'uncertain-intent' }
   if (guess.feature_version !== 'spec-base-seedq' || !validDimension(semantic, SEMANTIC) ||
@@ -230,17 +232,19 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     return { hint: 'clarify', reason: 'missing-target' }
   }
   if (label === 'search') {
-    // 中文独立校准集在 0.90 时 87/87 为搜索。缺少查询对象时不把原话发出去。
+    // 独立的中文二分类头只能否决外联。无主语义证据、缺失对象或校验失败时不发送。
     if (completeness?.label === 'missing') return { hint: 'clarify', reason: 'missing-query' }
-    const minimum = input.locale?.split(/[-_]/)[0].toLowerCase() === 'zh' ? 0.90 : 0.80
-    return confident(confidence, minimum) ? { hint: label, reason: 'semantic-search' }
+    if (!input.locale?.trim() || (chinese && (!completeness || !lookup ||
+      !validDimension(lookup, ['local', 'search']) || lookup.label !== 'search' || !confident(lookup.confidence, 0.95)))) {
+      return { hint: 'qa', reason: 'unconfirmed-search' }
+    }
+    return confident(confidence, chinese ? 0.90 : 0.80) ? { hint: label, reason: 'semantic-search' }
       : { hint: 'qa', reason: 'uncertain-search' }
   }
   if (label === 'projects' || label === 'tasks' || label === 'desktop' || label === 'navigate') {
     return confident(confidence, 0.70) ? { hint: label, reason: 'semantic-action' } : unsure
   }
   if (label !== 'delegate' && label !== 'followup') return unsure
-  const chinese = input.locale?.split(/[-_]/)[0].toLowerCase() === 'zh'
   if (!input.locale?.trim() || (chinese && (!continuation || !completeness)) ||
     (completeness && (completeness.label !== 'complete' || !confident(completeness.confidence, 0.70)))) {
     return { hint: 'clarify', reason: 'incomplete-task' }

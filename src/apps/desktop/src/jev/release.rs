@@ -17,6 +17,7 @@ const SEMANTIC: [&str; 10] = [
 ];
 const CONTINUATION: [&str; 2] = ["new", "followup"];
 const COMPLETENESS: [&str; 2] = ["complete", "missing"];
+const LOOKUP: [&str; 2] = ["local", "search"];
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -40,6 +41,7 @@ pub(super) struct Release {
     pub fallback_semantic: Option<Head>,
     pub continuation: Option<Head>,
     pub completeness: Option<Head>,
+    pub lookup: Option<Head>,
     pub errors: Vec<String>,
 }
 
@@ -131,6 +133,7 @@ impl Release {
                 "island-fallback-semantic-head.json" => (&mut self.fallback_semantic, &SEMANTIC),
                 "island-continuation-head.json" => (&mut self.continuation, &CONTINUATION),
                 "island-completeness-head.json" => (&mut self.completeness, &COMPLETENESS),
+                "island-lookup-head.json" => (&mut self.lookup, &LOOKUP),
                 _ => {
                     self.errors.push(format!("unknown JEV head: {name}"));
                     continue;
@@ -155,6 +158,7 @@ impl Release {
                     || self.semantic.is_some()
                     || self.continuation.is_some()
                     || self.completeness.is_some()
+                    || self.lookup.is_some()
             } else {
                 locale.is_some_and(|s| !s.trim().is_empty()) && self.fallback_semantic.is_some()
             }
@@ -175,6 +179,7 @@ fn head_enabled(file: &str) -> bool {
     let key = match file {
         "island-continuation-head.json" => "AI00_X_JEV_CONTINUATION",
         "island-completeness-head.json" => "AI00_X_JEV_COMPLETENESS",
+        "island-lookup-head.json" => "AI00_X_JEV_LOOKUP",
         "island-semantic-head.json" | "island-fallback-semantic-head.json" => "AI00_X_JEV_SEMANTIC",
         _ => return true,
     };
@@ -332,6 +337,10 @@ mod tests {
         assert!(result.probabilities.contains_key("search"));
         assert!(!result.probabilities.contains_key("vision"));
         assert!(parse_head(&head(&CONTINUATION), &COMPLETENESS, false).is_err());
+        let lookup = parse_head(&head(&LOOKUP), &LOOKUP, false).unwrap();
+        let confirmation = dimension(Some(&lookup), &vec![0.0; HIDDEN_DIM]).unwrap();
+        assert_eq!(confirmation.label, "search");
+        assert!(parse_head(&head(&CONTINUATION), &LOOKUP, false).is_err());
     }
 
     #[test]

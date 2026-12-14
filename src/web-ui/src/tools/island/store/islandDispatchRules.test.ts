@@ -89,6 +89,7 @@ describe('版本化语义头', () => {
   const guess: TextIntent = {
     label: 'chat', head: 'route-v1', probabilities: { chat: 0.94, tool: 0.02, workbench: 0.02, action: 0.02 }, latency_ms: 32,
     feature_version: 'spec-base-seedq', semantic: dimension('followup'),
+    lookup: dimension('search', 0.99, ['local', 'search']),
     continuation: continuation('followup'), completeness: completeness('complete'),
   }
   const create = {
@@ -168,6 +169,17 @@ describe('版本化语义头', () => {
     expect(resolveJevDecision({ ...base, locale: 'en-US', guess: fallback }).hint).toBe('followup')
     expect(resolveJevDecision({ ...base, locale: 'zh_TW', guess: fallback }).hint).toBe('clarify')
     expect(resolveJevDecision({ ...base, locale: undefined, guess: fallback }).hint).toBe('clarify')
+  })
+
+  it('独立外联证据只能否决，缺头、损坏、冲突与低置信度时不发搜索', () => {
+    const semantic = dimension('search', 0.99)
+    for (const lookup of [undefined, dimension('local', 0.99, ['local', 'search']),
+      dimension('search', 0.94, ['local', 'search']), dimension('search', 0.99, ['qa', 'search'])]) {
+      expect(decide({ semantic, lookup }).hint).toBe('qa')
+    }
+    expect(decide({ semantic, completeness: undefined }).hint).toBe('qa')
+    expect(decide({ semantic: dimension('qa') }).hint).toBe('qa')
+    expect(resolveJevDecision({ ...base, locale: 'en-US', guess: { ...guess, semantic, lookup: undefined } }).hint).toBe('search')
   })
 
   it('取消只处理本话题有待补充参数的请求', () => {

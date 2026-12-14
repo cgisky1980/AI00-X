@@ -1,6 +1,7 @@
 """Train and calibrate additive JEV heads on a single frozen G1N forward pass.
 
-uv run --with torch --with numpy --with pyarrow scripts/jev/train_semantic.py --version jev-zh-v3
+uv run --with torch --with numpy --with pyarrow scripts/jev/train_semantic.py --version jev-zh-r1
+The optional --include-brief switch reproduces the v10 spoken-input experiment.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import contrast_requests
 import intent_pairs
 import goal_examples
 import dialogue_examples
+import short_utterances
 from audit_route_features import CACHE, DATA, digest, verify
 from multidim_scenarios import DOMAINS, FAMILIES, dataset, normalized
 from semantic_features import (CLIENT, FEATURE, LABELS, MODEL_SHA, VOCAB_SHA,
@@ -67,7 +69,7 @@ def historical_fallback():
                         yield dict(item, action=task_label(item))
 
 
-def sources():
+def sources(include_brief=False):
     hashes = verify(DATA, CACHE)
     items = load_rows(DATA / "route-train-v1.jsonl")
     matrix, _ = load_features(CACHE / "route-train-v1.features.jsonl", len(items))
@@ -95,16 +97,19 @@ def sources():
     for name, records in (("v3-v4", boundaries()), ("massive", massive_requests.examples()),
                           ("fresh", zh_requests.examples()), ("contrast", contrast_requests.examples()),
                           ("pairs", intent_pairs.examples()), ("general", historical_fallback()),
-                          ("goals", goal_examples.examples()), ("dialogue", dialogue_examples.examples())):
+                          ("goals", goal_examples.examples()), ("dialogue", dialogue_examples.examples()),
+                          ("brief", short_utterances.examples())):
+        if name == "brief" and not include_brief:
+            continue
         items = unique(records, reserved())
         vectors, identity = extract([r["text"] for r in items])
         yield name, items, torch.tensor(vectors), identity
 
 
-def corpus():
+def corpus(include_brief=False):
     blocked = reserved()
     examples, vectors, sources_used = [], [], {}
-    for name, items, x, identity in sources():
+    for name, items, x, identity in sources(include_brief):
         if x.shape != (len(items), 2560) or not torch.isfinite(x).all():
             raise ValueError(name)
         sources_used[name] = identity
@@ -142,6 +147,8 @@ def target(name, r):
         return None
     if name == "workbench":
         return label if label in LABELS2 else None
+    if name == "lookup":
+        return "search" if label == "search" else "local"
     if name == "continuation":
         return "followup" if label == "followup" else "new"
     if name == "completeness":
@@ -196,20 +203,21 @@ def train(name, labels, samples, x):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
+    parser.add_argument("--include-brief", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}", args.version):
         parser.error("Invalid release name")
     dest = OUT / args.version
     torch.set_num_threads(2)
-    samples, x, inputs = corpus()
+    samples, x, inputs = corpus(args.include_brief)
     dest.mkdir(parents=True, exist_ok=True)
     write_once(dest / "samples.jsonl", encode(samples))
     report = dict(model_version=args.version, feature_version=FEATURE, model_sha256=MODEL_SHA,
                   vocab_sha256=VOCAB_SHA, seed=42, enabled=False, locale="zh", inputs=inputs,
                   files={}, calibration={}, data_sha256=digest(dest / "samples.jsonl"),
                   commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=CLIENT, text=True).strip(),
-                  torch_version=torch.__version__)
-    for name, labels in {"semantic": LABELS, **BINARY, "workbench": LABELS2,
+                  torch_version=torch.__version__, include_brief=args.include_brief)
+    for name, labels in {"semantic": LABELS, **BINARY, "workbench": LABELS2, "lookup": ["local", "search"],
                          "fallback-semantic": LABELS}.items():
         head, stats = train(name, labels, samples, x)
         path = dest / f"island-{name}-head.json"
