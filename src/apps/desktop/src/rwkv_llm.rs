@@ -607,6 +607,8 @@ struct PoolEngine {
     prefill_state: State,
     /// 是否走批量解码路径（fp16 模型缺 batch 层 kernel → 逐槽单序列兜底）。
     use_batch_decode: bool,
+    /// 单轮 chat 独立使用单序列状态。按峰值并发惰性分配，复用到引擎卸载。
+    chat_states: Vec<State>,
     /// 兜底路径的每槽单序列状态（仅 `!use_batch_decode` 时非空；批量路径不用）。
     slot_states: Vec<State>,
     /// 本模型实际启用的生成槽位数（按模型规模动态核减，≤ MAX_SLOTS）。
@@ -668,6 +670,7 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
     let mut engine: Option<PoolEngine> = None;
     // 解码组：活跃任务密集占前缀 [0, n_active)，索引即 batch 行。
     let mut tasks: Vec<Option<InferenceTask>> = (0..MAX_SLOTS).map(|_| None).collect();
+    let mut chats: Vec<InferenceTask> = Vec::new();
     // prefill 队列：串行推进（prefill_state 独占），每轮喂一块。
     let mut prefill_queue: VecDeque<InferenceTask> = VecDeque::new();
     // 批量 prefill 组：队列里 cache-miss 任务凑够 ≥2 时并批（与串行路径二选一）。
@@ -680,6 +683,7 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
         // 引擎存在且完全空闲 → 可进入等待；否则非阻塞抽干消息。
         let idle = engine.is_some()
             && tasks.iter().all(|s| s.is_none())
+            && chats.is_empty()
             && prefill_queue.is_empty()
             && batch_prefill.is_none()
             && pending.is_empty();
@@ -768,6 +772,7 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
         } else {
             while let Ok(req) = pool_rx.try_recv() {
                 let busy = !pending.is_empty()
+                    || !chats.is_empty()
                     || !prefill_queue.is_empty()
                     || batch_prefill.is_some()
                     || tasks.iter().any(|s| s.is_some());
@@ -859,11 +864,18 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
         if cancelled_rows {
             compact_tasks(&mut tasks, engine);
         }
+        for row in (0..chats.len()).rev() {
+            if is_cancelled(chats[row].cancel_epoch, &chats[row].tx) {
+                let task = remove_chat(&mut chats, engine, row);
+                let _ = task.tx.send(InferenceEvent::Error("cancelled".to_string()));
+            }
+        }
 
         // 调度 pending → prefill 队列（活跃任务总数 ≤ slot_count；批量组里的行
         // 虽然不在队列里，但同样占着活跃额度，必须计入）
         while !pending.is_empty() {
             let active = tasks.iter().filter(|s| s.is_some()).count()
+                + chats.len()
                 + prefill_queue.len()
                 + batch_prefill.as_ref().map(|g| g.tasks.len()).unwrap_or(0);
             if active >= engine.slot_count {
@@ -906,7 +918,7 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
             .front()
             .is_some_and(|t| t.resume_state.is_some())
         {
-            serial_prefill_step(&mut prefill_queue, engine, &mut tasks);
+            serial_prefill_step(&mut prefill_queue, engine, &mut tasks, &mut chats);
         } else if let Some(group) = batch_prefill.as_mut() {
             match batch_prefill_step(group, engine) {
                 Ok(true) => {
@@ -940,8 +952,9 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
             group.started_at = std::time::Instant::now();
             batch_prefill = Some(group);
         } else {
-            serial_prefill_step(&mut prefill_queue, engine, &mut tasks);
+            serial_prefill_step(&mut prefill_queue, engine, &mut tasks, &mut chats);
         }
+        decode_chats(&mut chats, engine);
 
         // 解码组推进一步（批量前向 + GPU 采样），并回收已补喂完成的任务。
         // 有 prefill 活动（批量组或串行长任务）且**流式**任务在解码时，本轮多推
@@ -1427,6 +1440,7 @@ fn load_engine(model_path: &str, vocab_path: &str) -> Result<PoolEngine, String>
         hist_buf,
         prefill_state,
         use_batch_decode,
+        chat_states: Vec::new(),
         slot_states,
         slot_count,
         tokenizer,
@@ -1691,7 +1705,7 @@ fn prepare_task(
         // 本地工具轮此前按 128 走，每轮白付 2-4s。与 rwkv_engine_adapter 口径一致。
         // （top_p<1 时改走 top_k=0 的 top-p 候选路径实测同样 ~30ms/token，无额外收益，故不特判。）
         top_k: if chat {
-            sampling.top_k.min(50)
+            sampling.top_k.clamp(1, 50)
         } else if params.top_k == 0 {
             50
         } else {
@@ -1816,8 +1830,21 @@ fn prefill_step(task: &mut InferenceTask, engine: &mut PoolEngine) -> Result<boo
             task.input_tokens.len()
         );
     }
+    // 与 state_ab 的单序列采样契约一致，最后一个提示 token 留给解码首步。
     let end = (task.prefill_cursor + PREFILL_CHUNK).min(task.input_tokens.len());
     let chunk = task.input_tokens[task.prefill_cursor..end].to_vec();
+    if end == task.input_tokens.len() && single_turn_chat(task) {
+        let (&last, prefix) = chunk.split_last().ok_or("empty chat prompt")?;
+        if !prefix.is_empty() {
+            engine
+                .model
+                .advance_seq_with_state(&mut engine.prefill_state, prefix)
+                .map_err(|e| format!("chat prefill failed: {e}"))?;
+        }
+        task.feed_token = last;
+        task.prefill_cursor = end;
+        return Ok(true);
+    }
 
     // 末块 + 有会话：缓存前缀要**回退几个 token**。
     //
@@ -1899,6 +1926,7 @@ fn serial_prefill_step(
     queue: &mut VecDeque<InferenceTask>,
     engine: &mut PoolEngine,
     tasks: &mut [Option<InferenceTask>],
+    chats: &mut Vec<InferenceTask>,
 ) {
     let Some(task) = queue.front_mut() else {
         return;
@@ -1914,6 +1942,23 @@ fn serial_prefill_step(
             );
             // 队首 prefill 完成 → 转入解码组（活跃数 ≤ slot_count 保证有空行）
             let mut task = queue.pop_front().expect("队首存在");
+            if single_turn_chat(&task) {
+                if engine.chat_states.len() == chats.len() {
+                    match engine.model.create_state() {
+                        Ok(state) => engine.chat_states.push(state),
+                        Err(error) => {
+                            let _ = task.tx.send(InferenceEvent::Error(error.to_string()));
+                            return;
+                        }
+                    }
+                }
+                std::mem::swap(
+                    &mut engine.prefill_state,
+                    &mut engine.chat_states[chats.len()],
+                );
+                chats.push(task);
+                return;
+            }
             let row = tasks
                 .iter()
                 .position(|s| s.is_none())
@@ -1934,6 +1979,70 @@ fn serial_prefill_step(
             log::error!("[rwkv] prefill error: {}", e);
             let _ = task.tx.send(InferenceEvent::Error(e));
         }
+    }
+}
+
+// 不改会话缓存、工作台和工具调用的解码。调试时可按进程回到原批量内核。
+fn single_turn_chat(task: &InferenceTask) -> bool {
+    static SINGLE: OnceLock<bool> = OnceLock::new();
+    task.state_mode == Some(StateMode::Chat)
+        && task.session_id.is_none()
+        && *SINGLE
+            .get_or_init(|| std::env::var("AI00_X_RWKV_CHAT_DECODE").as_deref() != Ok("batch"))
+}
+
+fn remove_chat(
+    chats: &mut Vec<InferenceTask>,
+    engine: &mut PoolEngine,
+    row: usize,
+) -> InferenceTask {
+    engine.chat_states.swap(row, chats.len() - 1);
+    chats.swap_remove(row)
+}
+
+/// 单轮 chat 每次调度只推进一步，取消、其他解码和 JEV 仍可交错处理。
+fn decode_chats(chats: &mut Vec<InferenceTask>, engine: &mut PoolEngine) {
+    for row in (0..chats.len()).rev() {
+        let task = &mut chats[row];
+        let logits = match engine
+            .model
+            .forward_with_state(&mut engine.chat_states[row], &[task.feed_token])
+        {
+            Ok(logits) => logits,
+            Err(error) => {
+                let failed = remove_chat(chats, engine, row);
+                let _ = failed.tx.send(InferenceEvent::Error(error.to_string()));
+                continue;
+            }
+        };
+        let id = sample_token(
+            &logits,
+            task.temperature,
+            task.top_p,
+            task.top_k,
+            &task.hist,
+            task.presence_penalty,
+            task.frequency_penalty,
+            task.penalty_decay,
+            task.seed,
+        );
+        if !engine.eos_ids.contains(&id) {
+            task.acc_ids.push(id);
+            task.feed_token = id;
+            task.seed = task.seed.wrapping_add(1);
+            task.steps_done += 1;
+            if task.hist.len() >= HIST_STRIDE {
+                task.hist.drain(..HIST_STRIDE / 4);
+            }
+            task.hist.push(id);
+            post_sample(engine, task);
+            if !task.finish_pending {
+                continue;
+            }
+        }
+        // 无 session 的单轮请求不会将生成后的状态写入缓存。
+        let mut done = remove_chat(chats, engine, row);
+        finalize_task(&mut done, engine, None);
     }
 }
 
@@ -2739,9 +2848,17 @@ fn sample_token(
     let mut cumsum = 0.0;
     let mut candidates: Vec<(usize, f32)> =
         probs.iter().enumerate().map(|(i, &p)| (i, p)).collect();
-    candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    // 单序列 chat 每个 token 都在主机采样。只排前 K 项；同概率按词表顺序，
+    // 与全量稳定排序完全一致，仍按全词表概率截取 top-p。
+    let rank = |a: &(usize, f32), b: &(usize, f32)| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0));
+    let top_k = top_k.max(1);
+    if candidates.len() > top_k {
+        candidates.select_nth_unstable_by(top_k, rank);
+        candidates.truncate(top_k);
+    }
+    candidates.sort_unstable_by(rank);
     let mut top_k_candidates: Vec<(usize, f32)> = Vec::new();
-    for (i, p) in candidates.into_iter().take(top_k) {
+    for (i, p) in candidates {
         cumsum += p;
         top_k_candidates.push((i, p));
         if cumsum >= top_p {
@@ -4072,6 +4189,39 @@ mod special_marker_tests {
 #[cfg(test)]
 mod replay_seed_tests {
     use super::*;
+
+    #[test]
+    fn host_sampling_preserves_full_sort_ties_and_top_p() {
+        let logits: Vec<f32> = (0..1024).map(|x| (x % 101) as f32 / 10.0).collect();
+        let probabilities = softmax(&logits);
+        let mut ranked: Vec<_> = probabilities.iter().copied().enumerate().collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for k in [1, 8, 50, 1024, 2048] {
+            for top_p in [0.1, 0.6, 1.0] {
+                let mut total = 0.0_f32;
+                let mut cdf = Vec::new();
+                for &(id, p) in ranked.iter().take(k) {
+                    total += p;
+                    cdf.push((id, total));
+                    if total >= top_p {
+                        break;
+                    }
+                }
+                for seed in [0, 42, 117, 12345, u32::MAX] {
+                    let sample = u01(seed) * total.min(1.0);
+                    let expected = cdf.iter().find(|v| v.1 >= sample).unwrap().0;
+                    assert_eq!(
+                        sample_token(&logits, 1.0, top_p, k, &[], 0.0, 0.0, 1.0, seed),
+                        expected as u32
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            sample_token(&[0.0, 1.0], 1.0, 0.6, 0, &[], 0.0, 0.0, 1.0, 42),
+            1
+        );
+    }
 
     #[test]
     fn replay_seeds_are_exact_and_do_not_advance_live_sampling() {
