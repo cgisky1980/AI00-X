@@ -180,6 +180,11 @@ describe('灵动岛对话回放', () => {
       await runIslandTurn('voice-1', action)
       expect(await runIslandTurn('voice-1', action)).toEqual(await action.mock.results[0].value)
       expect(action).toHaveBeenCalledTimes(1)
+      const chat = vi.fn(async () => ({ text: '聊天回复', speak: true, handled: false, chatOnly: true }))
+      expect((await runIslandTurn('voice-2', chat)).text).toBe('聊天回复')
+      expect((await runIslandTurn('voice-2', chat)).speak).toBe(false)
+      expect(chat).toHaveBeenCalledTimes(1)
+      expect([...values.values()].join('')).not.toContain('聊天回复')
     } finally { vi.unstubAllGlobals() }
   })
 })

@@ -400,7 +400,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     allowLegacyChatSearch = false,
     localQuestion = false,
   ) {
-    update(current => {
+    const response = outcome.desk.messages.at(-1)
+    // 问答的临时消息只用于本轮推理，聊天原文仅由时间线持久化。
+    if (!response?.needsAnswer) update(current => {
       if (current === base) return outcome.desk
       const changes = outcome.desk.tickets.filter(item => !base.tickets.includes(item))
       const additions = changes.filter(item => !base.tickets.some(old => old.id === item.id))
@@ -418,7 +420,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (outcome.action === 'stop-speech') voiceStop.current()
     const searchPages = search ? searchEvidence(search) : []
     const chineseSearch = search && chatLanguageLabel(currentLanguage) === 'Chinese' ? search : undefined
-    const response = outcome.desk.messages.at(-1)
     const replyKind = forceKind ?? (outcome.action === 'stop-speech' ? 'action' : 'chat')
     if ((outcome.execution === 'launch' || outcome.execution === 'uiTask') && outcome.target && outcome.replyId) {
       try {
@@ -617,10 +618,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     if (stale()) return discarded
     const caption = speechLines(answer).map(line => line.text).join(' ')
-    update(d => ({
-      ...d,
-      messages: d.messages.map(message => message.id === response.id ? { ...message, text: caption, needsAnswer: false } : message),
-    }))
     appendTopic(topicId, { role: 'assistant', source: retry ? '系统' : source, text: caption, kind: 'chat' })
     queueSummary(topicId)
     return { text: answer, speak: !retry, retry }
@@ -939,7 +936,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const outcome = submit(baseDesk, text, source, { request: requestId, intent: chosen, semantic: true })
       // 中文单条短摘要直接引用，多来源再交给 chat state 归纳。
       const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, false, materials, history, search)
-      return { ...reply, handled: false }
+      return { ...reply, handled: false, chatOnly: true }
     }
     if (decision?.kind === 'navigate' && decision.url) {
       const selectedBrowser = browserTask ? viewed : undefined
@@ -1022,7 +1019,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const reply = await finish(baseDesk, outcome, source, turn.topicId, 'action', false, materials, history)
       return { ...reply, handled: true }
     }
-    const kind = decision?.kind === 'delegate' ? decision.kind : 'qa'
+    if (decision?.kind !== 'delegate') {
+      const outcome = submit(baseDesk, text, source, { request: requestId, semantic: true })
+      const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, decision?.kind === 'vision', materials, history,
+        undefined, allowChatSearch(guess, materials.length > 0), localQuestion)
+      return { ...reply, handled: false, chatOnly: true }
+    }
+    const kind = decision.kind
     const chosen: IntentGuess = { kind, label: intentLabels[kind], source: 'text', confidence: 1, probabilities: {} }
     const outcome = submit(baseDesk, text, source, { request: requestId, intent: chosen, project, semantic: true })
     const created = outcome.desk.tickets.filter(item => !baseDesk.tickets.some(old => old.id === item.id))
@@ -1033,8 +1036,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 计划由工作台计划卡展示，不再单独生成/播报计划。
     await materialize(created)
     for (const item of created) if (turn.topicId && item.taskId) useIslandTopicStore.getState().linkTask(turn.topicId, item.taskId)
-    const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, decision?.kind === 'vision', materials, history,
-      undefined, allowChatSearch(guess, materials.length > 0), localQuestion)
+    const reply = await finish(baseDesk, outcome, source, turn.topicId)
     if (created.length) select(created[0].id)
     return { ...reply, speak: created.length ? false : reply.speak, handled: false }
   }

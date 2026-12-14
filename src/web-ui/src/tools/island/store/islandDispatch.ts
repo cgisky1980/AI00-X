@@ -396,7 +396,7 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
   }
 }
 
-interface TurnReceipt { text: string; speak: boolean; handled: boolean; retry?: boolean }
+interface TurnReceipt { text: string; speak: boolean; handled: boolean; retry?: boolean; chatOnly?: boolean }
 
 /** The lock serializes duplicate renderer deliveries. A crash during a side effect leaves
  * an explicit pending receipt so reopening the window cannot repeat the action. */
@@ -409,7 +409,8 @@ export function runIslandTurn(id: string, run: () => Promise<TurnReceipt>): Prom
     localStorage.setItem(key, JSON.stringify(receipts))
     const receipt = await run()
     if (receipt.retry) delete receipts[id]
-    else receipts[id] = receipt
+    // 聊天只保留去重标记，避免在回执缓存中另存可删除的聊天正文。
+    else receipts[id] = receipt.chatOnly ? { text: '', speak: false, handled: true } : receipt
     localStorage.setItem(key, JSON.stringify(Object.fromEntries(Object.entries(receipts).slice(-512))))
     return receipt
   })
