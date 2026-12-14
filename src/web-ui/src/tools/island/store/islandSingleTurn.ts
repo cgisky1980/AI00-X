@@ -54,33 +54,20 @@ export function searchEvidence(search: SearchOutcome): WebSearchResult[] {
 
 const unavailable = '这次没有查到可确认的结果。'
 
-/** 检索摘要：只保留正文要点，不带来源网站名和引号。 */
-function searchDigest(pages: WebSearchResult[], status: ToolStatus): string[] {
-  return searchEvidence({ results: pages, status }).flatMap(item => {
-    const text = item.snippet.trim().replace(/\s+/g, ' ')
-    if (Array.from(text).length > 120 || /(?:…|\.{3})$/.test(text)) return []
-    return [text]
-  })
-}
-
-/** 已过滤结果为空，或只有一条可完整引用的短摘要时，宿主直接回答，不再生成。 */
-export function directSearchReply(pages: WebSearchResult[], status: ToolStatus): string | undefined {
-  if (!pages.length || status === 'failed' || status === 'timeout') return unavailable
-  return pages.length === 1 ? searchDigest(pages, status)[0] : undefined
-}
-
-/** 多来源保留模型归纳；出现网址、无依据数字或不可信标记时回到无出处的摘要。 */
+/**
+ * 检索回答只做安全收尾，不再回退成「照抄网页摘要」。
+ *
+ * 早先的实现会在模型回答含无依据数字时，退回把前两条 snippet 用「；」拼起来；
+ * 实测中这条兜底把中国天气网的导航栏目文字（「北京天气预报,北京7天天气…
+ * 一带一路 产创平台」）直接当成答案给用户。摘要里既可能有导航噪声，也不该由宿主
+ * 决定怎么组织语言——相关性已由 summarize 提示词判定，回答交模型；没有可用证据就
+ * 如实说没查到。
+ */
 export function groundedSearchReply(answer: string, pages: WebSearchResult[], status: ToolStatus): string {
-  pages = searchEvidence({ results: pages, status })
-  const direct = directSearchReply(pages, status)
-  if (direct) return direct
+  if (!searchEvidence({ results: pages, status }).length) return unavailable
   // 模型偶尔仍会带网址：去掉链接继续用它的归纳，不因一个 URL 整段丢弃。
   const cleaned = answer.replace(/https?:\/\/\S+/gi, '').replace(/\s{2,}/g, ' ').trim()
-  const numbers = (text: string) => text.match(/[+-]?\d+(?:[.,:：/-]\d+)*%?/g) ?? []
-  const facts = pages.map(page => page.snippet + ' ' + (page.publishedAt || '')).join('\n')
-  const supported = new Set(numbers(facts))
-  if (!cleaned || unsafeExcerpt.test(cleaned) ||
-    numbers(cleaned).some(value => !supported.has(value))) return searchDigest(pages, status).slice(0, 2).join('；') || unavailable
+  if (!cleaned || unsafeExcerpt.test(cleaned)) return unavailable
   return cleaned
 }
 

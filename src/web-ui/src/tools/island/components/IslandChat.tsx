@@ -32,7 +32,7 @@ import { imageCommand, runImageCommand } from '../store/islandImages'
 import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
-import { chatLanguageLabel, directSearchReply, groundedSearchReply, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence } from '../store/islandSingleTurn'
+import { chatLanguageLabel, groundedSearchReply, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
@@ -498,6 +498,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               '你在为用户的提问整理检索资料。先判断这些结果能不能回答用户的问题：与问题无关的结果一律丢弃。',
               '只提取能回答该问题的要点；保留与问题相关的日期、数字和单位；合并重复信息；不要列网址、来源网站名，不要原文引用，不要编造。',
               '资料不足时明确说不确定，不要用无关内容凑数。',
+              '只有栏目名、导航、页面标题、站点介绍，或者没有能回答问题的具体信息（数字、日期、结论）时，同样算没有相关内容。',
               '如果没有任何一条结果与问题相关，只输出两个字：无关。',
             ].join('\n'),
             userPrompt: JSON.stringify({
@@ -652,9 +653,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           return aiApi.completeOnce(fallbackRequest ?? { ...request, modelId: localRef })
         }
       }
-      // 相关性已由模型判过；判为无关时不给“直接引用摘要”的短路。
-      const direct = chineseSearch && evidence.length ? directSearchReply(evidence, chineseSearch.status) : undefined
-      answer = direct ?? (page && !documentText && !images.length && !hasSelection
+      answer = (page && !documentText && !images.length && !hasSelection
         ? '我读不到当前网页的正文。可以截取网页或选中正文后再让我总结。'
         : (await completeChat({
         modelId: images.length ? 'image_understanding' : localRef,
@@ -675,7 +674,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         ].filter(Boolean).join('\n\n'),
         history: images.length && !skipHistory ? history : [],
       })).text)
-      if (chineseSearch && !direct) answer = groundedSearchReply(answer, evidence, chineseSearch.status)
+      if (chineseSearch) answer = groundedSearchReply(answer, evidence, chineseSearch.status)
       answer = stripIslandToolCalls(answer)
       if (!speechLines(answer).length) throw new Error('Empty reply')
     } catch {
