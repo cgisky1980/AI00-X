@@ -23,7 +23,6 @@ use serde::Serialize;
 pub async fn acestep_package_song(
     request: acestep::package::PackageSongRequest,
 ) -> Result<acestep::package::PackageSongResult, String> {
-
     // spawn_blocking: WAV read + FLAC encode + ZIP write are all CPU/IO heavy.
     tokio::task::spawn_blocking(move || {
         acestep::package::package_song(request).map_err(|e| format!("Failed to package song: {e}"))

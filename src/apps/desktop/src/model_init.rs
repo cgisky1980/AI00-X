@@ -1021,8 +1021,6 @@ pub async fn init_llm_engine(
     Ok(result)
 }
 
-
-
 #[tauri::command]
 pub fn get_speakers(
     state: tauri::State<'_, crate::api::app_state::AppState>,
