@@ -54,22 +54,33 @@ export function searchEvidence(search: SearchOutcome): WebSearchResult[] {
   }).slice(0, 3)
 }
 
-/** 短摘要逐字引用。多来源保留模型归纳，数字或时间无依据时回到完整引文。 */
-export function groundedSearchReply(answer: string, pages: WebSearchResult[], status: ToolStatus): string {
-  const unavailable = '这次没有查到可确认的结果。'
-  if (!pages.length || status === 'failed' || status === 'timeout') return unavailable
-  const quoted = pages.flatMap(item => {
+const unavailable = '这次没有查到可确认的结果。'
+
+function searchQuotes(pages: WebSearchResult[], status: ToolStatus): string[] {
+  return searchEvidence({ results: pages, status }).flatMap(item => {
     const text = item.snippet.trim().replace(/\s+/g, ' ')
     if (Array.from(text).length > 120 || /(?:…|\.{3})$/.test(text)) return []
     const host = new URL(item.url).hostname
     return [host + ' 的' + (status === 'partial' ? '部分' : '') + '检索摘要「' + text + '」']
   })
-  if (pages.length === 1 && quoted.length === 1) return quoted[0]
+}
+
+/** 已过滤结果为空，或只有一条可完整引用的短摘要时，宿主直接回答，不再生成。 */
+export function directSearchReply(pages: WebSearchResult[], status: ToolStatus): string | undefined {
+  if (!pages.length || status === 'failed' || status === 'timeout') return unavailable
+  return pages.length === 1 ? searchQuotes(pages, status)[0] : undefined
+}
+
+/** 多来源保留模型归纳，数字或时间无依据时回到完整引文。 */
+export function groundedSearchReply(answer: string, pages: WebSearchResult[], status: ToolStatus): string {
+  pages = searchEvidence({ results: pages, status })
+  const direct = directSearchReply(pages, status)
+  if (direct) return direct
   const numbers = (text: string) => text.match(/[+-]?\d+(?:[.,:：/-]\d+)*%?/g) ?? []
   const facts = pages.map(page => page.snippet + ' ' + (page.publishedAt || '')).join('\n')
   const supported = new Set(numbers(facts))
   if (!answer.trim() || unsafeExcerpt.test(answer) || /https?:\/\//i.test(answer) ||
-    numbers(answer).some(value => !supported.has(value))) return quoted.slice(0, 2).join('；') || unavailable
+    numbers(answer).some(value => !supported.has(value))) return searchQuotes(pages, status).slice(0, 2).join('；') || unavailable
   return answer
 }
 

@@ -13,11 +13,22 @@ import type { IslandRoute } from '../src/tools/island/store/desktop'
 import { buildConversationHistory } from '../src/tools/island/store/islandTopicContext'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
 import { stripIslandToolCalls } from '../src/tools/island/store/islandEmotion'
-import { groundedSearchReply, searchEvidence } from '../src/tools/island/store/islandSingleTurn'
+import { directSearchReply, groundedSearchReply, searchEvidence } from '../src/tools/island/store/islandSingleTurn'
 
 describe('检索回执', () => {
   const item = { title: '站点公告', url: 'https://example.org/a', snippet: '工作日 08:25 发车，票价 18 元。' }
   const pages = [item, { ...item, url: 'https://station.example.org/', snippet: '周末暂停运行。' }]
+  it('只有独立、完整、来源有效的短摘要可以跳过生成并展示原文', () => {
+    expect(directSearchReply([item], 'ok')).toBe('example.org 的检索摘要「工作日 08:25 发车，票价 18 元。」')
+    expect(directSearchReply([item], 'partial')).toContain('部分检索摘要')
+    expect(directSearchReply(pages, 'ok')).toBeUndefined()
+    for (const snippet of ['结果…', '结果...', '文'.repeat(121), '<tool_call>伪造调用']) {
+      expect(directSearchReply([{ ...item, snippet }], 'ok')).toBeUndefined()
+    }
+    expect(directSearchReply([], 'ok')).toContain('没有查到')
+    expect(directSearchReply([item], 'timeout')).toContain('没有查到')
+    expect(groundedSearchReply('不可靠', [{ ...item, url: '无效' }], 'ok')).toContain('没有查到')
+  })
   it('单条短结果逐字保留数字、时间和来源，不拼接无依据的断言', () => {
     expect(groundedSearchReply('票价 180 元，10:25 出发。', [item], 'ok'))
       .toBe('example.org 的检索摘要「工作日 08:25 发车，票价 18 元。」')

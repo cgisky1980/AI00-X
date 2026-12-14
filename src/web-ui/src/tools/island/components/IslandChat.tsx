@@ -30,7 +30,7 @@ import { imageCommand, runImageCommand } from '../store/islandImages'
 import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
-import { chatLanguageLabel, groundedSearchReply, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence } from '../store/islandSingleTurn'
+import { chatLanguageLabel, directSearchReply, groundedSearchReply, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
@@ -585,7 +585,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           return aiApi.completeOnce(fallbackRequest ?? { ...request, modelId: 'rwkv-local' })
         }
       }
-      answer = page && !documentText && !images.length && !hasSelection
+      const direct = chineseSearch && directSearchReply(searchPages, chineseSearch.status)
+      answer = direct ?? (page && !documentText && !images.length && !hasSelection
         ? '我读不到当前网页的正文。可以截取网页或选中正文后再让我总结。'
         : (await completeChat({
         modelId: images.length ? 'image_understanding' : 'rwkv-local',
@@ -604,8 +605,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               : '',
         ].filter(Boolean).join('\n\n'),
         history: skipHistory ? [] : history,
-      })).text
-      if (chineseSearch) answer = groundedSearchReply(answer, searchPages, chineseSearch.status)
+      })).text)
+      if (chineseSearch && !direct) answer = groundedSearchReply(answer, searchPages, chineseSearch.status)
       answer = stripIslandToolCalls(answer)
       if (!speechLines(answer).length) throw new Error('Empty reply')
     } catch {
@@ -934,7 +935,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       const chosen: IntentGuess = { kind: 'qa', label: '直接搜索', source: 'text', confidence: 1, probabilities: {} }
       const outcome = submit(baseDesk, text, source, { request: requestId, target: dest, intent: chosen, semantic: true })
-      // 失败/超时也统一进 <tool_result>，由 chat state 如实说明，不编造。
+      // 中文单条短摘要直接引用，多来源再交给 chat state 归纳。
       const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, false, materials, history, search)
       return { ...reply, handled: false }
     }
