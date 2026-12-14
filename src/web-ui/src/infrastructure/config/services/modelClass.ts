@@ -66,7 +66,7 @@ export const resolveLocalChatRef = async (): Promise<string> => {
     const ready = catalog.find(entry => entry.downloaded && entry.resolved_path);
     if (ready) return `local-model:${ready.key}`;
   } catch {
-    // 非 Tauri 环境或目录不可用：回落 RWKV
+    // 非 Tauri 环境或目录不可用：仍优先 Spark 虚拟引用，Rust 侧缺失时回退 RWKV
   }
-  return 'rwkv-local';
+  return 'local-model:spark-x2.6-4b-q8';
 };

@@ -153,6 +153,10 @@ export function renderChatSystem(
     rules.chatState.profileLine,
     ...rules.chatState.speakingStyle,
   ]
+  if (!options.rwkv) {
+    // Spark 无 state：实时事实只认本轮 tool_back，禁止拿历史里的旧资料硬答。
+    lines.push('- For real-time facts (weather, prices, news, scores, policies), answer only from this turn\'s <context> tool results; if they are missing or unrelated, say you cannot verify yet. Never reuse unrelated older context.')
+  }
   if (language === 'Chinese') lines.push(rules.chatState.zhExtra)
   return lines.join('\n')
 }

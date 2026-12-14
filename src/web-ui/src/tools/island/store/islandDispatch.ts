@@ -44,6 +44,39 @@ export {
   navigationUrl, intentHint, intentNeedsTool, resolveJevDecision, allowChatSearch, clarificationSlot, type PendingAction,
 } from './islandDispatchRules'
 
+/**
+ * 检索词改写：交给模型，不用词面规则。
+ *
+ * 检索引擎按词匹配，把「嗯，我想知道一下内蒙古的杭锦旗现在的天气。」整句丢进去，
+ * 命中的是含「想知道/现在」的随机网页（实测返回 GitHub 题库和一个考公播客），
+ * 而「内蒙古杭锦旗天气预报」直接命中中央气象台。口语、方言、指代、复合条件的写法
+ * 穷举不完，用一条提示词让模型抽实体即可。
+ */
+const searchKeywordPrompt = [
+  '把用户的问题改写成搜索引擎关键词。',
+  '保留地名、人名、机构、品牌、商品、时间等实体，删掉语气词、客套、请求外壳和疑问句式。',
+  '如果问题里有多项查询，用空格分隔。只输出关键词本身：不要标点、引号、解释、序号或前缀。',
+].join('\n')
+
+export async function searchKeywords(text: string, modelId = islandModel()): Promise<string> {
+  const raw = text.trim()
+  try {
+    const reply = await aiApi.completeOnce({
+      modelId,
+      timeoutSecs: 15,
+      history: [],
+      systemPrompt: searchKeywordPrompt,
+      userPrompt: raw,
+    })
+    const keyword = reply.text.trim().replace(/^[“"「『']+|[”"」』']+$/g, '').replace(/[。！？!?，,；;]+$/u, '').trim()
+    const size = Array.from(keyword).length
+    // 空答/整段复述原句都没有意义，退回原话，别让改写把检索搞坏。
+    return size >= 2 && size <= 40 ? keyword : raw
+  } catch {
+    return raw
+  }
+}
+
 /** 宿主侧纯检索（不抓正文）：灵动岛快问快答先搜再答。 */
 export async function searchWeb(query: string, maxResults = 5): Promise<SearchOutcome> {
   if (!isTauri()) return { status: 'failed', results: [], error: '仅桌面端可用' }
