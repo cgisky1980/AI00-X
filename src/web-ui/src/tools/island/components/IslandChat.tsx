@@ -286,7 +286,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         timeoutSecs: 45,
         stateMode: chatState,
         history: [],
-        systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', chatLanguageLabel(currentLanguage)),
+        systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', chatLanguageLabel(currentLanguage), { rwkv: localRef === 'rwkv-local' }),
         userPrompt: renderChatUser(renderToolResult('task', failed ? 'failed' : 'ok', body), request),
       })
       return speechLines(stripIslandToolCalls(reply.text)).map(line => line.text).join(' ')
@@ -604,7 +604,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           const singleTurn = {
             // state_mode 只对本地 RWKV 生效；Spark 走 llama.cpp 无状态协议。
             ...request, modelId: localRef, stateMode: chatMode, history: [],
-            systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', chatLanguageLabel(currentLanguage)),
+            systemPrompt: renderChatSystem(p.name || '灵', p.address || '你', p.tone || '简洁', chatLanguageLabel(currentLanguage), { rwkv: localRef === 'rwkv-local' }),
             userPrompt: renderChatUser(context, requestText),
           }
           fallbackRequest = { ...singleTurn, stateMode: undefined, modelId: localRef }

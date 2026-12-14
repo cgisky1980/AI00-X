@@ -120,21 +120,30 @@ export function chatLanguageLabel(locale: string | undefined): 'Chinese' | 'Engl
 }
 
 /**
- * chat state 的 system：逐行对齐训练集（convert_july.py `build_system` + v6 改动）。
+ * chat system：逐行对齐训练集（convert_july.py `build_system` + v6 改动）。
  *
- * 运行时由 RWKV provider 拼成 `System: {system}\n\nUser: …\n\nAssistant: `，
- * 与训练 prefix 同构。人设只给训练里存在的字段：名字/称呼/语气；
- * 客户端没有性格与用户资料，「Personality: default」「User profile: none」
- * 都是训练集里出现过的取值（2,226 / 2,479 条）。
+ * - Spark（无 state）：把设置里的性格写进 `Personality`，让主模型按人设说话；
+ * - RWKV chat state：训练集只有 `Personality: default`，必须保持 default，
+ *   否则 state 上的语气会漂移。两者只差这一行，其余模板完全一致。
+ *
+ * 人设只给训练里存在的字段：名字/称呼/语气；客户端没有用户资料，
+ * 「User profile: none」是训练集里出现过的取值（2,226 / 2,479 条）。
  */
 export function renderChatSystem(
   name: string,
   address: string,
   tone: string,
   language: 'Chinese' | 'English' = 'Chinese',
+  options: { rwkv?: boolean; personality?: string } = {},
 ) {
+  const normalizedTone = normalizeChatTone(tone)
   const fields: Record<string, string> = {
-    name, address, language, tone: normalizeChatTone(tone),
+    name,
+    address,
+    language,
+    tone: normalizedTone,
+    // RWKV state 训练口径固定 default；Spark 用设置里的实际性格。
+    personality: options.rwkv ? 'default' : (options.personality || normalizedTone),
   }
   const fill = (line: string) => line.replace(/\{(\w+)\}/g, (_, key: string) => fields[key])
   const lines = [

@@ -6,7 +6,7 @@
   "chatState": {
     "identityLine": "You are the Five-Star X Assistant \"{name}\"; address the user as \"{address}\".",
     "languageLine": "Language: reply only in {language}. Never mix languages or switch to another language.",
-    "personalityLine": "Personality: default; tone: {tone}.",
+    "personalityLine": "Personality: {personality}; tone: {tone}.",
     "profileLine": "User profile: none; unknown fields: Name, Age, Location, Occupation, Hobbies.",
     "speakingStyle": [
       "Speaking style:",
