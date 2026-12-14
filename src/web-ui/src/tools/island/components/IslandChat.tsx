@@ -30,7 +30,7 @@ import { imageCommand, runImageCommand } from '../store/islandImages'
 import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
-import { chatLanguageLabel, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult } from '../store/islandSingleTurn'
+import { chatLanguageLabel, groundedSearchReply, readChatSearch, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
@@ -421,7 +421,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
     })
     if (outcome.action === 'stop-speech') voiceStop.current()
-    const searchPages = search?.results ?? []
+    const searchPages = search ? searchEvidence(search) : []
+    const chineseSearch = search && chatLanguageLabel(currentLanguage) === 'Chinese' ? search : undefined
     const response = outcome.desk.messages.at(-1)
     const replyKind = forceKind ?? (outcome.action === 'stop-speech' ? 'action' : 'chat')
     if ((outcome.execution === 'launch' || outcome.execution === 'uiTask') && outcome.target && outcome.replyId) {
@@ -552,6 +553,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               stateMode: response.stateMode,
               stateFingerprint: response.stateSha256,
             })
+            // 搜索已经执行过一次。状态模型不能按网页内容发起第二轮工具调用。
+            if (chineseSearch) return response
             const call = readChatSearch(response.text)
             // 宿主本轮已经跑过工具（含失败/超时）就不再让 chat state 重试，避免重复检索。
             if (call && !search && allowLegacyChatSearch && !turnContext.stats.memoryIds.length) {
@@ -602,6 +605,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         ].filter(Boolean).join('\n\n'),
         history: skipHistory ? [] : history,
       })).text
+      if (chineseSearch) answer = groundedSearchReply(answer, searchPages, chineseSearch.status)
       answer = stripIslandToolCalls(answer)
       if (!speechLines(answer).length) throw new Error('Empty reply')
     } catch {

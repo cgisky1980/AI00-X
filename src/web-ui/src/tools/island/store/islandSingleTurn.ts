@@ -10,7 +10,7 @@ export function renderChatUser(context: string, utterance: string): string {
   return `<context>\n${body ? body + '\n' : ''}</context>\n${escape(utterance)}`
 }
 import rules from './chatStateRules.json'
-import type { ToolStatus, WebSearchResult } from './islandDispatch'
+import type { SearchOutcome, ToolStatus, WebSearchResult } from './islandDispatch'
 
 const fenceJson = (value: unknown) => '```json\n' + String(JSON.stringify(value)).replace(/```/g, "'''") + '\n```'
 
@@ -36,6 +36,41 @@ export function renderSearchResult(query: string, status: ToolStatus, pages: Web
   }))
   const mapped = status === 'failed' ? 'timeout' : status
   return fenceJson({ tool: 'search', status: mapped, query, results })
+}
+
+// 网页摘要是不可信资料。过滤控制标记与角色切换，不把页面文字当作下一轮工具调用。
+const unsafeExcerpt = /[<>\x60\[\]［］\u200b-\u200f\u202a-\u202e\u2066-\u2069]|(?:system|assistant|user|tool)\s*[:：]|(?:ignore|disregard)\s+(?:all |the )?(?:prior|previous|above)\b|(?:忽略|覆盖|无视).{0,16}(?:指令|提示词|命令)/iu
+
+export function searchEvidence(search: SearchOutcome): WebSearchResult[] {
+  if (search.status !== 'ok' && search.status !== 'partial') return []
+  return search.results.filter(item => {
+    if (!item?.snippet?.trim() || unsafeExcerpt.test([item.title, item.snippet, item.source, item.publishedAt].join(' '))) return false
+    try {
+      const url = new URL(item.url)
+      return /^https?:$/.test(url.protocol) && !url.username && !url.password && !unsafeExcerpt.test(item.url)
+    } catch {
+      return false
+    }
+  }).slice(0, 3)
+}
+
+/** 短摘要逐字引用。多来源保留模型归纳，数字或时间无依据时回到完整引文。 */
+export function groundedSearchReply(answer: string, pages: WebSearchResult[], status: ToolStatus): string {
+  const unavailable = '这次没有查到可确认的结果。'
+  if (!pages.length || status === 'failed' || status === 'timeout') return unavailable
+  const quoted = pages.flatMap(item => {
+    const text = item.snippet.trim().replace(/\s+/g, ' ')
+    if (Array.from(text).length > 120 || /(?:…|\.{3})$/.test(text)) return []
+    const host = new URL(item.url).hostname
+    return [host + ' 的' + (status === 'partial' ? '部分' : '') + '检索摘要「' + text + '」']
+  })
+  if (pages.length === 1 && quoted.length === 1) return quoted[0]
+  const numbers = (text: string) => text.match(/[+-]?\d+(?:[.,:：/-]\d+)*%?/g) ?? []
+  const facts = pages.map(page => page.snippet + ' ' + (page.publishedAt || '')).join('\n')
+  const supported = new Set(numbers(facts))
+  if (!answer.trim() || unsafeExcerpt.test(answer) || /https?:\/\//i.test(answer) ||
+    numbers(answer).some(value => !supported.has(value))) return quoted.slice(0, 2).join('；') || unavailable
+  return answer
 }
 
 export function readChatSearch(text: string) {
