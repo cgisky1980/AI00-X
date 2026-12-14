@@ -2,7 +2,7 @@ import { aiApi, type AiCompleteOnceRequest } from '@/infrastructure/api/service-
 import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
 import { stripIslandToolCalls } from './islandEmotion'
-import { isIslandMemoryWithheld, memoryEpoch, relevantSummary, usableHistoryLine } from './islandMemory'
+import { collapseRepeats, isEchoReply, isIslandMemoryWithheld, memoryEpoch, relevantSummary, usableHistoryLine } from './islandMemory'
 
 function recentStart(messages: { role: string }[]) {
   const starts = messages.flatMap((m, i) => m.role === 'user' ? [i] : [])
@@ -96,14 +96,21 @@ export async function rollTopicSummary(topicId: string, modelId = 'primary'): Pr
   if (!earlier.length) return
   rolling.add(topicId)
   try {
+    // 助手复读上一句用户原话的行不进摘要，复读文本压掉重复段，避免摘要跟着学坏。
     const transcript = earlier
       .slice(-TRANSCRIPT_LIMIT)
-      .map(message => `${roleLabel(message.role)}：${truncate(message.text)}`)
+      .reduce<string[]>((lines, message, index, list) => {
+        const previousUser = list.slice(0, index).reverse().find(item => item.role === 'user')
+        const text = message.role === 'assistant' ? collapseRepeats(message.text) : message.text
+        if (message.role === 'assistant' && previousUser && isEchoReply(previousUser.text, text)) return lines
+        lines.push(`${roleLabel(message.role)}：${truncate(text)}`)
+        return lines
+      }, [])
       .join('\n')
     const tasks = linkedTaskTitles(topic)
     const userPrompt = [
       `话题标题：${usableHistoryLine(topic.title) ? topic.title : '无'}`,
-      `已有摘要：${topic.summary.split(/\n| \/ /).filter(usableHistoryLine).join('\n') || '无'}`,
+      `已有摘要：${collapseRepeats(topic.summary).split(/\n| \/ /).filter(usableHistoryLine).join('\n') || '无'}`,
       `已决定事项：${topic.decisions.length ? topic.decisions.join('；') : '暂无'}`,
       `关联任务：${tasks.length ? tasks.join('；') : '暂无'}`,
       '较早对话（区分用户亲口陈述和助手建议，保留改口及有效期）：',
@@ -115,7 +122,9 @@ export async function rollTopicSummary(topicId: string, modelId = 'primary'): Pr
       userPrompt,
       timeoutSecs: 20,
     })
-    const summary = response.text.trim() || fallbackSummary(topic, earlier)
+    const text = response.text.trim()
+    // 复读退化（同一字连发几十次）直接丢弃，改用确定性摘要，避免污染后续上下文。
+    const summary = !text || /(.)\1{19,}/u.test(text) ? fallbackSummary(topic, earlier) : collapseRepeats(text)
     // 异步返回时话题可能已被删除，只更新仍存在的话题。
     if (revision === memoryEpoch() && useIslandTopicStore.getState().getTopic(topicId)) {
       useIslandTopicStore.getState().updateSummary(topicId, summary)

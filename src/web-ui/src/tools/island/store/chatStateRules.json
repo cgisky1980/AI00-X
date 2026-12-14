@@ -4,7 +4,7 @@
   "styleLine": "语气：{tone}；回答详略：{detail}。",
   "defaultTemplate": "使用当前人设，先给结论，再补充必要说明。",
   "chatState": {
-    "identityLine": "Assistant is the Five-Star X Assistant \"{name}\"; address the user as \"{address}\".",
+    "identityLine": "You are the Five-Star X Assistant \"{name}\"; address the user as \"{address}\".",
     "languageLine": "Language: reply only in {language}. Never mix languages or switch to another language.",
     "personalityLine": "Personality: default; tone: {tone}.",
     "profileLine": "User profile: none; unknown fields: Name, Age, Location, Occupation, Hobbies.",

@@ -286,6 +286,19 @@ describe('灵动岛记忆管理', () => {
     expect(r.text.match(/你想处理哪个对象/g)).toHaveLength(1)
   })
 
+  it('P1 助手原样复读上一句用户原话时不进历史', async () => {
+    const history = [
+      { role: 'user', content: '一加一等于几?' },
+      { role: 'assistant', content: '一加一等于几？' },
+      { role: 'user', content: '二加二等于几？' },
+      { role: 'assistant', content: '二加二等于四。' },
+    ]
+    const r = await buildTurnContext({ utterance: '你好', history })
+    expect(r.text).toContain('U: 一加一等于几?')
+    expect(r.text).not.toContain('A: 一加一等于几')
+    expect(r.text).toContain('A: 二加二等于四。')
+  })
+
   it('短期预算不足优先保留最新一轮', async () => {
     const history = ['旧'.repeat(150), '最新一轮'].map(content => ({ role: 'user', content }))
     const r = await buildTurnContext({ utterance: '接着说', history, budget: 220 })

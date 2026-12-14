@@ -330,6 +330,23 @@ export function usableHistoryLine(line: string) {
   return !prefix.test(text) && !/^记住了[：:]/.test(text) && !sensitiveMemory(text)
 }
 
+/**
+ * 折叠退化复读：同一字符连续出现超过 `limit` 次时只保留 `keep` 个。
+ *
+ * 本地 3B 偶发「吧吧吧…」整段复读；这类文本一旦进历史/摘要会教坏下一轮，
+ * 传播前先压掉重复段（正常叠词如「哈哈哈哈」不受影响）。
+ */
+export function collapseRepeats(text: string, limit = 6, keep = 2) {
+  return text.replace(new RegExp(`(.)\\1{${Math.max(1, limit - 1)},}`, 'gu'), (_match, char: string) => char.repeat(keep))
+}
+
+/** 判断助手回复是否只是原样复读上一句用户原话（忽略标点与空白）。 */
+export function isEchoReply(userText: string, replyText: string) {
+  const key = (text: string) => text.replace(/[\s\p{P}\p{S}]/gu, '')
+  const user = key(userText)
+  return !!user && key(replyText) === user
+}
+
 /** Rank individual claims before the P2 budget is applied. Keep source order for corrections. */
 export function relevantSummary(summary: string | undefined, query: string, budget = 600) {
   if (!summary) return ''

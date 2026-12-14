@@ -11,7 +11,7 @@
  * 固定预算、分层装配，超出时从低优先级层截断。工具资料不参与
  * time/history/memory 的预算，避免把 JSON / 网页正文从中间截断。
  */
-import { isIslandMemoryWithheld, memoryEpoch, recallExperience, receiptEvidence, recallIslandMemories, relevantSummary,
+import { collapseRepeats, isEchoReply, isIslandMemoryWithheld, memoryEpoch, recallExperience, receiptEvidence, recallIslandMemories, relevantSummary,
   skipIslandMemory, turnMemoryReader, usableHistoryLine } from './islandMemory'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
@@ -130,11 +130,18 @@ export async function buildTurnContext(input: {
     ? input.history.map(message => ({ role: message.role, text: message.content }))
     : recentChat(topic).filter((message, index, list) =>
       !(index === list.length - 1 && message.role === 'user' && message.text.trim() === input.utterance.trim()))
-  const p1Lines = recent.filter(message => usableHistoryLine(message.text)).map(message =>
-    `${roleLabel(message.role)}${truncate(
-      message.role === 'assistant' ? stripIslandToolCalls(message.text) : message.text, MESSAGE_CHARS,
-    )}`)
-  // 同一句助手回复在窗口内只保留最新一次，阻断兜底追问/复读的自我强化。
+  // 同一句助手回复在窗口内只保留最新一次，阻断兜底追问/复读的自我强化；
+  // 助手只把上一句用户原话原样说回来（复读形态）时也不进历史，否则下一轮会照着模仿。
+  const p1Lines: string[] = []
+  let lastUser = ''
+  for (const message of recent) {
+    const value = message.role === 'assistant' ? stripIslandToolCalls(message.text) : message.text
+    if (!usableHistoryLine(value)) continue
+    if (message.role === 'user') lastUser = value
+    else if (lastUser && isEchoReply(lastUser, value)) continue
+    const text = message.role === 'assistant' ? collapseRepeats(value) : value
+    p1Lines.push(`${roleLabel(message.role)}${truncate(text, MESSAGE_CHARS)}`)
+  }
   const seenReplies = new Set<string>()
   for (let index = p1Lines.length - 1; index >= 0; index--) {
     const line = p1Lines[index]
@@ -145,7 +152,7 @@ export async function buildTurnContext(input: {
   }
 
   // memory：摘要、决定、任务、页面、待补参数与长期记忆共用一组 - 行。
-  const summary = relevantSummary(topic?.summary, input.utterance, Math.max(0, caps.p2 - 5))
+  const summary = relevantSummary(topic?.summary ? collapseRepeats(topic.summary) : topic?.summary, input.utterance, Math.max(0, caps.p2 - 5))
   const p2Lines = [
     taskTitles.length ? `- 关联任务：${taskTitles.join('；')}` : '',
     summary ? `- 话题摘要：${truncate(summary, 600)}` : '',
