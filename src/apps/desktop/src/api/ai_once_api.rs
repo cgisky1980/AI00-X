@@ -12,6 +12,7 @@ use std::time::Duration;
 use crate::api::app_state::AppState;
 use ai00_x_core::infrastructure::ai::AIClientFactory;
 use ai00_x_core::util::types::message::Message as AIMessage;
+use ai00_x_core::util::types::{ToolCall, ToolDefinition};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -41,7 +42,8 @@ async fn call_once(
     messages: Vec<AIMessage>,
     timeout_secs: u64,
     state_mode: Option<&str>,
-) -> Result<(String, String, Option<String>), String> {
+    tools: Option<Vec<ToolDefinition>>,
+) -> Result<(String, String, Option<String>, Option<Vec<ToolCall>>), String> {
     let client = factory
         .get_client_resolved(model_id)
         .await
@@ -87,7 +89,7 @@ async fn call_once(
     } else {
         extra_body
     };
-    let call = client.send_message_with_extra_body(messages, None, extra_body);
+    let call = client.send_message_with_extra_body(messages, tools, extra_body);
     let response = tokio::time::timeout(Duration::from_secs(timeout_secs), call)
         .await
         .map_err(|_| format!("AI call timed out after {}s", timeout_secs))?
@@ -97,6 +99,7 @@ async fn call_once(
         response.text.trim().to_string(),
         format!("{} ({})", client.config.model, client.config.format),
         effective_mode,
+        response.tool_calls,
     ))
 }
 
@@ -132,6 +135,10 @@ pub struct AiCompleteOnceRequest {
     /// 远端模型忽略（记录日志），非法值明确报错。
     #[serde(default)]
     pub state_mode: Option<String>,
+    /// 工具声明（仅 GGUF/OpenAI 兼容本地模型会真正下发）。给了就允许模型
+    /// 直接产出 tool_calls，由调用方执行后再回灌，不用解析文本协议。
+    #[serde(default)]
+    pub tools: Option<Vec<ToolDefinition>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -144,6 +151,8 @@ pub struct AiCompleteOnceResponse {
     pub state_mode: Option<String>,
     /// 实际装载的 state 文件指纹（零态/未装载为 None）。
     pub state_sha256: Option<String>,
+    /// 模型直接给出的工具调用（原生 function calling）；文本协议回退由前端处理。
+    pub tool_calls: Option<Vec<ToolCall>>,
 }
 
 #[tauri::command]
@@ -172,6 +181,7 @@ pub async fn ai_complete_once(
         request.model_id.clone()
     };
 
+    let tools = request.tools.clone();
     let mut messages: Vec<AIMessage> = Vec::new();
     let system_prompt = request
         .system_prompt
@@ -194,12 +204,13 @@ pub async fn ai_complete_once(
 
     let factory = state.ai_client_factory.as_ref();
     let mode = request.state_mode.as_deref();
-    let (text, model, effective_mode) = match call_once(
+    let (text, model, effective_mode, tool_calls) = match call_once(
         factory,
         &model_id,
         messages.clone(),
         request.timeout_secs,
         mode,
+        tools.clone(),
     )
     .await
     {
@@ -216,7 +227,15 @@ pub async fn ai_complete_once(
                 "[ai-once] auth failure recovered (refresh={:?}), retrying once",
                 refreshed.is_ok()
             );
-            call_once(factory, &model_id, messages, request.timeout_secs, mode).await?
+            call_once(
+                factory,
+                &model_id,
+                messages,
+                request.timeout_secs,
+                mode,
+                tools,
+            )
+            .await?
         }
         Err(error) => return Err(error),
     };
@@ -230,5 +249,6 @@ pub async fn ai_complete_once(
         model,
         state_mode: effective_mode,
         state_sha256,
+        tool_calls,
     })
 }

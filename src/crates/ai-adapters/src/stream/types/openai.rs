@@ -78,8 +78,15 @@ struct OpenAIToolCall {
 
 impl From<OpenAIToolCall> for UnifiedToolCall {
     fn from(tool_call: OpenAIToolCall) -> Self {
+        // OpenAI 兼容的流式分片只有首块带 id，后续块只带 index + arguments 增量。
+        // 没有 id 时用 index 合成稳定 id，聚合器才会把同一工具调用的多个分片
+        // 串成一条（否则每个分片都被当成新调用，参数永远解析失败）。
+        let id = tool_call
+            .id
+            .filter(|id| !id.is_empty())
+            .or_else(|| Some(format!("tool-call-{}", tool_call.index)));
         Self {
-            id: tool_call.id,
+            id,
             name: tool_call.function.as_ref().and_then(|f| f.name.clone()),
             arguments: tool_call
                 .function
@@ -109,7 +116,11 @@ pub struct OpenAISSEData {
 }
 
 #[derive(Debug, Default)]
-pub struct OpenAIToolCallArgumentsNormalizer;
+pub struct OpenAIToolCallArgumentsNormalizer {
+    /// index → 工具调用 id：llama.cpp 等 OpenAI 兼容后端只在首块带 id，
+    /// 后续只给 index + 参数增量；靠这张表把分片归并到同一条调用。
+    ids: std::collections::HashMap<usize, String>,
+}
 
 fn deserialize_optional_stringish<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
@@ -138,7 +149,22 @@ impl OpenAIToolCallArgumentsNormalizer {
     }
 
     fn normalize_tool_call(&mut self, tool_call: &mut OpenAIToolCall, has_stop_reason: bool) {
-        let has_id = tool_call.id.as_ref().is_some_and(|value| !value.is_empty());
+        // 先补齐 id：首块记下 index→id，后续缺 id 的分片沿用同一个 id。
+        let had_id = tool_call.id.as_ref().is_some_and(|value| !value.is_empty());
+        let index = tool_call.index;
+        match tool_call.id.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) => {
+                self.ids.entry(index).or_insert_with(|| id.to_string());
+            }
+            None => {
+                let id = self
+                    .ids
+                    .entry(index)
+                    .or_insert_with(|| format!("tool-call-{index}"))
+                    .clone();
+                tool_call.id = Some(id);
+            }
+        }
         let has_name = tool_call
             .function
             .as_ref()
@@ -156,7 +182,8 @@ impl OpenAIToolCallArgumentsNormalizer {
             return;
         }
 
-        if has_stop_reason && !has_id && !has_name {
+        // 快照判定看供应商原本是否给了 id/name；补出来的 id 不改变这条语义。
+        if has_stop_reason && !had_id && !has_name {
             tool_call.arguments_is_snapshot = true;
         }
     }
@@ -296,6 +323,35 @@ impl From<OpenAISSEData> for UnifiedResponse {
 #[cfg(test)]
 mod tests {
     use super::{OpenAISSEData, OpenAIToolCallArgumentsNormalizer};
+
+    /// llama.cpp 等 OpenAI 兼容后端的分片可能不带 id，只带 index；缺 id 时必须用
+    /// index 合成稳定 id，否则聚合器把每个参数分片当成新调用（实测参数永远解析失败）。
+    #[test]
+    fn tool_call_without_id_gets_stable_index_id() {
+        let data: OpenAISSEData = serde_json::from_value(serde_json::json!({
+            "id": "chatcmpl_test",
+            "created": 1,
+            "model": "spark",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": 2,
+                        "function": { "name": "web_search", "arguments": "{\"query\":\"金价\"}" }
+                    }]
+                },
+                "finish_reason": "tool_calls"
+            }]
+        }))
+        .expect("parse sse data");
+        let responses = data.into_unified_responses();
+        let call = responses
+            .iter()
+            .find_map(|response| response.tool_call.as_ref())
+            .expect("tool call present");
+        assert_eq!(call.id.as_deref(), Some("tool-call-2"));
+        assert_eq!(call.name.as_deref(), Some("web_search"));
+    }
 
     #[test]
     fn splits_multiple_tool_calls_in_first_choice() {
@@ -456,7 +512,7 @@ mod tests {
 
     #[test]
     fn marks_stop_reason_tool_chunk_as_snapshot() {
-        let mut normalizer = OpenAIToolCallArgumentsNormalizer;
+        let mut normalizer = OpenAIToolCallArgumentsNormalizer::default();
 
         let mut first_chunk: OpenAISSEData = serde_json::from_str(
             r#"{
@@ -540,7 +596,7 @@ mod tests {
 
     #[test]
     fn leaves_normal_tool_delta_chunks_as_non_snapshot() {
-        let mut normalizer = OpenAIToolCallArgumentsNormalizer;
+        let mut normalizer = OpenAIToolCallArgumentsNormalizer::default();
 
         let mut chunk: OpenAISSEData = serde_json::from_str(
             r#"{
@@ -599,7 +655,7 @@ mod tests {
         )
         .expect("valid numeric stop_reason payload");
 
-        let mut normalizer = OpenAIToolCallArgumentsNormalizer;
+        let mut normalizer = OpenAIToolCallArgumentsNormalizer::default();
         let mut data = data;
         data.normalize_tool_call_arguments(&mut normalizer);
         let responses = data.into_unified_responses();
@@ -632,7 +688,7 @@ mod tests {
         )
         .expect("valid string stop_reason payload");
 
-        let mut normalizer = OpenAIToolCallArgumentsNormalizer;
+        let mut normalizer = OpenAIToolCallArgumentsNormalizer::default();
         let mut data = data;
         data.normalize_tool_call_arguments(&mut normalizer);
         let responses = data.into_unified_responses();

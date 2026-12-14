@@ -132,7 +132,7 @@ struct OpenAIResponseNormalizer {
 impl OpenAIResponseNormalizer {
     fn new(inline_think_in_text: bool) -> Self {
         Self {
-            tool_arguments_normalizer: OpenAIToolCallArgumentsNormalizer,
+            tool_arguments_normalizer: OpenAIToolCallArgumentsNormalizer::default(),
             tool_call_filter: OpenAIToolCallFilter::default(),
             inline_think_parser: InlineThinkParser::new(inline_think_in_text),
         }

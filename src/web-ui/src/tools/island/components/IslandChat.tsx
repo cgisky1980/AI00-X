@@ -64,6 +64,28 @@ interface CandidateAnswer {
   labels: string[]
 }
 
+/** 普通对话可用的工具声明：交给 llama.cpp 原生 function calling，不再依赖文本协议。 */
+const CHAT_TOOLS = [
+  {
+    name: 'web_search',
+    description: '联网检索最新或外部信息。需要天气、价格、汇率、比分、新闻、政策等实时事实时先查再答。',
+    parameters: {
+      type: 'object',
+      properties: { query: { type: 'string', description: '检索关键词，保留地名/时间/实体' } },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'web_extract',
+    description: '读取指定网页的正文。只在已经知道确切链接、需要页面内容时使用。',
+    parameters: {
+      type: 'object',
+      properties: { url: { type: 'string', description: '完整的 http/https 网址' } },
+      required: ['url'],
+    },
+  },
+]
+
 export type IslandVoiceMode = 'idle' | 'listening' | 'processing' | 'speaking'
 
 const unfinished = (item: Ticket) => active(item) && item.phase !== 'failed'
@@ -556,6 +578,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       // Spark 自己可以调用工具。已有材料/已检索过/要读图时不再给，避免重复动作。
       const chatTools = localRef !== 'rwkv-local' && !images.length && !materials.length && !search && !page
+      // 原生 tool_calls 优先；文本协议只在模型不认 tools 时兜底。
+      const nativeChatCall = (response: Awaited<ReturnType<typeof aiApi.completeOnce>>) => {
+        const call = response.toolCalls?.[0]
+        if (!call) return undefined
+        const name = call.name === 'web_search' || call.name === 'web_extract' ? call.name : undefined
+        const value = [call.arguments?.query, call.arguments?.url]
+          .find(arg => typeof arg === 'string' && arg.trim()) as string | undefined
+        return name && value ? { name, value } : undefined
+      }
       // 工具回路：模型提出调用 → 宿主执行 → 结果带回去再答；最多两轮（先搜再读某页足够）。
       const runChatTool = async (
         first: Awaited<ReturnType<typeof aiApi.completeOnce>>,
@@ -565,7 +596,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const evidence: string[] = []
         for (let round = 0; round < 2; round++) {
           if (stale()) throw new Error('Cancelled')
-          const call = readChatToolCall(response.text)
+          const call = nativeChatCall(response) ?? readChatToolCall(response.text)
           if (!call) break
           const searching = call.name === 'web_search'
           appendTopic(topicId, {
@@ -597,7 +628,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             return { ...response, text: '拿到了工具结果，但这次没能整理出可靠的回答。' }
           }
         }
-        if (readChatToolCall(response.text)) return { ...response, text: '这次没有查到可确认的结果。' }
+        if (nativeChatCall(response) ?? readChatToolCall(response.text)) return { ...response, text: '这次没有查到可确认的结果。' }
         return response
       }
       // 分模式 chat：无图片且实验开启时装载 chat state；失败回退一次无 mode。
@@ -715,12 +746,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           chatTools
             ? [
               '你可以调用工具。需要最新或外部事实（天气、价格、汇率、比分、新闻、政策等）时先查再答，不要凭记忆编。',
-              '可用工具只有这两个：',
-              '1. web_search  {"query":"检索关键词"}  不知道具体网址时用。',
-              '2. web_extract {"url":"https://…"}  已知确切链接、需要读正文时用。',
-              '调用时整条回复只输出一行，格式必须完全一致，前后不加任何文字，不要用代码围栏：',
-              '<tool_call>{"name":"工具名","arguments":{"参数名":"参数值"}}</tool_call>',
-              '示例：<tool_call>{"name":"web_search","arguments":{"query":"北京 现在 天气"}}</tool_call>',
+              '可用工具：web_search（检索关键词）、web_extract（读指定网址正文）。',
               '一次只调用一个工具，不要编造工具名或参数；拿到结果后再用自然语言回答。',
               '只有确实缺外部信息时才调用：闲聊、常识、讲笑话、翻译、写作、解释代码都不要调用工具，直接回答。',
             ].join('\n')
@@ -733,6 +759,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               : '',
         ].filter(Boolean).join('\n\n'),
         history: images.length && !skipHistory ? history : [],
+        tools: chatTools ? CHAT_TOOLS : undefined,
       })).text)
       if (chineseSearch) answer = groundedSearchReply(answer, evidence, chineseSearch.status)
       answer = stripIslandToolCalls(answer)

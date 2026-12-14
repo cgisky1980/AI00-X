@@ -26,6 +26,19 @@ export interface ConnectionTestResult {
   error_details?: string;
 }
 
+export interface AiToolDefinition {
+  name: string;
+  description: string;
+  /** JSON Schema 参数定义（与 OpenAI function calling 一致）。 */
+  parameters: Record<string, unknown>;
+}
+
+export interface AiToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
 export interface AiCompleteOnceRequest {
   userPrompt: string;
   systemPrompt?: string;
@@ -39,6 +52,8 @@ export interface AiCompleteOnceRequest {
    * 远端模型会被忽略；非法值明确报错。见 参考/灵动岛助手-RWKV分模式state-tuning 计划。
    */
   stateMode?: string;
+  /** 工具声明：给了就允许模型直接产出 toolCalls（原生 function calling）。 */
+  tools?: AiToolDefinition[];
 }
 
 export interface AiCompleteOnceResponse {
@@ -49,6 +64,8 @@ export interface AiCompleteOnceResponse {
   stateMode?: string;
   /** 实际装载的 state 文件指纹（零态/未装载为空）。 */
   stateSha256?: string;
+  /** 模型原生工具调用（文本协议回退由调用方处理）。 */
+  toolCalls?: AiToolCall[];
 }
 
 export interface AiCompleteOnceStreamRequest extends AiCompleteOnceRequest {
