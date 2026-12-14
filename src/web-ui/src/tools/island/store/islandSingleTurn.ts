@@ -71,6 +71,22 @@ export function groundedSearchReply(answer: string, pages: WebSearchResult[], st
   return cleaned
 }
 
+/** 解析模型给的检索参数：兼容 JSON 协议与模型原生工具格式（实测 Spark 两种都会出）。 */
+function chatSearchQuery(body: string): string | undefined {
+  const trimmed = body.trim()
+  if (trimmed.startsWith('{')) {
+    const call = JSON.parse(trimmed) as { name?: string; arguments?: { query?: string } | string }
+    if (call?.name !== 'web_search' || call.arguments === undefined) return
+    const args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments
+    return typeof args?.query === 'string' ? args.query : undefined
+  }
+  // 原生格式：web_search<arg_key>arguments</arg_key><arg_value>{"query":"…"}</arg_value>
+  const native = /^web_search\s*<arg_key>arguments<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>$/i.exec(trimmed)
+  if (!native) return
+  const args = JSON.parse(native[1]) as { query?: string }
+  return typeof args?.query === 'string' ? args.query : undefined
+}
+
 export function readChatSearch(text: string) {
   const start = text.indexOf('<tool_call>')
   if (start < 0) {
@@ -80,11 +96,8 @@ export function readChatSearch(text: string) {
   }
   const match = /^<tool_call>([\s\S]+?)<\/tool_call>\s*$/.exec(text.slice(start))
   if (!match) throw new Error('Incomplete chat search call')
-  const call = JSON.parse(match[1])
-  const query = call?.arguments?.query
-  if (call?.name !== 'web_search' || typeof query !== 'string' || !query.trim()
-      || Object.keys(call).length !== 2 || Object.keys(call.arguments).length !== 1)
-    throw new Error('Invalid chat search call')
+  const query = chatSearchQuery(match[1])
+  if (!query?.trim()) throw new Error('Invalid chat search call')
   return { acknowledgement: text.slice(0, start).trim(), query: query.trim() }
 }
 
