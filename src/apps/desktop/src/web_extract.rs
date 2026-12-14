@@ -1,14 +1,13 @@
-//! web 有效信息提取 + 长文总结：全本地闭环工具（`ai00_web_extract` /
-//! `ai00_text_summarize`）的宿主侧实现。
+//! web 有效信息提取（`ai00_web_extract` / `ai00_research_collect`）与长文总结
+//! （`ai00_text_summarize`）的宿主侧实现。
 //!
-//! 并发核心（推理池槽位天然交错调度，3B=16 槽 / 7B=8 槽，页数上限 12
-//! 不超槽位，无需额外 semaphore）：
-//!   搜索 N 页 → join_all 并发抓取（reqwest 10s / 2MB 截断 → htmd 转 MD）
-//!   → join_all 并发 pool_infer 本地筛选/摘要（Instruction 格式 JSON 输出，
-//!   top_p=0.1 近贪心 + presence/frequency=0.5 —— 已验证的 JSON 稳定配方）。
+//! 检索模式（默认）：搜索 N 页 → 并发抓取（reqwest 10s / 2MB 截断 → htmd 转 MD）
+//! → **确定性摘录**（按查询词打分选句，不跑本地小模型）。摘录直接交主模型
+//! 归纳，避免 3B 筛选幻觉（实录见 2026-12-14：3B 把金价页面总结成 RWKV 介绍）。
 //!
-//! 工具永不失败：抓取失败丢弃该页；筛选 JSON 解析失败用 snippet 降级收录
-//! （degraded 标记）；零相关/全灭 → 搜索 snippet 列表兜底，让模型自行措辞。
+//! 兼容开关 `AI00X_WEB_EXTRACT_LLM=1` 可恢复旧的 3B 本地筛选路径（A/B 用）。
+//!
+//! 工具永不失败：抓取失败丢弃该页；无正文用 snippet 降级收录（degraded 标记）。
 
 use std::time::Duration;
 
@@ -201,25 +200,47 @@ pub async fn extract(query: &str, max_results: Option<usize>) -> Vec<PageExtract
     let fetched_ok = fetched.iter().filter(|p| p.markdown.is_some()).count();
     log::info!("[web-extract] fetched {fetched_ok}/{} pages", fetched.len());
 
-    // 并发本地筛选/摘要（仅抓取成功的页；全部 pool_infer 一次性提交，池自动交错）
-    let screened: Vec<Option<PageExtract>> =
-        futures::future::join_all(fetched.iter().map(|page| async {
-            match &page.markdown {
-                Some(md) => screen_page(query, page, md).await,
-                None => None,
-            }
-        }))
-        .await;
-    let relevant_count = screened.iter().filter(|p| p.is_some()).count();
-    log::info!(
-        "[web-extract] screened {relevant_count}/{} relevant",
-        fetched.len()
-    );
-
-    let mut pages: Vec<PageExtract> = screened.into_iter().flatten().collect();
+    // 默认：确定性摘录（主模型归纳）；`AI00X_WEB_EXTRACT_LLM=1` 恢复旧的
+    // 3B 并发筛选（本地小模型在真实网页上频繁跑偏，见模块注释）。
+    let use_llm = std::env::var("AI00X_WEB_EXTRACT_LLM").as_deref() == Ok("1");
+    let mut pages: Vec<PageExtract> = if use_llm {
+        let screened: Vec<Option<PageExtract>> =
+            futures::future::join_all(fetched.iter().map(|page| async {
+                match &page.markdown {
+                    Some(md) => screen_page(query, page, md).await,
+                    None => None,
+                }
+            }))
+            .await;
+        let relevant_count = screened.iter().filter(|p| p.is_some()).count();
+        log::info!(
+            "[web-extract] screened {relevant_count}/{} relevant (llm mode)",
+            fetched.len()
+        );
+        screened.into_iter().flatten().collect()
+    } else {
+        let pages = fetched
+            .iter()
+            .map(|page| match &page.markdown {
+                Some(md) => excerpt_page(query, page, md),
+                None => PageExtract {
+                    title: page.title.clone(),
+                    url: page.url.clone(),
+                    summary: page.snippet.clone(),
+                    degraded: true,
+                },
+            })
+            .collect::<Vec<_>>();
+        log::info!(
+            "[web-extract] excerpted {}/{} pages (no local model)",
+            pages.len(),
+            fetched.len()
+        );
+        pages
+    };
     if pages.is_empty() {
         // 零相关/全灭 → snippet 兜底（工具永不失败原则）
-        log::warn!("[web-extract] all pages screened out, falling back to snippets");
+        log::warn!("[web-extract] no usable pages, falling back to snippets");
         pages = fetched
             .iter()
             .map(|p| PageExtract {
@@ -537,6 +558,12 @@ fn is_shell_page(html: &str) -> bool {
             _ => {}
         }
     }
+    // 模板占位符（`${Gold_Sell_g}` / `{{price}}`）说明关键数据要等前端 JS 填：
+    // 即使导航文字很多，静态 HTML 也拿不到正文（2026-12-14 金价页面实录）。
+    let placeholders = cleaned.matches("${").count() + cleaned.matches("{{").count();
+    if placeholders >= 3 {
+        return true;
+    }
     text_chars < 250 && html.len() > 3000
 }
 
@@ -644,7 +671,13 @@ async fn fetch_page_markdown(url: &str) -> Option<String> {
     };
     let md = html_to_markdown(&effective_html)?;
     let cleaned = clean_markdown_noise(md.trim());
-    if cleaned.is_empty() {
+    if cleaned.is_empty()
+        || cleaned.contains("403 ERROR")
+        || cleaned.contains("Access Denied")
+        || cleaned.contains("Just a moment...")
+    {
+        // 反爬/边缘拦截页：当作抓取失败，交给搜索 snippet 兜底，别把 403 当正文。
+        log::warn!("[web-extract] blocked/interstitial page, falling back to snippet: {url}");
         return None;
     }
     Some(cleaned.chars().take(PAGE_MD_CHARS).collect())
@@ -850,6 +883,29 @@ fn is_example_parrot(query: &str, summary: &str) -> bool {
         && summary.contains("RNN")
         && summary.contains("Transformer")
         && !query.to_ascii_lowercase().contains("rwkv")
+}
+
+/// 检索模式单页确定性摘录上限（8 页 ≈ 9.6k 字符，主模型一轮可读）。
+const PAGE_EXCERPT_CHARS: usize = 1200;
+
+/// 检索模式单页摘录：按查询词选句，返回给主模型归纳。
+///
+/// 不调用本地小模型：3B 的 JSON 筛选在真实网页上频繁跑偏（2026-12-14 实录：
+/// 金价页面被总结成「RWKV 是一种架构」），且冷加载 3B 会让工具调用卡十几秒。
+fn excerpt_page(query: &str, page: &FetchedPage, markdown: &str) -> PageExtract {
+    let summary = extractive_summary(markdown, Some(query), PAGE_EXCERPT_CHARS);
+    // 摘录过短（纯导航/占位符）时退回搜索 snippet，避免给主模型空证据。
+    let summary = if summary.trim().chars().count() < 80 {
+        page.snippet.clone()
+    } else {
+        summary
+    };
+    PageExtract {
+        title: page.title.clone(),
+        url: page.url.clone(),
+        summary,
+        degraded: false,
+    }
 }
 
 /// 单页本地筛选：1-shot 对话格式 JSON 输出，散文协议兜底；

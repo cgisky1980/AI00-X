@@ -15,11 +15,15 @@ const RESULT_MAX_CHARS: usize = 300;
 /// 折叠时段首 assistant 文本最大字符数。
 const SEGMENT_TEXT_MAX_CHARS: usize = 120;
 
-/// 混合工具循环总开关：`AI00X_TOOL_LOOP_LOCAL=0` 关闭回退旧路径；默认开。
+/// 混合工具循环总开关（默认关）。
+///
+/// 旧实现用本地 RWKV 3B 跑工具轮；本地对话切到 Spark 后，3B 不再常驻，
+/// 再走这条路径会冷加载 3B 且容易卡住。显式 `AI00X_TOOL_LOOP_LOCAL=1`
+/// 可恢复旧行为（A/B 或纯 RWKV 环境）。
 pub fn tool_loop_local_enabled() -> bool {
     std::env::var("AI00X_TOOL_LOOP_LOCAL")
-        .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
-        .unwrap_or(true)
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
 }
 
 /// 全本地闭环工具集（工具轮与终答都不出本地）：web 信息提取 / 长文总结。

@@ -3155,7 +3155,7 @@ function defineTools(ctx, api, env = {}) {
   ctx.tools.register({
     name: "ai00_web_extract",
     description:
-      "Fetch and extract web content, entirely locally (no API key). Two modes — pass exactly one: `url` fetches that page and returns its cleaned body text (use for a specific page); `query` SEARCHES the web (self-hosted SearXNG, no key), fetches up to 12 pages concurrently, and the LOCAL model screens/summarizes each — returns per-page key points (title/url/summary). This is the single search entry point. Pages marked [degraded] fell back to raw snippets. For a distilled summary of a long body, follow up with ai00_text_summarize.",
+      "Fetch and extract web content, entirely locally (no API key). Two modes — pass exactly one: `url` fetches that page and returns its cleaned body text (use for a specific page); `query` SEARCHES the web (self-hosted SearXNG, no key), fetches up to 12 pages concurrently, and returns per-page query-focused excerpts (title/url/summary). This is the single headless search entry point. The excerpts are raw evidence, NOT a finished answer: synthesize the final answer yourself from them and cite the URLs. Pages marked [degraded] fell back to search snippets because the body could not be fetched. When the user explicitly asks to use the BROWSER, or the page needs interaction/login/JS-heavy rendering, use browser_navigate + browser_snapshot instead of this tool.",
     parameters: {
       type: "object",
       properties: {
@@ -3219,7 +3219,7 @@ function defineTools(ctx, api, env = {}) {
   ctx.tools.register({
     name: "ai00_research_collect",
     description:
-      "One-shot research collection. Searches the web for `topic`, fetches and locally screens the pages, de-duplicates them and WRITES a Markdown source list (`save_to`, default sources.md) into the session working directory. Use this INSTEAD of many separate search calls. Do not pass `cwd` — the working directory is resolved by the host.",
+      "One-shot research collection. Searches the web for `topic`, fetches the pages and extracts query-focused excerpts, de-duplicates them and WRITES a Markdown source list (`save_to`, default sources.md) into the session working directory. Use this INSTEAD of many separate search calls. Do not pass `cwd` — the working directory is resolved by the host.",
     parameters: {
       type: "object",
       properties: {
