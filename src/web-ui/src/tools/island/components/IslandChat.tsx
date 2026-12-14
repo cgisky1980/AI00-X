@@ -35,7 +35,7 @@ import { chatLanguageLabel, directSearchReply, groundedSearchReply, readChatSear
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { allowChatSearch, clarificationSlot, classifyIslandText, navigationTarget, resolveJevDecision, navigationUrl, runIslandTurn, searchWeb, fullLaunch, type Decision, type PendingAction, type SearchOutcome } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandText, islandModel, navigationTarget, resolveJevDecision, navigationUrl, runIslandTurn, searchWeb, fullLaunch, type Decision, type PendingAction, type SearchOutcome } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -523,6 +523,21 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const chatMode = images.length === 0 && chatLanguageLabel(currentLanguage) === 'Chinese'
           && stateArm('chat') === 'enabled' ? 'chat' : undefined
         if (images.length) return aiApi.completeOnce(request)
+        // 普通聊天交给设置里的灵动岛模型（远端）；检索/读页/带附件这类工具回合
+        // 仍走本地 state，保证工具协议和落库一致。远端失败回退本地链路。
+        const toolTurn = !!search || !!page || materials.length > 0
+        if (!toolTurn) {
+          try {
+            const remote = await aiApi.completeOnce({
+              ...request, modelId: islandModel(), stateMode: undefined, history: [],
+              userPrompt: renderChatUser(turnContext.text, requestText),
+            })
+            recordIslandIntent({ source: remote.model ?? 'remote', label: 'chat', confidence: 1 })
+            return remote
+          } catch {
+            recordIslandIntent({ source: 'remote', label: 'chat 远端回退本地', confidence: 0 })
+          }
+        }
         if (!chatMode) {
           return aiApi.completeOnce({ ...request, history: [], userPrompt: renderChatUser(turnContext.text, requestText) })
         }
