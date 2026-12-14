@@ -316,8 +316,8 @@ struct InferenceTask {
     finish_pending: bool,
     /// 显式指定的模式初始 state（None = 旧请求，零态、无文件）。
     state_mode: Option<StateMode>,
-    /// 已装载的模式 state 指纹（装载成功后回填，Done 事件回传诊断）。
-    state_sha256: Option<String>,
+    /// 与缓存隔离键同时绑定，预填和 Done 始终使用同一个文件版本。
+    mode_snapshot: Option<std::sync::Arc<rwkv_rsv::state_io::ModeState>>,
     /// 会话缓存隔离标识：模型 + 模式 state 指纹（零态请求用固定前缀）。
     isolation: String,
     /// 进入 prefill 队列的时刻（用于观测 prefill 耗时，含排队等待）。
@@ -726,7 +726,8 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
                 'keep_alive_wait: loop {
                     // 抽干已到达的消息
                     while let Ok(req) = pool_rx.try_recv() {
-                        if !handle_request(req, &mut engine, &mut pending, false) {
+                        let busy = !pending.is_empty();
+                        if !handle_request(req, &mut engine, &mut pending, busy) {
                             exit_pool = true;
                             break 'keep_alive_wait;
                         }
@@ -753,7 +754,8 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
                 // 等待结束：检查 keep_alive 是否到期（到期则卸载释放 VRAM）
                 let last_used = LLM_LAST_USED_MS.load(Ordering::Relaxed);
                 let keep_alive = crate::vram_manager::resolve_policy("rwkv-llm", 0).keep_alive_secs;
-                if keep_alive >= 0
+                if pending.is_empty()
+                    && keep_alive >= 0
                     && now_ms().saturating_sub(last_used)
                         >= (keep_alive as u64).saturating_mul(1000)
                 {
@@ -1020,7 +1022,7 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
 }
 
 /// 处理一条请求。返回 false 表示线程应退出（channel 关闭或 Shutdown）。
-/// `busy`：调用时是否有活跃/待处理任务（热切换忙检查用；阻塞等待路径恒为 false）。
+/// `busy`：调用时是否有活跃/待处理任务（包括本轮刚入队的请求）。
 fn handle_request(
     req: PoolRequest,
     engine: &mut Option<PoolEngine>,
@@ -1114,6 +1116,7 @@ fn handle_request(
                     "LLM engine not initialized".to_string(),
                 ));
             } else {
+                LLM_BUSY.store(true, Ordering::SeqCst);
                 pending.push(params);
             }
             true
@@ -1609,14 +1612,11 @@ fn prepare_task(
         .map_err(|e| e.to_string())?;
     // 模式 state 在缓存查找前装载：缓存隔离标识必须绑定**实际装载的**指纹，
     // 同 mode 换 checkpoint 后旧缓存不得命中。
-    let (state_mode, state_sha256, isolation) = match params.state_mode {
+    let (state_mode, mode_snapshot, isolation) = match params.state_mode {
         Some(mode) if mode.has_file() => {
             let loaded = engine.ensure_mode_state(mode)?;
-            (
-                Some(mode),
-                Some(loaded.sha256.clone()),
-                format!("mode:{}:{}", mode.as_str(), loaded.sha256),
-            )
+            let isolation = format!("mode:{}:{}", mode.as_str(), loaded.sha256);
+            (Some(mode), Some(loaded), isolation)
         }
         Some(mode) => (Some(mode), None, format!("zero:{}", engine.model_path)),
         None => (None, None, format!("zero:{}", engine.model_path)),
@@ -1760,7 +1760,7 @@ fn prepare_task(
         json_stop_range: None,
         finish_pending: false,
         state_mode,
-        state_sha256,
+        mode_snapshot,
         isolation,
         queued_at: params.queued_at,
         cancel_epoch: params.cancel_epoch,
@@ -1820,24 +1820,20 @@ fn prefill_step(task: &mut InferenceTask, engine: &mut PoolEngine) -> Result<boo
         // 起步态优先级：会话快照 > 模式 state > 零态。
         // 只有「初始态」（模式/零态）需要复位 v_first 快照标志；会话快照保留
         // 快照语义（v_first 属于上一 token，续写必须沿用）。
-        let mut start: Option<(Vec<f32>, bool)> = task.resume_state.take().map(|s| (s, false));
-        if start.is_none() {
-            match task.state_mode.filter(|mode| mode.has_file()) {
-                Some(mode) => {
-                    let loaded = engine.mode_states.get(&mode).cloned().ok_or_else(|| {
-                        format!("state_mode_unavailable: mode {} not loaded", mode.as_str())
-                    })?;
-                    start = Some((loaded.flat.clone(), true));
-                }
-                None => start = Some((engine.initial_state.clone(), true)),
+        let resume = task.resume_state.take();
+        let data = match (resume.as_deref(), &task.mode_snapshot) {
+            (Some(cached), _) => cached,
+            (None, Some(snapshot)) => snapshot.flat.as_slice(),
+            (None, None) if task.state_mode.is_some_and(|mode| mode.has_file()) => {
+                return Err("state_mode_unavailable: missing queued state".to_string());
             }
-        }
-        let (data, is_initial) = start.expect("起步态必须存在");
+            (None, None) => engine.initial_state.as_slice(),
+        };
         engine
             .model
-            .state_load(&engine.prefill_state, &data)
+            .state_load(&engine.prefill_state, data)
             .map_err(|e| format!("failed to load prefill state: {}", e))?;
-        if is_initial {
+        if resume.is_none() {
             engine.prefill_state.reset_v_first_flag();
         }
         log::debug!(
@@ -2710,7 +2706,10 @@ fn finalize_task(task: &mut InferenceTask, engine: &mut PoolEngine, _row: Option
         cached_tokens: task.cached_tokens,
         stop_sequence: task.hit_stop.clone(),
         state_mode: task.state_mode,
-        state_sha256: task.state_sha256.clone(),
+        state_sha256: task
+            .mode_snapshot
+            .as_ref()
+            .map(|state| state.sha256.clone()),
     });
 }
 
