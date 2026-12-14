@@ -555,8 +555,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             userPrompt: renderChatUser(context, requestText),
           }
           fallbackRequest = { ...singleTurn, stateMode: undefined, modelId: 'rwkv-local' }
-          // 旧版搜索回退要等完整文本判断工具调用，无法边播边定稿；其余走流式。
-          const response = allowLegacyChatSearch || !isTauri()
+          // 旧版搜索回退要等完整文本判断工具调用；中文检索回答会被 groundedSearchReply
+          // 按证据改写，边播原文会和落库文本不一致——这两类都等定稿后再播。
+          const response = allowLegacyChatSearch || chineseSearch || !isTauri()
             ? await aiApi.completeOnce(singleTurn)
             : await streamOnce(singleTurn)
           if (stale()) throw new Error('Cancelled')
