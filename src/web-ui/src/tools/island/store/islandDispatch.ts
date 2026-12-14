@@ -315,7 +315,11 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
       // 共享两个汉字，纯脚本相似度，不依赖具体词表。
       results: (() => {
         const queryChars = new Set(Array.from(text).filter(char => /[\u3400-\u9fff]/.test(char)))
-        const kept = !queryChars.size ? merged : merged.filter(item => {
+        const asciiWords = Array.from(text).filter(char => /[A-Za-z0-9]/.test(char)).length
+        // 只有「以中文为主」的查询才做这层过滤：`cargo clippy 使用教程` 这类中英混合查询
+        // 的合理结果往往是英文页，按汉字重合度过滤会把正确结果全删掉。
+        const cjkDominant = queryChars.size > 0 && queryChars.size >= asciiWords
+        const kept = !cjkDominant ? merged : merged.filter(item => {
           const chars = new Set(Array.from(item.title + item.snippet).filter(char => /[\u3400-\u9fff]/.test(char)))
           let shared = 0
           for (const char of queryChars) if (chars.has(char)) shared++

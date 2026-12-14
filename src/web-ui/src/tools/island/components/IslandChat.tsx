@@ -809,6 +809,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           images.length && !skipHistory ? buildTopicPrompt(topicId, requestText) : undefined,
           persona,
           emotionPrompt,
+          // 时间类问题必须能直接答：不注入当前时间，模型会去联网查「现在几点」拿不到结果。
+          `当前时间：${new Date().toLocaleString('zh-CN', { hour12: false })}（${new Date().toLocaleDateString('zh-CN', { weekday: 'long' })}）。时间、日期、换算、常识、闲聊直接回答，不要调用工具。`,
           chatTools
             ? [
               '你可以调用工具。需要最新或外部事实（天气、价格、汇率、比分、新闻、政策等）时先查再答，不要凭记忆编。',
