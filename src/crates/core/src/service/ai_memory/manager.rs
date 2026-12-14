@@ -62,6 +62,9 @@ impl AIMemoryManager {
         storage
             .memories
             .retain(|m| !storage.revoked.contains_key(&m.id));
+        storage
+            .revisions
+            .retain(|id, _| !storage.revoked.contains_key(id));
         Ok(storage)
     }
 
@@ -104,6 +107,26 @@ impl AIMemoryManager {
         Ok(memory)
     }
 
+    /// Validate and revoke the confirmed snapshot in one locked write.
+    pub async fn forget_island_preferences(
+        &self,
+        plan: std::collections::HashMap<String, String>,
+    ) -> Ai00XResult<usize> {
+        self.mutate(|storage| {
+            let mut current = storage.memories.iter().filter(|m| m.is_island_preference());
+            if current.clone().count() != plan.len()
+                || current.any(|m| plan.get(&m.id) != Some(&m.updated_at))
+            {
+                return Err(Ai00XError::validation("Preference snapshot changed"));
+            }
+            Ok(Some(
+                storage.remove_matching(AIMemory::is_island_preference),
+            ))
+        })
+        .await
+        .map(|n| n.unwrap_or_default())
+    }
+
     pub async fn delete_memory(&self, id: &str) -> Ai00XResult<bool> {
         self.mutate(|storage| Ok(storage.remove_memory(id).then_some(())))
             .await
@@ -122,10 +145,22 @@ impl AIMemoryManager {
         id: &str,
         edit: impl FnOnce(&mut AIMemory),
     ) -> Ai00XResult<bool> {
+        self.edit_memory_at(id, None, edit).await
+    }
+
+    pub async fn edit_memory_at(
+        &self,
+        id: &str,
+        expected: Option<&str>,
+        edit: impl FnOnce(&mut AIMemory),
+    ) -> Ai00XResult<bool> {
         self.mutate(|storage| {
             let Some(mut memory) = storage.memories.iter().find(|m| m.id == id).cloned() else {
                 return Ok(None);
             };
+            if expected.is_some_and(|version| version != memory.updated_at) {
+                return Err(Ai00XError::validation("Memory version changed"));
+            }
             edit(&mut memory);
             memory.id = id.to_owned();
             Ok(storage.update_memory(memory).then_some(()))

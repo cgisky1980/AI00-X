@@ -55,6 +55,46 @@ async fn edits_do_not_publish_private_or_invalid_records() {
 }
 
 #[tokio::test]
+async fn corrections_keep_inactive_versions_until_atomic_forget() {
+    let file = path();
+    let manager = AIMemoryManager::open(file.clone()).await.unwrap();
+    let mut old = card("old-name");
+    old.tags.push("island".into());
+    manager.add_memory(old.clone()).await.unwrap();
+    manager.add_memory(card("unrelated")).await.unwrap();
+    let stale = std::collections::HashMap::from([(old.id.clone(), "obsolete".to_string())]);
+    manager
+        .edit_memory(&old.id, |m| m.content = "new-name".into())
+        .await
+        .unwrap();
+    let current = manager.get_all_memories().await.unwrap().remove(0);
+    assert_ne!(current.supersedes.as_ref(), Some(&current.id));
+    let snapshot = manager.load_storage().await.unwrap();
+    let archived = &snapshot.revisions[&old.id][0];
+    assert_eq!(current.supersedes.as_ref(), Some(&archived.id));
+    assert!(!archived.enabled);
+    assert!(manager.add_memory(archived.clone()).await.is_err());
+    assert!(manager
+        .edit_memory_at(&old.id, Some(&old.updated_at), |m| m.content.clear())
+        .await
+        .is_err());
+    assert!(!manager
+        .get_memories_for_prompt()
+        .await
+        .unwrap()
+        .unwrap()
+        .contains("old-name"));
+    assert!(manager.forget_island_preferences(stale).await.is_err());
+    assert_eq!(manager.get_all_memories().await.unwrap().len(), 2);
+    let plan = std::collections::HashMap::from([(old.id.clone(), current.updated_at)]);
+    assert_eq!(manager.forget_island_preferences(plan).await.unwrap(), 1);
+    let raw = fs::read_to_string(&file).await.unwrap();
+    assert!(raw.contains("unrelated") && !raw.contains("old-name") && !raw.contains("new-name"));
+    assert!(manager.add_memory(old).await.is_err());
+    fs::remove_file(file).await.unwrap();
+}
+
+#[tokio::test]
 async fn independent_writers_and_stale_replay() {
     let file = path();
     let a = AIMemoryManager::open(file.clone()).await.unwrap();

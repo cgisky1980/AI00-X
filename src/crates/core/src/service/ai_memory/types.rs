@@ -87,6 +87,9 @@ pub struct AIMemory {
     pub valid_from: Option<String>,
     #[serde(default)]
     pub valid_until: Option<String>,
+    /// ID of the memory superseded by this record, when it is a correction.
+    #[serde(default)]
+    pub supersedes: Option<String>,
 }
 
 fn default_confidence() -> f32 {
@@ -114,7 +117,15 @@ impl AIMemory {
             confidence: 1.0,
             valid_from: None,
             valid_until: None,
+            supersedes: None,
         }
+    }
+
+    pub fn is_island_preference(&self) -> bool {
+        self.memory_type == MemoryType::UserHabit
+            && self.kind == MemoryKind::Fact
+            && self.scope == MemoryScope::User
+            && self.tags.iter().any(|tag| tag == "island")
     }
 
     pub fn is_valid_now(&self) -> bool {
@@ -139,6 +150,9 @@ pub struct MemoryStorage {
     /// Deleted IDs and UTC deletion times only. Legacy files have no ledger.
     #[serde(default)]
     pub revoked: HashMap<String, String>,
+    /// Inactive versions grouped by stable card ID. Never exposed to recall.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub revisions: HashMap<String, Vec<AIMemory>>,
 }
 
 impl MemoryStorage {
@@ -148,6 +162,7 @@ impl MemoryStorage {
             memories: vec![],
             metadata: HashMap::new(),
             revoked: HashMap::new(),
+            revisions: HashMap::new(),
         }
     }
 
@@ -159,12 +174,22 @@ impl MemoryStorage {
 
     /// Removes a memory point.
     pub fn remove_memory(&mut self, id: &str) -> bool {
+        self.remove_matching(|m| m.id == id) > 0
+    }
+
+    pub(super) fn remove_matching(&mut self, matches: impl Fn(&AIMemory) -> bool) -> usize {
         let len_before = self.memories.len();
-        self.memories.retain(|m| m.id != id);
-        let removed = self.memories.len() != len_before;
-        if removed {
-            self.revoked
-                .insert(id.to_owned(), chrono::Utc::now().to_rfc3339());
+        let now = chrono::Utc::now().to_rfc3339();
+        self.memories.retain(|m| {
+            if !matches(m) {
+                return true;
+            }
+            self.revisions.remove(&m.id);
+            self.revoked.insert(m.id.clone(), now.clone());
+            false
+        });
+        let removed = len_before - self.memories.len();
+        if removed > 0 {
             self.update_metadata();
         }
         removed
@@ -174,10 +199,29 @@ impl MemoryStorage {
     pub fn update_memory(&mut self, memory: AIMemory) -> bool {
         if let Some(pos) = self.memories.iter().position(|m| m.id == memory.id) {
             let mut updated = memory;
+            let current = &self.memories[pos];
+            updated.supersedes.clone_from(&current.supersedes);
+            if current.content != updated.content && current.is_island_preference() {
+                let mut old = current.clone();
+                old.id = uuid::Uuid::new_v4().to_string();
+                old.enabled = false;
+                self.revoked
+                    .insert(old.id.clone(), chrono::Utc::now().to_rfc3339());
+                updated.supersedes = Some(old.id.clone());
+                self.revisions
+                    .entry(current.id.clone())
+                    .or_default()
+                    .push(old);
+            }
             updated
                 .created_at
                 .clone_from(&self.memories[pos].created_at);
-            updated.updated_at = chrono::Utc::now().to_rfc3339();
+            let now = chrono::Utc::now();
+            updated.updated_at = chrono::DateTime::parse_from_rfc3339(&current.updated_at)
+                .ok()
+                .and_then(|t| t.checked_add_signed(chrono::Duration::nanoseconds(1)))
+                .map_or(now, |t| now.max(t.to_utc()))
+                .to_rfc3339();
             self.memories[pos] = updated;
             self.update_metadata();
             true

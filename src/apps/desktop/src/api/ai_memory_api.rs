@@ -29,6 +29,8 @@ pub struct CreateMemoryRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateMemoryRequest {
     pub id: String,
+    #[serde(default)]
+    pub updated_at: Option<String>,
     pub title: String,
     pub content: String,
     #[serde(rename = "type")]
@@ -107,7 +109,7 @@ pub async fn update_memory(
         .map_err(|e| e.to_string())?;
 
     let changed = manager
-        .edit_memory(&request.id, |memory| {
+        .edit_memory_at(&request.id, request.updated_at.as_deref(), |memory| {
             memory.title = request.title;
             memory.content = request.content;
             memory.memory_type = request.memory_type;
@@ -221,6 +223,22 @@ pub async fn island_private_chat(prompt: String) -> Result<String, String> {
     .await
     .map(|reply| reply.text)
     .map_err(|_| "local inference unavailable".into())
+}
+
+#[tauri::command]
+pub async fn forget_island_preferences(
+    path_manager: State<'_, Arc<PathManager>>,
+    plan: HashMap<String, String>,
+) -> Result<usize, String> {
+    let manager = AIMemoryManager::new(path_manager.inner().clone())
+        .await
+        .map_err(|e| e.to_string())?;
+    let count = manager
+        .forget_island_preferences(plan)
+        .await
+        .map_err(|e| e.to_string())?;
+    invalidate_index();
+    Ok(count)
 }
 
 #[tauri::command]

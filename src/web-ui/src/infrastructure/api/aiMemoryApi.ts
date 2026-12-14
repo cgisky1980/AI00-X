@@ -29,6 +29,7 @@ export interface AIMemory {
   confidence?: number;
   valid_from?: string | null;
   valid_until?: string | null;
+  supersedes?: string | null;
 }
 
 export interface CreateMemoryRequest {
@@ -45,6 +46,7 @@ export interface CreateMemoryRequest {
 
 export interface UpdateMemoryRequest {
   id: string;
+  updated_at?: string;
   title: string;
   content: string;
   type: MemoryType;
@@ -75,6 +77,10 @@ export async function updateMemory(request: UpdateMemoryRequest): Promise<boolea
 }
 
  
+export function forgetPreferences(plan: Record<string, string>) {
+  return invoke<number>('forget_island_preferences', { plan });
+}
+
 export async function deleteMemory(id: string): Promise<boolean> {
   return await invoke<boolean>('delete_memory', { id });
 }

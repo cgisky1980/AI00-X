@@ -805,6 +805,7 @@ pub async fn run() {
             api::ai_memory_api::add_memory,
             api::ai_memory_api::update_memory,
             api::ai_memory_api::delete_memory,
+            api::ai_memory_api::forget_island_preferences,
             api::ai_memory_api::toggle_memory,
             initialize_mcp_servers,
             api::mcp_api::initialize_mcp_servers_non_destructive,
