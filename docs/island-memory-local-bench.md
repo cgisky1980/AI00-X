@@ -73,6 +73,14 @@ b12977 服务端默认随机生成媒体占位符。以 prompt_string + multimod
 
 Windows Rust release 独立探针，768 维 f32，三个节点 A、B、C，范围依次为 a、b、a。边 A → B → C。查询向量等于 A，与 B、C 正交。`search_hybrid_grouped` 使用精确检索，top_k、recall_k、rerank_k 均为 1，min_score 为 0.01。深度 0 仅返回 A。深度 2 无过滤时图结果为 B，加上范围等于 a 的 payload_filter 后图结果为 C。删除 B、flush 重开后无图结果。过滤返回节点不能保证路径隔离。若引入该库，需按授权域隔离或在宿主逐跳筛选。正文索引登记与 payload 分开，故障恢复要有可重建来源。见[稳定版接口](https://github.com/Astrmira/TriviumDB/blob/v0.9.5/docs/api-reference.md)和[持久化说明](https://github.com/Astrmira/TriviumDB/blob/v0.9.5/docs/security.md)。
 
+### 5.2 空向量库和关系证据
+
+2026-12-14 运行 `cargo test --release --locked -p ai00-x-desktop --lib local_memory_roundtrip -- --ignored --nocapture`。子进程使用临时 SQLite 库、本机预编译 b12977 CPU 和 EG2 GGUF。四张卡包含三条相连的事实及一条出差习惯。
+
+首次查询“灵动岛的构建工具”在 19.96 ms 返回两跳关系。从首次查询起算，1.36 秒后四条向量已全部写入。随后两次“商务旅行选哪种交通工具”分别耗时 46.06 和 18.25 ms，第一名“出差通常坐高铁”得分 0.7583，第二名 0.6563。删除“Tauri依赖Rust”后，即使请求仍包含旧授权列表，也不会沿旧路径返回“Rust使用Cargo”。
+
+该单次记录涵盖 Rust 查询、SQLite、模型服务和索引，未经过 Tauri IPC 或前端。45 ms 为异步等待时限，未包含前置读取、构图及调度开销。样例复用了调参问句，仅用于验证链路。
+
 ## 6. 灵动岛截图索引实测
 
 2026-12-14，Windows CPU。把第 3 节的两份 GGUF 放入模型目录下的 `embedding/embeddinggemma-2-031f0d4b/`。启用时校验两份 SHA-256，优先使用预编译 b12977 CPU。模型文件独立安装，不随 Git 分发。

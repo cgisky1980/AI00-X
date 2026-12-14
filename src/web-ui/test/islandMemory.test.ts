@@ -185,14 +185,27 @@ describe('灵动岛记忆管理', () => {
       await saveIslandPreference('记住，' + fact)
     }
     const v = memories.items[0].updated_at
-    vi.mocked(embedMemoryQuery).mockResolvedValueOnce([['1', v, 0.5, 1], ['2', v, 0.2, 2], ['3', v, 0, 3], ['4', v, 1, 1]])
+    const chain: Awaited<ReturnType<typeof embedMemoryQuery>> = [['1', v, 0.5, 1], ['2', v, 0.2, 2, '1'], ['3', v, 0, 3, '2'], ['4', v, 1, 1]]
+    vi.mocked(embedMemoryQuery).mockResolvedValueOnce(chain)
     const q = '灵动岛的构建工具是什么'
     const result = await buildTurnContext({ utterance: q })
     expect(embedMemoryQuery).toHaveBeenCalledWith(q, { '1': v, '2': v, '3': v })
     expect(result.stats.memoryIds).toEqual(['1', '2', '3'])
     expect(result.memoryText).not.toContain('Python')
+    vi.mocked(embedMemoryQuery).mockResolvedValueOnce(chain)
+    const seen = await buildTurnContext({ utterance: q, history: [{ role: 'user', content: '我之前说过' + memories.items[0].content }] })
+    expect(seen.stats.memoryIds).toEqual(['2', '3'])
+    const title = memories.items[1].title
+    memories.items[1].title = '标题'.repeat(20)
+    vi.mocked(embedMemoryQuery).mockResolvedValueOnce(chain)
+    const limited = await buildTurnContext({ utterance: q, budget: 530 })
+    expect(limited.stats.p3.truncated).toBe(true)
+    expect(limited.stats.memoryIds).toEqual(['1'])
+    memories.items[1].title = title
+    vi.mocked(embedMemoryQuery).mockResolvedValueOnce([chain[0], ['2', 'old', 0, 2, '1'], chain[2]])
+    expect((await buildTurnContext({ utterance: q })).stats.memoryIds).toEqual(['1'])
     memories.items[1].enabled = false
-    vi.mocked(embedMemoryQuery).mockResolvedValueOnce([['3', 'stale', 0, 3]])
+    vi.mocked(embedMemoryQuery).mockResolvedValueOnce(chain)
     expect((await buildTurnContext({ utterance: q })).stats.memoryIds).toEqual(['1'])
     expect(embedMemoryQuery).toHaveBeenLastCalledWith(q, { '1': v, '3': v })
   })
@@ -278,6 +291,13 @@ describe('灵动岛记忆管理', () => {
 
   it('暂停后即使恢复，也丢弃旧的异步召回', async () => {
     await saveIslandPreference('记住，周报要短')
+    vi.mocked(embedMemoryQuery).mockImplementationOnce(async () => {
+      await setIslandMemoryWithheld(true)
+      await setIslandMemoryWithheld(false)
+      return []
+    })
+    const discarded = await buildTurnContext({ utterance: '周报', history: [{ role: 'user', content: '上轮记录' }] })
+    expect(discarded.text).not.toMatch(/上轮记录|周报要短/)
     const pending = recallIslandMemories('周报', '')
     setIslandMemoryWithheld(true)
     setIslandMemoryWithheld(false)
@@ -349,6 +369,23 @@ describe('灵动岛记忆管理', () => {
     const hit = await recallExperience('topic', '之前的成功率', ids)
     expect(receiptSummary(hit!, messages)).toContain('3 个独立工单，其中 2 个已验证')
     expect(receiptSummary(hit!, messages.slice(2))).not.toContain('独立工单')
+    memories.topic = { id: 'topic', title: '导出', createdAt: 0, updatedAt: 1, summary: '', decisions: [],
+      linkedTaskIds: [], linkedSessionIds: [], messages }
+    await saveIslandPreference('记住，周报用中文')
+    const turn = () => buildTurnContext({ topicId: 'topic', utterance: '之前周报导出的成功率' })
+    const aggregate = await turn()
+    expect(aggregate.stats.p3.items).toBe(2)
+    expect(aggregate.stats.memoryIds).toEqual(['2', '3', '4', '5'])
+    messages[2].text = '密码'
+    const reduced = await turn()
+    expect(reduced.stats.memoryIds).toEqual(['4', '5'])
+    expect(reduced.memoryText).not.toContain('独立工单')
+    messages[2].text = '导出周报 · 回执'
+    vi.mocked(embedMemoryQuery).mockImplementationOnce(async () => {
+      memories.topic = undefined
+      return []
+    })
+    expect((await turn()).stats.memoryIds).toEqual([])
     memories.items[2].enabled = false
     expect((await recallExperience('topic', '之前的成功率', ids))?.history).toEqual([])
     memories.items[2].enabled = true

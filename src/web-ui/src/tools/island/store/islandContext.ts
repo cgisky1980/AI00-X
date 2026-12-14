@@ -10,7 +10,7 @@
  * 工具结果 / 附件等资料由调用方单独拼在后面，不参与这里的预算，
  * 避免旧实现 `.slice(0, 3000)` 把 <tool_result> 从中间截断。
  */
-import { isIslandMemoryWithheld, recallExperience, receiptSummary, recallIslandMemories, relevantSummary,
+import { isIslandMemoryWithheld, memoryEpoch, recallExperience, receiptEvidence, recallIslandMemories, relevantSummary,
   skipIslandMemory, turnMemoryReader, usableHistoryLine } from './islandMemory'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
@@ -103,11 +103,12 @@ export async function buildTurnContext(input: {
   slots?: TurnSlotInput
   budget?: number
   allowMemory?: boolean
+  omitHistory?: boolean
 }): Promise<TurnContextResult> {
   const budget = Math.max(0, Math.floor(input.budget ?? TURN_CONTEXT_BUDGET))
   // 预留四组 Markdown 围栏及组间的换行。
   const available = Math.max(0, budget - 4 * 12 - 3)
-  const skipHistory = isIslandMemoryWithheld() || skipIslandMemory(input.utterance)
+  const skipHistory = input.omitHistory || isIslandMemoryWithheld() || skipIslandMemory(input.utterance)
   const topic = skipHistory ? undefined : useIslandTopicStore.getState().getTopic(input.topicId ?? '')
   const caps = {
     p0: Math.min(300, Math.floor(available * 0.15)),
@@ -154,15 +155,23 @@ export async function buildTurnContext(input: {
     const seen = [p0.text, p1.text, p2.text].join('\n')
     const receipts = topic?.messages.filter(m => m.source === '系统' && m.role === 'system'
       && m.kind === 'progress' && m.taskId === input.taskId) ?? []
+    const originals = new Map(receipts.map(m => [m.id, m.text]))
+    const revision = memoryEpoch()
     const read = turnMemoryReader()
     const [facts, experience] = await Promise.all([
       recallIslandMemories(input.utterance, seen, read).catch(() => []),
       topic && receipts.length ? recallExperience(topic.id, input.utterance, new Set(receipts.map(m => m.id)), input.taskId, read).catch(() => undefined) : undefined,
     ])
-    const observation = experience && receiptSummary(experience, receipts)
-    const candidates = experience && observation ? [{ ...experience, title: '历史工具回执', content: observation }, ...facts] : facts
+    const current = topic && useIslandTopicStore.getState().getTopic(topic.id)
+    if (revision !== memoryEpoch() || (topic && !current)) {
+      return buildTurnContext({ ...input, omitHistory: true })
+    }
+    const observation = experience && current && receiptEvidence(experience, current.messages.filter(m =>
+      m.taskId === input.taskId && originals.get(m.id) === m.text))
+    const candidates = experience && observation ? [{ ...experience, title: '历史工具回执', content: observation.text }, ...facts] : facts
     let remaining = caps.p3 - chars(heading).length
     for (const memory of candidates) {
+      if ('requires' in memory && memory.requires.some(id => !memoryIds.includes(id))) continue
       const line = `- ${truncate(memory.title, 40)}：${memory.content.trim()}`
         .replace(/\s+/g, ' ').replace(/```/g, "'''").replace(/</g, '＜').replace(/>/g, '＞')
       const cost = chars(line).length + 1
@@ -171,13 +180,9 @@ export async function buildTurnContext(input: {
         continue
       }
       p3Lines.push(line)
-      memoryIds.push(memory.id)
+      memoryIds.push(...(observation && memory.id === experience?.id ? observation.ids : [memory.id]))
       remaining -= cost
-      if (experience && memory.id === experience.id) {
-        if (experience.history.length) memoryIds.push(...experience.history.filter(m => m.id !== memory.id).map(m => m.id))
-        else if (experience.failure) memoryIds.push(experience.failure.id)
-      }
-      if (memoryIds.length >= 3) break
+      if (p3Lines.length >= 3) break
     }
   }
   const memoryText = p3Lines.length ? [heading, ...p3Lines].join('\n') : ''

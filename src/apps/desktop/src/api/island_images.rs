@@ -41,6 +41,7 @@ static SAVE_EPOCH: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
 
 #[tauri::command]
 pub fn island_images_cancel_pending() -> Result<(), String> {
+    crate::embedding::invalidate();
     let mut epoch = SAVE_EPOCH.lock().map_err(|_| "无法取消截图保存")?;
     *epoch = epoch.wrapping_add(1);
     Ok(())

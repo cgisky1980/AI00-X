@@ -277,7 +277,13 @@ export async function recallExperience(topicId: string, query: string, messageId
   return { ...latest, failure, history }
 }
 
-export function receiptSummary(hit: NonNullable<Awaited<ReturnType<typeof recallExperience>>>, messages: IslandTopic['messages']) {
+type Experience = NonNullable<Awaited<ReturnType<typeof recallExperience>>>
+
+export function receiptSummary(hit: Experience, messages: IslandTopic['messages']) {
+  return receiptEvidence(hit, messages)?.text
+}
+
+export function receiptEvidence(hit: Experience, messages: IslandTopic['messages']) {
   const read = (id: string) => messages.find(m => m.id === id && m.role === 'system'
     && m.source === '系统' && m.kind === 'progress' && !sensitiveMemory(m.text))?.text
   const current = read(hit.messageId)
@@ -285,13 +291,17 @@ export function receiptSummary(hit: NonNullable<Awaited<ReturnType<typeof recall
   if (hit.history.length && hit.history.every(m => read(m.messageId))) {
     const verified = hit.history.filter(m => m.content === '已验证').length
     const label = Array.from(current.split(' · ')[0]).slice(0, 36).join('')
-    return `「${label}」同话题同操作共 ${hit.history.length} 个独立工单，其中 ${verified} 个已验证，最近一次${hit.content}。重试按最终结果计。`
+    return {
+      text: `「${label}」同话题同操作共 ${hit.history.length} 个独立工单，其中 ${verified} 个已验证，最近一次${hit.content}。重试按最终结果计。`,
+      ids: hit.history.map(m => m.id),
+    }
   }
-  if (!hit.failure) return Array.from(current).slice(0, 140).join('')
+  if (!hit.failure) return { text: Array.from(current).slice(0, 140).join(''), ids: [hit.id] }
   const before = read(hit.failure.messageId)
   if (!before) return
   const brief = (s: string) => Array.from(s.split(' · ').slice(2).join(' · ') || s).slice(0, 56).join('')
-  return '同一操作先失败（' + brief(before) + '），后已验证（' + brief(current) + '）。'
+  return { text: '同一操作先失败（' + brief(before) + '），后已验证（' + brief(current) + '）。',
+    ids: [hit.id, hit.failure.id] }
 }
 
 function terms(text: string) {
@@ -323,7 +333,7 @@ async function similarities(query: string, memories: AIMemory[]) {
       new Promise<[]>(resolve => { timer = setTimeout(() => resolve([]), 95) }),
     ])
     return new Map(scores.filter(([, , score]) => Number.isFinite(score) && Math.abs(score) <= 1.00001)
-      .map(([id, version, score, depth = 0]) => [id, { version, score, depth }]))
+      .map(([id, version, score, depth = 0, parent]) => [id, { version, score, depth, parent }]))
   } catch {
     return undefined
   } finally {
@@ -420,7 +430,21 @@ export async function recallIslandMemories(query: string, seen: string, read = g
   const winner = best && best.score >= (runnerUp ? 0.75 : 0.8) && best.score - (runnerUp?.score ?? 0) >= 0.08
     ? best.id : undefined
   const background = normalize(seen)
-  return memories.filter(m => m.content.trim() && !background.includes(normalize(m.content)))
+  const cardsById = new Map(memories.map(m => [m.id, m]))
+  function ancestors(id: string, depth: number): string[] | undefined {
+    if (![1, 2, 3].includes(depth)) return
+    const path: string[] = []
+    for (let d = depth; d >= 1; d--) {
+      const hit = scores?.get(id)
+      const card = cardsById.get(id)
+      if (!hit || !card || hit.version !== card.updated_at || hit.depth !== d) return
+      if (d < depth && !background.includes(normalize(card.content))) path.unshift(id)
+      if (d === 1) return hit.parent == null ? path : undefined
+      if (!hit.parent) return
+      id = hit.parent
+    }
+  }
+  const ranked = memories.filter(m => m.content.trim() && !background.includes(normalize(m.content)))
     .map(m => {
       const slot = owned(m) && preferenceSlot(projectPreference(m.content)?.body ?? m.content)
       const personal = slot === '称呼' && /叫我|称呼|我叫什么|我的名字|我的昵称/.test(input)
@@ -433,14 +457,17 @@ export async function recallIslandMemories(query: string, seen: string, read = g
       const hit = scores?.get(m.id)
       const semantic = hit && hit.version === m.updated_at ? hit.score : 0
       const depth = hit && hit.version === m.updated_at ? hit.depth : 0
-      const graph = depth >= 1 && depth <= 3 ? 24 - depth * 6 : 0
+      const path = ancestors(m.id, depth)
+      const graph = path ? 24 - depth * 6 : 0
       const score = relevance > 0 || graph || winner === m.id
         ? graph + relevance + confidence + freshness(m.updated_at) + Math.max(0, semantic) * 3 : 0
-      return { m, score, reason: depth > 1 ? '关系证据' : personal ? '偏好匹配' : relevance ? '关键词匹配' : '本地语义匹配' }
+      return { m, score, path: path ?? [], reason: graph ? '关系证据' : personal ? '偏好匹配' : relevance ? '关键词匹配' : '本地语义匹配' }
     })
     .filter(item => item.score > 0)
     .sort((a, b) => b.score - a.score || b.m.importance - a.m.importance || b.m.updated_at.localeCompare(a.m.updated_at))
-    .map(item => ({ ...item.m, reason: item.reason }))
+    .map(item => ({ ...item.m, reason: item.reason, requires: item.path }))
+  const byId = new Map(ranked.map(m => [m.id, m]))
+  return ranked.flatMap(m => [...m.requires, m.id].flatMap(id => byId.get(id) ?? []))
     .filter(m => {
       const key = normalize(m.content)
       if (used.has(key)) return false
