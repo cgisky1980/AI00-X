@@ -2,7 +2,6 @@
 
 pub mod acestep_api;
 pub mod ai_memory_api;
-pub mod island_images;
 pub mod ai_once_api;
 pub mod ai_rules_api;
 pub mod ai_usage_api;
@@ -19,6 +18,7 @@ pub mod gesture_api;
 pub mod gesture_templates;
 pub mod git_api;
 pub mod i18n_api;
+pub mod island_images;
 pub mod island_launch_api;
 pub mod jev_api;
 pub mod lsp_api;

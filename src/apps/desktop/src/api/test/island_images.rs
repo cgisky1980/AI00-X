@@ -3,6 +3,10 @@ use super::*;
 #[test]
 fn topic_and_model_isolation_dedup_and_late_write() {
     let mut db = open(Path::new(":memory:")).unwrap();
+    assert!(direct_matches(&db, "a", "missing")
+        .unwrap()
+        .unwrap()
+        .is_empty());
     let vector = normalize(vec![1.; DIM]).unwrap();
     for title in ["old", "new"] {
         assert!(insert(&db, "a", 0, b"digest", title, &vector).unwrap());
@@ -10,6 +14,10 @@ fn topic_and_model_isolation_dedup_and_late_write() {
     assert_eq!(search(&db, "a", Some(&vector), "").unwrap().len(), 1);
     assert!(search(&db, "b", Some(&vector), "").unwrap().is_empty());
     assert_eq!(search(&db, "a", None, "new").unwrap()[0].title, "new");
+    assert_eq!(direct_matches(&db, "a", "new").unwrap().unwrap().len(), 1);
+    assert!(direct_matches(&db, "a", "other").unwrap().is_none());
+    assert!(direct_matches(&db, "a", "").unwrap().is_none());
+    assert!(direct_matches(&db, "b", "").unwrap().unwrap().is_empty());
     db.execute("UPDATE images SET space='other'", []).unwrap();
     assert!(search(&db, "a", Some(&vector), "").unwrap().is_empty());
     assert_eq!(purge(&mut db, "a").unwrap(), 1);
@@ -58,12 +66,39 @@ async fn local_image_retrieval() {
         .crop_imm(5, 5, 310, 214)
         .write_to(&mut crop, image::ImageOutputFormat::Png)
         .unwrap();
+    let start = std::time::Instant::now();
     let chart = run("", Some(original)).await.unwrap();
+    let first = start.elapsed();
+    let (pid, stamp) = {
+        let slot = ENCODER.lock().await;
+        let worker = slot.as_ref().unwrap();
+        (worker.child.id().unwrap(), worker.last_used)
+    };
     let cropped = run("", Some(STANDARD.encode(crop.into_inner())))
         .await
         .unwrap();
     let circle = run("", Some(sample(true))).await.unwrap();
     let query = run("蓝色柱状图", None).await.unwrap();
+    println!("cold image={first:?}, four calls={:?}", start.elapsed());
+    retire_idle(stamp, Duration::ZERO).await;
+    let mut times = vec![];
+    for n in 0..20 {
+        let timer = std::time::Instant::now();
+        run(&format!("第{n}张图中的蓝色柱状图"), None)
+            .await
+            .unwrap();
+        times.push(timer.elapsed());
+    }
+    times.sort();
+    println!("warm text median={:?} p95={:?}", times[9], times[18]);
+    let latest = {
+        let slot = ENCODER.lock().await;
+        let worker = slot.as_ref().unwrap();
+        assert_eq!(worker.child.id(), Some(pid));
+        worker.last_used
+    };
+    retire_idle(latest, Duration::from_millis(20)).await;
+    assert!(ENCODER.lock().await.is_none());
     let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
     println!(
         "chart={} circle={}",

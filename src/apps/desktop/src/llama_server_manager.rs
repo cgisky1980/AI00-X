@@ -73,7 +73,7 @@ fn kill_on_close_job() -> isize {
 }
 
 /// 把 llama-server 子进程绑定到 kill-on-close job（幂等；失败仅告警不阻断）。
-fn bind_to_kill_on_close_job(child: &Child) {
+pub(crate) fn bind_to_kill_on_close_job(child: &Child) {
     let job = kill_on_close_job();
     if job == 0 {
         return;
