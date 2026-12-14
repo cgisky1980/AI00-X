@@ -42,6 +42,8 @@ interface TimelineState {
   updateSummary: (topicId: string, summary: string) => void
   addDecision: (topicId: string, decision: string) => void
   linkTask: (topicId: string, taskId: string, sessionId?: string) => void
+  /** 清空对话：连同摘要/决定一起移除，后续上下文不再带最近四轮。 */
+  clearMessages: (topicId: string) => void
 }
 
 const titleOf = (text: string) => Array.from(text.trim()).slice(0, 24).join('') || '灵动岛'
@@ -68,7 +70,9 @@ export const useIslandTopicStore = create<TimelineState>()(persist((set, get) =>
       messages: [...timeline.messages, message],
       updatedAt: Math.max(timeline.updatedAt, message.at),
     })),
-    updateSummary: (id, summary) => update(id, timeline => ({ ...timeline, summary, updatedAt: Date.now() })),
+    updateSummary: (id, summary) => update(id, timeline => timeline.messages.length
+      ? { ...timeline, summary, updatedAt: Date.now() }
+      : timeline),
     addDecision: (id, decision) => update(id, timeline => ({
       ...timeline, decisions: pushUnique(timeline.decisions, decision.trim()),
     })),
@@ -76,6 +80,9 @@ export const useIslandTopicStore = create<TimelineState>()(persist((set, get) =>
       ...timeline,
       linkedTaskIds: pushUnique(timeline.linkedTaskIds, taskId),
       linkedSessionIds: pushUnique(timeline.linkedSessionIds, sessionId),
+    })),
+    clearMessages: id => update(id, timeline => ({
+      ...timeline, title: '灵动岛', summary: '', decisions: [], messages: [], updatedAt: Date.now(),
     })),
   }
 }, {
