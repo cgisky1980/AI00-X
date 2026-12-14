@@ -3299,12 +3299,12 @@ fn spaced_json(value: &Value) -> String {
 fn safe_emit_len(text: &str, stops: &[String]) -> usize {
     // 与 rwkv_llm 的 match_stop / strip_special_markers 对齐。一个 token 内
     // 可能同时带有角色标记和下一轮内容，不能等到 Done 时才截掉已经发出的文字。
-    const MARKERS: [&str; 5] = ["<|", "</assistant>", "</user>", "<assistant>", "<user>"];
+    use crate::rwkv_llm::SPECIAL_MARKERS;
     let embedded_stops = stops
         .iter()
         .map(String::as_str)
         .filter(|stop| stop.ends_with(':') || matches!(*stop, "\n\n" | "</tool_call>"));
-    if let Some(cut) = MARKERS
+    if let Some(cut) = SPECIAL_MARKERS
         .into_iter()
         .chain(embedded_stops)
         .filter_map(|marker| text.find(marker))
@@ -3330,7 +3330,7 @@ fn safe_emit_len(text: &str, stops: &[String]) -> usize {
     // 特殊标记：词表里没有单 token 词条时模型会逐字符拼出来（实测 `<|end|` 与
     // `</assistant>\n<user>` 都被当正文吐给用户）。尾部若正拼某个标记就先扣住，
     // 下一 token 证明不是标记再发；生成结束仍残留时由 Done 文本（已 strip）补发。
-    for marker in MARKERS {
+    for marker in SPECIAL_MARKERS {
         let chars: Vec<char> = marker.chars().collect();
         for k in (1..=chars.len().min(tail.len())).rev() {
             if tail[tail.len() - k..] == chars[..k] {

@@ -310,8 +310,8 @@ struct InferenceTask {
     json_stop: bool,
     /// 分模式请求：是否以结束围栏 ``` 停止（协议 v3 默认开）。
     fence_stop: bool,
-    /// 分模式请求：首个括号配平 JSON 对象的结束字节位（命中后停止生成）。
-    json_stop_end: Option<usize>,
+    /// 回退档仅保留完整 JSON，协议 v3 保留首尾围栏。
+    json_stop_range: Option<std::ops::Range<usize>>,
     /// 已判定结束、等待最后一次补喂（下一轮喂完即回写缓存并发 Done）。
     finish_pending: bool,
     /// 显式指定的模式初始 state（None = 旧请求，零态、无文件）。
@@ -1727,7 +1727,7 @@ fn prepare_task(
             && !state_mode_fence_stop()
             && state_mode_json_stop(),
         fence_stop: !chat && state_mode.is_some() && state_mode_fence_stop(),
-        json_stop_end: None,
+        json_stop_range: None,
         finish_pending: false,
         state_mode,
         state_sha256,
@@ -2416,10 +2416,10 @@ fn match_stop(buffer: &str, stops: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// 返回文本中第一个括号配平 JSON 对象的结束字节位置（跳过字符串内的括号）。
+/// 返回文本中第一个完整 JSON 对象的字节范围（跳过散文和字符串内的括号）。
 ///
 /// 分模式请求在生成阶段用它停止；实现与评测脚本 `first_json_object` 同口径。
-fn first_json_object_end(text: &str) -> Option<usize> {
+fn first_json_object_range(text: &str) -> Option<std::ops::Range<usize>> {
     let bytes = text.as_bytes();
     let mut search = 0;
     while let Some(rel) = text[search..].find('{') {
@@ -2447,7 +2447,7 @@ fn first_json_object_end(text: &str) -> Option<usize> {
                 if depth == 0 {
                     // 括号配平还不够：散文里的 `{不是对象}` 也会配平，需 JSON 解析通过。
                     if serde_json::from_str::<serde_json::Value>(&text[start..=index]).is_ok() {
-                        return Some(index + 1);
+                        return Some(start..index + 1);
                     }
                     break;
                 }
@@ -2463,7 +2463,7 @@ fn first_json_object_end(text: &str) -> Option<usize> {
 ///
 /// 保留完整围栏文本（前端 `parseDecision` 剥离）；尾部空白一并截掉。
 fn fence_end(text: &str) -> Option<usize> {
-    if first_json_object_end(text).is_some() && text.trim_end().ends_with("```") {
+    if first_json_object_range(text).is_some() && text.trim_end().ends_with("```") {
         Some(text.trim_end().len())
     } else {
         None
@@ -2498,18 +2498,14 @@ fn post_sample(engine: &PoolEngine, task: &mut InferenceTask) {
     // 分模式 JSON 契约：协议 v3 以结束围栏 ``` 停止（对象完整且文本以闭栏收尾）；
     // 回退档再按首个括号配平对象结束。必须先于 stop 串判定，否则对象后正文里的
     // 空行/角色标记会先截断，Done 文本仍带散文尾巴。
-    if (task.fence_stop || task.json_stop) && task.json_stop_end.is_none() {
+    if (task.fence_stop || task.json_stop) && task.json_stop_range.is_none() {
         if let Ok(decoded) = engine.tokenizer.decode(&task.acc_ids) {
             let text = String::from_utf8_lossy(&decoded);
-            if task.fence_stop {
-                if let Some(end) = fence_end(&text) {
-                    task.json_stop_end = Some(end);
-                }
-            } else if task.json_stop {
-                if let Some(end) = first_json_object_end(&text) {
-                    task.json_stop_end = Some(end);
-                }
-            }
+            task.json_stop_range = if task.fence_stop {
+                fence_end(&text).map(|end| 0..end)
+            } else {
+                first_json_object_range(&text)
+            };
         }
     }
 
@@ -2547,7 +2543,7 @@ fn post_sample(engine: &PoolEngine, task: &mut InferenceTask) {
         }
     }
 
-    if task.ended_by_stop || task.json_stop_end.is_some() || task.steps_done >= task.max_tokens {
+    if task.ended_by_stop || task.json_stop_range.is_some() || task.steps_done >= task.max_tokens {
         task.finish_pending = true;
     }
 }
@@ -2575,9 +2571,9 @@ fn finalize_task(task: &mut InferenceTask, engine: &mut PoolEngine, _row: Option
             text.truncate(pos);
         }
     }
-    if let Some(end) = task.json_stop_end {
-        if end <= text.len() && text.is_char_boundary(end) {
-            text.truncate(end);
+    if let Some(range) = task.json_stop_range.take() {
+        if let Some(output) = text.get(range) {
+            text = output.to_owned();
         }
     }
     let text = strip_special_markers(&text);
@@ -2597,7 +2593,8 @@ fn finalize_task(task: &mut InferenceTask, engine: &mut PoolEngine, _row: Option
 /// …），单 token EOS 判定拦不住；训练数据里的 HTML 风格对话标记（`</assistant>`、
 /// `<user>`）也会被当正文续写。最终文本从最早的标记处截断——自然正文几乎不可能
 /// 出现这些组合（实测 3B 在长文问答里会直接吐 `<|end|`、`</assistant>\n<user>`）。
-const SPECIAL_MARKERS: [&str; 5] = ["<|", "</assistant>", "</user>", "<assistant>", "<user>"];
+pub(crate) const SPECIAL_MARKERS: [&str; 5] =
+    ["<|", "</assistant>", "</user>", "<assistant>", "<user>"];
 
 fn strip_special_markers(text: &str) -> String {
     let cut = SPECIAL_MARKERS
@@ -4098,9 +4095,9 @@ mod json_stop_tests {
     #[test]
     fn stops_after_first_balanced_object() {
         let text = "{\"kind\":\"search\",\"steps\":[],\"query\":\"金价\"}后面的正文";
-        let end = first_json_object_end(text).expect("应找到完整对象");
+        let range = first_json_object_range(text).expect("应找到完整对象");
         assert_eq!(
-            &text[..end],
+            &text[range],
             "{\"kind\":\"search\",\"steps\":[],\"query\":\"金价\"}"
         );
     }
@@ -4108,14 +4105,14 @@ mod json_stop_tests {
     #[test]
     fn ignores_braces_inside_strings_and_prose() {
         let text = "说明 {不是对象} 然后 {\"query\":\"a } b\",\"steps\":[]}尾巴";
-        let end = first_json_object_end(text).expect("应找到第二个对象");
-        assert_eq!(&text[..end], "{\"query\":\"a } b\",\"steps\":[]}");
+        let range = first_json_object_range(text).expect("应找到第二个对象");
+        assert_eq!(&text[range], "{\"query\":\"a } b\",\"steps\":[]}");
     }
 
     #[test]
     fn returns_none_for_incomplete_or_missing_object() {
-        assert_eq!(first_json_object_end("{\"kind\":\"search\""), None);
-        assert_eq!(first_json_object_end("没有 JSON"), None);
+        assert_eq!(first_json_object_range("{\"kind\":\"search\""), None);
+        assert_eq!(first_json_object_range("没有 JSON"), None);
     }
 
     #[test]
