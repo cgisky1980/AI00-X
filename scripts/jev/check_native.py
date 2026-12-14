@@ -18,7 +18,7 @@ import time
 from audit_route_features import MODEL, VOCAB, digest
 from evaluate_dispatch import (BENCH, CLIENT, ENGLISH_LEGACY, FROZEN, HERE, M0,
                                check, lines, load_candidates, read, replay, summarize)
-from semantic_features import FEATURE, MODEL_SHA, VOCAB_SHA, encode
+from semantic_features import FEATURE, MODEL_SHA, VOCAB_SHA, encode, write_once
 
 EXE = CLIENT / "target/release/examples" / ("chat_jev_replay.exe" if os.name == "nt" else "chat_jev_replay")
 LIMIT = 1e-4
@@ -58,7 +58,7 @@ def drift(reference, actual):
         for label, p in observed.items():
             check(math.isfinite(p) and 0 <= p <= 1, "invalid probability")
             max_error = max(max_error, abs(expected[label] - p))
-    for key in ("semantic", "continuation", "completeness"):
+    for key in ("semantic", "continuation", "completeness", "lookup"):
         check((key in reference) == (key in actual), f"{key} coverage changed")
         if key in reference:
             observed = actual[key]
@@ -82,24 +82,47 @@ def run(args):
             check(digest(path) == item["sha256"].lower(), f"baseline drift: {path}")
             key = path.stem.upper().replace("-", "_")
             env[f"AI00_X_{key}"] = str(path)
-    overrides = load_candidates(args.heads)
-    manifest = None
-    version = None
+    exe_sha = digest(args.exe)
     if args.heads:
-        check("semantic" in overrides, "a versioned semantic candidate is required")
+        check("semantic" in load_candidates(args.heads), "a versioned semantic candidate is required")
         manifest = args.heads.resolve() / "manifest.json"
-        version = read(manifest)["model_version"]
         (root / "candidate.json").write_bytes(manifest.read_bytes())
         env["AI00_X_JEV_MANIFEST"] = str(manifest)
         env["AI00_X_JEV_MULTIDIM"] = "1"
     else:
         env["AI00_X_JEV_MULTIDIM"] = "0"
-    suites = {name: corpus(name) for name in ("legacy", "jev")}
-    inputs = [dict(id=r["id"], text=r["turns"][-1]["content"], locale=r["effective_locale"])
-              for rows in suites.values() for r in rows]
     src, out, hidden = root / "inputs.jsonl", root / "native.jsonl", root / "hidden.jsonl"
-    src.write_bytes(encode(inputs))
+    src.write_bytes(encode(input_rows({name: corpus(name) for name in ("legacy", "jev")})))
     subprocess.run([args.exe, src, out, hidden], env=env, cwd=CLIENT, check=True)
+    check(sources == runtime_sources() and exe_sha == digest(args.exe), "native runtime drift")
+    report = compare(root, args.heads, args.exe)
+    failed = report["failed"]
+    print(f"native parity {report['count'] - len(failed)}/{report['count']}; JEV P95 {report['jev_p95_ms']} ms")
+    print(json.dumps(report["accuracy"], indent=2))
+    check(not failed, f"native parity failed: see {root / 'comparison.jsonl'}")
+
+
+def input_rows(suites):
+    return [dict(id=r["id"], text=r["turns"][-1]["content"], locale=r["effective_locale"])
+            for rows in suites.values() for r in rows]
+
+
+def compare(root, heads, exe=EXE, *, verify=False):
+    """Recompute each score from recorded native predictions and the original frozen inputs."""
+    sources = runtime_sources()
+    overrides = load_candidates(heads)
+    manifest = heads / "manifest.json" if heads else None
+    if heads:
+        check("semantic" in overrides, "a versioned semantic candidate is required")
+        check((root / "candidate.json").read_bytes() == manifest.read_bytes(), "native candidate drift")
+    version = read(manifest)["model_version"] if manifest else None
+    suites = {name: corpus(name) for name in ("legacy", "jev")}
+    inputs = input_rows(suites)
+    src, out, hidden = root / "inputs.jsonl", root / "native.jsonl", root / "hidden.jsonl"
+    check(src.read_bytes() == encode(inputs), "stale native inputs")
+    if verify:
+        check(all((root / f"{name}.jsonl").is_file() for name in (*suites, "comparison"))
+              and (root / "summary.json").is_file(), "missing native evidence")
     native, vectors = lines(out), lines(hidden)
     check([r["input"] for r in native] == inputs, "missing or reordered native outputs")
     check(len(vectors) == len(inputs) and all(len(v) == 2560 and all(map(math.isfinite, v)) for v in vectors),
@@ -141,23 +164,22 @@ def run(args):
                                 cached_primary=old["primary"], primary=expected["primary"],
                                 cached_decision_changed=any(result.get(k) != old.get(k) for k in ("action", "target")),
                                 correct=correct))
-        (root / f"{name}.jsonl").write_bytes(encode(scored))
+        write_once(root / f"{name}.jsonl", encode(scored))
         accuracy[name] = dict(**summarize(scored), zh=summarize([r for r in scored if r["locale"] == "zh"]))
-    (root / "comparison.jsonl").write_bytes(encode(results))
+    write_once(root / "comparison.jsonl", encode(results))
     elapsed = sorted(r["latency_ms"] for r in results)
     failed = [r["id"] for r in results if r["errors"]]
     check(sources == runtime_sources(), "runtime or dispatcher changed during native replay")
-    report = dict(exe_sha256=digest(args.exe), sources=sources, model_sha256=MODEL_SHA, vocab_sha256=VOCAB_SHA,
+    report = dict(exe_sha256=digest(exe), sources=sources, model_sha256=MODEL_SHA, vocab_sha256=VOCAB_SHA,
+                  scores_sha256={k: digest(root / f"{k}.jsonl") for k in (*suites, "comparison")},
                   manifest_sha256=digest(manifest) if manifest else None, inputs_sha256=digest(src),
                   results_sha256=digest(out), hidden_sha256=digest(hidden), count=len(results), failed=failed,
                   accuracy=accuracy, cached_decisions_changed=sum(r["cached_decision_changed"] for r in results),
                   cached_primary_changed=sum(r["primary"] != r["cached_primary"] for r in results),
                   max_probability_error=max(r["max_probability_error"] or 0 for r in results),
                   jev_p95_ms=elapsed[math.ceil(.95 * len(elapsed)) - 1])
-    (root / "summary.json").write_text(json.dumps(report, indent=2), encoding="utf8")
-    print(f"native parity {len(results) - len(failed)}/{len(results)}; JEV P95 {report['jev_p95_ms']} ms")
-    print(json.dumps(accuracy, indent=2))
-    check(not failed, f"native parity failed: see {root / 'comparison.jsonl'}")
+    write_once(root / "summary.json", (json.dumps(report, indent=2, sort_keys=True) + "\n").encode())
+    return report
 
 
 if __name__ == "__main__":

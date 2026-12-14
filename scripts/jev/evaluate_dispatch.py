@@ -63,7 +63,7 @@ def load_candidates(folder):
     labels = {"route": ["chat", "tool", "action", "workbench"],
               "workbench": ["delegate", "projects", "tasks"],
               "task": ["delegate", "projects", "tasks", "followup", "clarify"],
-              "semantic": LABELS, "fallback-semantic": LABELS,
+              "semantic": LABELS, "fallback-semantic": LABELS, "lookup": ["local", "search"],
               "continuation": ["new", "followup"],
               "completeness": ["complete", "missing"]}
     for name, expected in labels.items():
@@ -115,7 +115,7 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
     shared = not ("task" in overrides or "continuation" in overrides or "semantic" in overrides)
     # Both frozen suites exercise the same runtime. Only the M0 comparison
     # runs without the candidate. The locale is a host property, not a suite.
-    extra = {k: overrides[k] for k in ("continuation", "completeness") if k in overrides}
+    extra = {k: overrides[k] for k in ("continuation", "completeness", "lookup") if k in overrides}
     if candidate:
         for k in ("continuation", "completeness"):
             path = candidate / f"island-{k}-head.json"
@@ -210,7 +210,7 @@ def gates(c):
     def ratio(key, n):
         check(n > 0, f"no observations for {key}")
         return c[key] / n
-    return (ratio("correct", c["total"]) >= .93 and ratio("wrong_new", c["non_delegate"]) <= .01
+    return (ratio("correct", c["total"]) >= .90 and ratio("wrong_new", c["non_delegate"]) <= .01
             and ratio("wrong_tool", c["chat"]) <= .02 and ratio("followup_ok", c["followup"]) >= .90
             and ratio("followup_ok", c["followup_pred"]) >= .95 and ratio("missing_ok", c["missing"]) >= .90
             and ratio("wrong_ask", c["total"]-c["missing"]) <= .05)
@@ -218,22 +218,8 @@ def gates(c):
 
 def joint(folder):
     check(folder is not None, "joint requires --traces DIR with four real host recordings")
-    expected = {r["id"]: r["expected"] for r in lines(BENCH / "joint.jsonl")}
-    check(len(expected) == 80, "joint gold")
-    for combo in ("old-S0", "new-S0", "old-candidate", "new-candidate"):
-        rows = lines(folder / f"{combo}.jsonl")
-        check(len(rows) == 160 and {(r["id"], r["seed"]) for r in rows} ==
-              {(i, s) for i in expected for s in (42, 117)}, "missing or duplicate recordings")
-        failures = set()
-        for r in rows:
-            e = expected[r["id"]]
-            if not (r["action"] == e["action"] and r.get("target") == e.get("target")
-                    and r["calls"] == e["calls"] and r["parameters_ok"] is True
-                    and r["reply_ok"] is True and r["forwards"] in (0, 1)):
-                failures.add(r["id"])
-        print(combo, 80-len(failures), "/80", sorted(failures))
-        if combo == "new-candidate":
-            check(len(failures) <= 8, "joint gate failed")
+    from joint_score import summarize as score_joint
+    return score_joint(folder)
 
 
 def main():

@@ -12,12 +12,15 @@ import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import zipfile
 
 from audit_route_features import digest
-from check_native import EXE, LIMIT, runtime_sources
-from evaluate_dispatch import M0, REFERENCE, check, gates, load_candidates, read, replay
+from check_native import LIMIT, compare
+from evaluate_dispatch import CLIENT, M0, REFERENCE, check, gates, lines, load_candidates, read, replay
+from joint_run import PROTOCOL, S0, SAMPLING
+from joint_score import summarize as score_joint
 from semantic_features import FEATURE, MODEL_SHA, VOCAB_SHA, write_once
 
 BASE = {
@@ -33,7 +36,8 @@ def validate_candidate(folder):
     check(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}", manifest["model_version"]),
           "invalid model version")
     heads = load_candidates(folder)
-    check("semantic" in heads, "expected Chinese semantic release")
+    check(set(heads) == {"semantic", "lookup", "fallback-semantic", "workbench", "continuation", "completeness"},
+          "unexpected semantic release heads")
     for kind, head in heads.items():
         n = len(head["labels"])
         vectors = [head["mean"], head["scale"], *head["weight"]]
@@ -62,19 +66,15 @@ def evidence(candidate, acceptance, native):
     reports = read(acceptance / "summary.json")
     baseline, _ = replay("legacy", True, None)
     require_pass(reports, baseline)
-    parity = read(native / "summary.json")
-    check(parity["count"] == 930 and parity["failed"] == [] and parity["manifest_sha256"] == fingerprint
-          and parity["model_sha256"] == MODEL_SHA and parity["vocab_sha256"] == VOCAB_SHA
-          and parity["inputs_sha256"] == digest(native / "inputs.jsonl")
-          and parity["results_sha256"] == digest(native / "native.jsonl")
-          and parity["hidden_sha256"] == digest(native / "hidden.jsonl")
-          and parity["max_probability_error"] <= LIMIT and parity["sources"] == runtime_sources()
-          and parity["exe_sha256"] == digest(EXE), "native parity failed or stale")
+    parity = compare(native, candidate, verify=True)
+    check(parity["count"] == 930 and not parity["failed"] and parity["manifest_sha256"] == fingerprint
+          and parity["max_probability_error"] <= LIMIT, "native parity failed or stale")
     require_pass(parity["accuracy"], baseline)
     overrides = load_candidates(candidate)
     for name in ("legacy", "jev"):
-        current, _ = replay(name, False, None, overrides)
-        check(current == reports[name], f"stale offline report: {name}")
+        current, rows = replay(name, False, None, overrides)
+        check(current == reports[name] and rows == lines(acceptance / f"{name}.jsonl"),
+              f"stale offline report: {name}")
     return dict(candidate_sha256=fingerprint, acceptance_sha256=digest(acceptance / "summary.json"),
                 native_sha256=digest(native / "summary.json"), native_exe_sha256=parity["exe_sha256"])
 
@@ -82,6 +82,17 @@ def evidence(candidate, acceptance, native):
 def pack(args):
     package = validate_candidate(args.heads)
     verified = evidence(args.heads, args.acceptance, args.native)
+    joint = score_joint(args.joint, production_only=True)
+    check(joint["manifest_sha256"] == verified["candidate_sha256"], "joint candidate mismatch")
+    # Only ship a UI built from the same committed modules as the recorded send() handler.
+    source = read(args.joint / "new-S0.runner.json")["sources"]
+    check(source == read(args.joint / "new-candidate.runner.json")["sources"], "host mismatch")
+    for path, expected in source.items():
+        actual = subprocess.check_output(["git", "show", "HEAD:" + path], cwd=CLIENT)
+        check(sha256(actual).hexdigest() == expected, "host changed since joint test: " + path)
+    verified["joint_sha256"] = digest(args.joint / "joint.json")
+    package["chat"] = dict(state="S0", sha256=S0, protocol_sha256=PROTOCOL, sampling=SAMPLING,
+                           path="rwkv/states/chat.safetensors")
     package.update(enabled=True, rollback="m0-a09d3298", baseline_files=BASE, evidence=verified,
                    inference=INFERENCE)
     baseline = M0.parents[1] / "models/jev"
@@ -127,7 +138,11 @@ def install(args):
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(archive.read(entry))
         package = validate_candidate(folder)
-        evidence_keys = {"candidate_sha256", "acceptance_sha256", "native_sha256", "native_exe_sha256"}
+        evidence_keys = {"candidate_sha256", "acceptance_sha256", "native_sha256", "native_exe_sha256", "joint_sha256"}
+        check(package.get("chat") == dict(state="S0", sha256=S0, protocol_sha256=PROTOCOL,
+                                           sampling=SAMPLING, path="rwkv/states/chat.safetensors"),
+              "unexpected companion chat state")
+        check(digest(root / "rwkv/states/chat.safetensors") == S0, "unexpected S0 state at deployment")
         check(package["enabled"] is True and package["baseline_files"] == BASE
               and package["inference"] == INFERENCE and package["rollback"] == "m0-a09d3298"
               and set(package["evidence"]) == evidence_keys
@@ -168,7 +183,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
     build = commands.add_parser("pack")
-    for field in ("heads", "acceptance", "native", "output"):
+    for field in ("heads", "acceptance", "native", "joint", "output"):
         build.add_argument("--" + field, type=Path, required=True)
     setup = commands.add_parser("install")
     setup.add_argument("--package", type=Path, required=True)
