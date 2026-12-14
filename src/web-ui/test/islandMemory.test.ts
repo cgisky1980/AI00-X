@@ -1,3 +1,4 @@
+import { implicitPreference } from '../src/tools/island/store/islandMemory'
 import { imageCommand, runImageCommand } from '../src/tools/island/store/islandImages'
 import { invoke } from '@tauri-apps/api/core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -161,6 +162,41 @@ describe('灵动岛记忆管理', () => {
     expect(await recallIslandMemories('项目Alpha的回答语言', '')).toHaveLength(1)
   })
 
+  it('从用户日常表达提取可确认偏好，疑问、否定、临时和引用不入库', async () => {
+    expect(implicitPreference('我一般都用 Edge')).toBe('我的默认浏览器是Edge')
+    expect(implicitPreference('我一般都用Edge')).toBe('我的默认浏览器是Edge')
+    expect(implicitPreference('我平时用pnpm')).toBe('我的默认包管理器是pnpm')
+    expect(implicitPreference('太长了，以后简单点')).toBe('我的回答风格是简洁')
+    expect(implicitPreference('我喜欢你用中文回答我')).toBe('用中文回答')
+    for (const text of ['我不用Chrome', '我喜欢用Edge吗？', '今天我用Edge', '他说我一般用Chrome', '我一般用Edge，打开它']) {
+      expect(implicitPreference(text)).toBeUndefined()
+    }
+    expect(memories.items).toEqual([])
+    await saveIslandPreference(implicitPreference('我平时用pnpm')!)
+    await saveIslandPreference('记住，我的默认包管理器改成bun')
+    expect(memories.items).toHaveLength(1)
+    expect(await readPreference('包管理器')).toContain('bun')
+    setIslandMemoryWithheld(true)
+    expect(implicitPreference('我一般都用Edge')).toBeUndefined()
+  })
+
+  it('图搜索只接收本轮允许的版本，旧版或未授权路径不进入上下文', async () => {
+    for (const fact of ['灵动岛使用Tauri', 'Tauri依赖Rust', 'Rust使用Cargo', '项目乙使用Python']) {
+      await saveIslandPreference('记住，' + fact)
+    }
+    const v = memories.items[0].updated_at
+    vi.mocked(embedMemoryQuery).mockResolvedValueOnce([['1', v, 0.5, 1], ['2', v, 0.2, 2], ['3', v, 0, 3], ['4', v, 1, 1]])
+    const q = '灵动岛的构建工具是什么'
+    const result = await buildTurnContext({ utterance: q })
+    expect(embedMemoryQuery).toHaveBeenCalledWith(q, { '1': v, '2': v, '3': v })
+    expect(result.stats.memoryIds).toEqual(['1', '2', '3'])
+    expect(result.memoryText).not.toContain('Python')
+    memories.items[1].enabled = false
+    vi.mocked(embedMemoryQuery).mockResolvedValueOnce([['3', 'stale', 0, 3]])
+    expect((await buildTurnContext({ utterance: q })).stats.memoryIds).toEqual(['1'])
+    expect(embedMemoryQuery).toHaveBeenLastCalledWith(q, { '1': v, '3': v })
+  })
+
   it('同一类称呼偏好会更新旧卡，不会并存冲突卡', async () => {
     await saveIslandPreference('记住，叫我小陈')
     await saveIslandPreference('以后称呼我小周')
@@ -252,7 +288,7 @@ describe('灵动岛记忆管理', () => {
     await saveIslandPreference('截图保存在桌面')
     await saveIslandPreference('导航时避开高速')
     const version = memories.items[0].updated_at
-    for (const [first, second, expected] of [[0.538, 0.433, 1], [0.59, 0.58, 0], [0.464, 0.23, 0]]) {
+    for (const [first, second, expected] of [[0.828, 0.685, 1], [0.767, 0.763, 0], [0.773, 0.724, 0], [0.668, 0.4, 0]]) {
       vi.mocked(embedMemoryQuery).mockResolvedValueOnce([['1', version, first], ['2', version, second]])
       expect(await recallIslandMemories('屏幕快照存在哪里', '')).toHaveLength(expected)
     }
@@ -297,6 +333,27 @@ describe('灵动岛记忆管理', () => {
     expect(await recallIslandMemories('失败', '')).toEqual([])
     setIslandMemoryWithheld(true)
     expect(await recallExperience('topic', '上次失败在哪', events)).toBeUndefined()
+  })
+
+  it('经验按独立工单计数，重试只计一次，禁用或删除证据立即撤回归纳', async () => {
+    const procedure = await browserOperation('browser-v1', 'url', '导出周报')
+    const messages: IslandTopic['messages'] = []
+    for (const [i, ticket] of ['a','a','b','c'].entries()) {
+      const operation = await browserOperation(ticket, 'url', '导出周报')
+      const id = 'm' + i
+      await retainExperience('topic', id, { verified: i === 1 || i === 3, operation, procedure })
+      memories.items[i].source = 'tool_observation'
+      messages.push({ id, at: i, kind: 'progress', source: '系统', role: 'system', text: '导出周报 · 回执' })
+    }
+    const ids = new Set(messages.map(m => m.id))
+    const hit = await recallExperience('topic', '之前的成功率', ids)
+    expect(receiptSummary(hit!, messages)).toContain('3 个独立工单，其中 2 个已验证')
+    expect(receiptSummary(hit!, messages.slice(2))).not.toContain('独立工单')
+    memories.items[2].enabled = false
+    expect((await recallExperience('topic', '之前的成功率', ids))?.history).toEqual([])
+    memories.items[2].enabled = true
+    ids.delete('m2')
+    expect((await recallExperience('topic', '之前的成功率', ids))?.history).toEqual([])
   })
 
   it('同一操作后来核验成功时，不再把旧失败当作当前结果', async () => {

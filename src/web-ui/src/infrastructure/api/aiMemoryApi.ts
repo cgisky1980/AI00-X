@@ -62,8 +62,8 @@ export async function getAllMemories(): Promise<AIMemory[]> {
   return await invoke<AIMemory[]>('get_all_memories');
 }
 
-export async function embedMemoryQuery(text: string): Promise<[string, string, number][]> {
-  return invoke('embed_memory_query', { text });
+export async function embedMemoryQuery(text: string, allowed: Record<string, string>): Promise<[string, string, number, number?][]> {
+  return invoke('embed_memory_query', { text, allowed });
 }
 
  

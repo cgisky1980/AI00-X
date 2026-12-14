@@ -173,7 +173,10 @@ export async function buildTurnContext(input: {
       p3Lines.push(line)
       memoryIds.push(memory.id)
       remaining -= cost
-      if (experience?.failure && memory.id === experience.id) memoryIds.push(experience.failure.id)
+      if (experience && memory.id === experience.id) {
+        if (experience.history.length) memoryIds.push(...experience.history.filter(m => m.id !== memory.id).map(m => m.id))
+        else if (experience.failure) memoryIds.push(experience.failure.id)
+      }
       if (memoryIds.length >= 3) break
     }
   }

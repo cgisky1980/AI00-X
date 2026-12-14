@@ -15,7 +15,7 @@ import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/Dsh
 import {
   forgetIslandMemories, isIslandMemoryWithheld, memoryCommand, memoryEpoch, planIslandForget,
   browserOperation, correctionNeedsConfirmation, preferenceQuestion, readPreference, previousReceipt, previousReceiptQuery,
-  retainExperience, saveIslandPreference, sensitiveMemory,
+  implicitPreference, retainExperience, saveIslandPreference, sensitiveMemory,
   setIslandMemoryWithheld, skipIslandMemory, type ToolReceipt,
 } from '../store/islandMemory'
 import {
@@ -712,14 +712,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     if (!dest?.startsWith('ask:')) {
       const slot = preferenceQuestion(text)
+      const suggestion = implicitPreference(text)
       const preference = /[，,；;。].*(?:再|并且|然后|接着)/.test(text) ? 'none' : preferenceKind(text)
-      if (slot || preference !== 'none') {
+      if (slot || suggestion || preference !== 'none') {
         pendingTool.current = undefined
         if (slot) {
           const reply = await readPreference(slot).catch(() => '暂时无法读取偏好。')
           if (turn === privateTurn.current) setPrivateReply(reply)
         } else if (preference === 'explicit') await rememberPreference(text, turn)
-        else setPendingPreference({ text: text.trim(), turn })
+        else setPendingPreference({ text: suggestion ?? text.trim(), turn })
         return { text: '', speak: false, handled: true }
       }
     }
@@ -953,13 +954,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       const browserEpoch = memoryEpoch()
       const operation = browserOperation(item.id, decision.url, text).catch(() => undefined)
+      const procedure = browserOperation('browser-v1', decision.url, text).catch(() => undefined)
       const activity = (message: string) => {
         if (browserEpoch === memoryEpoch() && !isIslandMemoryWithheld() && !sensitiveMemory(message))
           appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: message })
       }
       const report = async (facts: ToolReceipt) => {
-        const key = await operation
-        if (browserEpoch === memoryEpoch()) await reportTask(turn.topicId, text, { ...facts, taskId: item.taskId, operation: key })
+        const [key, group] = await Promise.all([operation, procedure])
+        if (browserEpoch === memoryEpoch()) await reportTask(turn.topicId, text,
+          { ...facts, taskId: item.taskId, operation: key, procedure: group })
       }
       void runEmbeddedBrowser(item.id, decision.url, text, !!selectedBrowser, activity).then(result => {
         if (useConcierge.getState().desk.tickets.find(t => t.id === item.id)?.phase !== 'working') return

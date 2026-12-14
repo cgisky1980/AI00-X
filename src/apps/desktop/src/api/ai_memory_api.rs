@@ -119,6 +119,7 @@ pub async fn update_memory(
         })
         .await
         .map_err(|e| e.to_string())?;
+    crate::embedding::invalidate();
     Ok(changed)
 }
 
@@ -128,11 +129,12 @@ use std::collections::HashMap;
 pub async fn embed_memory_query(
     path_manager: State<'_, Arc<PathManager>>,
     text: String,
-) -> Result<Vec<(String, String, f32)>, String> {
+    allowed: HashMap<String, String>,
+) -> Result<Vec<crate::embedding::Hit>, String> {
     let manager = AIMemoryManager::new(path_manager.inner().clone())
         .await
         .map_err(|e| e.to_string())?;
-    crate::embedding::search(manager, text).await
+    crate::embedding::search(manager, text, allowed).await
 }
 
 /// Bypass routing, cloud fallback, session state and prompt dumps.
@@ -184,6 +186,7 @@ pub async fn forget_island_preferences(
         .forget_island_preferences(plan)
         .await
         .map_err(|e| e.to_string())?;
+    crate::embedding::invalidate();
     Ok(count)
 }
 
@@ -196,7 +199,12 @@ pub async fn delete_memory(
         .await
         .map_err(|e| e.to_string())?;
 
-    manager.delete_memory(&id).await.map_err(|e| e.to_string())
+    let deleted = manager
+        .delete_memory(&id)
+        .await
+        .map_err(|e| e.to_string())?;
+    crate::embedding::invalidate();
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -208,5 +216,10 @@ pub async fn toggle_memory(
         .await
         .map_err(|e| e.to_string())?;
 
-    manager.toggle_memory(&id).await.map_err(|e| e.to_string())
+    let enabled = manager
+        .toggle_memory(&id)
+        .await
+        .map_err(|e| e.to_string())?;
+    crate::embedding::invalidate();
+    Ok(enabled)
 }

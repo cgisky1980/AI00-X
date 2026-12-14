@@ -41,13 +41,32 @@ function preferenceSlot(text: string) {
   if (/^(?:改叫我|叫我|称呼我|我的昵称(?:是|改为|改成))[\p{L}\d_-]{1,16}$/u.test(value)
     && !/不要|别再|而是|改成了|一下|帮忙|去做|可以吗|好吗/.test(value)) return '称呼'
   if (/^(?:改用|用)(?:中文|汉语|英文|英语|日文|日语)(?:回答|回复|交流)(?:我)?$/.test(value)) return '回答语言'
-  const field = value.match(/^(?:我的)?(时区|常住城市|默认浏览器|浏览器|编辑器|默认编辑器|回复语言|回答语言|周报格式|周报提交日)(?:是|改为|改成|设为|换成)([\p{L}\d_+./ -]{1,32})$/u)
+  const field = value.match(/^(?:我的)?(时区|常住城市|默认浏览器|浏览器|编辑器|默认编辑器|默认包管理器|包管理器|回答风格|回复语言|回答语言|周报格式|周报提交日)(?:是|改为|改成|设为|换成)([\p{L}\d_+./ -]{1,32})$/u)
   if (!field || !field[2].trim()) return
   return field[1].replace(/^默认/, '').replace('回复语言', '回答语言')
 }
 
 export function correctionNeedsConfirmation(text: string) {
   return /改叫我|改用|改为|改成|换成|设为/.test(text) && !!preferenceKey(text)
+}
+
+/** Closed vocabulary. Only suggest a preference, never infer consent to persist it. */
+export function implicitPreference(text: string) {
+  if (withheldForSession || sensitiveMemory(text) || skipIslandMemory(text)) return
+  const value = text.trim().replace(/[。！!]+$/, '')
+  const habit = value.match(/^我(?:一般|通常|一直|平时|习惯|更喜欢|喜欢)(?:都)?(?:使用|用)\s*(Edge|Chrome|Firefox|Safari|VS Code|Vim|Zed|pnpm|npm|yarn|bun)$/i)
+  if (habit) {
+    const tool = habit[1]
+    const field = /^(?:pnpm|npm|yarn|bun)$/i.test(tool) ? '包管理器'
+      : /^(?:Vim|Zed|VS Code)$/i.test(tool) ? '编辑器' : '浏览器'
+    return '我的默认' + field + '是' + tool
+  }
+  const language = value.match(/^我(?:习惯|更喜欢|喜欢)(?:你)?用(中文|英文|日语|日文|英语|汉语)(?:交流|回答|回复)(?:我)?$/)
+  if (language) return '用' + language[1] + '回答'
+  if (/^(?:太长了[，,]\s*)?(?:以后|今后)(?:回答|回复)?(?:简单|简短|简洁)(?:一点|一些|点)$/.test(value))
+    return '我的回答风格是简洁'
+  if (/^(?:以后|今后)(?:回答|回复)(?:详细|具体)(?:一点|一些|点)$/.test(value))
+    return '我的回答风格是详细'
 }
 
 const owned = (m: AIMemory) => m.type === 'user_habit' && m.tags.includes('island')
@@ -57,7 +76,7 @@ export function preferenceQuestion(text: string) {
   const query = normalize(text).replace(/^(?:请问|你还记得)/, '').replace(/[?!。]+$/, '')
   if (/^(?:我叫什么(?:名字)?|你(?:应该|该)?怎么称呼我|我的昵称是什么)(?:吗)?$/.test(query)) return '称呼'
   if (/^我(?:常住|住在?)哪个城市$/.test(query)) return '常住城市'
-  return query.match(/^我的(时区|常住城市|默认浏览器|默认编辑器|回答语言|回复语言|周报格式|周报提交日)是(?:什么|哪个|哪天)(?:吗)?$/)?.[1]
+  return query.match(/^我的(时区|常住城市|默认浏览器|默认编辑器|默认包管理器|回答风格|回答语言|回复语言|周报格式|周报提交日)是(?:什么|哪个|哪天)(?:吗)?$/)?.[1]
     .replace(/^默认/, '').replace('回复语言', '回答语言')
 }
 
@@ -162,6 +181,7 @@ export interface ToolReceipt {
   error?: string
   taskId?: string
   operation?: string
+  procedure?: string
 }
 
 export async function browserOperation(ticketId: string, url: string, request: string) {
@@ -179,6 +199,7 @@ export async function retainExperience(topicId: string, messageId: string, recei
     importance: 2, confidence: receipt.verified ? 1 : 0.8, tags: ['island-receipt'],
     evidence: ['topic:' + topicId, 'message:' + messageId,
       ...(receipt.taskId ? ['task:' + receipt.taskId] : []),
+      ...(receipt.procedure ? ['procedure:' + receipt.procedure] : []),
       ...(receipt.operation ? ['operation:' + receipt.operation] : [])],
   })
 }
@@ -212,7 +233,7 @@ export async function previousReceipt(query: string, previous: IslandTopic | und
 export async function recallExperience(topicId: string, query: string, messageIds: Set<string>, taskId?: string,
   read = getAllMemories) {
   if (withheldForSession || skipIslandMemory(query) || sensitiveMemory(query)
-    || !/刚才|上次|之前|继续|做到哪|失败|报错|进度|结果|完成了吗|重试/.test(query)) return
+    || !/刚才|上次|之前|继续|做到哪|失败|报错|进度|结果|完成了吗|重试|成功过|经验|可靠|成功率/.test(query)) return
   const revision = epoch
   const cards = await read()
   if (revision !== epoch) return
@@ -235,7 +256,9 @@ export async function recallExperience(topicId: string, query: string, messageId
     const card = events.get(messageId)
     if (!card) return []
     const operations = card.evidence?.filter(s => /^operation:[a-f0-9]{64}$/.test(s))
-    return [{ ...card, messageId, operation: operations?.length === 1 ? operations[0] : undefined }]
+    const procedures = card.evidence?.filter(s => /^procedure:[a-f0-9]{64}$/.test(s))
+    return [{ ...card, messageId, operation: operations?.length === 1 ? operations[0] : undefined,
+      procedure: procedures?.length === 1 ? procedures[0] : undefined }]
   })
   const latest = ordered.at(-1)
   if (!latest) return
@@ -243,7 +266,15 @@ export async function recallExperience(topicId: string, query: string, messageId
     ? ordered.slice(0, -1).reverse().find(m => m.operation === latest.operation) : undefined
   const failure = prior?.content === '失败' ? prior : undefined
   if (/失败|报错/.test(query) && latest.content !== '失败' && !failure) return
-  return { ...latest, failure }
+  // Recompute on demand. An independent ticket counts once, with its most recent outcome.
+  const attempts = new Map<string, typeof latest>()
+  if (latest.procedure && latest.operation && /成功过|经验|可靠|成功率|重试/.test(query)) {
+    for (const item of ordered) {
+      if (item.procedure === latest.procedure && item.operation) attempts.set(item.operation, item)
+    }
+  }
+  const history = attempts.size >= 3 ? [...attempts.values()] : []
+  return { ...latest, failure, history }
 }
 
 export function receiptSummary(hit: NonNullable<Awaited<ReturnType<typeof recallExperience>>>, messages: IslandTopic['messages']) {
@@ -251,6 +282,11 @@ export function receiptSummary(hit: NonNullable<Awaited<ReturnType<typeof recall
     && m.source === '系统' && m.kind === 'progress' && !sensitiveMemory(m.text))?.text
   const current = read(hit.messageId)
   if (!current) return
+  if (hit.history.length && hit.history.every(m => read(m.messageId))) {
+    const verified = hit.history.filter(m => m.content === '已验证').length
+    const label = Array.from(current.split(' · ')[0]).slice(0, 36).join('')
+    return `「${label}」同话题同操作共 ${hit.history.length} 个独立工单，其中 ${verified} 个已验证，最近一次${hit.content}。重试按最终结果计。`
+  }
   if (!hit.failure) return Array.from(current).slice(0, 140).join('')
   const before = read(hit.failure.messageId)
   if (!before) return
@@ -260,6 +296,7 @@ export function receiptSummary(hit: NonNullable<Awaited<ReturnType<typeof recall
 
 function terms(text: string) {
   const result = new Set<string>()
+  if (text.includes('灵动岛')) result.add('灵动岛')
   for (const token of normalize(text).match(/\p{Script=Han}+|[\p{Script=Latin}\d_]+/gu) ?? []) {
     if (token.length < 2) continue
     if (!/\p{Script=Han}/u.test(token)) result.add(token)
@@ -278,15 +315,15 @@ export function skipIslandMemory(query: string) {
   return /(?:别|不要|不用|不许|禁止|暂不|不)(?:再)?(?:使用|参考|读取|调用|用)?(?:我的|之前的|历史|长期|已有|过去的)*(?:记忆|偏好)/.test(normalize(query))
 }
 
-async function similarities(query: string) {
+async function similarities(query: string, memories: AIMemory[]) {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const scores = await Promise.race([
-      embedMemoryQuery(query),
+      embedMemoryQuery(query, Object.fromEntries(memories.map(m => [m.id, m.updated_at]))),
       new Promise<[]>(resolve => { timer = setTimeout(() => resolve([]), 95) }),
     ])
     return new Map(scores.filter(([, , score]) => Number.isFinite(score) && Math.abs(score) <= 1.00001)
-      .map(([id, version, score]) => [id, { version, score }]))
+      .map(([id, version, score, depth = 0]) => [id, { version, score, depth }]))
   } catch {
     return undefined
   } finally {
@@ -371,7 +408,7 @@ export async function recallIslandMemories(query: string, seen: string, read = g
   })
   if (!memories.length || revision !== epoch) return []
   const scores = keys.size && !/^(你好|谢谢|好的|再见|继续|在吗)[！。？!?]*$/.test(input)
-    ? await similarities(query) : undefined
+    ? await similarities(query, memories) : undefined
   if (revision !== epoch) return []
   const used = new Set<string>()
   const semanticRows = memories.flatMap(m => {
@@ -380,7 +417,7 @@ export async function recallIslandMemories(query: string, seen: string, read = g
   }).sort((a, b) => b.score - a.score)
   const [best, runnerUp] = semanticRows
   // Provisional threshold from the local Chinese paraphrase probe.
-  const winner = best && best.score >= 0.52 && best.score - (runnerUp?.score ?? 0) >= 0.08
+  const winner = best && best.score >= (runnerUp ? 0.75 : 0.8) && best.score - (runnerUp?.score ?? 0) >= 0.08
     ? best.id : undefined
   const background = normalize(seen)
   return memories.filter(m => m.content.trim() && !background.includes(normalize(m.content)))
@@ -395,9 +432,11 @@ export async function recallIslandMemories(query: string, seen: string, read = g
       const relevance = (personal ? 8 : 0) + 3 * overlap(tags) + 2 * overlap(title) + overlap(m.content.slice(0, 240))
       const hit = scores?.get(m.id)
       const semantic = hit && hit.version === m.updated_at ? hit.score : 0
-      const score = relevance > 0 || winner === m.id
-        ? relevance + confidence + freshness(m.updated_at) + Math.max(0, semantic) * 3 : 0
-      return { m, score, reason: personal ? '偏好匹配' : relevance ? '关键词匹配' : '本地语义匹配' }
+      const depth = hit && hit.version === m.updated_at ? hit.depth : 0
+      const graph = depth >= 1 && depth <= 3 ? 24 - depth * 6 : 0
+      const score = relevance > 0 || graph || winner === m.id
+        ? graph + relevance + confidence + freshness(m.updated_at) + Math.max(0, semantic) * 3 : 0
+      return { m, score, reason: depth > 1 ? '关系证据' : personal ? '偏好匹配' : relevance ? '关键词匹配' : '本地语义匹配' }
     })
     .filter(item => item.score > 0)
     .sort((a, b) => b.score - a.score || b.m.importance - a.m.importance || b.m.updated_at.localeCompare(a.m.updated_at))

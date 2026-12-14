@@ -21,6 +21,7 @@ pub fn shutdown_app(app: &tauri::AppHandle) {
     log::info!("App shutdown requested, cleaning up");
     crate::shutdown_usage_stats(app);
     crate::api::island_images::shutdown_encoder();
+    crate::embedding::invalidate();
     crate::window_template::close_all_app_windows(app);
     crate::underlay::cleanup(app);
     if let Some(win) = app.get_webview_window("underlays") {

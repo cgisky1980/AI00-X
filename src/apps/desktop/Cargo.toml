@@ -18,6 +18,8 @@ tauri-build = { workspace = true }
 serde_json = { workspace = true }
 
 [dependencies]
+triviumdb = "=0.9.5"
+tempfile = "3"
 # Internal crates
 ai00-x-core = { path = "../../crates/core", features = ["ssh-remote"] }
 ai00-x-transport = { path = "../../crates/transport", features = ["tauri-adapter"] }
