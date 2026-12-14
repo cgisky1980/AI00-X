@@ -81,7 +81,9 @@ export {
 const searchKeywordPrompt = [
   '把用户的问题改写成搜索引擎关键词。',
   '保留地名、人名、机构、品牌、商品、时间等实体，删掉语气词、客套、请求外壳和疑问句式。',
-  '如果问题里有多项查询，用空格分隔。只输出关键词本身：不要标点、引号、解释、序号或前缀。',
+  '中文关键词要连续书写，不要逐词加空格（写「北京天气」而不是「北京 天气」）；只有彼此独立的多个查询之间才用空格分隔。',
+  '日期类字词（今天/现在/最新）对榜单类结果帮助不大，能省就省。',
+  '只输出关键词本身：不要标点、引号、解释、序号或前缀。',
 ].join('\n')
 
 export async function searchKeywords(text: string, modelId = islandModel()): Promise<string> {
@@ -99,6 +101,37 @@ export async function searchKeywords(text: string, modelId = islandModel()): Pro
     return size >= 2 && size <= 40 ? keyword : raw
   } catch {
     return raw
+  }
+}
+
+const refineKeywordPrompt = [
+  '上一轮搜索没有拿到能回答问题的结果，请换一组关键词再搜一次。',
+  '换更短、更常用的说法：只保留最关键的地名、人名、机构、品牌、商品等实体，去掉修饰词、日期词和口语外壳。',
+  '不要重复上一轮的关键词，也不要解释原因。',
+  '只输出新的关键词本身：不要标点、引号、序号或前缀。',
+].join('\n')
+
+/**
+ * 没查到就换词再查一次。
+ *
+ * 检索引擎对关键词极其敏感：同一句话写成「今天 北京 天气」可能 0 条或全是无关页，
+ * 写成「北京天气」就正常。原词空结果或摘要判无关时，让模型换一组更短的说法重试，
+ * 而不是直接把「没有查到可确认的结果」甩给用户。语言无关，不靠词表。
+ */
+export async function refineSearchKeywords(question: string, failed: string, modelId = islandModel()): Promise<string> {
+  try {
+    const reply = await islandComplete({
+      timeoutSecs: 15,
+      history: [],
+      systemPrompt: refineKeywordPrompt,
+      userPrompt: `问题：${question.trim()}\n上一轮关键词：${failed.trim()}`,
+    }, modelId)
+    const keyword = reply.text.trim().replace(/^[“"「『']+|[”"」』']+$/g, '').replace(/[。！？!?，,；;]+$/u, '').trim()
+    const size = Array.from(keyword).length
+    if (size < 2 || size > 40) return ''
+    return keyword === failed.trim() ? '' : keyword
+  } catch {
+    return ''
   }
 }
 
@@ -220,61 +253,89 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
     'Content-Type': 'application/json',
     'X-Ai00-Internal-Token': await getAi00sInternalToken(),
   }
-  const merged: WebSearchResult[] = []
-  const seen = new Set<string>()
-  const push = (items: WebSearchResult[]) => {
-    for (const item of items) {
-      const key = item.url.replace(/\/+$/, '')
-      if (!key || seen.has(key)) continue
-      seen.add(key)
-      merged.push(item)
-    }
-  }
-  let hasSummary = false
-  // 一、抓正文摘要（/web/extract 内部会做搜索 + 抓取 + 摘录）。
-  try {
-    const response = await fetch(`${base}/ai00-internal/web/extract`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ query, max_results: maxResults }),
-      signal: AbortSignal.timeout(60000),
-    })
-    if (response.ok) {
-      const data = await response.json() as {
-        pages?: Array<{ title?: string; url?: string; summary?: string; degraded?: boolean }>
+
+  const attempt = async (text: string): Promise<{ results: WebSearchResult[]; hasSummary: boolean }> => {
+    const merged: WebSearchResult[] = []
+    const seen = new Set<string>()
+    const push = (items: WebSearchResult[]) => {
+      for (const item of items) {
+        const key = item.url.replace(/\/+$/, '')
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        merged.push(item)
       }
-      const pages = (data.pages ?? []).filter(page => page && typeof page.url === 'string' && page.url.length > 0)
-      const mapped = (page: { title?: string; url?: string; summary?: string }) => ({
-        title: page.title || page.url || '',
-        url: page.url as string,
-        snippet: page.summary || '',
-        source: page.url as string,
+    }
+    let hasSummary = false
+    // 一、抓正文摘要（/web/extract 内部会做搜索 + 抓取 + 摘录）。
+    try {
+      const response = await fetch(`${base}/ai00-internal/web/extract`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ query: text, max_results: maxResults }),
+        signal: AbortSignal.timeout(60000),
       })
-      const usable = pages.filter(page => !page.degraded).map(mapped).filter(page => page.snippet.trim())
-      hasSummary = usable.length > 0
-      push(usable)
-      // degraded = 摘录失败退回原始正文，仍然是有用资料，排在整理成功的后面。
-      push(pages.filter(page => page.degraded).map(mapped).filter(page => page.snippet.trim()))
+      if (response.ok) {
+        const data = await response.json() as {
+          pages?: Array<{ title?: string; url?: string; summary?: string; degraded?: boolean }>
+        }
+        const pages = (data.pages ?? []).filter(page => page && typeof page.url === 'string' && page.url.length > 0)
+        const mapped = (page: { title?: string; url?: string; summary?: string }) => ({
+          title: page.title || page.url || '',
+          url: page.url as string,
+          snippet: page.summary || '',
+          source: page.url as string,
+        })
+        const usable = pages.filter(page => !page.degraded).map(mapped).filter(page => page.snippet.trim())
+        hasSummary = usable.length > 0
+        push(usable)
+        // degraded = 摘录失败退回原始正文，仍然是有用资料，排在整理成功的后面。
+        push(pages.filter(page => page.degraded).map(mapped).filter(page => page.snippet.trim()))
+      }
+    } catch {
+      // extract 超时/失败：继续用原始检索兜底。
     }
-  } catch {
-    // extract 超时/失败：继续用原始检索兜底。
-  }
-  // 二、原始检索补足 extract 没覆盖到的页面（标题 + snippet 往往还是唯一线索）。
-  try {
-    const response = await fetch(`${base}/ai00-internal/web/search`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ query, max_results: maxResults }),
-    })
-    if (response.ok) {
-      const data = await response.json() as { results?: WebSearchResult[] }
-      push((data.results ?? []).filter(item => item && typeof item.url === 'string' && item.url.length > 0))
+    // 二、原始检索补足 extract 没覆盖到的页面（标题 + snippet 往往还是唯一线索）。
+    try {
+      const response = await fetch(`${base}/ai00-internal/web/search`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ query: text, max_results: maxResults }),
+      })
+      if (response.ok) {
+        const data = await response.json() as { results?: WebSearchResult[] }
+        push((data.results ?? []).filter(item => item && typeof item.url === 'string' && item.url.length > 0))
+      }
+    } catch {
+      // 原始检索失败不影响已经拿到的摘要。
     }
-  } catch {
-    // 原始检索失败不影响已经拿到的摘要。
+    return {
+      // 引擎被限流时会串到别的查询：中文查询却整批无关结果（实测「北京天气」拿到
+      // Disney 时间页/Google 帮助页，「杭州限行」拿到台湾电源厂主页）。这类结果不能
+      // 交给摘要判相关性，直接当没搜到，让上层换词重试。中文查询要求结果与查询至少
+      // 共享两个汉字，纯脚本相似度，不依赖具体词表。
+      results: (() => {
+        const queryChars = new Set(Array.from(text).filter(char => /[\u3400-\u9fff]/.test(char)))
+        const kept = !queryChars.size ? merged : merged.filter(item => {
+          const chars = new Set(Array.from(item.title + item.snippet).filter(char => /[\u3400-\u9fff]/.test(char)))
+          let shared = 0
+          for (const char of queryChars) if (chars.has(char)) shared++
+          return shared >= Math.min(2, queryChars.size)
+        })
+        return kept.slice(0, maxResults + 2)
+      })(),
+      hasSummary,
+    }
   }
-  if (!merged.length) return { status: 'failed', results: [], error: '没有检索到结果' }
-  return { status: hasSummary ? 'ok' : 'partial', results: merged.slice(0, maxResults + 2) }
+
+  let outcome = await attempt(query)
+  // 中文之间打了空格（「北京 天气」）时引擎常返回 0 条或无关页，去掉空格重试一次。
+  // 这只影响真正空结果的情况，正常命中不会多打一次请求。
+  if (!outcome.results.length && /[\u4e00-\u9fff]\s+[\u4e00-\u9fff]/.test(query)) {
+    const compact = query.replace(/\s+/g, '')
+    if (compact.length >= 2) outcome = await attempt(compact)
+  }
+  if (!outcome.results.length) return { status: 'failed', results: [], error: '没有检索到结果' }
+  return { status: outcome.hasSummary ? 'ok' : 'partial', results: outcome.results }
 }
 
 const kinds = ['qa', 'vision', 'search', 'desktop', 'navigate', 'delegate', 'followup', 'projects', 'tasks', 'clarify'] as const
