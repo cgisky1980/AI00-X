@@ -2,6 +2,7 @@ import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import { getAi00sInternalToken } from '@ai00-x/shared'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { initWorkbenchRegistry, listWorkbenchEntries } from '@/infrastructure/plugins/workbenchRegistry'
+import type { AiCompleteOnceRequest, AiCompleteOnceResponse } from '@/infrastructure/api/service-api/AIApi'
 import { useTodoStore } from '../../todo/store/todoStore'
 import type { IslandRoute } from './desktop'
 import type { IslandTopic } from './islandTopicStore'
@@ -10,8 +11,33 @@ import { allowedKindsForState, dispatchStateModeForHint, readIslandStateExperime
 import { navigationUrl, type TextIntent } from './islandDispatchRules'
 
 export const islandModelKey = 'ai00-x:island-model'
+/**
+ * 灵动岛远端调用用的模型。
+ *
+ * 默认必须是 `fast` 而不是 `primary`：实测用户配置里可能根本没有 primary
+ * （`Failed to create AI client: Primary model not configured or invalid`），
+ * 那会让检索词改写、摘要、决策全部静默失败，检索退回整句 → 查到垃圾 → 「没查到」。
+ */
 export function islandModel(): string {
-  return localStorage.getItem(islandModelKey) || 'primary'
+  return localStorage.getItem(islandModelKey) || 'fast'
+}
+
+/**
+ * 灵动岛远端小调用的统一出口：所选模型不可用时退回 fast。
+ *
+ * 用户可能在设置里选过模型、或主模型后来被改掉；单次调用失败不能让检索词改写、
+ * 摘要、facets 这些步骤整条哑掉，否则表现就是「搜到了却答没查到」。
+ */
+export async function islandComplete(
+  request: Omit<AiCompleteOnceRequest, 'modelId'>,
+  modelId = islandModel(),
+): Promise<AiCompleteOnceResponse> {
+  try {
+    return await aiApi.completeOnce({ ...request, modelId })
+  } catch (error) {
+    if (modelId === 'fast') throw error
+    return await aiApi.completeOnce({ ...request, modelId: 'fast' })
+  }
 }
 
 export function fullLaunch(text: string, route?: IslandRoute) {
@@ -61,13 +87,12 @@ const searchKeywordPrompt = [
 export async function searchKeywords(text: string, modelId = islandModel()): Promise<string> {
   const raw = text.trim()
   try {
-    const reply = await aiApi.completeOnce({
-      modelId,
+    const reply = await islandComplete({
       timeoutSecs: 15,
       history: [],
       systemPrompt: searchKeywordPrompt,
       userPrompt: raw,
-    })
+    }, modelId)
     const keyword = reply.text.trim().replace(/^[“"「『']+|[”"」』']+$/g, '').replace(/[。！？!?，,；;]+$/u, '').trim()
     const size = Array.from(keyword).length
     // 空答/整段复述原句都没有意义，退回原话，别让改写把检索搞坏。
@@ -132,13 +157,12 @@ function parseFacets(text: string): IslandFacets {
 export async function classifyIslandFacets(text: string, modelId = islandModel()): Promise<IslandFacets> {
   if (!text.trim()) return emptyFacets
   try {
-    const reply = await aiApi.completeOnce({
-      modelId,
+    const reply = await islandComplete({
       timeoutSecs: 15,
       history: [],
       systemPrompt: facetPrompt,
       userPrompt: text,
-    })
+    }, modelId)
     return parseFacets(reply.text)
   } catch {
     return emptyFacets
@@ -181,7 +205,14 @@ export async function extractWebPage(url: string): Promise<SearchOutcome> {
   }
 }
 
-/** 宿主侧纯检索（不抓正文）：灵动岛快问快答先搜再答。 */
+/**
+ * 宿主侧检索：正文摘要 + 原始 snippet 合并，交给模型判断相关性。
+ *
+ * 以前是「摘要字数不够就整批丢掉、只用原始 snippet」，实测金价这类页面摘要只有
+ * 十几个字（`实时黄金走势,纸黄金实时价格表.`），被丢掉后只剩更差的 snippet，
+ * 摘要步骤只能判无关 → 用户看到「没查到」。现在两路都拿、按 URL 去重合并，
+ * 有没有用交给模型判，宿主不再用字数阈值替它做决定。
+ */
 export async function searchWeb(query: string, maxResults = 5): Promise<SearchOutcome> {
   if (!isTauri()) return { status: 'failed', results: [], error: '仅桌面端可用' }
   const base = import.meta.env.DEV ? 'http://127.0.0.1:2100' : window.location.origin
@@ -189,7 +220,18 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
     'Content-Type': 'application/json',
     'X-Ai00-Internal-Token': await getAi00sInternalToken(),
   }
-  // 优先走本地模型整理过的 web_extract（返回每页摘要文本）；失败再回退原始搜索。
+  const merged: WebSearchResult[] = []
+  const seen = new Set<string>()
+  const push = (items: WebSearchResult[]) => {
+    for (const item of items) {
+      const key = item.url.replace(/\/+$/, '')
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      merged.push(item)
+    }
+  }
+  let hasSummary = false
+  // 一、抓正文摘要（/web/extract 内部会做搜索 + 抓取 + 摘录）。
   try {
     const response = await fetch(`${base}/ai00-internal/web/extract`, {
       method: 'POST',
@@ -201,43 +243,38 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
       const data = await response.json() as {
         pages?: Array<{ title?: string; url?: string; summary?: string; degraded?: boolean }>
       }
-      const all = data.pages ?? []
+      const pages = (data.pages ?? []).filter(page => page && typeof page.url === 'string' && page.url.length > 0)
       const mapped = (page: { title?: string; url?: string; summary?: string }) => ({
         title: page.title || page.url || '',
         url: page.url as string,
         snippet: page.summary || '',
         source: page.url as string,
       })
-      // degraded = 本地模型没整理成功、退回原始正文。整理成功的摘要太薄时
-      // （实测金价页只剩 23 字），宁可把原始正文一起给，也别让回答无据可依。
-      const usable = all.filter(page => page && !page.degraded && typeof page.url === 'string' && page.url.length > 0).map(mapped)
-      const degraded = all.filter(page => page && page.degraded && typeof page.url === 'string' && page.url.length > 0).map(mapped)
-      const usableChars = usable.reduce((sum, page) => sum + page.snippet.trim().length, 0)
-      if (usable.length && usableChars >= 80) {
-        return { status: usable.length === all.length ? 'ok' : 'partial', results: usable }
-      }
-      if (degraded.length) return { status: 'partial', results: [...usable, ...degraded].slice(0, maxResults) }
+      const usable = pages.filter(page => !page.degraded).map(mapped).filter(page => page.snippet.trim())
+      hasSummary = usable.length > 0
+      push(usable)
+      // degraded = 摘录失败退回原始正文，仍然是有用资料，排在整理成功的后面。
+      push(pages.filter(page => page.degraded).map(mapped).filter(page => page.snippet.trim()))
     }
   } catch {
-    // 本地整理超时/失败：继续用原始检索兜底。
+    // extract 超时/失败：继续用原始检索兜底。
   }
+  // 二、原始检索补足 extract 没覆盖到的页面（标题 + snippet 往往还是唯一线索）。
   try {
     const response = await fetch(`${base}/ai00-internal/web/search`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ query, max_results: maxResults }),
     })
-    if (!response.ok) return { status: 'failed', results: [], error: `web search failed: ${response.status}` }
-    const data = await response.json() as { results?: WebSearchResult[] }
-    const results = (data.results ?? []).filter(item => item && typeof item.url === 'string' && item.url.length > 0)
-    // 没有本地整理、只剩原始 snippet：结果可用但标 partial，让回答知道资料不完整。
-    return results.length
-      ? { status: 'partial', results }
-      : { status: 'failed', results: [], error: '没有检索到结果' }
-  } catch (error) {
-    const timeout = /timeout|aborted/i.test(String(error))
-    return { status: timeout ? 'timeout' : 'failed', results: [], error: String(error) }
+    if (response.ok) {
+      const data = await response.json() as { results?: WebSearchResult[] }
+      push((data.results ?? []).filter(item => item && typeof item.url === 'string' && item.url.length > 0))
+    }
+  } catch {
+    // 原始检索失败不影响已经拿到的摘要。
   }
+  if (!merged.length) return { status: 'failed', results: [], error: '没有检索到结果' }
+  return { status: hasSummary ? 'ok' : 'partial', results: merged.slice(0, maxResults + 2) }
 }
 
 const kinds = ['qa', 'vision', 'search', 'desktop', 'navigate', 'delegate', 'followup', 'projects', 'tasks', 'clarify'] as const
@@ -542,7 +579,8 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
     const payload = stateMode
       ? { ...request, systemPrompt: buildIslandStateSystemPrompt(hint), stateMode }
       : request
-    const response = await aiApi.completeOnce(payload)
+    const { modelId, ...rest } = payload
+    const response = await islandComplete(rest, modelId)
     return { text: response.text, stateMode: response.stateMode, stateSha256: response.stateSha256 }
   }
   /** 一次调用 + 一次「带校验错误的重试」（现行路径的原有容错）。 */
@@ -551,12 +589,12 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
     try {
       return { decision: parseDecision(first.text, stateMode), actualMode: first.stateMode, actualSha: first.stateSha256 }
     } catch (error) {
-      const repaired = await aiApi.completeOnce({
-        ...request,
+      const repaired = await islandComplete({
+        timeoutSecs: request.timeoutSecs,
         ...(stateMode ? { stateMode } : {}),
         systemPrompt: systemPrompt + '\n上一次输出未通过校验。根据原始请求重新生成一条符合契约的调度结果。',
         userPrompt: JSON.stringify({ input: JSON.parse(userPrompt), validationError: (error as Error).message }),
-      })
+      }, model)
       return { decision: parseDecision(repaired.text, stateMode), actualMode: repaired.stateMode, actualSha: repaired.stateSha256 }
     }
   }

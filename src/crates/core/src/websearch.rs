@@ -310,27 +310,116 @@ impl WebSearchTool {
             max_results,
             language,
         };
+        let mut last_error: Option<Ai00XError> = None;
         match self.search_anysearch(&params).await {
-            Ok(results) if !results.is_empty() => Ok(results),
-            Ok(_) if self.searxng_enabled => {
-                warn!("WebSearch::search_simple: AnySearch empty, falling back to SearXNG");
-                self.search_searxng(query, max_results, language, "general")
-                    .await
+            Ok(results) if !results.is_empty() => return Ok(results),
+            Ok(_) => warn!("WebSearch::search_simple: AnySearch returned empty"),
+            Err(error) => {
+                warn!("WebSearch::search_simple: AnySearch failed: {error}");
+                last_error = Some(error);
             }
-            Ok(_) => Ok(Vec::new()),
-            Err(e) => {
-                warn!(
-                    "WebSearch::search_simple: AnySearch failed: {}, trying SearXNG fallback",
-                    e
-                );
-                if self.searxng_enabled {
-                    self.search_searxng(query, max_results, language, "general")
-                        .await
-                } else {
-                    Err(e)
+        }
+        if self.searxng_enabled {
+            match self
+                .search_searxng(query, max_results, language, "general")
+                .await
+            {
+                Ok(results) if !results.is_empty() => return Ok(results),
+                Ok(_) => warn!("WebSearch::search_simple: SearXNG returned empty"),
+                Err(error) => {
+                    warn!("WebSearch::search_simple: SearXNG failed: {error}");
+                    last_error = Some(error);
                 }
             }
         }
+        // 最后一个不需要 key 的兜底：前两个后端欠费/被限流时仍然能出结果。
+        match self.search_baidu(query, max_results, language).await {
+            Ok(results) if !results.is_empty() => {
+                info!(
+                    "WebSearch::search_simple: Baidu fallback returned {} results",
+                    results.len()
+                );
+                Ok(results)
+            }
+            Ok(_) => Ok(Vec::new()),
+            Err(error) => {
+                warn!("WebSearch::search_simple: Baidu fallback failed: {error}");
+                match last_error {
+                    Some(error) => Err(error),
+                    None => Ok(Vec::new()),
+                }
+            }
+        }
+    }
+
+    /// 百度网页搜索（无需 key 的最后兜底）。
+    ///
+    /// 实测 AnySearch 402（欠费）、自建 SearXNG 的上游引擎全部被限流时，
+    /// 直接抓百度结果页仍然能拿到标题/链接/摘要，足够交给模型归纳。
+    async fn search_baidu(
+        &self,
+        query: &str,
+        max_results: usize,
+        language: &str,
+    ) -> Ai00XResult<Vec<SearchResultItem>> {
+        let limit = max_results.clamp(1, 10);
+        let url = format!(
+            "https://www.baidu.com/s?wd={}&rn={limit}&ie=utf-8",
+            urlencoding::encode(query)
+        );
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            )
+            .build()
+            .map_err(|error| Ai00XError::tool(format!("baidu client: {error}")))?;
+        let accept_language = if language.to_ascii_lowercase().starts_with("zh") {
+            "zh-CN,zh;q=0.9"
+        } else {
+            "en-US,en;q=0.8"
+        };
+        // 先访问首页拿 Cookie：不带 Cookie 直接搜「金价」这类词容易被百度判定为
+        // 机器人并返回 3KB 安全验证页（实测），带上首页 Cookie 后能拿到结果页。
+        let cookies = match client.get("https://www.baidu.com/").send().await {
+            Ok(home) => home
+                .headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .filter_map(|value| value.split(';').next())
+                .filter(|pair| pair.contains('='))
+                .collect::<Vec<_>>()
+                .join("; "),
+            Err(_) => String::new(),
+        };
+        let mut request = client
+            .get(&url)
+            .header("Accept-Language", accept_language)
+            .header(
+                "Accept",
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            )
+            .header("Referer", "https://www.baidu.com/");
+        if !cookies.is_empty() {
+            request = request.header("Cookie", cookies);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| Ai00XError::tool(format!("baidu request failed: {error}")))?;
+        if !response.status().is_success() {
+            return Err(Ai00XError::tool(format!(
+                "baidu HTTP error: {}",
+                response.status()
+            )));
+        }
+        let html = response
+            .text()
+            .await
+            .map_err(|error| Ai00XError::tool(format!("baidu body failed: {error}")))?;
+        Ok(parse_baidu_results(&html, limit))
     }
 
     /// Search using SearXNG API (fallback backend).
@@ -453,6 +542,94 @@ pub fn decode_html_bytes(buf: &[u8], content_type: Option<&str>) -> String {
     decoded.into_owned()
 }
 
+/// 从百度结果页 HTML 里抽标题/链接/摘要。
+///
+/// 只依赖结果页的稳定结构（`<h3><a href>` + `content-right` 摘要块），
+/// 抽不到摘要就留空，标题与链接仍然可用。
+fn parse_baidu_results(html: &str, limit: usize) -> Vec<SearchResultItem> {
+    let Ok(item_re) = regex::Regex::new(r#"(?s)<h3[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
+    else {
+        return Vec::new();
+    };
+    let Ok(tag_re) = regex::Regex::new(r"<[^>]+>") else {
+        return Vec::new();
+    };
+    let Ok(snippet_re) =
+        regex::Regex::new(r#"(?s)<span[^>]*class="[^"]*content-right[^"]*"[^>]*>(.*?)</span>"#)
+    else {
+        return Vec::new();
+    };
+    let captures: Vec<_> = item_re.captures_iter(html).collect();
+    let mut items = Vec::new();
+    for (index, caps) in captures.iter().enumerate() {
+        if items.len() >= limit {
+            break;
+        }
+        let url = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
+        if url.is_empty() || url.starts_with("javascript") {
+            continue;
+        }
+        let title = clean_html(caps.get(2).map(|m| m.as_str()).unwrap_or_default(), &tag_re);
+        if title.is_empty() {
+            continue;
+        }
+        let start = caps.get(0).map(|m| m.end()).unwrap_or(0);
+        let end = captures
+            .get(index + 1)
+            .and_then(|next| next.get(0))
+            .map(|m| m.start())
+            .unwrap_or(html.len());
+        let segment = html.get(start..end).unwrap_or_default();
+        let snippet = snippet_re
+            .captures(segment)
+            .and_then(|caps| caps.get(1))
+            .map(|m| clean_html(m.as_str(), &tag_re))
+            .filter(|value| !value.is_empty())
+            // 百度改版后 content-right 类名可能变；抽不到就退回整段文本，
+            // 否则只剩标题，摘要步骤只能判「无关」。
+            .unwrap_or_else(|| clean_html(segment, &tag_re));
+        items.push(SearchResultItem {
+            title,
+            url: url.to_string(),
+            snippet: truncate_chars(&snippet, 320),
+            source: Some("baidu".to_string()),
+            published_at: None,
+        });
+    }
+    items
+}
+
+fn clean_html(fragment: &str, tag_re: &regex::Regex) -> String {
+    let stripped = strip_scripts(fragment);
+    let text = tag_re.replace_all(&stripped, " ");
+    let text = text
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 去掉脚本/样式整块：只看标签会把 JS 源码当正文留在摘要里。
+fn strip_scripts(fragment: &str) -> String {
+    use std::sync::OnceLock;
+    static SCRIPT: OnceLock<Option<regex::Regex>> = OnceLock::new();
+    let re = SCRIPT.get_or_init(|| {
+        // Rust regex 不支持反向引用，script/style 各写一条分支。
+        regex::Regex::new(r"(?is)<script[^>]*>.*?</script>|<style[^>]*>.*?</style>").ok()
+    });
+    match re {
+        Some(re) => re.replace_all(fragment, " ").into_owned(),
+        None => fragment.to_string(),
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
 #[cfg(test)]
 mod decode_tests {
     use super::*;
@@ -484,5 +661,21 @@ mod decode_tests {
         let (bytes, _, _) = encoding_rs::GB18030.encode("<html><body>板块与资金面</body></html>");
         let decoded = decode_html_bytes(&bytes, None);
         assert!(decoded.contains("板块与资金面"), "{decoded}");
+    }
+
+    #[test]
+    fn parses_baidu_result_page() {
+        let html = r#"<html><body>
+        <div class="result"><h3 class="t"><a href="http://www.baidu.com/link?url=abc">北京天气预报<em>15天</em></a></h3>
+        <span class="content-right_2s-H4">白天 -1 度，夜间 -9 度</span></div>
+        <div class="result"><h3><a href="https://example.org/page">示例页面</a></h3>
+        <span class="content-right_x">摘要文本</span></div>
+        </body></html>"#;
+        let items = super::parse_baidu_results(html, 5);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "北京天气预报 15天");
+        assert_eq!(items[0].url, "http://www.baidu.com/link?url=abc");
+        assert!(items[0].snippet.contains("夜间"), "{:?}", items[0].snippet);
+        assert_eq!(items[1].source.as_deref(), Some("baidu"));
     }
 }

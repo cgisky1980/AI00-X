@@ -84,7 +84,7 @@ const SUMMARY_PROMPT = [
 export { relevantSummary } from './islandMemory'
 
 /** 超出最近四轮的对话异步进入滚动摘要。 */
-export async function rollTopicSummary(topicId: string, modelId = 'primary'): Promise<void> {
+export async function rollTopicSummary(topicId: string, modelId = 'fast'): Promise<void> {
   if (rolling.has(topicId) || isIslandMemoryWithheld()) return
   const revision = memoryEpoch()
   const topic = useIslandTopicStore.getState().getTopic(topicId)

@@ -36,7 +36,7 @@ import { chatLanguageLabel, groundedSearchReply, readChatSearch, readChatToolCal
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, islandModel, navigationTarget, resolveJevDecision, navigationUrl, runIslandTurn, searchKeywords, searchWeb, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, islandComplete, islandModel, navigationTarget, resolveJevDecision, navigationUrl, runIslandTurn, searchKeywords, searchWeb, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -512,8 +512,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 检索结果先交远端，围绕用户问题总结成事实要点（不带出处），最终回答仍由本地生成。
       const summarizeSearch = async (pages: WebSearchResult[], status: SearchOutcome['status']) => {
         try {
-          const response = await aiApi.completeOnce({
-            modelId: islandModel(),
+          const response = await islandComplete({
             timeoutSecs: 20,
             history: [],
             systemPrompt: [
@@ -611,7 +610,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           }
           recordIslandIntent({ source: localRef, label: `chat 工具: ${call.name}`, confidence: 1 })
           if (!outcome.results.length) {
-            return { ...response, text: searching ? '这次没有查到可确认的结果。' : '这个网页没有读到可用的正文。' }
+            const down = outcome.status === 'failed' || outcome.status === 'timeout'
+            return {
+              ...response,
+              text: searching
+                ? (down ? '联网检索服务这次没有返回结果，没法确认实时信息。' : '这次没有查到可确认的结果。')
+                : '这个网页没有读到可用的正文。',
+            }
           }
           evidence.push(renderSearchResult(call.value, outcome.status, outcome.results))
           try {
@@ -642,8 +647,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         // 回答一律本地生成；只有“网页总结”这类总结任务交远端。远端失败回退本地。
         if (page) {
           try {
-            const remote = await aiApi.completeOnce({
-              ...request, modelId: islandModel(), stateMode: undefined, history: [],
+            const remote = await islandComplete({
+              ...request, stateMode: undefined, history: [],
               userPrompt: renderChatUser(turnContext.text, requestText),
             })
             recordIslandIntent({ source: remote.model ?? 'remote', label: 'summary', confidence: 1 })
@@ -761,7 +766,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         history: images.length && !skipHistory ? history : [],
         tools: chatTools ? CHAT_TOOLS : undefined,
       })).text)
-      if (chineseSearch) answer = groundedSearchReply(answer, evidence, chineseSearch.status)
+      if (chineseSearch) {
+        answer = groundedSearchReply(answer, evidence, chineseSearch.status)
+        // 检索服务本身不可用（402/被限流/无结果）和「结果与问题无关」是两回事，
+        // 不能都回「没查到」——前者要让人知道是检索链路的问题。
+        if (!evidence.length && (search!.status === 'failed' || search!.status === 'timeout')) {
+          answer = '联网检索服务这次没有返回结果，没法确认实时信息。'
+        }
+      }
       answer = stripIslandToolCalls(answer)
       if (!speechLines(answer).length) throw new Error('Empty reply')
     } catch {
