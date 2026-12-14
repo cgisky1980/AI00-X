@@ -118,6 +118,14 @@ fn seed_base() -> u32 {
     })
 }
 
+fn request_seed(replay_seed: Option<u32>, counter: &mut u32) -> u32 {
+    replay_seed.unwrap_or_else(|| {
+        let seed = seed_base().wrapping_add(*counter);
+        *counter = counter.wrapping_add(1);
+        seed
+    })
+}
+
 /// 并批的长度带宽（批内最长 ≤ 最短 × 该倍数，按最大成员数挑带）。
 ///
 /// 长 prompt 与短 prompt 混在一起并批时，短行要按最长行补齐：实测
@@ -320,6 +328,8 @@ struct InferenceTask {
 
 struct InferenceTaskParams {
     queued_at: std::time::Instant,
+    /// 联合回放逐题指定种子，不能受其他场景是否触发生成影响。
+    replay_seed: Option<u32>,
     prompt: String,
     /// 模式初始 state；None = 现有零态路径（缓存隔离仍按模型区分）。
     state_mode: Option<StateMode>,
@@ -863,8 +873,7 @@ fn inference_pool_main(pool_rx: mpsc::UnboundedReceiver<PoolRequest>) {
             let tx = params.tx.clone();
             // 种子 = 基数 + 序号：`AI00X_SEED_BASE` 固定后，同一批请求跨进程
             // 重放得到同一组采样（评测 A/B 用；见 `seed_base`）。
-            let seed = seed_base().wrapping_add(seed_counter);
-            seed_counter = seed_counter.wrapping_add(1);
+            let seed = request_seed(params.replay_seed, &mut seed_counter);
             match prepare_task(params, engine, seed) {
                 Ok(task) => prefill_queue.push_back(task),
                 Err(e) => {
@@ -2817,6 +2826,83 @@ pub async fn pool_infer(
     model_text: String,
     state_mode: Option<StateMode>,
 ) -> Result<mpsc::UnboundedReceiver<InferenceEvent>, String> {
+    pool_infer_inner(
+        prompt,
+        max_tokens,
+        top_p,
+        top_k,
+        presence_penalty,
+        frequency_penalty,
+        penalty_decay,
+        stop,
+        session_id,
+        is_streaming,
+        is_vrm,
+        model_text,
+        state_mode,
+        None,
+    )
+    .await
+}
+
+/// 仅供 joint_pool 命令行回放。沿用桌面端聊天的默认停止串和采样路径。
+#[doc(hidden)]
+pub async fn replay_chat_with_seed(
+    prompt: String,
+    seed: u32,
+) -> Result<mpsc::UnboundedReceiver<InferenceEvent>, String> {
+    if !matches!(seed, 42 | 117) {
+        return Err("joint chat seed must be 42 or 117".into());
+    }
+    pool_infer_inner(
+        prompt,
+        512,
+        0.95,
+        50,
+        0.0,
+        0.5,
+        0.99654026,
+        Some(
+            [
+                "\n\nUser:",
+                "\n\nSystem:",
+                "\n\nInstruction:",
+                "\n\nInput:",
+                "\n\n",
+                "\nUser:",
+                "</tool_call>",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        ),
+        None,
+        false,
+        false,
+        String::new(),
+        Some(StateMode::Chat),
+        Some(seed),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn pool_infer_inner(
+    prompt: String,
+    max_tokens: usize,
+    top_p: f32,
+    top_k: usize,
+    presence_penalty: f32,
+    frequency_penalty: f32,
+    penalty_decay: f32,
+    stop: Option<Vec<String>>,
+    session_id: Option<String>,
+    is_streaming: bool,
+    is_vrm: bool,
+    model_text: String,
+    state_mode: Option<StateMode>,
+    replay_seed: Option<u32>,
+) -> Result<mpsc::UnboundedReceiver<InferenceEvent>, String> {
     // 所有送入本地模型的文本提示词唯一出口：格式检查 + 自动修复。
     // 规则实现位于 `rwkv-rsv::prompt_format`（引擎层默认能力，所有消费方共用）。
     // 修复不了的（首个标签前还有正文 / 结尾不是生成点等）直接阻断并返回错误，
@@ -2880,6 +2966,7 @@ pub async fn pool_infer(
     let (tx, rx) = mpsc::unbounded_channel::<InferenceEvent>();
     let params = InferenceTaskParams {
         queued_at: std::time::Instant::now(),
+        replay_seed,
         prompt,
         state_mode,
         max_tokens,
@@ -3982,6 +4069,25 @@ mod special_marker_tests {
             match_stop("{}</tool_call>多余", &tool).as_deref(),
             Some("</tool_call>")
         );
+    }
+}
+
+#[cfg(test)]
+mod replay_seed_tests {
+    use super::*;
+
+    #[test]
+    fn replay_seeds_are_exact_and_do_not_advance_live_sampling() {
+        let mut counter = 1;
+        let base = seed_base();
+        assert_eq!(request_seed(None, &mut counter), base.wrapping_add(1));
+        for seed in [42, 117, 42] {
+            assert_eq!(request_seed(Some(seed), &mut counter), seed);
+        }
+        assert_eq!(request_seed(None, &mut counter), base.wrapping_add(2));
+        counter = u32::MAX;
+        assert_eq!(request_seed(None, &mut counter), base.wrapping_sub(1));
+        assert_eq!(counter, 0);
     }
 }
 
