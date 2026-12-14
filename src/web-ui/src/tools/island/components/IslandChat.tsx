@@ -1243,8 +1243,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       {lastPage > 0 && <button type="button" title={t('islandTasks.nextTabs', { page: page + 1, total: lastPage + 1 })}
         onClick={() => setTabPage(page === lastPage ? 0 : page + 1)}>›</button>}
     </nav>
-  // 历史面板只显示最新四条；清空按钮同时清掉后续上下文里的最近四轮。
-  const timeline = useMemo(() => historyOpen ? islandTimeline(currentTopic).slice(-4) : [], [historyOpen, currentTopic])
+  // 历史面板只显示最近四对问答；「正在检索」这类进展提示不算对话记录。
+  const timeline = useMemo(() => {
+    if (!historyOpen) return []
+    const entries = islandTimeline(currentTopic).filter(({ message }) => message.kind !== 'progress')
+    const starts = entries.flatMap((entry, index) => entry.message.role === 'user' ? [index] : [])
+    return entries.slice(starts.at(-4) ?? 0)
+  }, [historyOpen, currentTopic])
   if (!visible) return null
   const shell = anchor?.closest('.island-shell')
   const character = anchor?.closest('.island-character') ?? shell
