@@ -511,6 +511,32 @@ impl crate::vram_manager::ManagedEngine for RwkvLlmGoverned {
         if LLM_READY.load(Ordering::SeqCst) {
             return Ok(());
         }
+        // 本地对话默认已切 Spark（llama.cpp）。只有用户明确把主/快模型选成
+        // RWKV 时才预加载 3B；否则 agent 上下文会让 3B 无谓常驻 ~3.7GB 显存。
+        // 自定义组合里的 RWKV 仍由首次请求 lazy-init 兜底。
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("warmup runtime: {e}"))?;
+        let wants_rwkv = rt.block_on(async {
+            let Ok(service) = ai00_x_core::service::config::get_global_config_service() else {
+                return false;
+            };
+            match service
+                .get_config::<ai00_x_core::service::config::GlobalConfig>(None)
+                .await
+            {
+                Ok(config) => {
+                    let primary = config.ai.default_models.primary.as_deref();
+                    let fast = config.ai.default_models.fast.as_deref();
+                    primary == Some("rwkv-local") || fast == Some("rwkv-local")
+                }
+                Err(_) => false,
+            }
+        });
+        if !wants_rwkv {
+            return Ok(());
+        }
         let Some(model_path) = scan_model_file() else {
             return Err("no model file found in models directory".to_string());
         };
@@ -529,10 +555,6 @@ impl crate::vram_manager::ManagedEngine for RwkvLlmGoverned {
         log::info!("[rwkv] agent context active, preloading local model {model_path}");
         // warmup 跑在 vram_manager 的专用线程上：用一个临时 current-thread
         // runtime 驱动异步 init（本文件的推理池线程禁止 block_on，这里不是池线程）。
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("warmup runtime: {e}"))?;
         rt.block_on(init_engine_internal(None, None, None))?;
         log::info!("[rwkv] local model preload complete");
         Ok(())

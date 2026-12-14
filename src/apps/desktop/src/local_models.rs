@@ -471,6 +471,11 @@ pub async fn activate(reference: &str) -> Result<String, String> {
 async fn activate_gguf(path: &str) -> Result<String, String> {
     let url = crate::llama_server_manager::ensure_llama_server(path).await?;
     ai00_x_core::infrastructure::ai::client_factory::set_gguf_local_base_url(Some(url));
+    // 切到 GGUF 本地模型后，RWKV 3B 不再参与聊天；若仍常驻则主动释放显存
+    //（忙碌时 evict 会返回错误，忽略即可，由 VRAM 协调器后续处理）。
+    if crate::rwkv_llm::is_llm_initialized() {
+        let _ = crate::vram_manager::vram_evict_engine("rwkv-llm".to_string()).await;
+    }
     Ok(format!("gguf-local:{path}"))
 }
 
