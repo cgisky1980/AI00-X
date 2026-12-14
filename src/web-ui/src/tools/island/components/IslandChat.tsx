@@ -618,14 +618,26 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
                 : '这个网页没有读到可用的正文。',
             }
           }
-          evidence.push(renderSearchResult(call.value, outcome.status, outcome.results))
+          // 和宿主检索路径一致：先把资料整理成要点再回灌。
+          // 直接把原始 snippet JSON 丢给 4B，最容易复述标题或编数字。
+          appendTopic(topicId, { role: 'assistant', source, kind: 'progress', text: '正在整理检索结果…' })
+          const digest = await summarizeSearch(outcome.results, outcome.status)
+          if (!digest || digest === '无关') {
+            return {
+              ...response,
+              text: searching ? '这次没有查到可确认的结果。' : '这个网页没有读到可用的正文。',
+            }
+          }
+          evidence.push(renderToolResult('search', outcome.status, digest))
           try {
-            // 实测本地模型拿到结果后仍会再调一次工具：必须明说「已完成、不要再调」。
+            // 实测本地模型拿到结果后仍会再调一次工具：除了明说「不要再调」，
+            // 第二轮回灌直接不传 tools，从机制上断掉二次调用。
             const instruction = round === 0
               ? '工具已执行完，上面的 tool_back 就是结果。现在只根据它回答用户的问题，不要再调用工具；结果里没有就直说没查到。'
               : '不要再次调用工具。只根据上面的结果回答用户的问题；结果不足就直说没查到。'
             response = await aiApi.completeOnce({
               ...request,
+              tools: undefined,
               history: [],
               userPrompt: renderChatUser([turnContext.text, ...evidence].filter(Boolean).join('\n'), requestText) + '\n' + instruction,
             })
