@@ -39,9 +39,9 @@ export interface SearchOutcome {
   query?: string
 }
 
-/** 调度入口仅导出模型决策和参数校验，旧词面规则保留用于基线测试。 */
+/** 调度入口仅导出模型决策和参数校验。 */
 export {
-  navigationUrl, intentHint, intentNeedsTool, resolveJevDecision, allowChatSearch, clarificationSlot, type PendingAction,
+  navigationUrl, resolveJevDecision, allowChatSearch, clarificationSlot, type PendingAction,
 } from './islandDispatchRules'
 
 /**

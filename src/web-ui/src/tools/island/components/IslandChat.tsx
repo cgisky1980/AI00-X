@@ -53,9 +53,6 @@ import {
 } from '../store/islandCua'
 
 
-/** needs_tool 派生门槛：P(工具) = 1 - P(qa)。二分类头接入后替换此处。 */
-const TOOL_GATE_THRESHOLD = 0.5
-
 /** 「这次/本次/当前」类选择只属于当前题，绝不写长期偏好。 */
 const EPHEMERAL_RE = /这次|本次|当前|这一回|(?:不要|别|不用|不必)(?:再)?记(?:住|录)?/
 /** 明确的长期偏好指令；只有「记住/记一下…」才是用户显式授权。 */
@@ -940,11 +937,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         linkedTaskIds.includes(task.id) && task.origin === 'workbench' && !task.archivedAt && !task.completedAt)
       const result = resolveJevDecision({
         text, hasMaterials: materials.length > 0, guess, tasks, linkedTaskIds,
-        locale: currentLanguage, pending: pending?.kind, legacyThreshold: TOOL_GATE_THRESHOLD,
+        locale: currentLanguage, pending: pending?.kind,
       })
       const { hint } = result
       if (hint === 'desktop') route = await routeIslandInput(text, intent)
-      // 工具调用与参数交给远端模型全权决策；本地 JEV 只提供 hint，失败回退本地规则。
+      // 工具调用与参数交给决策模型；本地 JEV 只提供 hint（没有语义头时 hint=model，
+      // 同样落到这里由模型判断），不再有词面兜底规则。
       if (hint !== 'qa' && !pending) {
         try {
           decision = await decideIslandRequest(
@@ -992,7 +990,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         } else if (hint === 'cancel') {
           return clarify(t('islandTasks.requestCancelled'), turn.topicId)
         } else {
-          // 未知类型或本地头不可用：一律先当 chat，避免长等待。
+          // 本地没有语义证据（hint=model）且决策模型没给出结果：按普通问答处理，
+          // 不用词面规则猜意图。
           decision = { kind: 'qa', steps: [] }
         }
       } catch (error) {
