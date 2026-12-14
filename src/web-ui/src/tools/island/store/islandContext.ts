@@ -10,7 +10,7 @@
  * 工具结果 / 附件等资料由调用方单独拼在后面，不参与这里的预算，
  * 避免旧实现 `.slice(0, 3000)` 把 <tool_result> 从中间截断。
  */
-import { isIslandMemoryWithheld, recallExperience, recallIslandMemories, skipIslandMemory } from './islandMemory'
+import { isIslandMemoryWithheld, recallExperience, receiptSummary, recallIslandMemories, skipIslandMemory, turnMemoryReader } from './islandMemory'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
 import { stripIslandToolCalls } from './islandEmotion'
@@ -150,14 +150,14 @@ export async function buildTurnContext(input: {
   let truncated = false
   if (!skipHistory && input.allowMemory !== false && caps.p3 > chars(heading).length) {
     const seen = [p0.text, p1.text, p2.text].join('\n')
-    const receipts = new Map(topic?.messages.filter(m => m.source === '系统' && m.kind === 'progress')
-      .map(m => [m.id, m.text]))
+    const receipts = topic?.messages.filter(m => m.source === '系统' && m.role === 'system'
+      && m.kind === 'progress' && m.taskId === input.taskId) ?? []
+    const read = turnMemoryReader()
     const [facts, experience] = await Promise.all([
-      recallIslandMemories(input.utterance, seen).catch(() => []),
-      topic && receipts.size ? recallExperience(topic.id, input.utterance, new Set(receipts.keys()), input.taskId).catch(() => undefined) : undefined,
+      recallIslandMemories(input.utterance, seen, read).catch(() => []),
+      topic && receipts.length ? recallExperience(topic.id, input.utterance, new Set(receipts.map(m => m.id)), input.taskId, read).catch(() => undefined) : undefined,
     ])
-    const ref = experience?.evidence?.find(value => value.startsWith('message:'))
-    const observation = ref && receipts.get(ref.slice(8))
+    const observation = experience && receiptSummary(experience, receipts)
     const candidates = experience && observation ? [{ ...experience, title: '历史工具回执', content: observation }, ...facts] : facts
     let remaining = caps.p3 - chars(heading).length
     for (const memory of candidates) {
@@ -171,7 +171,8 @@ export async function buildTurnContext(input: {
       p3Lines.push(line)
       memoryIds.push(memory.id)
       remaining -= cost
-      if (memoryIds.length === 3) break
+      if (experience?.failure && memory.id === experience.id) memoryIds.push(experience.failure.id)
+      if (memoryIds.length >= 3) break
     }
   }
   const memoryText = p3Lines.length ? [heading, ...p3Lines].join('\n') : ''

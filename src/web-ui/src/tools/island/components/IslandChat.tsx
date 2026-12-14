@@ -14,7 +14,7 @@ import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/DshAPI'
 import {
   forgetIslandMemories, isIslandMemoryWithheld, memoryCommand, memoryEpoch, planIslandForget,
-  previousReceipt, previousReceiptQuery, retainExperience, saveIslandPreference, sensitiveMemory,
+  browserOperation, preferenceQuestion, readPreference, previousReceipt, previousReceiptQuery, retainExperience, saveIslandPreference, sensitiveMemory,
   setIslandMemoryWithheld, skipIslandMemory, type ToolReceipt,
 } from '../store/islandMemory'
 import {
@@ -192,6 +192,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const privateTurn = useRef(0)
   useEffect(() => {
     privateTurn.current++
+    setPendingPreference(undefined)
     setPrivateReply('')
     setClearImages(undefined)
     setForgetPlan(undefined)
@@ -199,6 +200,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   useEffect(() => {
     if (!visible) {
       privateTurn.current++
+      setPendingPreference(undefined)
       setClearImages(undefined)
       setPrivateReply('')
       setForgetPlan(undefined)
@@ -217,7 +219,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   useEffect(() => () => clearTimeout(attachmentCloseTimer.current), [])
   const sendingTyped = useRef(false)
   const [pendingTypedText, setPendingTypedText] = useState('')
-  const [pendingPreference, setPendingPreference] = useState<{ text: string; source: '文字' | '语音'; topicId: string }>()
+  const [pendingPreference, setPendingPreference] = useState<{ text: string; turn: number }>()
   const voiceStop = useRef<() => void>(() => {})
   const input = useRef<HTMLInputElement>(null)
 
@@ -318,25 +320,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
 
   /** 写入长期偏好（来源 tags 含 island），回执只说明结果，不新建话题。 */
-  async function rememberPreference(text: string, source: '文字' | '语音', topicId: string) {
-    let receipt: string
-    try {
-      await saveIslandPreference(text)
-      receipt = `记住了：${text.trim()}`
-    } catch {
-      receipt = '没能写入长期记忆'
-    }
-    appendButler(receipt, source)
-    appendTopic(topicId, { role: 'assistant', source, text: receipt, kind: 'action' })
-    queueSummary(topicId)
-    return receipt
+  async function rememberPreference(text: string, turn: number) {
+    if (turn !== privateTurn.current) return
+    const receipt = await saveIslandPreference(text).then(() => '已保存偏好。', () => '没能写入长期记忆。')
+    if (turn === privateTurn.current) setPrivateReply(receipt)
   }
 
   async function confirmPreference() {
     const pending = pendingPreference
     if (!pending) return
     setPendingPreference(undefined)
-    await rememberPreference(pending.text, pending.source, pending.topicId)
+    await rememberPreference(pending.text, pending.turn)
   }
 
   /** 为岛上新建的委托落一张真实工作台任务卡（失败不阻断岛上流程）。 */
@@ -632,6 +626,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     directedTicket.current = undefined
     setError('')
     const turn = ++privateTurn.current
+    setPendingPreference(undefined)
     setClearImages(undefined)
     setForgetPlan(undefined)
     setPrivateReply('')
@@ -709,14 +704,25 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       return { text: '', speak: false, handled: true }
     }
+    if (!dest?.startsWith('ask:')) {
+      const slot = preferenceQuestion(text)
+      const preference = /[，,；;。].*(?:再|并且|然后|接着)/.test(text) ? 'none' : preferenceKind(text)
+      if (slot || preference !== 'none') {
+        pendingTool.current = undefined
+        if (slot) {
+          const reply = await readPreference(slot).catch(() => '暂时无法读取偏好。')
+          if (turn === privateTurn.current) setPrivateReply(reply)
+        } else if (preference === 'explicit') await rememberPreference(text, turn)
+        else setPendingPreference({ text: text.trim(), turn })
+        return { text: '', speak: false, handled: true }
+      }
+    }
     return runIslandTurn(requestId, () => dispatch(text, source, dest, intent, requestId, selection))
   }
 
   async function dispatch(text: string, source: '文字' | '语音', dest: string | undefined, intent: IntentGuess | undefined, requestId: string,
     selection: typeof directedTicket.current) {
     const singleControl = /^(?:停止播报|别念了|别读了|闭嘴|停止朗读)[。！!\s]*$/.test(text.trim())
-    // 显式记忆指令直接写入，关于今后如何互动的偏好先确认。
-    const preference = dest?.startsWith('ask:') || /[，,；;。].*(?:再|并且|然后|接着)/.test(text) ? 'none' : preferenceKind(text)
 
     // Memory controls are handled before routing, topic creation and summarization.
 
@@ -777,16 +783,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return { text: '', speak: false, handled: true }
     }
 
-    if (preference !== 'none') {
-      setPendingPreference(undefined)
-      const { topicId } = beginTurn()
-      if (preference === 'explicit') {
-        const receipt = await rememberPreference(text, source, topicId)
-        return { text: receipt, speak: false, handled: true }
-      }
-      setPendingPreference({ text: text.trim(), source, topicId })
-      return { text: '', speak: false, handled: true }
-    }
     // 语音作答最先尝试：命中选项才提交，同时命中两个只给候选、不猜。
     const queue = getIslandAskQueue().filter(ask => askDest ? askKeyOf(ask.sessionId, ask.rpcId) === askDest
       : selected && (ask.taskId === selected.taskId || ask.sessionId === selected.agentSessionId))
@@ -949,19 +945,28 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       if (useConcierge.getState().desk.tickets.find(task => task.id === item.id)?.phase !== 'working') {
         return { text: '', speak: false, handled: true }
       }
-      const activity = (message: string) => appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: message })
+      const browserEpoch = memoryEpoch()
+      const operation = browserOperation(item.id, decision.url, text).catch(() => undefined)
+      const activity = (message: string) => {
+        if (browserEpoch === memoryEpoch() && !isIslandMemoryWithheld() && !sensitiveMemory(message))
+          appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: message })
+      }
+      const report = async (facts: ToolReceipt) => {
+        const key = await operation
+        if (browserEpoch === memoryEpoch()) await reportTask(turn.topicId, text, { ...facts, taskId: item.taskId, operation: key })
+      }
       void runEmbeddedBrowser(item.id, decision.url, text, !!selectedBrowser, activity).then(result => {
         if (useConcierge.getState().desk.tickets.find(t => t.id === item.id)?.phase !== 'working') return
         activity('网页已核验：' + result)
         updateTicket(item.id, current => current.phase === 'working'
           ? transition({ ...current, result, waiting: undefined }, 'done') : current)
-        void reportTask(turn.topicId, text, { verified: true, evidence: result, taskId: item.taskId })
+        void report({ verified: true, evidence: result })
       }).catch(error => {
         if (useConcierge.getState().desk.tickets.find(t => t.id === item.id)?.phase !== 'working') return
         activity(String(error))
         updateTicket(item.id, current => current.phase === 'working'
           ? transition({ ...current, waiting: String(error), notes: [...current.notes, String(error)] }, 'failed') : current)
-        void reportTask(turn.topicId, text, { verified: false, error: String(error), taskId: item.taskId })
+        void report({ verified: false, error: String(error) })
       })
       return { text: '', speak: false, handled: true }
     }

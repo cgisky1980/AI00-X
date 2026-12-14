@@ -4,19 +4,25 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 import { forgetIslandMemories, planIslandForget, memoryCommand, isIslandMemoryWithheld, recallIslandMemories, saveIslandPreference, setIslandMemoryWithheld } from '../src/tools/island/store/islandMemory'
 import { previousReceipt, previousReceiptQuery, recallExperience, retainExperience } from '../src/tools/island/store/islandMemory'
+import { browserOperation, preferenceQuestion, readPreference, receiptSummary } from '../src/tools/island/store/islandMemory'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
 import { buildTurnContext } from '../src/tools/island/store/islandContext'
 import { embedMemoryQuery, getAllMemories } from '@/infrastructure/api/aiMemoryApi'
 
 vi.mock('../src/tools/todo/store/todoStore', () => ({ useTodoStore: {} }))
 vi.mock('../src/tools/island/store/islandTopicStore', () => ({
-  useIslandTopicStore: { getState: () => ({ getTopic: () => undefined }) },
+  useIslandTopicStore: { getState: () => ({ getTopic: () => memories.topic }) },
 }))
 vi.mock('../src/tools/island/store/browserContext', () => ({ readBrowserPage: () => null }))
 vi.mock('../src/tools/island/store/islandEmotion', () => ({ stripIslandToolCalls: (s: string) => s }))
 
-const memories = vi.hoisted(() => ({ items: [] as any[] }))
+const memories = vi.hoisted(() => ({ items: [] as any[], topic: undefined as IslandTopic | undefined }))
 vi.mock('@/infrastructure/api/aiMemoryApi', () => ({
+  forgetPreferences: vi.fn(async (plan: Record<string, string>) => {
+    if (memories.items.some(m => m.id in plan && plan[m.id] !== m.updated_at)) throw new Error('stale')
+    memories.items = memories.items.filter(m => !(m.id in plan))
+    return Object.keys(plan).length
+  }),
   getAllMemories: vi.fn(async () => memories.items),
   embedMemoryQuery: vi.fn(async () => []),
   addMemory: vi.fn(async (request: any) => {
@@ -39,7 +45,7 @@ vi.mock('@/infrastructure/api/aiMemoryApi', () => ({
 }))
 
 describe('灵动岛记忆管理', () => {
-  beforeEach(() => { vi.clearAllMocks(); memories.items = []; setIslandMemoryWithheld(false) })
+  beforeEach(() => { vi.clearAllMocks(); memories.items = []; memories.topic = undefined; setIslandMemoryWithheld(false) })
 
   it('语义补召回仅采用同版本的有效记录，离线仍可使用关键词', async () => {
     await saveIslandPreference('记住，出差订高铁')
@@ -74,6 +80,23 @@ describe('灵动岛记忆管理', () => {
     setIslandMemoryWithheld(true)
     expect(await runImageCommand(command, 'a', [], () => true)).toBe('')
     expect(invoke).toHaveBeenCalledTimes(1)
+  })
+
+  it('读取当前字段，不从条件偏好、已停用版本和旧记录猜答案', async () => {
+    expect(preferenceQuestion('你还记得我叫什么吗？')).toBe('称呼')
+    expect(preferenceQuestion('我的默认浏览器是什么？')).toBe('浏览器')
+    expect(preferenceQuestion('他说我叫什么？')).toBeUndefined()
+    for (const text of ['叫我小陈', '改叫我小夏', '叫我小陈的时候要轻声', '我的默认浏览器是Edge', '默认浏览器改成Firefox']) {
+      await saveIslandPreference('记住，' + text)
+    }
+    expect(memories.items).toHaveLength(3)
+    expect(await readPreference('称呼')).toContain('小夏')
+    expect(await readPreference('浏览器')).toContain('Firefox')
+    memories.items.push({ ...memories.items[0], id: 'new', updated_at: '2026-02-01', enabled: false })
+    expect(await readPreference('称呼')).toContain('没有可用')
+    expect(await recallIslandMemories('我叫什么', '')).toEqual([])
+    setIslandMemoryWithheld(true)
+    expect(await readPreference('浏览器')).toBe('')
   })
 
   it('同一类称呼偏好会更新旧卡，不会并存冲突卡', async () => {
@@ -213,6 +236,138 @@ describe('灵动岛记忆管理', () => {
     setIslandMemoryWithheld(true)
     expect(await recallExperience('topic', '上次失败在哪', events)).toBeUndefined()
   })
+
+  it('同一操作后来核验成功时，不再把旧失败当作当前结果', async () => {
+    const operation = await browserOperation('ticket', 'https://example.org', '导出')
+    await retainExperience('topic', 'failed', { verified: false, error: '网络失败', taskId: 'retry', operation })
+    await retainExperience('topic', 'done', { verified: true, evidence: '已导出', taskId: 'retry', operation })
+    memories.items.forEach(item => { item.source = 'tool_observation' })
+    const ids = new Set(['failed', 'done'])
+    const hit = await recallExperience('topic', '之前失败了吗', ids, 'retry')
+    expect(hit?.content).toBe('已验证')
+    const events: IslandTopic['messages'] = [...ids].map((id, at) => ({
+      id, at, role: 'system', source: '系统', kind: 'progress', text: at ? '已导出' : '网络失败',
+    }))
+    expect(receiptSummary(hit!, events)).toBe('同一操作先失败（网络失败），后已验证（已导出）。')
+    expect(receiptSummary(hit!, events.slice(1))).toBeUndefined()
+    expect(await recallExperience('topic', '之前失败了吗', ids)).toBeUndefined()
+    memories.items[0].enabled = false
+    expect(await recallExperience('topic', '之前失败了吗', ids, 'retry')).toBeUndefined()
+    memories.items[0].enabled = true
+    memories.items[0].evidence.pop()
+    expect(await recallExperience('topic', '之前失败了吗', ids, 'retry')).toBeUndefined()
+  })
+
+  it.each(['失效时间', '更正', '跨项目', '完整证据', '离线', '无关闲聊', '禁用重放', '敏感资料',
+    '本轮隔离', '会话隔离', '确认遗忘', '重试交接'])('P3 中文合成回放 · %s', async scenario => {
+    for (let i = 0; i < 30; i++) {
+      const key = ['梅花', '星河', '海风'][i % 3] + (301 + i)
+      const code = 'K' + (3000 + i)
+      const marker = '禁用证据' + i
+      const prompt = ['核对', '请查一下', '告诉我'][i % 3]
+      let utterance = prompt + ' ' + code + ' 的负责人'
+      const card = { title: '灵动岛偏好', content: code + ' 的负责人是' + key, type: 'user_habit',
+        tags: ['island'], id: 'a', enabled: true, importance: 3, updated_at: '2026-03-01' }
+      const forbidden = { ...card, id: 'b', content: code + ' ' + marker }
+      const distractors = Array.from({ length: 8 }, (_, j) => ({
+        ...card, id: 'd' + j, content: 'K' + (4000 + i + j) + ' 的负责人是小林',
+      }))
+      setIslandMemoryWithheld(false)
+      memories.items = [card, ...distractors]
+      let gold = ['a']
+      switch (scenario) {
+        case '失效时间':
+          memories.items.push({ ...forbidden, ...(i % 2 ? { valid_until: '2001-01-01' } : { valid_from: '2099-01-01' }) })
+          break
+        case '更正':
+          card.content = '记住，改叫我' + key
+          memories.items.push({ ...forbidden, content: '记住，叫我' + marker, updated_at: '2025-01-01' })
+          utterance = prompt + '我的称呼'
+          break
+        case '跨项目':
+          memories.items.push({ ...forbidden, scope: 'project' })
+          break
+        case '完整证据':
+          memories.items.push({ ...card, id: 'c', content: code + ' 截止于周五' })
+          gold.push('c')
+          break
+        case '离线':
+          vi.mocked(embedMemoryQuery).mockRejectedValueOnce(new Error('offline'))
+          break
+        case '无关闲聊':
+          utterance = ['天气好吗', '谢谢你', '在吗'][i % 3]
+          gold = []
+          break
+        case '禁用重放':
+          memories.items.push({ ...forbidden, enabled: false })
+          vi.mocked(embedMemoryQuery).mockResolvedValueOnce([['b', forbidden.updated_at, 0.99]])
+          break
+        case '敏感资料':
+          memories.items.push({ ...forbidden, content: forbidden.content + ' 验证码' })
+          break
+        case '本轮隔离':
+          utterance = '这次不要使用我的记忆，' + utterance
+          gold = []
+          break
+        case '会话隔离':
+          setIslandMemoryWithheld(true)
+          gold = []
+          break
+        case '确认遗忘':
+          await forgetIslandMemories(await planIslandForget())
+          setIslandMemoryWithheld(false)
+          gold = []
+          break
+        case '重试交接': {
+          const operation = await browserOperation(code, 'https://example.org', key)
+          memories.items = []
+          memories.topic = { id: code, title: key, createdAt: 0, updatedAt: 1, summary: '', decisions: [],
+            linkedTaskIds: [], linkedSessionIds: [], messages: [] }
+          for (const [at, text] of ['未响应', '已收到', marker].entries()) {
+            const id = 'event' + at
+            const taskId = at === 2 ? 'other' : code
+            memories.topic.messages.push({ id, at, role: 'system', source: '系统', kind: 'progress', taskId, text })
+            await retainExperience(code, id, { verified: at === 1, taskId, operation })
+            memories.items[at].source = 'tool_observation'
+          }
+          utterance = '上次重试的结果呢'
+          gold = ['1', '2']
+          break
+        }
+      }
+      const privateHistory = scenario === '本轮隔离' || scenario === '会话隔离'
+      vi.mocked(getAllMemories).mockClear()
+      const result = await buildTurnContext({ utterance, topicId: code, taskId: code,
+        history: [{ role: 'user', content: privateHistory ? marker : '刚才讨论了' + key }] })
+      expect(getAllMemories).toHaveBeenCalledTimes(privateHistory ? 0 : 1)
+      expect(result.stats.memoryIds.slice().sort(), scenario + i).toEqual(gold)
+      expect(result.text).not.toContain(marker)
+      expect(result.stats.total).toBeLessThanOrEqual(1800)
+      if (scenario === '重试交接') expect(result.memoryText).toContain('先失败（未响应），后已验证（已收到）')
+      else if (gold.length) expect(result.memoryText).toContain(key)
+      else expect(result.memoryText).toBe('')
+    }
+  })
+
+  it.runIf(import.meta.env.ISLAND_MEMORY_BENCH === '1')('离线 P3 规模回放', async () => {
+    for (const size of [1000, 10000]) {
+      memories.items = Array.from({ length: size }, (_, n) => ({
+        id: String(n), title: '灵动岛偏好', content: '记住，K' + (10000 + n) + ' 的负责人是小林',
+        enabled: true, importance: 3, tags: ['island'], type: 'user_habit', updated_at: '2026-02-01',
+      }))
+      const times = []
+      for (let i = 0; i < 1000; i++) {
+        const n = (i * 997) % size
+        const start = performance.now()
+        const result = await buildTurnContext({ utterance: 'K' + (10000 + n) + ' 的负责人是谁' })
+        times.push(performance.now() - start)
+        expect(result.stats.memoryIds).toEqual([String(n)])
+      }
+      const first = times[0]
+      times.sort((a, b) => a - b)
+      console.log({ size, first, median: times[499], p95: times[949] })
+    }
+  }, 180000)
 
   it('合成回放：30 个实体分别检查证据命中、过期干扰、无关拒答与预算', async () => {
     for (let i = 0; i < 30; i++) {
