@@ -485,17 +485,24 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const hasSelection = materials.some(item => item.selection?.trim())
       const paths = [...new Set(materials.flatMap(item => item.files ?? []))]
       const fileContents = paths.length ? await invoke<string[]>('island_read_attachments', { paths }) : []
-      // 检索结果先交远端总结成事实要点（不带出处），最终回答仍由本地生成。
+      // 检索结果先交远端，围绕用户问题总结成事实要点（不带出处），最终回答仍由本地生成。
       const summarizeSearch = async (pages: WebSearchResult[], status: SearchOutcome['status']) => {
         try {
           const response = await aiApi.completeOnce({
             modelId: islandModel(),
             timeoutSecs: 20,
             history: [],
-            systemPrompt: '把下面的网页检索摘要综合成客观、连贯的中文事实要点：保留日期、数字和单位，合并重复信息；不要列网址、来源网站名，不要原文引用，不要编造。',
+            systemPrompt: [
+              '你在为用户的提问整理检索资料。只提取能回答该问题的要点，与问题无关的信息一律不写。',
+              '保留与问题相关的日期、数字和单位；合并重复信息；不要列网址、来源网站名，不要原文引用，不要编造。',
+              '资料不足时明确说不确定，不要用无关内容凑数。',
+            ].join('\n'),
             userPrompt: JSON.stringify({
-              status,
-              results: pages.map(page => ({ 标题: page.title, 摘要: page.snippet, 发布时间: page.publishedAt ?? '' })),
+              问题: requestText,
+              检索词: search?.query ?? '',
+              今天: new Date().toLocaleDateString('zh-CN'),
+              状态: status,
+              结果: pages.map(page => ({ 标题: page.title, 摘要: page.snippet, 发布时间: page.publishedAt ?? '' })),
             }),
           })
           recordIslandIntent({ source: response.model ?? 'remote', label: 'summary', confidence: 1 })
