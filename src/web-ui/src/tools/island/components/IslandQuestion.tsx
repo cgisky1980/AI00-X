@@ -68,7 +68,7 @@ export function useIslandQuestions(): IslandAsk[] {
   const agentQuestions = useTodoStore((s) => s.agentQuestions)
   const tasks = useTodoStore((s) => s.data.tasks)
   const entries = useIslandAskStore((s) => s.entries)
-  const currentTopic = useIslandTopicStore((s) => s.topics.find((topic) => topic.id === s.currentTopicId))
+  const currentTopic = useIslandTopicStore(s => s.timeline)
   return useMemo(
     () => collectIslandAsks(agentQuestions, tasks, entries, currentTopic),
     [agentQuestions, tasks, entries, currentTopic],

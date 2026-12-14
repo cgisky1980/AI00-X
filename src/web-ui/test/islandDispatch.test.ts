@@ -107,7 +107,34 @@ describe('灵动岛对话回放', () => {
     expect(realtimeInfoQuery('写一份金价分析报告')).toBeUndefined()
   })
 
-  it('跨存储分段按时间保留最近四轮，搜索附件不改变记忆', () => {
+  it('启动忽略旧话题，只恢复新时间线，拒绝旧回执写入', async () => {
+    const legacy = 'ai00-x:island-topics:v1'
+    const values = new Map([[legacy, JSON.stringify({ state: { topics: [{ id: 'old' }] }, version: 0 })]])
+    const getItem = vi.fn((key: string) => values.get(key) ?? null)
+    const storage = { getItem, setItem: (k: string, v: string) => values.set(k, v) }
+    vi.stubGlobal('localStorage', storage)
+    vi.stubGlobal('window', { localStorage: storage })
+    try {
+      const { useIslandTopicStore } = await vi.importActual<typeof import('../src/tools/island/store/islandTopicStore')>(
+        '../src/tools/island/store/islandTopicStore')
+      const state = useIslandTopicStore.getState()
+      expect(state.timeline.messages).toEqual([])
+      const message = { id: 'new', at: 1, text: '新消息', kind: 'chat', role: 'user', source: '文字' } as const
+      state.appendMessage('old', message)
+      expect(state.getTopic()?.messages).toEqual([])
+      state.appendMessage(state.timeline.id, message)
+      const saved = values.get('ai00-x:island-timeline:v1')!
+      state.deleteChatMessage(state.timeline.id, message.id)
+      expect(state.getTopic()?.messages).toEqual([])
+      values.set('ai00-x:island-timeline:v1', saved)
+      await useIslandTopicStore.persist.rehydrate()
+      expect(state.getTopic()?.messages).toEqual([message])
+      expect(getItem).not.toHaveBeenCalledWith(legacy)
+      expect(values.has(legacy)).toBe(true)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('单条时间线按时间保留最近四轮，搜索附件不改变记忆', () => {
     const topic: IslandTopic = {
       id: 'a', title: '旧记录', createdAt: 0, updatedAt: 5, summary: '',
       decisions: [], linkedTaskIds: [], linkedSessionIds: [],
@@ -119,8 +146,9 @@ describe('灵动岛对话回放', () => {
       { ...topic.messages[2], at: 6, text: '任务追问', sessionId: 'dsh' },
       { ...topic.messages[2], at: 7, text: '验证码' },
     ] }
-    expect(islandTimeline([other, topic], 'REPORT').map(row => row.topicId)).toEqual(['b'])
-    expect(buildConversationHistory([other, topic]).map(m => m.content)).toEqual(['2', '3', '4', '5'])
+    const timeline = { ...topic, messages: [...other.messages, ...topic.messages] }
+    expect(islandTimeline(timeline, 'REPORT').map(row => row.message.text)).toEqual(['2'])
+    expect(buildConversationHistory(timeline).map(m => m.content)).toEqual(['2', '3', '4', '5'])
   })
 
   it('接续历史保留角色和原话，过滤调度进度与失败提示', () => {

@@ -27,7 +27,6 @@ import { useIslandQuestions, type IslandAsk } from './IslandQuestion'
 import { askKeyOf, useIslandAskStore } from '../store/islandAskStore'
 import { useIslandEnabled } from '../store/islandSettings'
 import { useIslandTopicStore } from '../store/islandTopicStore'
-import { migrateIslandTopicsOnce } from '../store/islandMigration'
 import { summonMaterial, useIslandMaterials, type IslandSummon } from '../store/islandMaterials'
 import './DynamicIsland.scss'
 
@@ -52,7 +51,7 @@ export const DynamicIsland: React.FC = () => {
   const radio = useRadioState()
   const asks = useIslandQuestions()
   const currentAsk = asks[0]
-  const reply = useIslandTopicStore(s => s.topics.find(topic => topic.id === s.currentTopicId)?.messages.at(-1))
+  const reply = useIslandTopicStore(s => s.timeline.messages.at(-1))
   const [reaction, setReaction] = React.useState<IslandReaction>()
   useEffect(() => {
     if (reply?.role !== 'assistant' || Date.now() - reply.at > 2500) { setReaction(undefined); return }
@@ -230,11 +229,6 @@ export const DynamicIsland: React.FC = () => {
   useEffect(() => () => {
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current)
     if (expansionTimerRef.current) clearTimeout(expansionTimerRef.current)
-  }, [])
-
-  // 旧演示数据 → 话题历史的一次性幂等迁移（有标记/已有话题则跳过）。
-  useEffect(() => {
-    migrateIslandTopicsOnce()
   }, [])
 
   useEffect(() => {

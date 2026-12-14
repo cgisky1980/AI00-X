@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined) }))
 import { forgetIslandMemories, planIslandForget, memoryCommand, isIslandMemoryWithheld, recallIslandMemories, saveIslandPreference, setIslandMemoryWithheld } from '../src/tools/island/store/islandMemory'
-import { previousReceipt, previousReceiptQuery, recallExperience, retainExperience } from '../src/tools/island/store/islandMemory'
+import { recallExperience, retainExperience } from '../src/tools/island/store/islandMemory'
 import { browserOperation, correctionNeedsConfirmation, preferenceQuestion, readPreference, receiptSummary } from '../src/tools/island/store/islandMemory'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
 import { buildTurnContext } from '../src/tools/island/store/islandContext'
@@ -343,31 +343,6 @@ describe('灵动岛记忆管理', () => {
       vi.mocked(embedMemoryQuery).mockResolvedValueOnce([['1', version, first], ['2', version, second]])
       expect(await recallIslandMemories('屏幕快照存在哪里', '')).toHaveLength(expected)
     }
-  })
-
-  it('上一话题只返回明确请求的同任务回执，不带入历史或已撤销的内容', async () => {
-    const previous: IslandTopic = {
-      id: 'a', title: '旧标题', createdAt: 0, updatedAt: 1, summary: '隐私摘要', decisions: [],
-      linkedTaskIds: ['task'], linkedSessionIds: [], messages: [
-        { id: 'msg', role: 'system', source: '系统', kind: 'progress', taskId: 'task', text: '导出完成', at: 1 },
-      ],
-    }
-    const current = { ...previous, id: 'b', messages: [] }
-    const query = '上个话题做到哪了？'
-    expect(previousReceiptQuery('他说上个话题做到哪了')).toBe(false)
-    await retainExperience('a', 'msg', { verified: true, taskId: 'task' })
-    memories.items[0].source = 'tool_observation'
-    const result = await previousReceipt(query, previous, current, () => true)
-    expect(result).toContain('导出完成')
-    expect(result).not.toContain('隐私摘要')
-    expect(await previousReceipt(query, previous, { ...current, linkedTaskIds: ['b'] }, () => true)).not.toContain('导出完成')
-    expect(await previousReceipt(query, previous, { ...current, linkedSessionIds: ['other'] }, () => true)).not.toContain('导出完成')
-    let active = true
-    const pending = previousReceipt(query, previous, current, () => active)
-    active = false
-    expect(await pending).not.toContain('导出完成')
-    setIslandMemoryWithheld(true)
-    expect(await previousReceipt(query, previous, current, () => true)).not.toContain('导出完成')
   })
 
   it('经验仅匹配同话题、同任务和仍存在的回执，未核验不入库', async () => {

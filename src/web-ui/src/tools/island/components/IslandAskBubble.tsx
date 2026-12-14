@@ -238,7 +238,7 @@ export function IslandAskBubble({ anchor, onClosed }: {
       submitted.current = true
       setReceipt(result.receipt)
       // 已答问题压成一行进当前话题历史，便于回看核对。
-      const topicId = useIslandTopicStore.getState().currentTopicId
+      const topicId = useIslandTopicStore.getState().timeline.id
       if (topicId) {
         useIslandTopicStore.getState().linkTask(topicId, batch.taskId, batch.sessionId)
         useIslandTopicStore.getState().addDecision(topicId, result.receipt)

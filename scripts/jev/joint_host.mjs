@@ -149,7 +149,8 @@ export function loadHost(old, infer) {
     if (key === 'IslandChat') {
       const marker = 'if (!visible) return null'
       assert.equal(input.split(marker).length, 2)
-      input = input.replace(marker, 'recordJointEntry({ send, pendingTool, inputDestination }); ' + marker)
+      const entry = input.includes('const inputDestination =') ? 'send, pendingTool, inputDestination' : 'send, pendingTool'
+      input = input.replace(marker, 'recordJointEntry({ ' + entry + ' }); ' + marker)
     }
     const { outputText } = ts.transpileModule(input, { fileName: relative, compilerOptions: {
       target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true,
@@ -170,12 +171,13 @@ export function loadHost(old, infer) {
     assert.equal(locale, 'zh')
     memory.clear()
     const topic = { id: 'topic', title: '测试对话', linkedTaskIds: [...(context.tasks ?? [])],
-      linkedSessionIds: [], decisions: [], tabOpen: true,
+      linkedSessionIds: [], decisions: [],
       messages: turns.slice(0, -1).map(({ role, content }, i) =>
         ({ id: String(i), at: i, role, source: '文字', text: content, kind: 'chat' })) }
     const tasks = topic.linkedTaskIds.map(id => ({ id, title: '委托 ' + id, origin: 'workbench', agentSessionId: id }))
     const projects = (context.projects ?? []).map(p => ({ ...p, name: p.title }))
-    const topics = { currentTopicId: topic.id, topics: [topic], getTopic: id => id === topic.id ? topic : undefined,
+    const topics = { timeline: topic, ...(old ? { currentTopicId: topic.id, topics: [topic] } : {}),
+      getTopic: id => id === undefined || id === topic.id ? topic : undefined,
       appendMessage(id, message) { assert.equal(id, topic.id); topic.messages.push(message) },
       linkTask(id, task) { assert.equal(id, topic.id); topic.linkedTaskIds.push(task) } }
     const concierge = { desk: { tickets: selected ? [selected] : [], messages: [] },
@@ -185,7 +187,7 @@ export function loadHost(old, infer) {
       updateTask: (target, patch) => record({ action: 'followup', target, text: patch.notes }) }
     turn = { topics, concierge, todo, seed, context, text: turns.at(-1).content,
       events: [], diagnostics: [], guesses: [], outputs: [], errors: [] }
-    renderToStaticMarkup(React.createElement(IslandChat, { visible: false, asks: [], openChat: noop, select: noop }))
+    renderToStaticMarkup(React.createElement(IslandChat, { visible: false, target: selected?.id, asks: [], openChat: noop, select: noop }))
     const { api, events, guesses, diagnostics, outputs, errors } = turn
     if (context.pending) api.pendingTool.current = { topicId: topic.id, kind: context.pending, base: context.previous }
     const start = performance.now()
