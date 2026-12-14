@@ -234,6 +234,7 @@ pub async fn run() {
         .manage(overlay::OverlayState::default())
         .manage(api::gesture_api::GestureState::default())
         .setup(move |app| {
+            tokio::spawn(embedding::relations::run());
             // 岛内 Computer Use：低频记录最后一个非本应用前台窗口，
             // 用户点开岛输入后仍能定位到刚才在看的窗口。
             island_cua::start_foreground_tracker();
@@ -798,6 +799,7 @@ pub async fn run() {
             // AI Memory API
             api::ai_memory_api::get_all_memories,
             api::ai_memory_api::embed_memory_query,
+            api::ai_memory_api::resume_memory_worker,
             api::ai_memory_api::island_private_chat,
             api::island_images::island_images_query,
             api::island_images::island_images_clear,

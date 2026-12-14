@@ -555,6 +555,22 @@ fn register_with_vram_manager() {
     });
 }
 
+pub(crate) fn memory_idle() -> bool {
+    !LLM_BUSY.load(Ordering::SeqCst)
+        && now_ms().saturating_sub(LLM_LAST_USED_MS.load(Ordering::Relaxed)) >= 3000
+        && std::env::var_os("AI00X_RWKV_PROMPT_DEBUG").is_none()
+}
+
+pub(crate) fn preload_idle_model() -> bool {
+    use crate::vram_manager::ManagedEngine;
+    memory_idle() && RwkvLlmGoverned.warmup().is_ok()
+}
+
+pub(crate) fn memory_worker_available() -> bool {
+    is_llm_initialized() && !LLM_BUSY.load(Ordering::SeqCst)
+        && std::env::var_os("AI00X_RWKV_PROMPT_DEBUG").is_none()
+}
+
 pub fn is_llm_initialized() -> bool {
     LLM_READY.load(Ordering::SeqCst)
 }

@@ -114,7 +114,7 @@ export function setIslandMemoryWithheld(withheld: boolean) {
   withheldForSession = withheld
   epoch++
   if (withheld) return invoke<void>('island_images_cancel_pending').then(() => true, () => false)
-  return Promise.resolve(true)
+  return invoke<void>('resume_memory_worker').then(() => true, () => false)
 }
 
 export function isIslandMemoryWithheld() {

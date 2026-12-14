@@ -48,7 +48,18 @@ vi.mock('@/infrastructure/api/aiMemoryApi', () => ({
 }))
 
 describe('灵动岛记忆管理', () => {
-  beforeEach(() => { vi.clearAllMocks(); memories.items = []; memories.topic = undefined; setIslandMemoryWithheld(false) })
+  beforeEach(async () => {
+    await setIslandMemoryWithheld(false)
+    vi.clearAllMocks()
+    memories.items = []
+    memories.topic = undefined
+  })
+
+  it('恢复记忆时唤醒后台卡片整理', async () => {
+    await setIslandMemoryWithheld(true)
+    expect(await setIslandMemoryWithheld(false)).toBe(true)
+    expect(invoke).toHaveBeenLastCalledWith('resume_memory_worker')
+  })
 
   it('语义补召回仅采用同版本的有效记录，离线仍可使用关键词', async () => {
     await saveIslandPreference('记住，出差订高铁')
