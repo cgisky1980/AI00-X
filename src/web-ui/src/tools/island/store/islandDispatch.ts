@@ -431,7 +431,8 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
       try {
         const result = await decideWithRepair(mode)
         d = result.decision
-        actualMode = result.actualMode ?? mode
+        // 远端模型不带分模式 state；只有本地确实装载了 state 才记录 mode。
+        actualMode = result.actualMode
         actualSha = result.actualSha
       } catch {
         recordIslandIntent({ source: model, label: `state:${mode} 回退`, confidence: 0, latencyMs: Math.round(performance.now() - started), stateMode: mode })
@@ -456,7 +457,7 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
               label: `${shadow.decision.kind} (shadow:${mode})`,
               confidence: 1,
               latencyMs: Math.round(performance.now() - shadowStarted),
-              stateMode: shadow.actualMode ?? mode,
+              stateMode: shadow.actualMode,
               stateFingerprint: shadow.actualSha,
               shadowLabel: shadow.decision.kind,
               shadowValid: true,

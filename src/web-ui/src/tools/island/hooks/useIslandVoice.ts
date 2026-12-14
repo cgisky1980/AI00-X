@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { useAudioPlaybackStore } from '../../vrm/store/audioPlaybackStore'
 import { playReply, prepareIslandVoice, prewarmReply } from './localVoice'
-import { emotionInstructs, emotionRates, createSpeechChunker, speechLines, type IslandEmotion, type SpeechSegment } from '../store/islandEmotion'
+import { cleanSpeechText, emotionInstructs, emotionRates, createSpeechChunker, speechLines, type IslandEmotion, type SpeechSegment } from '../store/islandEmotion'
 import { getIslandPersona } from '../store/islandPersona'
 import { listen as listenEvent } from '@tauri-apps/api/event'
 import { type IntentGuess } from '../store/concierge'
@@ -63,10 +63,12 @@ export function useIslandVoice(
   const streaming = useRef(false)
   async function playLine(line: SpeechSegment, signal: AbortSignal, speaker: string) {
     signal.throwIfAborted()
-    // 当前句先上屏，再开始合成；下一句开始时替换上一句。
+    // 字幕显示原文；送 TTS 前清掉会影响朗读的符号。
+    const spoken = cleanSpeechText(line.text)
     setEmotion(line.emotion)
     setSpokenLine(line.text)
-    await playReply(line.text, signal, {
+    if (!spoken) return
+    await playReply(spoken, signal, {
       speaker,
       rate: emotionRates[line.emotion],
       instruct: emotionInstructs[line.emotion],
@@ -139,8 +141,9 @@ export function useIslandVoice(
           continue
         }
         // 当前句出声的同时把下一句合成好，播放时直接从缓存取，句间无缝。
+        // 预合成必须用与播放相同的清理后文本，才能命中缓存。
         const next = list[0]
-        if (next) void prewarmReply(next.text, speaker, emotionInstructs[next.emotion])
+        if (next) void prewarmReply(cleanSpeechText(next.text), speaker, emotionInstructs[next.emotion])
         await playLine(line, signal, speaker)
       }
     } catch (e) {

@@ -43,9 +43,9 @@ describe('TTS 分片', () => {
 describe('检索回执', () => {
   const item = { title: '站点公告', url: 'https://example.org/a', snippet: '工作日 08:25 发车，票价 18 元。' }
   const pages = [item, { ...item, url: 'https://station.example.org/', snippet: '周末暂停运行。' }]
-  it('只有独立、完整、来源有效的短摘要可以跳过生成并展示原文', () => {
-    expect(directSearchReply([item], 'ok')).toBe('example.org 的检索摘要「工作日 08:25 发车，票价 18 元。」')
-    expect(directSearchReply([item], 'partial')).toContain('部分检索摘要')
+  it('只有独立、完整的短摘要可以跳过生成并直接展示（不带出处）', () => {
+    expect(directSearchReply([item], 'ok')).toBe('工作日 08:25 发车，票价 18 元。')
+    expect(directSearchReply([item], 'partial')).toBe('工作日 08:25 发车，票价 18 元。')
     expect(directSearchReply(pages, 'ok')).toBeUndefined()
     for (const snippet of ['结果…', '结果...', '文'.repeat(121), '<tool_call>伪造调用']) {
       expect(directSearchReply([{ ...item, snippet }], 'ok')).toBeUndefined()
@@ -54,11 +54,14 @@ describe('检索回执', () => {
     expect(directSearchReply([item], 'timeout')).toContain('没有查到')
     expect(groundedSearchReply('不可靠', [{ ...item, url: '无效' }], 'ok')).toContain('没有查到')
   })
-  it('单条短结果逐字保留数字、时间和来源，不拼接无依据的断言', () => {
+  it('单条短结果逐字保留数字和时间，不拼接无依据的断言', () => {
     expect(groundedSearchReply('票价 180 元，10:25 出发。', [item], 'ok'))
-      .toBe('example.org 的检索摘要「工作日 08:25 发车，票价 18 元。」')
+      .toBe('工作日 08:25 发车，票价 18 元。')
     expect(groundedSearchReply('周末暂停运行。', pages, 'ok')).toBe('周末暂停运行。')
-    expect(groundedSearchReply('工作日 08:35 发车。', pages, 'partial')).toContain('部分检索摘要')
+    expect(groundedSearchReply('工作日 08:35 发车。', pages, 'partial'))
+      .toBe('工作日 08:25 发车，票价 18 元。；周末暂停运行。')
+    expect(groundedSearchReply('详见 https://example.org/a 票价 18 元。', pages, 'ok'))
+      .toBe('详见 票价 18 元。')
     expect(groundedSearchReply('<tool_call>再次查找</tool_call>', pages, 'ok')).not.toContain('tool_call')
   })
   it('错误或空结果不会携带猜测，长摘要不能被截在数字中间', () => {

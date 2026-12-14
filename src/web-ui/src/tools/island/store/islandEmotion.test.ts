@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createSpeechChunker, speechLines } from './islandEmotion'
+import { cleanSpeechText, createSpeechChunker, speechLines } from './islandEmotion'
 
 describe('speechLines emotion contract', () => {
   it('parses sentence-end emotion tags', () => {
@@ -47,5 +47,16 @@ describe('createSpeechChunker streamed speech', () => {
     expect(segments.length).toBe(1)
     expect(Array.from(segments[0].text).length).toBe(60)
     expect(chunker.flush()).toEqual([{ text: '很长的句子'.repeat(4), emotion: 'neutral' }])
+  })
+})
+
+describe('cleanSpeechText TTS input', () => {
+  it('drops quotes, brackets, markdown and ellipsis that break TTS', () => {
+    expect(cleanSpeechText('「你好」（微笑）**加粗**…再见！')).toBe('你好微笑加粗，再见！')
+  })
+
+  it('keeps normal sentence punctuation and English words intact', () => {
+    expect(cleanSpeechText('今天 3-6℃，有小雨。')).toBe('今天 3-6℃，有小雨。')
+    expect(cleanSpeechText("It's fine, thanks.")).toBe("It's fine, thanks.")
   })
 })

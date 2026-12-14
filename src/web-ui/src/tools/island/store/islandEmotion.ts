@@ -18,7 +18,7 @@ export const emotionPrompt = '每句话单独一行，句子结束后使用一�
 
 const EMOTIONS = 'neutral|happy|concerned|curious|calm'
 
-/** TTS 分片：短句并入下一句，长句在逗号/空格处封顶。 */
+/** TTS 分片：短句并入下一句，长句在逗号/分号处封顶（空格不算分句点）。 */
 const MIN_SPEECH_CHARS = 8
 const MAX_SPEECH_CHARS = 60
 
@@ -114,7 +114,7 @@ const joinSpeech = (left: string, right: string) => /[\p{L}\p{N}]$/u.test(left) 
   ? `${left} ${right}`
   : `${left}${right}`
 
-/** 超长段在逗号、分号或空格处切开，避免一次 TTS 等太久。 */
+/** 超长段在逗号、分号处切开，避免一次 TTS 等太久；空格不算分句点。 */
 function splitLongSpeech(segment: { text: string; emotion: IslandEmotion }) {
   if (speechLength(segment.text) <= MAX_SPEECH_CHARS) return [segment]
   const parts: string[] = []
@@ -123,7 +123,7 @@ function splitLongSpeech(segment: { text: string; emotion: IslandEmotion }) {
     const window = Array.from(rest).slice(0, MAX_SPEECH_CHARS)
     let cut = -1
     for (let index = window.length - 1; index >= Math.floor(MAX_SPEECH_CHARS / 2); index--) {
-      if ('，,、：:；; '.includes(window[index])) {
+      if ('，,、：:；;'.includes(window[index])) {
         cut = index + 1
         break
       }
@@ -187,12 +187,12 @@ function tagAhead(rest: string) {
   return new RegExp(`^\\[(${EMOTIONS})\\]`, 'i').test(rest)
 }
 
-/** 无标点长文本的强制切点：优先逗号/空格，且不切开未完成的情绪标签。 */
+/** 无标点长文本的强制切点：优先逗号/分号，且不切开未完成的情绪标签；空格不算分句点。 */
 function safeCut(text: string, limit: number) {
   const chars = Array.from(text)
   let cut = Math.min(chars.length, limit)
   for (let index = cut - 1; index >= Math.floor(limit / 2); index--) {
-    if ('，,、：:；; '.includes(chars[index])) {
+    if ('，,、：:；;'.includes(chars[index])) {
       cut = index + 1
       break
     }
@@ -203,6 +203,23 @@ function safeCut(text: string, limit: number) {
     cut = Array.from(head.slice(0, open)).length
   }
   return cut
+}
+
+/**
+ * 送入 TTS 前清理不适合朗读的符号（字幕仍用原文）。
+ *
+ * 引号、括号、Markdown 标记、斜杠、省略号和 emoji 会让本地 TTS 读错或卡顿，
+ * 这里统一去掉；省略号换成逗号保留停顿感。
+ */
+const TTS_STRIP = /["「」『』“”‘’《》〈〉【】［］\[\]（）(){}<>*#`~_|\\/^•·]/g
+export function cleanSpeechText(text: string) {
+  return text
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/\.{3,}|…+/g, '，')
+    .replace(TTS_STRIP, '')
+    .replace(/\p{Extended_Pictographic}/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
 /**

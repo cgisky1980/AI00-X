@@ -54,32 +54,34 @@ export function searchEvidence(search: SearchOutcome): WebSearchResult[] {
 
 const unavailable = '这次没有查到可确认的结果。'
 
-function searchQuotes(pages: WebSearchResult[], status: ToolStatus): string[] {
+/** 检索摘要：只保留正文要点，不带来源网站名和引号。 */
+function searchDigest(pages: WebSearchResult[], status: ToolStatus): string[] {
   return searchEvidence({ results: pages, status }).flatMap(item => {
     const text = item.snippet.trim().replace(/\s+/g, ' ')
     if (Array.from(text).length > 120 || /(?:…|\.{3})$/.test(text)) return []
-    const host = new URL(item.url).hostname
-    return [host + ' 的' + (status === 'partial' ? '部分' : '') + '检索摘要「' + text + '」']
+    return [text]
   })
 }
 
 /** 已过滤结果为空，或只有一条可完整引用的短摘要时，宿主直接回答，不再生成。 */
 export function directSearchReply(pages: WebSearchResult[], status: ToolStatus): string | undefined {
   if (!pages.length || status === 'failed' || status === 'timeout') return unavailable
-  return pages.length === 1 ? searchQuotes(pages, status)[0] : undefined
+  return pages.length === 1 ? searchDigest(pages, status)[0] : undefined
 }
 
-/** 多来源保留模型归纳，数字或时间无依据时回到完整引文。 */
+/** 多来源保留模型归纳；出现网址、无依据数字或不可信标记时回到无出处的摘要。 */
 export function groundedSearchReply(answer: string, pages: WebSearchResult[], status: ToolStatus): string {
   pages = searchEvidence({ results: pages, status })
   const direct = directSearchReply(pages, status)
   if (direct) return direct
+  // 模型偶尔仍会带网址：去掉链接继续用它的归纳，不因一个 URL 整段丢弃。
+  const cleaned = answer.replace(/https?:\/\/\S+/gi, '').replace(/\s{2,}/g, ' ').trim()
   const numbers = (text: string) => text.match(/[+-]?\d+(?:[.,:：/-]\d+)*%?/g) ?? []
   const facts = pages.map(page => page.snippet + ' ' + (page.publishedAt || '')).join('\n')
   const supported = new Set(numbers(facts))
-  if (!answer.trim() || unsafeExcerpt.test(answer) || /https?:\/\//i.test(answer) ||
-    numbers(answer).some(value => !supported.has(value))) return searchQuotes(pages, status).slice(0, 2).join('；') || unavailable
-  return answer
+  if (!cleaned || unsafeExcerpt.test(cleaned) ||
+    numbers(cleaned).some(value => !supported.has(value))) return searchDigest(pages, status).slice(0, 2).join('；') || unavailable
+  return cleaned
 }
 
 export function readChatSearch(text: string) {
