@@ -12,7 +12,7 @@ import { baiduNavigation, directSearchQuery, realtimeInfoQuery } from '../src/to
 import type { IslandRoute } from '../src/tools/island/store/desktop'
 import { buildConversationHistory, islandTimeline } from '../src/tools/island/store/islandTopicContext'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
-import { stripIslandToolCalls } from '../src/tools/island/store/islandEmotion'
+import { speechLines, stripIslandToolCalls } from '../src/tools/island/store/islandEmotion'
 import { directSearchReply, groundedSearchReply, renderChatUser, renderToolResult, searchEvidence } from '../src/tools/island/store/islandSingleTurn'
 
 describe('本地问答上下文', () => {
@@ -22,6 +22,21 @@ describe('本地问答上下文', () => {
   })
   it('工具结果统一走 tool_back 围栏', () => {
     expect(renderToolResult('search', 'ok', '{}')).toMatch(/^```tool_back\n/)
+  })
+})
+
+describe('TTS 分片', () => {
+  it('短句并入下一句，情绪取合并后的最后一句', () => {
+    const lines = speechLines('好。[calm]帮我查一下今天的金价，然后告诉我收盘价。[curious]')
+    expect(lines).toHaveLength(1)
+    expect(lines[0].text).toBe('好。帮我查一下今天的金价，然后告诉我收盘价。')
+    expect(lines[0].emotion).toBe('curious')
+  })
+  it('长句在逗号处封顶，不超过 60 字', () => {
+    const lines = speechLines('这是一段很长的回答，需要分成多个语音片段，避免用户等待太久。'.repeat(4) + '[calm]')
+    expect(lines.length).toBeGreaterThan(1)
+    expect(lines.every(line => Array.from(line.text).length <= 60)).toBe(true)
+    expect(lines.every(line => line.emotion === 'calm')).toBe(true)
   })
 })
 

@@ -18,6 +18,10 @@ export const emotionPrompt = '每句话单独一行，句子结束后使用一�
 
 const EMOTIONS = 'neutral|happy|concerned|curious|calm'
 
+/** TTS 分片：短句并入下一句，长句在逗号/空格处封顶。 */
+const MIN_SPEECH_CHARS = 8
+const MAX_SPEECH_CHARS = 60
+
 /** 模型偶尔输出中文情绪标签（如 `[恭敬]`）：映射回契约里的英文标签。 */
 const CN_EMOTIONS: Record<string, IslandEmotion> = {
   平静: 'neutral', 普通: 'neutral', 自然: 'neutral',
@@ -82,10 +86,10 @@ export function speechLines(text: string, fallback: IslandEmotion = 'neutral') {
   if (matched) {
     const tail = text.slice(cursor)
     if (tail.trim()) push(tail, pending ?? fallback)
-    return segments
+    return chunkSpeechSegments(segments)
   }
   // 无标签文本（提问朗读、历史消息等）沿用逐行解析。
-  return text.split(/\r?\n/).flatMap(line => {
+  return chunkSpeechSegments(text.split(/\r?\n/).flatMap(line => {
     let rest = line.trim()
     if (!rest) return []
     let emotion: IslandEmotion = fallback
@@ -100,5 +104,70 @@ export function speechLines(text: string, fallback: IslandEmotion = 'neutral') {
       rest = rest.slice(prefix[0].length).trim()
     }
     return rest ? [{ text: rest, emotion }] : []
-  })
+  }))
+}
+
+const speechLength = (text: string) => Array.from(text).length
+
+/** 英文短句合并时补空格，中文直接拼接。 */
+const joinSpeech = (left: string, right: string) => /[\p{L}\p{N}]$/u.test(left) && /^[\p{L}\p{N}]/u.test(right)
+  ? `${left} ${right}`
+  : `${left}${right}`
+
+/** 超长段在逗号、分号或空格处切开，避免一次 TTS 等太久。 */
+function splitLongSpeech(segment: { text: string; emotion: IslandEmotion }) {
+  if (speechLength(segment.text) <= MAX_SPEECH_CHARS) return [segment]
+  const parts: string[] = []
+  let rest = segment.text
+  while (speechLength(rest) > MAX_SPEECH_CHARS) {
+    const window = Array.from(rest).slice(0, MAX_SPEECH_CHARS)
+    let cut = -1
+    for (let index = window.length - 1; index >= Math.floor(MAX_SPEECH_CHARS / 2); index--) {
+      if ('，,、：:；; '.includes(window[index])) {
+        cut = index + 1
+        break
+      }
+    }
+    if (cut <= 0) cut = MAX_SPEECH_CHARS
+    const head = window.slice(0, cut).join('').trim()
+    if (head) parts.push(head)
+    rest = Array.from(rest).slice(cut).join('').trim()
+  }
+  if (rest) parts.push(rest)
+  return parts.map(text => ({ text, emotion: segment.emotion }))
+}
+
+/**
+ * 短句并入下一句，结尾短句向前并，最后再给长句封顶。
+ * 情绪取合并后最后一句的标签，和「句子[emotion]」的训练口径一致。
+ */
+function chunkSpeechSegments(segments: { text: string; emotion: IslandEmotion }[]) {
+  const merged: { text: string; emotion: IslandEmotion }[] = []
+  for (const segment of segments) {
+    const text = segment.text.trim()
+    if (!text) continue
+    const last = merged.at(-1)
+    if (last && speechLength(last.text) < MIN_SPEECH_CHARS) {
+      const combined = joinSpeech(last.text, text)
+      if (speechLength(combined) <= MAX_SPEECH_CHARS) {
+        last.text = combined
+        last.emotion = segment.emotion
+        continue
+      }
+    }
+    merged.push({ text, emotion: segment.emotion })
+  }
+  if (merged.length > 1) {
+    const last = merged.at(-1)!
+    if (speechLength(last.text) < MIN_SPEECH_CHARS) {
+      const prev = merged.at(-2)!
+      const combined = joinSpeech(prev.text, last.text)
+      if (speechLength(combined) <= MAX_SPEECH_CHARS) {
+        prev.text = combined
+        prev.emotion = last.emotion
+        merged.pop()
+      }
+    }
+  }
+  return merged.flatMap(splitLongSpeech)
 }
