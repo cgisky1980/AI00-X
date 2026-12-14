@@ -680,7 +680,64 @@ async fn fetch_page_markdown(url: &str) -> Option<String> {
         log::warn!("[web-extract] blocked/interstitial page, falling back to snippet: {url}");
         return None;
     }
+    // 页面把关键数据塞在脚本里时（逐时气温等），把数据串补到正文前面，
+    // 否则 skip_tags 会把唯一有用的数字丢掉，摘要只能看到导航文字。
+    let data = script_data_lines(&effective_html);
+    let cleaned = if data.is_empty() {
+        cleaned
+    } else {
+        log::info!(
+            "[web-extract] kept {} chars of script data from {url}",
+            data.chars().count()
+        );
+        format!("{}\n{}", data, cleaned.trim())
+    };
     Some(cleaned.chars().take(PAGE_MD_CHARS).collect())
+}
+
+/// 从 `<script>` 块里抽出带单位的数据串（天气接口数组等）。
+///
+/// htmd 的 `skip_tags` 会整块丢掉脚本，而中国天气网的逐时气温只存在于脚本数组
+/// （`"15日14时,d01,多云,-1℃,北风,<3级,0"`）。这些串是页面自己的数据、不是指令，
+/// 抽出来补进摘录，摘要步骤才有数字可用；没有数据串时返回空串，行为不变。
+fn script_data_lines(html: &str) -> String {
+    const DATA_CHARS_CAP: usize = 1200;
+    let mut out: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    let mut rest = html;
+    while let Some(open) = rest.find("<script") {
+        let Some(gt) = rest[open..].find('>') else {
+            break;
+        };
+        let body_start = open + gt + 1;
+        let Some(close_rel) = rest[body_start..].find("</script>") else {
+            break;
+        };
+        let body = &rest[body_start..body_start + close_rel];
+        for piece in body.split('"') {
+            let text = piece.trim();
+            let size = text.chars().count();
+            if !(6..=120).contains(&size) {
+                continue;
+            }
+            if !(text.contains('℃') || text.contains("°C")) {
+                continue;
+            }
+            if !text.chars().any(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if out.iter().any(|line| line == text) {
+                continue;
+            }
+            out.push(text.to_string());
+            total += size + 1;
+            if total >= DATA_CHARS_CAP {
+                return out.join("\n");
+            }
+        }
+        rest = &rest[body_start + close_rel + "</script>".len()..];
+    }
+    out.join("\n")
 }
 
 /// 清洗 htmd 输出的噪声（小模型在长噪声输入上容易丢失指令，2026-09-11 实录）：
@@ -1551,7 +1608,17 @@ fn extractive_summary(text: &str, focus: Option<&str>, max_chars: usize) -> Stri
         let mut scored: Vec<(usize, usize)> = sentences
             .iter()
             .enumerate()
-            .map(|(i, s)| (i, focus_score(s, &terms)))
+            .map(|(i, s)| {
+                let base = focus_score(s, &terms);
+                // 命中问题的句子里，带数字和单位的优先：天气/价格/比分的答案都在这种句子，
+                // 而页面导语、栏目名往往先出现，挤掉数据句（实测天气页只摘到导航）。
+                let score = if base > 0 && data_sentence(s) {
+                    base + 3
+                } else {
+                    base
+                };
+                (i, score)
+            })
             .filter(|(i, score)| *score > 0 && !picks.contains(i))
             .collect();
         scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
@@ -1577,6 +1644,16 @@ fn extractive_summary(text: &str, focus: Option<&str>, max_chars: usize) -> Stri
         out.push_str(s);
     }
     out
+}
+
+/// 句子是否带「数字 + 单位」——天气、价格、比分这类问题的答案形状。
+fn data_sentence(sentence: &str) -> bool {
+    if !sentence.chars().any(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    ["℃", "°C", "%", "元", "级", "m/s", "美元", "港元"]
+        .iter()
+        .any(|unit| sentence.contains(unit))
 }
 
 /// 拉丁字母是否占字母多数（英文/西欧语近似判定）。
@@ -1998,6 +2075,26 @@ mod tests {
             None
         );
         assert_eq!(trim_to_last_sentence("短。"), None);
+    }
+
+    /// 脚本里的气温数组要能补回正文：天气页的逐时数据只在 <script> 里。
+    #[test]
+    fn script_data_lines_keeps_weather_arrays() {
+        let html = r#"<html><head><script>var t=[["15日14时,d01,多云,-1℃,北风,<3级,3"],["15日17时,d01,多云,-3℃,北风,<3级,3"]];</script></head><body><p>导航</p></body></html>"#;
+        let out = script_data_lines(html);
+        assert!(out.contains("-1℃"), "{out}");
+        assert!(out.contains("-3℃"), "{out}");
+        assert!(out.lines().count() >= 2, "{out}");
+        // 没有单位数据的页面不补内容，保持原行为。
+        assert!(script_data_lines("<script>var x=1;</script>").is_empty());
+    }
+
+    /// 命中问题的句子里，带数字和单位的优先于导语。
+    #[test]
+    fn extractive_summary_prefers_data_sentences() {
+        let text = "北京天气预报，欢迎访问本站。北京今天多云，14时气温-1℃，北风小于3级。";
+        let out = extractive_summary(text, Some("北京天气"), 400);
+        assert!(out.contains("-1℃"), "{out}");
     }
 
     /// max_tokens 截断的摘要按句末剪断后可被接受（不再退化成原文截断）。
