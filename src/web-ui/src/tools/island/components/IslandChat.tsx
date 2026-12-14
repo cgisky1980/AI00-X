@@ -523,10 +523,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const chatMode = images.length === 0 && chatLanguageLabel(currentLanguage) === 'Chinese'
           && stateArm('chat') === 'enabled' ? 'chat' : undefined
         if (images.length) return aiApi.completeOnce(request)
-        // 普通聊天交给设置里的灵动岛模型（远端）；检索/读页/带附件这类工具回合
-        // 仍走本地 state，保证工具协议和落库一致。远端失败回退本地链路。
+        // 普通聊天走本地 state（边生成边播）；检索/读页/带附件这类工具回合交给
+        // 设置里的灵动岛模型（远端），保证工具结果的理解与转述质量。远端失败回退本地。
         const toolTurn = !!search || !!page || materials.length > 0
-        if (!toolTurn) {
+        if (toolTurn) {
           try {
             const remote = await aiApi.completeOnce({
               ...request, modelId: islandModel(), stateMode: undefined, history: [],
@@ -535,7 +535,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             recordIslandIntent({ source: remote.model ?? 'remote', label: 'chat', confidence: 1 })
             return remote
           } catch {
-            recordIslandIntent({ source: 'remote', label: 'chat 远端回退本地', confidence: 0 })
+            recordIslandIntent({ source: 'remote', label: 'chat 工具回合远端回退本地', confidence: 0 })
           }
         }
         if (!chatMode) {
