@@ -245,8 +245,14 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     return confident(confidence, 0.70) ? { hint: label, reason: 'semantic-action' } : unsure
   }
   if (label !== 'delegate' && label !== 'followup') return unsure
+  // 完整性头只看到本轮文字。唯一有效的已关联任务能补齐省略的目标，
+  // 不能补齐真正缺失的参数，也不能给新委托放宽条件。
+  const linkedEdit = label === 'followup' && confident(confidence, 0.80) &&
+    continuation?.label === 'followup' && confident(continuation.confidence, 0.90) &&
+    input.linkedTaskIds?.length === 1 && input.tasks.some(task => task.id === input.linkedTaskIds?.[0] && task.id.trim()) &&
+    completeness?.label === 'complete' && completeness.confidence > 0.50
   if (!input.locale?.trim() || (chinese && (!continuation || !completeness)) ||
-    (completeness && (completeness.label !== 'complete' || !confident(completeness.confidence, 0.70)))) {
+    (!linkedEdit && completeness && (completeness.label !== 'complete' || !confident(completeness.confidence, 0.70)))) {
     return { hint: 'clarify', reason: 'incomplete-task' }
   }
   if (label === 'followup') {

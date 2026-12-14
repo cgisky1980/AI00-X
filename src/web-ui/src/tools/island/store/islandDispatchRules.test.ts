@@ -107,6 +107,19 @@ describe('版本化语义头', () => {
     expect(decide({ semantic: dimension('followup', 0.57) }).hint).toBe('clarify')
   })
 
+  it('只有唯一有效关联与两个续办判断才能补齐省略的任务对象', () => {
+    const edit = { ...guess, completeness: dimension('complete', 0.55, ['complete', 'missing']) }
+    expect(decide(edit)).toMatchObject({ hint: 'followup', taskId: task.id })
+    for (const linkedTaskIds of [undefined, [], ['gone'], ['t1', 't2']]) {
+      expect(resolveJevDecision({ ...base, linkedTaskIds, guess: edit }).hint).toBe('clarify')
+    }
+    expect(decide({ ...edit, continuation: dimension('followup', 0.6, ['new', 'followup']) }).hint).toBe('clarify')
+    expect(decide({ ...edit, semantic: dimension('followup', 0.76) }).hint).toBe('clarify')
+    expect(decide({ completeness: dimension('complete', 0.5, ['complete', 'missing']) }).hint).toBe('clarify')
+    expect(decide({ completeness: dimension('missing', 0.51, ['complete', 'missing']) }).hint).toBe('clarify')
+    expect(decide({ ...create, completeness: edit.completeness }).hint).toBe('clarify')
+  })
+
   it('语义新建仍须二级确认，故障和维度冲突均拒绝写入', () => {
     expect(decide(create).hint).toBe('delegate')
     for (const broken of [
