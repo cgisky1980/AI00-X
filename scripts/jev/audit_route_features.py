@@ -12,9 +12,11 @@ from build_rwkv_intent_features import prompt
 HERE = Path(__file__).resolve().parent
 CLIENT = HERE.parents[1]
 DATA = HERE / "data/route"
-CACHE = CLIENT / ".ai00-x-dev/eval/m0-a09d3298/route-aligned"
-MODEL = CLIENT / ".ai00-x-dev/models/rwkv/rwkv-3B-int8.st"
-VOCAB = MODEL.with_name("vocab.json")
+from jev_backbone import (BACKBONE, HIDDEN_DIM, MODEL, MODEL_SHA, ROUTE_CACHE,
+                          VOCAB, VOCAB_SHA)
+
+CACHE = ROUTE_CACHE
+BASELINE = CACHE / "manifest.json" if BACKBONE == "01b" else CACHE.parent / "manifest.json"
 EXTRACTOR = CLIENT.parent / "rwkv-rsv/target/release/examples/extract_router_features.exe"
 LABELS = ["chat", "tool", "action", "workbench"]
 STEMS = ("route-train-v1", "route-eval-v1")
@@ -51,7 +53,7 @@ def audit(stem, source, cache, features=True):
                 raise ValueError(f"{stem}: invalid feature index {i}")
             if type(f["tier"]) is not int or f["tier"] != inputs[i]["tier"]:
                 raise ValueError(f"{stem}: feature label drift at {i}")
-            if len(f["hidden"]) != 2560 or not all(map(math.isfinite, f["hidden"])):
+            if len(f["hidden"]) != HIDDEN_DIM or not all(map(math.isfinite, f["hidden"])):
                 raise ValueError(f"{stem}: invalid hidden at {i}")
             seen.add(i)
         if len(seen) != len(data):
@@ -86,11 +88,15 @@ def identity(source, cache):
 
 def verify(source, cache, create=False):
     hashes = identity(source, cache)
-    baseline = json.loads((CACHE.parent / "manifest.json").read_text(encoding="utf-8-sig"))
-    for p in (MODEL, VOCAB):
-        entry = next(f for f in baseline["files"] if f["path"] == p.relative_to(CLIENT).as_posix())
-        if hashes[p.name] != entry["sha256"].lower():
-            raise ValueError(f"Unexpected backbone or vocab: {p.name}")
+    if not create:
+        baseline = json.loads(BASELINE.read_text(encoding="utf-8-sig"))
+        # 3B 基线是 m0 的 {"files":[...]} 格式；0.1B 缓存清单是平铺的
+        # name→sha256（模型/词表哈希在下方的完整比对里校验）。
+        if "files" in baseline:
+            for p in (MODEL, VOCAB):
+                entry = next(f for f in baseline["files"] if f["path"] == p.relative_to(CLIENT).as_posix())
+                if hashes[p.name] != entry["sha256"].lower():
+                    raise ValueError(f"Unexpected backbone or vocab: {p.name}")
     for stem in STEMS:
         audit(stem, source, cache)
         features = cache / f"{stem}.features.jsonl"

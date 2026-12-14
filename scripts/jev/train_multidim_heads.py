@@ -19,17 +19,15 @@ import torch
 
 from multidim_scenarios import dataset, normalized
 from train_route_heads import fit, load_rows
+from jev_backbone import HIDDEN_DIM, MODEL, MODEL_SHA, MULTIDIM_DIR, HEADS_DIR, VOCAB
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / "scripts" / "jev" / "data" / "multidim" / "zh"
-OUT = ROOT / ".ai00-x-dev" / "models" / "jev" / "candidates" / "multidim-g1n-zh-v1"
+DATA = ROOT / "scripts" / "jev" / "data" / "multidim" / MULTIDIM_DIR
+OUT = ROOT / ".ai00-x-dev" / "models" / "jev" / "candidates" / HEADS_DIR
 PROMPT = "System: Classify the user's request for the desktop assistant. Use any supplied context.\n\nUser: {\"text\":%s}\n\nAssistant: {\"label\": \""
 LABELS = {"continuation": ["new", "followup"], "completeness": ["complete", "missing"]}
 
-MODEL = ROOT / ".ai00-x-dev/models/rwkv/rwkv-3B-int8.st"
-VOCAB = MODEL.with_name("vocab.json")
 EXTRACTOR = ROOT.parent / "rwkv-rsv/target/release/examples/extract_router_features.exe"
-G1N = "576bde4ebe053a7a2a2e8979bf1295a4f477c73210c115f4a3da3e341ccfc785"
 
 
 def digest(path: Path) -> str:
@@ -80,7 +78,7 @@ def load_features(kind: str) -> tuple[torch.Tensor, torch.Tensor]:
         raise ValueError(f"{kind}: feature rows are not contiguous")
     x = torch.tensor([row["hidden"] for row in rows], dtype=torch.float32)
     y = torch.tensor([row["tier"] for row in rows], dtype=torch.long)
-    if x.shape != (1440, 2560) or not torch.isfinite(x).all():
+    if x.shape != (1440, HIDDEN_DIM) or not torch.isfinite(x).all():
         raise ValueError(f"{kind}: invalid feature shape")
     return x, y
 
@@ -133,8 +131,8 @@ def main():
     if not (args.prepare or args.extract or args.fit):
         args.prepare = args.extract = args.fit = True
     torch.set_num_threads(2)
-    if (args.extract or args.fit) and digest(MODEL) != G1N:
-        raise ValueError("Expected the M0 G1N 3B INT8 backbone")
+    if (args.extract or args.fit) and digest(MODEL) != MODEL_SHA:
+        raise ValueError("Expected the configured JEV backbone")
     for kind in ([args.head] if args.head else LABELS):
         rows = dataset(kind, args.seed)
         validate(kind, rows)
@@ -151,7 +149,7 @@ def main():
         ]:
             raise ValueError("Dataset or prompt drift. Regenerate in a fresh directory")
         cache = DATA / f"{kind}.cache.json"
-        config = dict(seed=args.seed, prompt_sha256=digest(prompts), model_sha256=G1N,
+        config = dict(seed=args.seed, prompt_sha256=digest(prompts), model_sha256=MODEL_SHA,
                       vocab_sha256=digest(VOCAB), extractor_sha256=digest(EXTRACTOR))
         features = DATA / f"{kind}.all.features.jsonl"
         if features.exists() and (not cache.exists() or json.loads(cache.read_text()) != config):

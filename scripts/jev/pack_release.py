@@ -21,7 +21,8 @@ from check_native import LIMIT, compare
 from evaluate_dispatch import CLIENT, M0, REFERENCE, check, gates, lines, load_candidates, read, replay
 from joint_run import PROTOCOL, S0, SAMPLING
 from joint_score import summarize as score_joint
-from semantic_features import FEATURE, MODEL_SHA, VOCAB_SHA, write_once
+from semantic_features import FEATURE, HIDDEN_DIM, MODEL_SHA, VOCAB_SHA, write_once
+from jev_backbone import MODEL_NAME
 
 BASE = {
     "island-route-head.json": "d759508ff766f49fcb6ddad6f99d6d87b8f573277db86da8a173ee627e192330",
@@ -42,7 +43,7 @@ def validate_candidate(folder):
         n = len(head["labels"])
         vectors = [head["mean"], head["scale"], *head["weight"]]
         check(head["kind"] == "linear" and len(head["weight"]) == len(head["bias"]) == n
-              and all(len(row) == 2560 for row in vectors)
+              and all(len(row) == HIDDEN_DIM for row in vectors)
               and all(math.isfinite(x) for row in [*vectors, head["bias"]] for x in row)
               and all(v > 0 for v in head["scale"]), f"incompatible {kind} shape or scale")
     return manifest
@@ -121,7 +122,7 @@ def activate(root, payload):
 def install(args):
     root = args.models.resolve()
     check(digest(args.package) == args.sha256, "package SHA-256 mismatch")
-    check(digest(root / "rwkv/rwkv-3B-int8.st") == MODEL_SHA
+    check(digest(root / "rwkv" / MODEL_NAME) == MODEL_SHA
           and digest(root / "rwkv/vocab.json") == VOCAB_SHA, "wrong G1N backbone or vocabulary")
     jev = root / "jev"
     jev.mkdir(exist_ok=True)

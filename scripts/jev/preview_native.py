@@ -14,7 +14,7 @@ from audit_route_features import digest
 from check_native import LIMIT, corpus, runtime_sources
 from evaluate_dispatch import check, lines, load_candidates, read, replay
 from pack_release import require_pass
-from semantic_features import FEATURE, MODEL_SHA, VOCAB_SHA
+from semantic_features import FEATURE, HIDDEN_DIM, MODEL_SHA, VOCAB_SHA
 
 
 def native_features(root, overrides):
@@ -48,7 +48,7 @@ def native_features(root, overrides):
                   and guess.get("feature_version") == (FEATURE if enabled else None),
                   f"locale or kernel changed: {row['id']}")
             hidden = vectors[offset]
-            check(len(hidden) == 2560 and all(map(math.isfinite, hidden)), f"bad vector: {row['id']}")
+            check(len(hidden) == HIDDEN_DIM and all(map(math.isfinite, hidden)), f"bad vector: {row['id']}")
             features[name].append(hidden)
             offset += 1
     return features

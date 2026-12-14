@@ -6,6 +6,7 @@
 
 pub mod capture;
 pub mod emotion;
+pub mod engine;
 mod release;
 
 use std::collections::BTreeMap;
@@ -14,8 +15,6 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-
-use crate::rwkv_llm;
 
 const LEGACY_LABELS: [&str; 9] = [
     "qa", "vision", "desktop", "navigate", "delegate", "followup", "projects", "tasks", "clarify",
@@ -33,7 +32,7 @@ const PROMPT_SUFFIX: &str = "\n\nAssistant: {\"label\": \"";
 /// 与训练特征提取的 MAX_TOKENS 同口径。
 const MAX_TOKENS: usize = 512;
 const MAX_PAYLOAD_BYTES: usize = 16_384;
-const HIDDEN_DIM: usize = 2560;
+pub(crate) const HIDDEN_DIM: usize = engine::HIDDEN_DIM;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IntentGuess {
@@ -136,7 +135,10 @@ fn legacy_head_path() -> Option<PathBuf> {
 }
 
 pub fn configured() -> bool {
-    rwkv_llm::has_local_model() && (route_head_path().is_some() || legacy_head_path().is_some())
+    engine::configured()
+        && (route_head_path().is_some()
+            || legacy_head_path().is_some()
+            || release::installed().version.is_some())
 }
 
 pub fn status() -> JevStatus {
@@ -146,8 +148,8 @@ pub fn status() -> JevStatus {
     let head = route.clone().or_else(|| legacy.clone());
     JevStatus {
         configured: configured(),
-        loaded: rwkv_llm::is_llm_initialized(),
-        model: rwkv_llm::current_model_path(),
+        loaded: engine::ready(),
+        model: engine::configured().then(|| engine::model_path().display().to_string()),
         head: head.map(|path| path.display().to_string()),
         workbench_head: workbench_head_path().map(|path| path.display().to_string()),
         legacy_head: legacy.map(|path| path.display().to_string()),
@@ -164,14 +166,10 @@ pub fn status() -> JevStatus {
 
 /// 岛打开时的预热：本地模型/意图头不齐就直接跳过，失败不阻塞调用方。
 pub fn warmup() {
-    if !configured() || rwkv_llm::is_llm_initialized() {
+    if !configured() {
         return;
     }
-    tauri::async_runtime::spawn(async {
-        if let Err(error) = rwkv_llm::init_engine_internal(None, None, None).await {
-            log::warn!("[jev] RWKV intent warmup failed: {error}");
-        }
-    });
+    engine::warmup();
 }
 
 fn load_head_file(path: &Path, expected: &[&str], allow_legacy: bool) -> Result<Head, String> {
@@ -197,7 +195,7 @@ fn parse_head(bytes: &[u8], expected: &[&str], allow_legacy: bool) -> Result<Hea
         && file.scale.iter().all(|x| x.is_finite() && *x > 0.0)
         && labels_ok;
     if !shape_ok {
-        return Err("意图头维度或标签与 RWKV 3B 不匹配".into());
+        return Err("意图头维度或标签与 JEV 0.1B 不匹配".into());
     }
     Ok(Head {
         weight: file.weight,
@@ -241,9 +239,8 @@ fn load_heads() -> Result<std::sync::Arc<Heads>, String> {
     let route = optional_head("route", route_head_path(), &ROUTE_LABELS, false);
     let workbench = optional_head("workbench", workbench_head_path(), &WORKBENCH_LABELS, false);
     let legacy = optional_head("legacy", legacy_head_path(), &LABELS, true);
-    if route.is_none() && legacy.is_none() {
-        return Err("灵动岛意图头未安装或不可用".to_string());
-    }
+    // 版本包（0.1B）可以独立提供头：旧 3B 平铺头维度不匹配被忽略时，
+    // 不能在这里直接判死，分类阶段会按版本包选择。
     let heads = std::sync::Arc::new(Heads {
         route,
         workbench,
@@ -362,18 +359,16 @@ pub async fn classify_island_with_features(
 ) -> Result<(IntentGuess, Vec<f32>), String> {
     validate_payload(payload)?;
     let heads = load_heads()?;
-    if !rwkv_llm::is_llm_initialized() {
-        warmup();
-        return Err("RWKV 意图模型加载中".to_string());
+    if !engine::configured() {
+        return Err("JEV 0.1B 意图模型未安装".to_string());
     }
     let started = Instant::now();
     let prompt = format!("{PROMPT_PREFIX}{payload}{PROMPT_SUFFIX}");
     let installed = release::installed();
     let package = installed.applies(locale).then_some(installed);
-    // 与版本包训练的 batch mean-hidden 路径一致。未安装、回退或其他
-    // 语言未配置通用头时保持旧版单序列路径，情绪分类也不受影响。
-    let features =
-        rwkv_llm::rwkv_mean_hidden_with_pad(prompt, MAX_TOKENS, package.map(|_| 128)).await?;
+    // 独立 0.1B 引擎：与聊天模型（Spark/RWKV 3B）解耦，分类始终用 768 维。
+    let (hidden, tokens) = engine::mean_hidden(prompt, MAX_TOKENS).await?;
+    let features = crate::rwkv_llm::MeanHidden { hidden, tokens };
     if features.hidden.len() != HIDDEN_DIM || !features.hidden.iter().all(|x| x.is_finite()) {
         return Err(format!(
             "意图特征维度 {}，期望 {HIDDEN_DIM}",

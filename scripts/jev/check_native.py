@@ -18,7 +18,7 @@ import time
 from audit_route_features import MODEL, VOCAB, digest
 from evaluate_dispatch import (BENCH, CLIENT, ENGLISH_LEGACY, FROZEN, HERE, M0,
                                check, lines, load_candidates, read, replay, summarize)
-from semantic_features import FEATURE, MODEL_SHA, VOCAB_SHA, encode, write_once
+from semantic_features import FEATURE, HIDDEN_DIM, MODEL_SHA, VOCAB_SHA, encode, write_once
 
 EXE = CLIENT / "target/release/examples" / ("chat_jev_replay.exe" if os.name == "nt" else "chat_jev_replay")
 LIMIT = 1e-4
@@ -125,7 +125,7 @@ def compare(root, heads, exe=EXE, *, verify=False):
               and (root / "summary.json").is_file(), "missing native evidence")
     native, vectors = lines(out), lines(hidden)
     check([r["input"] for r in native] == inputs, "missing or reordered native outputs")
-    check(len(vectors) == len(inputs) and all(len(v) == 2560 and all(map(math.isfinite, v)) for v in vectors),
+    check(len(vectors) == len(inputs) and all(len(v) == HIDDEN_DIM and all(map(math.isfinite, v)) for v in vectors),
           "missing, truncated or invalid native features")
     results, offset, accuracy = [], 0, {}
     for name, rows in suites.items():

@@ -10,13 +10,10 @@ import subprocess
 
 from audit_route_features import CLIENT, EXTRACTOR, MODEL, VOCAB, digest, rows
 from build_rwkv_intent_features import prompt
+from jev_backbone import CACHE, FEATURE, HIDDEN_DIM, MODEL_SHA, VOCAB_SHA
 from multidim_scenarios import normalized
 
 HERE = Path(__file__).resolve().parent
-CACHE = CLIENT / ".ai00-x-dev/eval/jev-semantic"
-MODEL_SHA = "576bde4ebe053a7a2a2e8979bf1295a4f477c73210c115f4a3da3e341ccfc785"
-VOCAB_SHA = "d0240333485ed4e21265d76a1b053dd3837f56c6f86f3a11202c7452803a6ed0"
-FEATURE = "spec-base-seedq"
 LABELS = "qa search desktop navigate delegate projects tasks followup clarify cancel".split()
 
 
@@ -55,7 +52,7 @@ def extract(texts, batch=16):
     identity.update(features_sha256=digest(dest), count=len(texts))
     features = sorted(rows(dest), key=lambda r: r["idx"])
     if len(features) != len(texts) or any(
-        i != r["idx"] or r["tier"] != 0 or len(r["hidden"]) != 2560 or not all(map(math.isfinite, r["hidden"]))
+        i != r["idx"] or r["tier"] != 0 or len(r["hidden"]) != HIDDEN_DIM or not all(map(math.isfinite, r["hidden"]))
         for i, r in enumerate(features)
     ):
         raise ValueError(f"Invalid features: {dest}")

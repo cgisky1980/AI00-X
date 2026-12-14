@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub(super) const FEATURE: &str = "spec-base-seedq";
-const G1N: &str = "576bde4ebe053a7a2a2e8979bf1295a4f477c73210c115f4a3da3e341ccfc785";
+const G1N: &str = "d6f7507f3ab62f8ca66de55e27d37455b7ea739141cc73810ef38b2ac9d5e483";
 const VOCAB: &str = "d0240333485ed4e21265d76a1b053dd3837f56c6f86f3a11202c7452803a6ed0";
 const SEMANTIC: [&str; 10] = [
     "qa", "search", "desktop", "navigate", "delegate", "projects", "tasks", "followup", "clarify",

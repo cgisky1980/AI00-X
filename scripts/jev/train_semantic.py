@@ -23,7 +23,7 @@ import dialogue_examples
 import short_utterances
 from audit_route_features import CACHE, DATA, digest, verify
 from multidim_scenarios import DOMAINS, FAMILIES, dataset, normalized
-from semantic_features import (CLIENT, FEATURE, LABELS, MODEL_SHA, VOCAB_SHA,
+from semantic_features import (CLIENT, FEATURE, HIDDEN_DIM, LABELS, MODEL_SHA, VOCAB_SHA,
                                boundaries, encode, extract, reserved, unique, write_once)
 from train_route_heads import LABELS2, OUT, fit, load_features, load_rows
 from train_multidim_heads import DATA as AUX, LABELS as BINARY, OUT as V1, validate
@@ -110,7 +110,7 @@ def corpus(include_brief=False):
     blocked = reserved()
     examples, vectors, sources_used = [], [], {}
     for name, items, x, identity in sources(include_brief):
-        if x.shape != (len(items), 2560) or not torch.isfinite(x).all():
+        if x.shape != (len(items), HIDDEN_DIM) or not torch.isfinite(x).all():
             raise ValueError(name)
         sources_used[name] = identity
         for item, vector in zip(items, x, strict=True):
@@ -191,7 +191,7 @@ def train(name, labels, samples, x):
         # The old multilingual corpus predates cancellation. Do not invent a
         # positive class or train foreign environments with Chinese additions.
         head["labels"].append("cancel")
-        head["weight"].append([0.0] * 2560)
+        head["weight"].append([0.0] * len(head["mean"]))
         head["bias"].append(-100.0)
     groups = [r["group"] for i, r in enumerate(samples)
               if r["split"] == "calibration" and targets[i] is not None]

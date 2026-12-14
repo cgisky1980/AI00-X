@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::rwkv_llm;
+use super::engine;
 
 const LABELS: [&str; 8] = [
     "neutral",
@@ -27,7 +27,7 @@ const PROMPT_PREFIX: &str = "System: Classify the assistant reply's emotional to
 const PROMPT_SUFFIX: &str = "\n\nAssistant: {\"emotion\": \"";
 const MAX_TOKENS: usize = 512;
 const MAX_PAYLOAD_BYTES: usize = 16_384;
-const HIDDEN_DIM: usize = 2560;
+const HIDDEN_DIM: usize = engine::HIDDEN_DIM;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct EmotionGuess {
@@ -67,7 +67,7 @@ fn head_path() -> Option<PathBuf> {
 }
 
 pub fn configured() -> bool {
-    rwkv_llm::has_local_model() && head_path().is_some()
+    engine::configured() && head_path().is_some()
 }
 
 fn load_head() -> Result<std::sync::Arc<Head>, String> {
@@ -128,12 +128,13 @@ fn validate_payload(payload: &str) -> Result<(), String> {
 pub async fn classify_reply(payload: &str) -> Result<EmotionGuess, String> {
     validate_payload(payload)?;
     let head = load_head()?;
-    if !rwkv_llm::is_llm_initialized() {
-        return Err("RWKV 情绪模型加载中".to_string());
+    if !engine::configured() {
+        return Err("JEV 0.1B 情绪模型未安装".to_string());
     }
     let started = Instant::now();
     let prompt = format!("{PROMPT_PREFIX}{payload}{PROMPT_SUFFIX}");
-    let features = rwkv_llm::rwkv_mean_hidden(prompt, MAX_TOKENS).await?;
+    let (hidden, tokens) = engine::mean_hidden(prompt, MAX_TOKENS).await?;
+    let features = crate::rwkv_llm::MeanHidden { hidden, tokens };
     if features.hidden.len() != HIDDEN_DIM || !features.hidden.iter().all(|x| x.is_finite()) {
         return Err(format!(
             "情绪特征维度 {}，期望 {HIDDEN_DIM}",

@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import time
 from build_rwkv_intent_features import prompt as make_prompt
-from semantic_features import LABELS, MODEL_SHA, VOCAB_SHA, FEATURE
+from semantic_features import LABELS, MODEL_SHA, VOCAB_SHA, FEATURE, HIDDEN_DIM
 
 HERE = Path(__file__).resolve().parent
 CLIENT = HERE.parents[1]
@@ -128,7 +128,7 @@ def replay(name, baseline, candidate, overrides=None, *, feature_dir=M0, late=Fa
             check(extra[k]["labels"] == labels, f"invalid {k} labels")
     for idx, (row, feat, prompt) in enumerate(zip(rows, sorted(features, key=lambda x: x["idx"]), prompts)):
         h = feat["hidden"] if native_features is None else native_features[idx]
-        check(len(h) == 2560 and idx == feat["idx"] and feat["tier"] == prompt["tier"], row["id"])
+        check(len(h) == HIDDEN_DIM and idx == feat["idx"] and feat["tier"] == prompt["tier"], row["id"])
         payload = prompt["text"].split("\n\nUser: ", 1)[1].rsplit("\n\nAssistant:", 1)[0]
         check(json.loads(payload)["text"] == row["turns"][-1]["content"], "stale input " + row["id"])
         if legacy or feature_dir == M0:
