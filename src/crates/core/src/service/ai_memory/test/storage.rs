@@ -55,6 +55,32 @@ async fn edits_do_not_publish_private_or_invalid_records() {
 }
 
 #[tokio::test]
+async fn deleting_topic_revokes_receipts_and_rejects_late_writes() {
+    let file = path();
+    let manager = AIMemoryManager::open(file.clone()).await.unwrap();
+    let receipt = |topic: &str| {
+        let mut m = card("verified");
+        m.kind = MemoryKind::Experience;
+        m.scope = MemoryScope::Episode;
+        m.tags.push("island-receipt".into());
+        m.source = "tool_observation".into();
+        m.evidence = vec![format!("topic:{topic}"), format!("message:{topic}-event")];
+        m
+    };
+    manager.add_memory(receipt("one")).await.unwrap();
+    manager.add_memory(receipt("other")).await.unwrap();
+    manager.add_memory(card("preference")).await.unwrap();
+    assert_eq!(manager.forget_island_receipts("one").await.unwrap(), 1);
+    let reopened = AIMemoryManager::open(file.clone()).await.unwrap();
+    assert!(reopened.add_memory(receipt("one")).await.is_err());
+    assert_eq!(reopened.forget_island_receipts("one").await.unwrap(), 0);
+    let raw = fs::read_to_string(&file).await.unwrap();
+    assert!(!raw.contains("one-event"));
+    assert!(raw.contains("other-event") && raw.contains("preference"));
+    fs::remove_file(file).await.unwrap();
+}
+
+#[tokio::test]
 async fn corrections_keep_inactive_versions_until_atomic_forget() {
     let file = path();
     let manager = AIMemoryManager::open(file.clone()).await.unwrap();

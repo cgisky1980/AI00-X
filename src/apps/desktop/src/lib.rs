@@ -802,6 +802,8 @@ pub async fn run() {
             api::ai_memory_api::island_private_chat,
             api::island_images::island_images_query,
             api::island_images::island_images_clear,
+            api::island_images::island_images_cancel_pending,
+            api::ai_memory_api::forget_island_receipts,
             api::ai_memory_api::add_memory,
             api::ai_memory_api::update_memory,
             api::ai_memory_api::delete_memory,

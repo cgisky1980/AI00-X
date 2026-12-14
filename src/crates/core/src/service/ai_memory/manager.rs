@@ -95,6 +95,15 @@ impl AIMemoryManager {
     /// Adds a memory point.
     pub async fn add_memory(&self, memory: AIMemory) -> Ai00XResult<AIMemory> {
         self.mutate(|storage| {
+            if memory.kind == super::MemoryKind::Experience
+                && memory.scope == super::MemoryScope::Episode
+                && memory.evidence.iter().any(|r| {
+                    r.strip_prefix("topic:")
+                        .is_some_and(|id| storage.deleted_topics.contains(id))
+                })
+            {
+                return Err(Ai00XError::validation("Deleted topic"));
+            }
             if storage.revoked.contains_key(&memory.id)
                 || storage.memories.iter().any(|m| m.id == memory.id)
             {
@@ -105,6 +114,25 @@ impl AIMemoryManager {
         })
         .await?;
         Ok(memory)
+    }
+
+    pub async fn forget_island_receipts(&self, topic: &str) -> Ai00XResult<usize> {
+        if topic.trim().is_empty() {
+            return Err(Ai00XError::validation("Missing topic"));
+        }
+        let reference = format!("topic:{topic}");
+        self.mutate(|storage| {
+            storage.deleted_topics.insert(topic.to_owned());
+            Ok(Some(storage.remove_matching(|m| {
+                m.kind == super::MemoryKind::Experience
+                    && m.scope == super::MemoryScope::Episode
+                    && m.source == "tool_observation"
+                    && m.tags.iter().any(|tag| tag == "island-receipt")
+                    && m.evidence.contains(&reference)
+            })))
+        })
+        .await
+        .map(|n| n.unwrap_or_default())
     }
 
     /// Validate and revoke the confirmed snapshot in one locked write.

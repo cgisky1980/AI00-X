@@ -35,6 +35,28 @@ struct RunningEncoder {
 static ENCODER: Mutex<Option<RunningEncoder>> = Mutex::const_new(None);
 const IDLE: Duration = Duration::from_secs(90);
 
+// Linearize privacy changes with the final SQLite insert, never with inference.
+static SAVE_EPOCH: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+#[tauri::command]
+pub fn island_images_cancel_pending() -> Result<(), String> {
+    let mut epoch = SAVE_EPOCH.lock().map_err(|_| "无法取消截图保存")?;
+    *epoch = epoch.wrapping_add(1);
+    Ok(())
+}
+
+fn commit_if_current(
+    epoch: &std::sync::Mutex<u64>,
+    expected: u64,
+    commit: impl FnOnce() -> rusqlite::Result<bool>,
+) -> Result<bool, String> {
+    let current = epoch.lock().map_err(|_| "无法保存截图索引")?;
+    if *current != expected {
+        return Ok(false);
+    }
+    commit().map_err(|_| "无法保存截图索引".to_owned())
+}
+
 pub(crate) fn shutdown_encoder() {
     if let Ok(mut slot) = ENCODER.try_lock() {
         slot.take();
@@ -419,6 +441,7 @@ pub async fn island_images_query(
     image: Option<String>,
     save: bool,
 ) -> Result<ImageResult, String> {
+    let save_epoch = *SAVE_EPOCH.lock().map_err(|_| "无法访问截图索引")?;
     if topic.is_empty()
         || text.chars().count() > 100
         || (image.is_none() && (text.is_empty() || save))
@@ -469,15 +492,16 @@ pub async fn island_images_query(
             return Err("索引已清除".to_string());
         }
         if save {
-            let saved = insert(
-                &db,
-                &topic,
-                revision,
-                &digest.ok_or("缺少截图")?,
-                &text,
-                vector.as_deref().ok_or("缺少向量")?,
-            )
-            .map_err(|_| err)?;
+            let saved = commit_if_current(&SAVE_EPOCH, save_epoch, || {
+                insert(
+                    &db,
+                    &topic,
+                    revision,
+                    digest.as_deref().ok_or(rusqlite::Error::InvalidQuery)?,
+                    &text,
+                    vector.as_deref().ok_or(rusqlite::Error::InvalidQuery)?,
+                )
+            })?;
             if !saved {
                 return Err("已取消保存".into());
             }

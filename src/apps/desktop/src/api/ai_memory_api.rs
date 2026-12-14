@@ -226,6 +226,20 @@ pub async fn island_private_chat(prompt: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub async fn forget_island_receipts(
+    path_manager: State<'_, Arc<PathManager>>,
+    topic: String,
+) -> Result<usize, String> {
+    let manager = AIMemoryManager::new(path_manager.inner().clone())
+        .await
+        .map_err(|e| e.to_string())?;
+    manager
+        .forget_island_receipts(&topic)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn forget_island_preferences(
     path_manager: State<'_, Arc<PathManager>>,
     plan: HashMap<String, String>,

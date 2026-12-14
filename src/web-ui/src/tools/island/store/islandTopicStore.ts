@@ -152,6 +152,7 @@ export const useIslandTopicStore = create<IslandTopicState>()(persist((set, get)
     // 话题删除连带清掉按话题加密保存的受控浏览器状态（P3.4）。
     void invoke('island_browser_state_delete', { topicId }).catch(() => {})
     void invoke('island_images_clear', { topic: topicId }).catch(() => {})
+    void invoke('forget_island_receipts', { topic: topicId }).catch(() => {})
     const topics = state.topics.filter(t => t.id !== topicId)
     const fallback = state.previousTopicId && state.previousTopicId !== topicId
       ? state.previousTopicId

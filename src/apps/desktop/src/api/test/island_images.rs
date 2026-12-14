@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn paused_save_cannot_commit_after_resume() {
+    let epoch = std::sync::Mutex::new(0);
+    let db = open(Path::new(":memory:")).unwrap();
+    let vector = normalize(vec![1.; DIM]).unwrap();
+    let save = || insert(&db, "a", 0, b"digest", "private", &vector);
+    *epoch.lock().unwrap() += 1;
+    assert!(!commit_if_current(&epoch, 0, save).unwrap());
+    assert!(search(&db, "a", Some(&vector), "").unwrap().is_empty());
+    assert!(commit_if_current(&epoch, 1, save).unwrap());
+}
+
+#[test]
 fn topic_and_model_isolation_dedup_and_late_write() {
     let mut db = open(Path::new(":memory:")).unwrap();
     assert!(direct_matches(&db, "a", "missing")

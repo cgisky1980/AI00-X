@@ -153,6 +153,9 @@ pub struct MemoryStorage {
     /// Inactive versions grouped by stable card ID. Never exposed to recall.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub revisions: HashMap<String, Vec<AIMemory>>,
+    /// Topic IDs only. Prevent in-flight receipts from recreating deleted history.
+    #[serde(default, skip_serializing_if = "std::collections::HashSet::is_empty")]
+    pub deleted_topics: std::collections::HashSet<String>,
 }
 
 impl MemoryStorage {
@@ -163,6 +166,7 @@ impl MemoryStorage {
             metadata: HashMap::new(),
             revoked: HashMap::new(),
             revisions: HashMap::new(),
+            deleted_topics: std::collections::HashSet::new(),
         }
     }
 
