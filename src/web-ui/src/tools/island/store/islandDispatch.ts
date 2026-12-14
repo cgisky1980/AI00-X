@@ -77,6 +77,74 @@ export async function searchKeywords(text: string, modelId = islandModel()): Pro
   }
 }
 
+/**
+ * 灵动岛输入的非路由语义面：批准/验收/停播、进度询问、网页总结、长期偏好、选项指代。
+ *
+ * 全部交给模型判断：同一件事在任何语言里都不止一种说法，词表必然漏，多语言更没法维护。
+ * 一次调用返回全部字段，避免每个面各发一次请求；模型不可用时返回默认值（不误触发控制）。
+ */
+export interface IslandFacets {
+  control: 'none' | 'approve' | 'accept' | 'stop-speech'
+  statusQuestion: boolean
+  pageSummary: boolean
+  preference: 'none' | 'explicit' | 'confirm'
+  askChoice: 'none' | 'second' | 'previous' | 'command'
+}
+
+export const emptyFacets: IslandFacets = {
+  control: 'none', statusQuestion: false, pageSummary: false, preference: 'none', askChoice: 'none',
+}
+
+const facetPrompt = [
+  '你是输入分类器。读懂用户这句话的意图，只输出一个 JSON 对象，不要解释、不要围栏。',
+  '字段：',
+  '{"control":"none|approve|accept|stop-speech","statusQuestion":true|false,"pageSummary":true|false,"preference":"none|explicit|confirm","askChoice":"none|second|previous|command"}',
+  'control：要你闭嘴/别念了/停止播报=stop-speech；批准或同意已给出的计划=approve；验收或确认交付=accept；其余=none。',
+  'statusQuestion：在问已在进行中的委托做到哪了、还剩什么、谁在忙。',
+  'pageSummary：要求总结当前网页/页面/截图的内容。',
+  'preference：明确让记住长期偏好=explicit；只说「以后/今后」但没让记=confirm；只针对本次或否定记忆=none。',
+  'askChoice：用「第二个/上一个」这类指代回答选项=second 或 previous；在下命令=command；其余=none。',
+  '按语义判断，不要求出现某个固定词；用户可能用任何语言或口语。',
+].join('\n')
+
+/** 解析模型输出：容忍围栏与多余文本，只取第一个 JSON 对象。 */
+function parseFacets(text: string): IslandFacets {
+  const start = text.indexOf('{')
+  const end = text.lastIndexOf('}')
+  if (start < 0 || end <= start) return emptyFacets
+  try {
+    const raw = JSON.parse(text.slice(start, end + 1)) as Partial<IslandFacets>
+    const control = ['approve', 'accept', 'stop-speech'].includes(String(raw.control)) ? raw.control as IslandFacets['control'] : 'none'
+    const preference = ['explicit', 'confirm'].includes(String(raw.preference)) ? raw.preference as IslandFacets['preference'] : 'none'
+    const askChoice = ['second', 'previous', 'command'].includes(String(raw.askChoice)) ? raw.askChoice as IslandFacets['askChoice'] : 'none'
+    return {
+      control,
+      statusQuestion: raw.statusQuestion === true,
+      pageSummary: raw.pageSummary === true,
+      preference,
+      askChoice,
+    }
+  } catch {
+    return emptyFacets
+  }
+}
+
+export async function classifyIslandFacets(text: string, modelId = islandModel()): Promise<IslandFacets> {
+  if (!text.trim()) return emptyFacets
+  try {
+    const reply = await aiApi.completeOnce({
+      modelId,
+      timeoutSecs: 15,
+      history: [],
+      systemPrompt: facetPrompt,
+      userPrompt: text,
+    })
+    return parseFacets(reply.text)
+  } catch {
+    return emptyFacets
+  }
+}
+
 /** 宿主侧纯检索（不抓正文）：灵动岛快问快答先搜再答。 */
 export async function searchWeb(query: string, maxResults = 5): Promise<SearchOutcome> {
   if (!isTauri()) return { status: 'failed', results: [], error: '仅桌面端可用' }

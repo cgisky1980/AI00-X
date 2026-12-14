@@ -214,6 +214,9 @@ export interface SubmitOptions {
   semantic?: boolean
   local?: IslandRoute
   project?: { id: string; name: string }
+  /** 非路由语义面由模型判定（classifyIslandFacets），宿主不再按词面判断。 */
+  control?: 'none' | 'approve' | 'accept' | 'stop-speech'
+  statusQuestion?: boolean
 }
 export interface DispatchOutcome {
   desk: Desk
@@ -221,31 +224,6 @@ export interface DispatchOutcome {
   replyId?: string
   execution?: 'launch' | 'uiTask'
   target?: LaunchTarget
-}
-
-const STOP_SPEECH_RE = /停止播报|别说了|安静|闭嘴|不要播报|别播报|用文字说|别念了|别念|不要念了|别读了|不要读了/
-const CONTINUE_RE = /继续|保持|不变|接着/
-
-/** 播报停止请求；供「转写先到」快路径与分发器共用，避免两处词表漂移。 */
-export function isStopSpeechRequest(text: string) {
-  return STOP_SPEECH_RE.test(text) && !CONTINUE_RE.test(text)
-}
-
-const APPROVAL_RE = /^(批准|同意|通过计划|计划通过|可以开工|开始执行|按计划执行|确认计划)/
-const ACCEPTANCE_RE = /^(验收|确认完成|通过验收|接收交付)/
-
-/** 批准请求；批准入口只在工作台计划卡。 */
-export function isApprovalRequest(text: string) {
-  return APPROVAL_RE.test(text.trim())
-}
-
-/** 验收请求；验收入口只在工作台计划卡。 */
-export function isAcceptanceRequest(text: string) {
-  return ACCEPTANCE_RE.test(text.trim())
-}
-
-export function isPageSummary(text: string) {
-  return /总结|概括|归纳|提炼|摘要|summari[sz]e/i.test(text) && /网页|页面|网站|这篇|浏览器|\bpage\b|\bwebsite\b/i.test(text)
 }
 
 export function submit(desk: Desk, input: string, source: Message['source'], options: SubmitOptions = {}): DispatchOutcome {
@@ -263,23 +241,14 @@ export function submit(desk: Desk, input: string, source: Message['source'], opt
     },
     action,
   })
-  if (!options.semantic && isStopSpeechRequest(text)) {
+  if (!options.semantic && options.control === 'stop-speech') {
     // 多意图：「别停调研，我是说别念了。刚才那份提纲做到哪了？」
-    // 只停播报，不停止任务；若同句还有状态问题，一并回答。
-    const statusClause = text
-      .split(/[，,。；;]/)
-      .map(part => part.trim())
-      .filter(part => /做到哪|到哪了|进度|怎么样了|完成了吗|还剩|还在/.test(part))
-      .pop()
-    const statusHits = statusClause ? live.filter(t => matches(t, statusClause)) : []
-    const status = statusHits.length
-      ? statusHits.map(t => t.title + ' · ' + t.owner + ' · ' + labels[t.phase] + (t.waiting ? ' · ' + t.waiting : '')).join('\n')
-      : ''
-    const taskNote = /(别|不要|先别).{0,4}停/.test(text) && !/停止播报|别播报|不要播报/.test(text)
-      ? '任务未停。'
+    // 只停播报，不停止任务；同句要是还在问进度，由 statusQuestion 一并回答。
+    const status = options.statusQuestion
+      ? live.map(t => t.title + ' · ' + t.owner + ' · ' + labels[t.phase] + (t.waiting ? ' · ' + t.waiting : '')).join('\n')
       : ''
     return reply(
-      ['已停止播报。', taskNote, status].filter(Boolean).join('\n'),
+      ['已停止播报。', status].filter(Boolean).join('\n'),
       desk.tickets,
       undefined,
       'stop-speech',
@@ -356,13 +325,13 @@ export function submit(desk: Desk, input: string, source: Message['source'], opt
   const selected = options.target ? desk.tickets.find(t => t.id === options.target) : undefined
 
   // 批准/验收只有工作台计划卡一个入口：岛上只指路，绝不代替人点。
-  if (isApprovalRequest(text)) {
+  if (options.control === 'approve') {
     const target = live.find(t => t.approvalPending) ?? live.find(t => t.phase === 'question' && t.waiting === PLAN_APPROVAL_WAITING)
     return reply(target
       ? `批准入口在工作台计划卡：请在计划卡里批准「${target.title}」。`
       : '当前没有待批准的委托。')
   }
-  if (isAcceptanceRequest(text)) {
+  if (options.control === 'accept') {
     const target = live.find(t => t.phase === 'review')
     return reply(target
       ? `验收入口在工作台计划卡：请核对「${target.title}」的交付物后点验收。`
@@ -371,12 +340,8 @@ export function submit(desk: Desk, input: string, source: Message['source'], opt
 
   // Status questions end with 停/还 etc.; answer the real state before the
   // stop/reassign rules can read them as commands.
-  if (!options.semantic && /还剩|进度|谁在|在忙|哪些委托|怎么样了|停了吗|停没停|还没停|完成了吗|到哪了/.test(text)) {
-    const owner = assistants.find(a => text.includes(a))
-    const global = /还剩|进度|谁在|在忙|哪些委托/.test(text)
-    const tickets = global
-      ? live.filter(t => !owner || t.owner === owner)
-      : selected ? [selected] : named.length ? named : live.filter(t => !owner || t.owner === owner)
+  if (!options.semantic && options.statusQuestion) {
+    const tickets = selected ? [selected] : named.length ? named : live
     return reply(tickets.length
       ? tickets.map(t => t.title + ' · ' + t.owner + ' · ' + labels[t.phase] + (t.waiting ? ' · ' + t.waiting : '')).join('\n')
       : '目前没有进行中的委托。')

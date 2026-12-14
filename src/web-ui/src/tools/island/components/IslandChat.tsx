@@ -16,13 +16,13 @@ import type { AiCompleteOnceStreamRequest } from '@/infrastructure/api/service-a
 import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/DshAPI'
 import {
   forgetIslandMemories, isIslandMemoryWithheld, memoryCommand, memoryEpoch, planIslandForget,
-  browserOperation, correctionNeedsConfirmation, preferenceQuestion, readPreference,
+  browserOperation, preferenceQuestion, readPreference,
   implicitPreference, retainExperience, saveIslandPreference, sensitiveMemory,
   setIslandMemoryWithheld, skipIslandMemory, type ToolReceipt,
 } from '../store/islandMemory'
 import {
-  active, intentLabels, isAcceptanceRequest, isApprovalRequest, labels, transition,
-  isPageSummary, submit, newTicket,
+  active, intentLabels, labels, transition,
+  submit, newTicket,
   type Desk, type DispatchOutcome, type IntentGuess, type Ticket,
 } from '../store/concierge'
 import { updateTicket, useConcierge } from '../store/conciergeStore'
@@ -36,7 +36,7 @@ import { chatLanguageLabel, directSearchReply, groundedSearchReply, readChatSear
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { allowChatSearch, clarificationSlot, classifyIslandText, decideIslandRequest, islandModel, navigationTarget, resolveJevDecision, navigationUrl, runIslandTurn, searchKeywords, searchWeb, fullLaunch, type Decision, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, islandModel, navigationTarget, resolveJevDecision, navigationUrl, runIslandTurn, searchKeywords, searchWeb, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -53,19 +53,7 @@ import {
 } from '../store/islandCua'
 
 
-/** 「这次/本次/当前」类选择只属于当前题，绝不写长期偏好。 */
-const EPHEMERAL_RE = /这次|本次|当前|这一回|(?:不要|别|不用|不必)(?:再)?记(?:住|录)?/
-/** 明确的长期偏好指令；只有「记住/记一下…」才是用户显式授权。 */
-const STRONG_PREFERENCE_RE = /^(?:请|请帮我|帮我|你)?(?:记住|记一下|记下来|记着)[，：:\s]*/
-/** 只说了「以后/今后…」但没有「记住」等明确指令：先确认。 */
-const WEAK_PREFERENCE_RE = /^(?:以后|今后|往后)[，,\s]*(?:请|你|叫我|称呼我|回答我时|回复我时|默认)/
-
-function preferenceKind(text: string): 'explicit' | 'confirm' | 'none' {
-  if (EPHEMERAL_RE.test(text) || skipIslandMemory(text)) return 'none'
-  if (STRONG_PREFERENCE_RE.test(text)) return 'explicit'
-  if (WEAK_PREFERENCE_RE.test(text) || correctionNeedsConfirmation(text)) return 'confirm'
-  return 'none'
-}
+/** 长期偏好/确认由模型判定（classifyIslandFacets.preference），宿主不保留词表。 */
 
 type ForgetPlan = Awaited<ReturnType<typeof planIslandForget>>
 
@@ -106,6 +94,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const directedTicket = useRef<{ id: string; topicId: string; text: string } | undefined>(undefined)
   /** 只允许同一话题的结构化参数直接补全，其余输入交给 JEV。 */
   const pendingTool = useRef<{ topicId: string; kind: PendingAction; base: string } | undefined>(undefined)
+  /** 本轮模型判定的语义面（停播/批准/网页总结/偏好），finish 与 dispatch 共用。 */
+  const currentFacets = useRef<IslandFacets>(emptyFacets)
   const ticket = tasks.find(item => item.id === target)
   const stopPending = useRef(new Set<string>())
   // finish() 在 hook 之前定义，流式播报通过这个 ref 取到最新的 voice。
@@ -489,7 +479,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const pendingSlot = pendingTool.current?.topicId === topicId ? pendingTool.current : undefined
       const skipHistory = isIslandMemoryWithheld() || skipIslandMemory(requestText)
       const persona = buildPersonaPrompt(getIslandPersona(), 'chat')
-      const page = isPageSummary(requestText)
+      const page = currentFacets.current.pageSummary
       const window = materials.filter(item => item.window?.processId).at(-1)?.window
       const documentText = page && window?.processId
         ? await invoke<string | null>('island_read_document', { windowId: window.windowId, processId: window.processId }).catch(() => null)
@@ -552,7 +542,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         topicId,
         taskId: tasks.find(item => item.id === target && item.goal?.topicId === topicId)?.taskId,
         utterance: requestText,
-        allowMemory: !vision && !isPageSummary(requestText) && !materials.some(item => item.image),
+        allowMemory: !vision && !currentFacets.current.pageSummary && !materials.some(item => item.image),
         history,
         slots: pendingSlot ? { pendingTool: `${pendingSlot.kind}（等待参数）` } : undefined,
         toolBack: material.text,
@@ -772,10 +762,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       return { text: '', speak: false, handled: true }
     }
+    // 非路由语义面一次模型判定：停播/批准/验收、进度询问、网页总结、长期偏好、选项指代。
+    const facets = await classifyIslandFacets(text)
+    currentFacets.current = facets
     if (!dest?.startsWith('ask:')) {
       const slot = preferenceQuestion(text)
       const suggestion = implicitPreference(text)
-      const preference = /[，,；;。].*(?:再|并且|然后|接着)/.test(text) ? 'none' : preferenceKind(text)
+      const preference = facets.preference
       if (slot || suggestion || preference !== 'none') {
         pendingTool.current = undefined
         if (slot) {
@@ -787,12 +780,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
     }
     const viewedId = source === '语音' ? recordingTask.current : target
-    return runIslandTurn(requestId, () => dispatch(text, source, dest, intent, requestId, selection, viewedId))
+    return runIslandTurn(requestId, () => dispatch(text, source, dest, intent, requestId, selection, viewedId, facets))
   }
 
   async function dispatch(text: string, source: '文字' | '语音', dest: string | undefined, intent: IntentGuess | undefined, requestId: string,
-    selection: typeof directedTicket.current, viewedId?: string) {
-    const singleControl = /^(?:停止播报|别念了|别读了|闭嘴|停止朗读)[。！!\s]*$/.test(text.trim())
+    selection: typeof directedTicket.current, viewedId: string | undefined, facets: IslandFacets) {
+    const singleControl = facets.control === 'stop-speech'
 
     // Memory controls are handled before routing, topic creation and summarization.
 
@@ -887,9 +880,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const result = await answerIslandCua(conversation, text)
       if (result) return clarify(result, beginTurn().topicId)
     }
-    if (singleControl || isApprovalRequest(text) || isAcceptanceRequest(text)) {
+    if (facets.control !== 'none') {
       const turn = beginTurn()
-      const outcome = submit(baseDesk, text, source, { request: requestId, target: viewed?.id, intent })
+      const outcome = submit(baseDesk, text, source, {
+        request: requestId, target: viewed?.id, intent,
+        control: facets.control, statusQuestion: facets.statusQuestion,
+      })
       const reply = await finish(baseDesk, outcome, source, turn.topicId)
       return { ...reply, handled: true }
     }
