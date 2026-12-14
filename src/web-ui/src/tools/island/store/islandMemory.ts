@@ -12,7 +12,7 @@ const generic = new Set(['以后', '今后', '默认', '记住', '帮我', '我�
 function projectPreference(text: string) {
   const value = text.trim().replace(prefix, '').replace(/^(?:以后|今后|往后)[，,\s]*/, '')
   if (!value.includes('项目')) return
-  const match = value.match(/^(?:仅限|仅在|在|针对)?(?:项目[「【“]?([\w.-]+|[甲乙丙丁戊己庚辛壬癸]|[\p{Script=Han}]{2,12}(?=[，,：:」】”]))[」】”]?|([\w.-]+|[\p{Script=Han}]{1,12}?)项目)(?:里|中)?[，,：:\s]*(.+)$/u)
+  const match = value.match(/^(?:仅限|仅在|在|针对)?(?:项目[「【“]?([\w.-]+(?![\w.-])|[\p{Script=Han}]{2,12}(?=[，,：:」】”])|[甲乙丙丁戊己庚辛壬癸])[」】”]?|([\w.-]+|[\p{Script=Han}]{1,12}?)项目)(?:里|中)?[，,：:\s]*(.+)$/u)
   if (!match) return
   const name = normalize(match[1] || match[2])
   if (/^(?:这个|当前|所有|每个|该|任何|本|我的|不同)$/.test(name)) return
@@ -21,8 +21,10 @@ function projectPreference(text: string) {
 
 function matchesProject(name: string, query: string) {
   const compact = query.replace(/[「【“」】”\s]/g, '')
-  return compact.includes(name + '项目') || compact.split('项目').slice(1).some(rest =>
-    rest.startsWith(name) && !/^[\w.-]/.test(rest.slice(name.length)))
+  const parts = compact.split('项目')
+  return parts.slice(0, -1).some(part => part.endsWith(name)
+    && !(/[\w.-]/.test(name[0]) && /[\w.-]$/.test(part.slice(0, -name.length))))
+    || parts.slice(1).some(rest => rest.startsWith(name) && !/^[\w.-]/.test(rest.slice(name.length)))
 }
 
 function preferenceKey(text: string) {
@@ -300,6 +302,39 @@ export function turnMemoryReader() {
 
 function identifiers(text: string): string[] {
   return normalize(text).match(/\b[a-z]{1,12}[-_]?\d{2,}\b/g) ?? []
+}
+
+export function usableHistoryLine(line: string) {
+  const text = line.trim().replace(/^(?:用户|助手|系统)[：:]\s*/, '')
+  return !prefix.test(text) && !/^记住了[：:]/.test(text) && !sensitiveMemory(text)
+}
+
+/** Rank individual claims before the P2 budget is applied. Keep source order for corrections. */
+export function relevantSummary(summary: string | undefined, query: string, budget = 600) {
+  if (!summary) return ''
+  const keys = terms(query)
+  const codes = identifiers(query)
+  const lines = summary.split(/\n| \/ /).filter(usableHistoryLine).flatMap((line, index) => {
+    const project = projectPreference(line.replace(/^(?:用户|助手|系统)[：:]\s*/, ''))
+    if (project && !matchesProject(project.name, normalize(query))) return []
+    const ids = identifiers(line)
+    if (codes.length && ids.length && !ids.some(id => codes.includes(id))) return []
+    const score = [...terms(line)].filter(term => keys.has(term)).length
+      + (codes.some(id => ids.includes(id)) ? 10 : 0)
+    return [{ line, index, score }]
+  })
+  const hits = lines.filter(item => item.score > 0)
+  const ranked = hits.length ? hits.sort((a, b) => b.score - a.score || b.index - a.index)
+    : /继续|刚才|之前|接着|然后呢|这个|上次|刚刚|它|那个/.test(query) ? lines.reverse() : []
+  const selected = []
+  for (const item of ranked) {
+    const cost = Array.from(item.line).length + (selected.length ? 1 : 0)
+    if (!item.line.trim() || cost > budget) continue
+    selected.push(item)
+    budget -= cost
+    if (selected.length === 3) break
+  }
+  return selected.sort((a, b) => a.index - b.index).map(item => item.line).join('\n')
 }
 
 export async function recallIslandMemories(query: string, seen: string, read = getAllMemories) {

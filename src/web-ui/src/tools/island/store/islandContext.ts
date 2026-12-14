@@ -10,7 +10,8 @@
  * 工具结果 / 附件等资料由调用方单独拼在后面，不参与这里的预算，
  * 避免旧实现 `.slice(0, 3000)` 把 <tool_result> 从中间截断。
  */
-import { isIslandMemoryWithheld, recallExperience, receiptSummary, recallIslandMemories, skipIslandMemory, turnMemoryReader } from './islandMemory'
+import { isIslandMemoryWithheld, recallExperience, receiptSummary, recallIslandMemories, relevantSummary,
+  skipIslandMemory, turnMemoryReader, usableHistoryLine } from './islandMemory'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
 import { stripIslandToolCalls } from './islandEmotion'
@@ -131,13 +132,14 @@ export async function buildTurnContext(input: {
     ? input.history.map(message => ({ role: message.role, text: message.content }))
     : recentChat(topic).filter((message, index, list) =>
       !(index === list.length - 1 && message.role === 'user' && message.text.trim() === input.utterance.trim()))
-  const p1Lines = recent.map(message => `${roleLabel(message.role)}：${truncate(
+  const p1Lines = recent.filter(message => usableHistoryLine(message.text)).map(message => `${roleLabel(message.role)}：${truncate(
     message.role === 'assistant' ? stripIslandToolCalls(message.text) : message.text, MESSAGE_CHARS,
   )}`)
 
   // P2：摘要与已决定事项。
+  const summary = relevantSummary(topic?.summary, input.utterance, caps.p2 - chars('话题摘要：').length)
   const p2Lines = [
-    topic?.summary ? `话题摘要：${truncate(topic.summary, 600)}` : '',
+    summary ? `话题摘要：${truncate(summary, 600)}` : '',
     topic?.decisions.length ? `已决定：${truncate(topic.decisions.join('；'), 300)}` : '',
   ].filter(Boolean)
 

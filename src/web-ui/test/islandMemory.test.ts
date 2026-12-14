@@ -7,6 +7,8 @@ import { previousReceipt, previousReceiptQuery, recallExperience, retainExperien
 import { browserOperation, correctionNeedsConfirmation, preferenceQuestion, readPreference, receiptSummary } from '../src/tools/island/store/islandMemory'
 import type { IslandTopic } from '../src/tools/island/store/islandTopicStore'
 import { buildTurnContext } from '../src/tools/island/store/islandContext'
+import { buildTopicPrompt, buildConversationHistory } from '../src/tools/island/store/islandTopicContext'
+vi.mock('@/infrastructure/api/service-api/AIApi', () => ({ aiApi: {} }))
 import { embedMemoryQuery, getAllMemories } from '@/infrastructure/api/aiMemoryApi'
 
 vi.mock('../src/tools/todo/store/todoStore', () => ({ useTodoStore: {} }))
@@ -130,6 +132,33 @@ describe('灵动岛记忆管理', () => {
     expect(correctionNeedsConfirmation('默认浏览器改成Firefox')).toBe(true)
     expect(correctionNeedsConfirmation('这次改用英文回答')).toBe(false)
     expect(correctionNeedsConfirmation('帮我把文件改成英文')).toBe(false)
+  })
+
+  it('两条回答路径先筛摘要再截断，旧偏好指令与敏感原文不回流', async () => {
+    const topic: IslandTopic = {
+      id: 'late', title: '记住，叫我旧昵称', createdAt: 0, updatedAt: 1, decisions: [],
+      linkedTaskIds: [], linkedSessionIds: [],
+      summary: ['无关背景'.repeat(200), 'K222 的负责人是小马', 'K223 的负责人是小文',
+        '用户：记住，K223 的负责人是旧昵称', 'K223 的验证码为1234'].join('\n'),
+      messages: [{ id: 'old', role: 'user', kind: 'chat', source: '文字', at: 1, text: '记住，叫我旧昵称' }],
+    }
+    memories.topic = topic
+    const utterance = 'K223 的负责人是谁'
+    const result = await buildTurnContext({ topicId: topic.id, utterance })
+    for (const text of [result.text, buildTopicPrompt(topic.id, utterance)]) {
+      expect(text).toContain('小文')
+      expect(text).not.toMatch(/小马|旧昵称|验证码|无关背景/)
+    }
+    expect(buildConversationHistory(topic)).toEqual([])
+    expect((await buildTurnContext({ topicId: topic.id, utterance: '接着说' })).text).toContain('小文')
+  })
+
+  it('项目代号不按前后缀串召回', async () => {
+    await saveIslandPreference('记住，项目Alpha用日语回答')
+    for (const query of ['项目AlphaX的回答语言', 'XAlpha项目的回答语言']) {
+      expect(await recallIslandMemories(query, '')).toEqual([])
+    }
+    expect(await recallIslandMemories('项目Alpha的回答语言', '')).toHaveLength(1)
   })
 
   it('同一类称呼偏好会更新旧卡，不会并存冲突卡', async () => {

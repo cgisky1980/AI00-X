@@ -478,7 +478,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         slots: pendingSlot ? { pendingTool: `${pendingSlot.kind}（等待参数）` } : undefined,
       })
       const skipHistory = isIslandMemoryWithheld() || skipIslandMemory(requestText)
-      const background = skipHistory ? undefined : buildTopicPrompt(topicId)
+      const background = skipHistory ? undefined : buildTopicPrompt(topicId, requestText)
       const persona = buildPersonaPrompt(getIslandPersona(), 'chat')
       const systemPrompt = [background, persona].filter(Boolean).join('\n\n')
       const page = isPageSummary(requestText)

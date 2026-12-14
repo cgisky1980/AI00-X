@@ -2,6 +2,7 @@ import { aiApi, type AiCompleteOnceRequest } from '@/infrastructure/api/service-
 import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
 import { stripIslandToolCalls } from './islandEmotion'
+import { isIslandMemoryWithheld, memoryEpoch, relevantSummary, usableHistoryLine } from './islandMemory'
 
 function recentStart(messages: { role: string }[]) {
   const starts = messages.flatMap((m, i) => m.role === 'user' ? [i] : [])
@@ -28,7 +29,7 @@ function linkedTaskTitles(topic: IslandTopic) {
 
 export function buildConversationHistory(topic?: IslandTopic): NonNullable<AiCompleteOnceRequest['history']> {
   const messages = (topic?.messages ?? [])
-    .filter(message => message.kind === 'chat' && message.source !== '系统' && message.text.trim())
+    .filter(message => message.kind === 'chat' && message.source !== '系统' && message.text.trim() && usableHistoryLine(message.text))
     .flatMap(({ role, text }) => {
       const content = truncate(role === 'assistant' ? stripIslandToolCalls(text) : text, 2000)
       return role === 'system' || !content ? [] : [{ role, content }]
@@ -37,12 +38,13 @@ export function buildConversationHistory(topic?: IslandTopic): NonNullable<AiCom
 }
 
 /** 普通回答的背景资料。会话消息通过独立的 role 字段传给模型。 */
-export function buildTopicPrompt(topicId?: string): string | undefined {
+export function buildTopicPrompt(topicId?: string, query = '继续'): string | undefined {
   const topic = useIslandTopicStore.getState().getTopic(topicId)
   if (!topic) return undefined
   const tasks = linkedTaskTitles(topic)
-  const lines: string[] = [`当前话题：${topic.title}`]
-  if (topic.summary) lines.push(`话题摘要：${topic.summary}`)
+  const lines: string[] = usableHistoryLine(topic.title) ? [`当前话题：${topic.title}`] : []
+  const summary = relevantSummary(topic.summary, query)
+  if (summary) lines.push(`话题摘要：${truncate(summary, 600)}`)
   if (topic.decisions.length) lines.push(`已决定：${topic.decisions.join('；')}`)
   if (tasks.length) lines.push(`关联任务：${tasks.join('；')}`)
   return lines.join('\n')
@@ -55,7 +57,7 @@ function fallbackSummary(topic: IslandTopic, earlier: IslandTopic['messages']) {
     .map(message => `${roleLabel(message.role)}：${truncate(message.text, 80)}`)
     .join(' / ')
   return [
-    `目标：${topic.title}`,
+    usableHistoryLine(topic.title) ? `目标：${topic.title}` : '',
     `已决定事项：${topic.decisions.length ? topic.decisions.join('；') : '暂无'}`,
     `关联任务：${tasks.length ? tasks.join('；') : '暂无'}`,
     `可回溯摘要：${digest || '暂无'}`,
@@ -69,16 +71,7 @@ const SUMMARY_PROMPT = [
   '区分用户陈述与助手建议。合并重复事实，用更新的明确说法替代旧说法。不要编造。',
 ].join('\n')
 
-export function relevantSummary(summary: string | undefined, query: string) {
-  const terms = new Set(query.toLowerCase().match(/[a-z0-9]{2,}/g) ?? [])
-  for (const match of query.matchAll(/(?=([\u3400-\u9fff]{2}))/g)) terms.add(match[1])
-  return (summary ?? '').split(/\n| \/ /).map(line => ({
-    line, score: [...terms].filter(term => line.toLowerCase().includes(term)).length,
-  })).filter(item => item.score > 0).sort((a, b) => b.score - a.score)
-    .slice(0, 3).map(item => item.line).join('\n')
-}
-
-import { isIslandMemoryWithheld, memoryEpoch } from './islandMemory'
+export { relevantSummary } from './islandMemory'
 
 /** 超出最近四轮的对话异步进入滚动摘要。 */
 export async function rollTopicSummary(topicId: string, modelId = 'primary'): Promise<void> {
@@ -86,7 +79,8 @@ export async function rollTopicSummary(topicId: string, modelId = 'primary'): Pr
   const revision = memoryEpoch()
   const topic = useIslandTopicStore.getState().getTopic(topicId)
   if (!topic) return
-  const chat = topic.messages.filter(m => m.kind === 'chat' && m.source !== '系统' && m.role !== 'system' && m.text.trim())
+  const chat = topic.messages.filter(m => m.kind === 'chat' && m.source !== '系统' && m.role !== 'system'
+    && m.text.trim() && usableHistoryLine(m.text))
   const earlier = chat.slice(0, recentStart(chat))
     .map(m => ({ ...m, text: m.role === 'assistant' ? stripIslandToolCalls(m.text) : m.text }))
   if (!earlier.length) return
@@ -98,8 +92,8 @@ export async function rollTopicSummary(topicId: string, modelId = 'primary'): Pr
       .join('\n')
     const tasks = linkedTaskTitles(topic)
     const userPrompt = [
-      `话题标题：${topic.title}`,
-      `已有摘要：${topic.summary || '无'}`,
+      `话题标题：${usableHistoryLine(topic.title) ? topic.title : '无'}`,
+      `已有摘要：${topic.summary.split(/\n| \/ /).filter(usableHistoryLine).join('\n') || '无'}`,
       `已决定事项：${topic.decisions.length ? topic.decisions.join('；') : '暂无'}`,
       `关联任务：${tasks.length ? tasks.join('；') : '暂无'}`,
       '较早对话（区分用户亲口陈述和助手建议，保留改口及有效期）：',
