@@ -13,8 +13,10 @@
  * + 生成两侧常量」后，只剩 html/entry 与 vite input 需要手改，并由
  * `scripts/check-app-windows.mjs` 兜底校验。
  *
- * 注意：本表只覆盖「标准应用窗口」。`overlay` / `underlays` / `loader` / `preview`
- * 这类特殊窗口（透明穿透 / 无边框 / 置顶 / 不可缩放）保留各自实现，不进本表。
+ * 注意：本表只覆盖「标准应用窗口」。`overlay` / `underlays` / `preview`
+ * 这类特殊窗口（透明穿透 / 无边框 / 置顶 / 不可缩放）保留各自实现，不进本表；
+ * `loader`（登录/初始化主窗口）由 tauri.conf.json 静态声明，外壳与标准窗口统一
+ * （无边框 + 自绘标题栏，默认不置顶）。
  *
  * 用法：`pnpm run generate-app-windows`
  * 触发：`pnpm run generate-all`（prebuild 链路）会自动执行。
@@ -140,8 +142,10 @@ function generateRust(windows) {
 //! \`pnpm run generate-app-windows\`。
 //! 前端 TS 侧对应 \`src/web-ui/src/infrastructure/windows/windowRegistry.ts\`。
 //!
-//! 只覆盖「标准应用窗口」。overlay / underlays / loader / preview 这类特殊窗口
-//! （透明穿透 / 无边框 / 置顶 / 不可缩放）保留各自实现，不进本表。
+//! 只覆盖「标准应用窗口」。overlay / underlays / preview 这类特殊窗口
+//! （透明穿透 / 无边框 / 置顶 / 不可缩放）保留各自实现，不进本表；
+//! loader（登录/初始化主窗口）由 tauri.conf.json 静态声明，外壳与标准窗口统一
+//! （无边框 + 自绘标题栏，默认不置顶）。
 
 /// 一个标准应用窗口的静态描述。
 ///

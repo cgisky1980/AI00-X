@@ -141,7 +141,7 @@ export function AuthGuard({ children }: { children: ReactNode }) {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center" style={{ background: 'var(--color-bg-base)' }}>
+      <div className="h-full w-full flex items-center justify-center" style={{ background: 'var(--color-bg-primary)' }}>
         <div className="animate-spin w-8 h-8 border-2 rounded-full" style={{ borderColor: 'var(--color-accent-500)', borderTopColor: 'transparent' }} />
       </div>
     );
@@ -160,7 +160,7 @@ export function GuestGuard({ children }: { children: ReactNode }) {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center" style={{ background: 'var(--color-bg-base)' }}>
+      <div className="h-full w-full flex items-center justify-center" style={{ background: 'var(--color-bg-primary)' }}>
         <div className="animate-spin w-8 h-8 border-2 rounded-full" style={{ borderColor: 'var(--color-accent-500)', borderTopColor: 'transparent' }} />
       </div>
     );

@@ -14,9 +14,170 @@ html, body, #root {
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background-color: transparent;
+  background-color: var(--color-bg-primary);
   color: var(--color-text-primary);
   font-family: var(--font-family-sans);
+}
+
+/* ==== 统一窗口外壳（与 web-ui WindowTitleBar 同构） ====
+ * 无边框窗口（decorations:false）+ 40px 自绘标题栏；DWM 系统阴影由 builder
+ * 默认 shadow(true) 提供，窗口实色非透明。结构与尺寸逐项对齐 web-ui
+ * infrastructure/windows/WindowTitleBar.scss，避免 loader 与其他窗口漂移。 */
+.app-window-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background-color: var(--color-bg-primary);
+  color: var(--color-text-primary);
+}
+
+.app-window-shell__content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.app-window-titlebar {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 40px;
+  padding: 0 var(--size-gap-2);
+  gap: var(--size-gap-1);
+  user-select: none;
+  background-color: var(--color-bg-shell);
+  border-bottom: var(--style-stroke-width, 1px) solid var(--border-subtle);
+}
+
+.app-window-titlebar__brand {
+  flex-shrink: 0;
+}
+
+.app-window-titlebar__title {
+  font-size: var(--font-size-base);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.app-window-titlebar__spacer {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+}
+
+.app-window-titlebar__actions,
+.app-window-titlebar__tools {
+  display: flex;
+  align-items: center;
+  gap: var(--size-gap-1);
+  flex-shrink: 0;
+}
+
+.app-window-titlebar__lang-btn {
+  height: 24px;
+  padding: 0 var(--size-gap-2);
+  border: none;
+  border-radius: var(--size-radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--easing-standard),
+    background-color var(--motion-fast) var(--easing-standard);
+}
+
+.app-window-titlebar__lang-btn:hover {
+  color: var(--color-text-primary);
+  background-color: var(--element-bg-subtle);
+}
+
+.app-window-titlebar__tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--size-radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition:
+    color var(--motion-fast) var(--easing-standard),
+    background-color var(--motion-fast) var(--easing-standard);
+}
+
+.app-window-titlebar__tool-btn:hover {
+  color: var(--color-accent-400);
+  background-color: var(--element-bg-soft);
+}
+
+.app-window-titlebar__tool-btn.is-active {
+  color: var(--color-accent);
+}
+
+.app-window-titlebar__lang-btn:focus-visible,
+.app-window-titlebar__tool-btn:focus-visible,
+.app-window-controls__btn:focus-visible {
+  outline: 2px solid var(--color-accent-400);
+  outline-offset: 2px;
+}
+
+.app-window-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--size-gap-0-5);
+  flex-shrink: 0;
+}
+
+.app-window-controls__btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--size-radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) var(--easing-standard),
+    border-color var(--motion-fast) var(--easing-standard),
+    color var(--motion-fast) var(--easing-standard);
+}
+
+.app-window-controls__btn svg {
+  display: block;
+  flex-shrink: 0;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.5;
+  transition: stroke-width var(--motion-base) var(--easing-standard);
+}
+
+.app-window-controls__btn:hover {
+  background-color: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+  border-color: var(--border-medium);
+}
+
+.app-window-controls__btn:hover svg {
+  stroke-width: 2.5;
+}
+
+.app-window-controls__btn:active {
+  opacity: 0.8;
+}
+
+.app-window-controls__btn--close:hover {
+  color: var(--color-error);
 }
 
 /* ==== 页面基础类（token 化） ====
@@ -70,15 +231,6 @@ input[type="email"] {
 
 input:focus {
   border-color: var(--input-border-focus);
-}
-
-/* ==== 透明无边框窗口悬浮卡（loader 专属） ====
- * 窗口 transparent + shadow:false，阴影只能由 webview 内 CSS 绘制。
- * 阴影必须在卡片外 20px 透明 gutter（页面外层 p-5 / m-5）内自然衰减完毕，
- * 否则会被窗口边缘硬切成方形暗环（模糊半径 ≤ gutter 宽度）。
- * 颜色经 --color-overlay color-mix，明暗两档主题下均保持深色。 */
-.loader-card {
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--color-overlay) 60%, transparent);
 }
 
 /* 登录门面 lockup 放大：印 64px 时 wordmark 同步升档（默认 name=base/sub=2xs 过小） */

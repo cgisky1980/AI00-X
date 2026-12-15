@@ -12,11 +12,12 @@
 //!
 //! # 覆盖范围
 //!
-//! 仅「标准应用窗口」（有边框、可缩放、可居中）。`overlay` / `underlays` /
-//! `loader` / `preview` 这类特殊窗口（透明穿透 / 无边框 / 置顶 / 不可缩放）
-//! 保留各自实现——但本模板的 spec 已含 `decorations` / `resizable` /
-//! `transparent` / `always_on_top` / `skip_taskbar` 开关，将来若要并入
-//! preview 之类，只需往 JSON 加一条即可。
+//! 仅「标准应用窗口」（无边框、可缩放、可居中）。`overlay` / `underlays` /
+//! `preview` 这类特殊窗口（透明穿透 / 置顶 / 不可缩放）保留各自实现；
+//! `loader`（登录/初始化主窗口）仍由 tauri.conf.json 静态声明，但外壳与
+//! 标准窗口统一（无边框 + 自绘标题栏，默认不置顶）。本模板的 spec 已含
+//! `decorations` / `resizable` / `transparent` / `always_on_top` /
+//! `skip_taskbar` 开关，将来若要并入 preview 之类，只需往 JSON 加一条即可。
 
 use ai00_x_core::service::config::server_endpoints::local_web_origin;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};

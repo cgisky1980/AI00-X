@@ -15,6 +15,7 @@ const SKIN_MODE_STORAGE_KEY = "ai00-x:skin-mode";
 const THEME_SELECTION_STORAGE_KEY = "ai00-x:theme-selection";
 const USER_SKIN_STYLE_ID = "ai00-skin";
 const SETTINGS_SYNC_CHANNEL = "ai00-x-settings-sync";
+export const SKIN_CHANGED_EVENT = "ai00x-skin-changed";
 
 const LEGACY_SKIN_ALIAS: Record<string, string> = {
   "soot-lime": "obsidian-atelier",
@@ -29,7 +30,7 @@ interface SettingsSyncMessage {
 
 let initialized = false;
 
-function isTauriEnv(): boolean {
+export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
@@ -124,6 +125,40 @@ function applySkinToDocument(skin: Skin, isBuiltin: boolean): void {
   writeStorage(SKIN_STORAGE_KEY, skin.id);
   writeStorage(SKIN_MODE_STORAGE_KEY, skin.mode);
   writeStorage(THEME_SELECTION_STORAGE_KEY, themeId);
+  try {
+    window.dispatchEvent(new CustomEvent(SKIN_CHANGED_EVENT, { detail: skin.id }));
+  } catch {
+    /* 事件派发失败不影响皮肤应用 */
+  }
+}
+
+/** 可用皮肤列表（内置 + 后端保存的用户皮肤），供标题栏皮肤菜单使用。 */
+export async function getLoaderSkins(): Promise<Skin[]> {
+  const fallbackMode = readMirrorMode() ?? systemPreferredMode();
+  const { skins } = await loadAvailableSkins(fallbackMode);
+  return skins;
+}
+
+/**
+ * 切换 loader 皮肤：本地立即生效 → 写回后端 themes.skin（与 web-ui ThemeService
+ * 同一持久化键）→ 广播给已打开的其他窗口（与 SettingsSyncService 同频道同消息格式）。
+ */
+export async function setLoaderSkin(id: string): Promise<void> {
+  await syncLoaderTheme({ explicitSkinId: id });
+  if (isTauriEnv()) {
+    try {
+      await invoke("set_config", { request: { path: "themes.skin", value: id } });
+    } catch (error) {
+      console.warn("[theme] persist skin selection failed:", error);
+    }
+  }
+  try {
+    const channel = new BroadcastChannel(SETTINGS_SYNC_CHANNEL);
+    channel.postMessage({ type: "skin:changed", source: "loader", payload: id });
+    channel.close();
+  } catch {
+    /* BroadcastChannel 不可用时依赖 storage / focus 同步 */
+  }
 }
 
 export async function syncLoaderTheme(options?: {
