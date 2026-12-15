@@ -56,7 +56,13 @@ export async function completeSmall(
 ): Promise<AiCompleteOnceResponse> {
   if (localModel && /^(?:local-model:|gguf-local:)/.test(localModel)) {
     try {
-      return await aiApi.completeOnce({ ...request, modelId: localModel, timeoutSecs: 20 })
+      return await aiApi.completeOnce({
+        // 本地小调用一律有长度上限：没上限时 4B 偶发一路往下写（实测决策 2600+ tokens）。
+        maxTokens: 300,
+        ...request,
+        modelId: localModel,
+        timeoutSecs: 20,
+      })
     } catch {
       // 本地模型被换掉/显存不足：落到远端兜底。
     }
@@ -149,6 +155,8 @@ export async function searchKeywords(text: string, modelId = islandModel(), loca
   try {
     const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })
     const reply = await completeSmall({
+      // 关键词只占一行，80 tokens 足够，避免本地模型顺手写解释。
+      maxTokens: 80,
       // 关键词改写要稳定复现，不给发散空间。
       temperature: 0.2,
       history: [],
@@ -184,6 +192,7 @@ export async function refineSearchKeywords(question: string, failed: string, mod
   try {
     const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })
     const reply = await completeSmall({
+      maxTokens: 80,
       temperature: 0.2,
       history: [],
       systemPrompt: `${refineKeywordPrompt}\n今天是${today}；涉及日期时以今天为准，不要猜测其他日期。`,
@@ -216,16 +225,18 @@ export interface IslandFacets {
   freshFacts: boolean
   /** 问天气时给出城市/地区（保留国家或州），否则空串；用于直接查天气数据源。 */
   weatherCity: string
+  /** 要求写代码、写长文、给详细步骤或多段输出；决定本地回答的超时（不是长度上限）。 */
+  longForm: boolean
 }
 
 export const emptyFacets: IslandFacets = {
-  control: 'none', statusQuestion: false, pageSummary: false, preference: 'none', askChoice: 'none', clockQuestion: false, freshFacts: false, weatherCity: '',
+  control: 'none', statusQuestion: false, pageSummary: false, preference: 'none', askChoice: 'none', clockQuestion: false, freshFacts: false, weatherCity: '', longForm: false,
 }
 
 const facetPrompt = [
   '你是输入分类器。读懂用户这句话的意图，只输出一个 JSON 对象，不要解释、不要围栏。',
   '字段：',
-  '{"control":"none|approve|accept|stop-speech","statusQuestion":true|false,"pageSummary":true|false,"preference":"none|explicit|confirm","askChoice":"none|second|previous|command","clockQuestion":true|false,"freshFacts":true|false,"weatherCity":""}',
+  '{"control":"none|approve|accept|stop-speech","statusQuestion":true|false,"pageSummary":true|false,"preference":"none|explicit|confirm","askChoice":"none|second|previous|command","clockQuestion":true|false,"freshFacts":true|false,"weatherCity":"","longForm":true|false}',
   'control：要你闭嘴/别念了/停止播报=stop-speech；批准或同意已给出的计划=approve；验收或确认交付=accept；其余=none。',
   'statusQuestion：在问已在进行中的委托做到哪了、还剩什么、谁在忙。',
   'pageSummary：要求总结当前网页/页面/截图的内容。',
@@ -237,6 +248,8 @@ const facetPrompt = [
   // 检索一旦空结果就只剩「没查到」；这类知识不随时间变化，应允许模型直接用已有知识回答。
   '软件、框架、编程语言的功能、用法、文档、版本特性，历史事实和常识解释都不算 freshFacts。',
   'weatherCity：问天气、气温、下雨、穿什么、要不要带伞时输出城市或地区名；国外城市用英文常用名（如 Tokyo、London、New York、Melbourne、Singapore），中国城市用中文名；不是天气问题就输出空字符串。',
+  // 只用于决定本地推理超时：普通对话 10s；写代码/长文本来就要久，给 60s。
+  'longForm：要求写代码、写程序、写长文、给详细步骤或完整方案时为 true；普通问答、闲聊、翻译、改写、短回答为 false。',
   '按语义判断，不要求出现某个固定词；用户可能用任何语言或口语。',
 ].join('\n')
 
@@ -259,6 +272,7 @@ function parseFacets(text: string): IslandFacets {
       clockQuestion: raw.clockQuestion === true,
       freshFacts: raw.freshFacts === true,
       weatherCity: typeof raw.weatherCity === 'string' ? raw.weatherCity.trim().slice(0, 40) : '',
+      longForm: raw.longForm === true,
     }
   } catch {
     return emptyFacets
@@ -269,6 +283,8 @@ export async function classifyIslandFacets(text: string, modelId = islandModel()
   if (!text.trim()) return emptyFacets
   const call = async () => {
     const reply = await completeSmall({
+      // 8 个字段的 JSON，200 tokens 足够；防止本地模型带解释或重复输出。
+      maxTokens: 200,
       // 分类输出要保持稳定：同一句话两次应得同一个 JSON。
       temperature: 0.1,
       history: [],
@@ -710,7 +726,7 @@ export function navigationTarget(text: string, materials: string[] = []): string
   if (targets.size === 1) return targets.values().next().value
 }
 
-export async function decideIslandRequest(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[], model: string, localModel?: string): Promise<Decision> {
+export async function decideIslandRequest(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[], model: string, localModel?: string, relaxQa = false): Promise<Decision> {
   await initWorkbenchRegistry()
   if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
   const { projects, tasks } = useTodoStore.getState().data
@@ -779,7 +795,9 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
     // 本地 GGUF 直接调，不走 islandComplete 的「失败退 fast」——本地失败时由上层
     // 决定是否换远端，避免这一次调用里又悄悄产生一笔远端费用。
     const response = /^(?:local-model:|gguf-local:)/.test(target)
-      ? await aiApi.completeOnce({ ...rest, modelId: target, timeoutSecs: 20 })
+      // 决策 JSON 通常 60~120 tokens；给 400 时 4B 会写满上限再被 20s 超时打断
+      // （诊断记录实测「decision 本地回退 20015ms」），随后还要再花 7s 远端兜底。
+      ? await aiApi.completeOnce({ ...rest, modelId: target, timeoutSecs: 15, maxTokens: 200 })
       : await islandComplete(rest, target)
     return { text: response.text, stateMode: response.stateMode, stateSha256: response.stateSha256 }
   }
@@ -816,6 +834,9 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
         const compatible = !hint || hint === 'model' || d.kind === hint
           || (hint === 'search' && d.kind === 'clarify')
           || (hint === 'desktop' && d.kind === 'navigate')
+          // JEV 路由头会把普通问答误判成 delegate（实测「现在几点了」0.5 置信度）；
+          // 非长文、非实时事实的请求允许本地纠正成 qa，否则一次误判要多花 15~23s 远端决策。
+          || (relaxQa && hint === 'delegate' && d.kind === 'qa')
         if (!compatible) throw Error(`local kind ${d.kind} mismatch hint ${hint}`)
         actualMode = local.stateMode
         actualSha = local.stateSha256

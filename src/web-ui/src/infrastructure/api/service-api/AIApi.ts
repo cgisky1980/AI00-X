@@ -61,6 +61,11 @@ export interface AiCompleteOnceRequest {
   temperature?: number;
   topP?: number;
   topK?: number;
+  /**
+   * 生成长度上限（只对 OpenAI 兼容本地模型生效）。
+   * 结构化小输出（分类/关键词/决策）必须给上限：实测 4B 无上限时会写到 2600+ tokens。
+   */
+  maxTokens?: number;
 }
 
 export interface AiCompleteOnceResponse {

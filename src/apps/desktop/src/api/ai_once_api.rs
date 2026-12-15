@@ -43,7 +43,7 @@ async fn call_once(
     timeout_secs: u64,
     state_mode: Option<&str>,
     tools: Option<Vec<ToolDefinition>>,
-    sampling: (Option<f64>, Option<f64>, Option<u32>),
+    sampling: (Option<f64>, Option<f64>, Option<u32>, Option<u32>),
 ) -> Result<(String, String, Option<String>, Option<Vec<ToolCall>>), String> {
     let client = factory
         .get_client_resolved(model_id)
@@ -95,6 +95,11 @@ async fn call_once(
         }
         if let Some(top_k) = sampling.2 {
             map.insert("top_k".to_string(), serde_json::json!(top_k));
+        }
+        // 生成长度上限：小分类/摘要/成文都要有硬上限，否则 4B 偶尔一路往下写
+        // （实测本地决策生成 2600+ tokens、单次 43s，客户端超时后服务端还在跑）。
+        if let Some(max_tokens) = sampling.3 {
+            map.insert("max_tokens".to_string(), serde_json::json!(max_tokens));
         }
         Some(serde_json::Value::Object(map))
     } else {
@@ -158,6 +163,10 @@ pub struct AiCompleteOnceRequest {
     pub top_p: Option<f64>,
     #[serde(default)]
     pub top_k: Option<u32>,
+    /// 生成长度上限（仅 GGUF/OpenAI 兼容本地模型生效）。
+    /// 小分类、关键词、决策这类结构化输出必须给上限，避免 4B 长尾拖到几十秒。
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -223,7 +232,12 @@ pub async fn ai_complete_once(
 
     let factory = state.ai_client_factory.as_ref();
     let mode = request.state_mode.as_deref();
-    let sampling = (request.temperature, request.top_p, request.top_k);
+    let sampling = (
+        request.temperature,
+        request.top_p,
+        request.top_k,
+        request.max_tokens,
+    );
     let (text, model, effective_mode, tool_calls) = match call_once(
         factory,
         &model_id,

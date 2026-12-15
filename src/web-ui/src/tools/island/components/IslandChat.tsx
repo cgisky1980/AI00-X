@@ -529,6 +529,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             timeoutSecs,
             // 摘要要稳定提取事实，不给发挥空间。
             temperature: 0.2,
+            // 150 字要点 ≈ 200 tokens；本地模型不加上限时会写成小作文。
+            maxTokens: 200,
             history: [],
             systemPrompt: [
               '你在为用户的提问整理检索资料。先判断这些结果能不能回答用户的问题：与问题无关的结果一律丢弃。',
@@ -750,6 +752,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               ...request,
               tools: undefined,
               history: [],
+              // 工具回灌后的成文轮比普通闲聊长，单独给 30s（普通对话那轮是 10s）。
+              timeoutSecs: 30,
               // 拿结果成文：温度略高一点，避免把要点念成清单。
               temperature: 0.6,
               userPrompt: renderChatUser([turnContext.text, ...evidence].filter(Boolean).join('\n'), requestText) + '\n' + instruction,
@@ -898,10 +902,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const currentTimeLine = `当前时间：${now.toLocaleString('zh-CN', { hour12: false })}（${now.toLocaleDateString('zh-CN', { weekday: 'long' })}，本地时区 ${zoneLabel}；UTC ${utcLabel}）。今天是今年第 ${dayOfYear} 天，全年 ${totalDays} 天，距年底还有 ${totalDays - dayOfYear} 天（不含今天）。${worldTimes ? `常见城市当前时间：${worldTimes}。` : ''}回答当前时间/日期/星期/世界城市时间时以本条给出的数据为准，不要沿用历史对话或记忆里的旧时间。时间、日期、换算、常识、闲聊直接回答，不要调用工具。`
       answer = (page && !documentText && !images.length && !hasSelection
         ? '我读不到当前网页的正文。可以截取网页或选中正文后再让我总结。'
-        : (await completeChat({
+        : await (async () => {
+        const chatRequest = {
         modelId: images.length ? 'image_understanding' : localRef,
-        // 本地 3B 的 chat state 首轮/长上下文经常超过 15s 默认超时，统一给 45s。
-        timeoutSecs: 45,
+        // 普通本地对话（无资料/无检索/无网页）10s 足够；facets 判为写代码/长文时给 60s；
+        // 带资料、检索结果、网页总结或图片时 45s。只调超时，不设 token 上限。
+        timeoutSecs: currentFacets.current.longForm ? 60 : (chatTools && localRef !== 'rwkv-local' ? 10 : 45),
         userPrompt: images.length ? JSON.stringify([{ type: 'text', text: prompt }, ...images]) : prompt,
         systemPrompt: [
           images.length && !skipHistory ? buildTopicPrompt(topicId, requestText) : undefined,
@@ -945,9 +951,20 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         history: images.length && !skipHistory ? history : [],
         // Spark 等 GGUF：工具选择轮低温保证稳定，纯对话/成文轮稍高避免机械感。
         temperature: chatTools ? 0.2 : 0.6,
+        // 不设 token 上限：写程序、长回答这类不能截断。普通对话靠 10s 超时兜底，
+        // 需要长文的请求（带资料/检索/网页）仍给 45s。
         topP: 0.9,
         tools: chatTools ? CHAT_TOOLS : undefined,
-      })).text)
+        }
+        try {
+          return (await completeChat(chatRequest)).text
+        } catch (error) {
+          // 普通对话 10s 没出结果，可能只是长回答（facets 没判出来的写程序/长清单）：
+          // 再给 45s 一次机会。长文请求本身已给 60s，不再重试。
+          if (currentFacets.current.longForm || !/timed out/i.test(String(error))) throw error
+          return (await completeChat({ ...chatRequest, timeoutSecs: 45 })).text
+        }
+      })())
       // 通用知识兜底时不要用 groundedSearchReply 覆写：那时 evidence 必然为空，
       // 它会把「按已有知识回答」的答案直接替换成「没查到」。
       const knowledgeFallback = irrelevant && !currentFacets.current.freshFacts
@@ -1270,15 +1287,21 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 本地路由已给出明确结果（含带附件时的启动/歧义/未找到）时不再问决策模型；
       // 尤其是「打开百度」这类 navigate 不在本地启动分支里，交给导航模型。
       const keepLocalRoute = hint === 'desktop' && isLocalRouteResult(text, route)
+      // 时间/日期类问题已在上下文给出答案：直接问答，不问决策模型。
+      // 实测 JEV 路由头会把「现在几点了」判成 delegate，本地决策再按家族校验拒绝、
+      // 落到远端决策要 15~23s，整轮被拖到 13s+。
+      if (facets.clockQuestion && !decision) decision = { kind: 'qa', steps: [] }
       // 工具调用与参数交给决策模型；本地 JEV 只提供 hint（没有语义头时 hint=model，
       // 同样落到这里由模型判断），不再有词面兜底规则。
       // facets 判定需要最新事实时即使 JEV 给 qa 也让决策模型判一次：能查的转 search，
       // 缺必要实体/不能代办的（如订票缺出发地）保留 clarify，避免被统一硬转检索。
-      if ((hint !== 'qa' || freshFactsSearch) && !pending && !keepLocalRoute) {
+      if (!decision && (hint !== 'qa' || freshFactsSearch) && !pending && !keepLocalRoute) {
         const decisionHint = hint === 'qa' ? 'search' : hint
         try {
           decision = await decideIslandRequest(
             text, useIslandTopicStore.getState().getTopic(turn.topicId), decisionHint, materialHints, islandModel(), await resolveLocalChatRef(),
+            // 非长文、非实时事实：允许本地把 JEV 误判的 delegate 纠正成 qa。
+            !facets.longForm && !facets.freshFacts,
           )
           decidedByModel = !!decision
           // 本地 JEV 已用语义头 + completeness + lookup 三重确认 search（中文要求
