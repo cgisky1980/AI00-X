@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Lightbulb, LightbulbOff, Briefcase, Clipboard, Crop, FilePlus, FileText, Keyboard, Mic, Monitor, Paperclip, Trash2, X } from 'lucide-react'
+import { Lightbulb, LightbulbOff, Briefcase, CalendarPlus, Clipboard, Crop, ExternalLink, FilePlus, FileText, Keyboard, Link2, Mic, Monitor, Paperclip, Trash2, X } from 'lucide-react'
 import { IslandCaption, IslandSidecar } from './IslandSidecar'
 import { emotionPrompt, plainIslandText, speechLines, stripIslandToolCalls, type IslandEmotion } from '../store/islandEmotion'
 import { invoke, isTauri } from '@tauri-apps/api/core'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { requestWorkbenchTaskFocus } from '@/infrastructure/plugins/workbenchSession'
+import { WindowAPI } from '@/infrastructure/windows/WindowAPI'
 import { createPortal } from 'react-dom'
 import { useI18n } from '@/infrastructure/i18n'
 import { Tooltip } from '@/component-library'
@@ -26,13 +29,13 @@ import {
   type Desk, type DispatchOutcome, type IntentGuess, type Ticket,
 } from '../store/concierge'
 import { updateTicket, useConcierge } from '../store/conciergeStore'
-import { useIslandTopicStore, type IslandMessageKind, type IslandTopicMessage } from '../store/islandTopicStore'
+import { useIslandTopicStore, type IslandMessageKind, type IslandMessageLink, type IslandTopicMessage } from '../store/islandTopicStore'
 import { buildConversationHistory, buildTopicPrompt, islandTimeline, rollTopicSummary } from '../store/islandTopicContext'
 import { imageCommand, runImageCommand } from '../store/islandImages'
 import { buildTurnContext, fitChars } from '../store/islandContext'
 import { recordContextBuild } from '../store/islandContextLog'
 import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
-import { chatLanguageLabel, groundedSearchReply, readChatSearch, readChatToolCall, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence } from '../store/islandSingleTurn'
+import { chatLanguageLabel, groundedSearchReply, messageLinks, readChatSearch, readChatToolCall, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence, stripSpeechUrls } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
@@ -126,6 +129,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const voiceRef = useRef<ReturnType<typeof useIslandVoice> | null>(null)
   const [tabPage, setTabPage] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
+  /** 左侧历史里已建成学习计划的消息（messageId → taskId），按钮据此变成已建状态。 */
+  const [plannedJobs, setPlannedJobs] = useState<Record<string, string>>({})
+  /** 信息不全时的追问卡片：自动弹出左侧历史面板并整面覆盖，输入补齐后提交。 */
+  const [askCard, setAskCard] = useState<{ topicId: string; base: string; question: string } | null>(null)
+  const [askAnswer, setAskAnswer] = useState('')
+  const askInput = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { if (!visible) setHistoryOpen(false) }, [visible])
   // 岛打开即预热本地 RWKV 意图模型（只触发后台加载，失败静默）。
   useEffect(() => {
@@ -276,6 +285,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 摘要跟随用户当前选择的本地对话模型（Spark / RWKV）。
       void resolveLocalChatRef().then(ref => rollTopicSummary(topicId, ref))
     }
+  }
+
+  /** 追问时主动弹出左侧历史面板，用整面 ask 卡片收集缺失信息（语音口头补充也照常接回）。 */
+  function showAskCard(topicId: string | undefined, base: string, question: string) {
+    if (!topicId || !question.trim()) return
+    setAskAnswer('')
+    setAskCard({ topicId, base: base.trim(), question: question.trim() })
+    setHistoryOpen(true)
   }
 
   async function narrateTask(request: string, facts: unknown): Promise<string> {
@@ -478,6 +495,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (stale()) return discarded
     let answer: string
     let retry = false
+    /** 本轮检索到的网页链接：放左侧历史供点开，播报与字幕不提网址。 */
+    let links: IslandMessageLink[] = []
     // 本轮是否已边生成边播报过；是的话落库后不再整段重播。
     let spoken = false
     // 本地 RWKV 流式：token 边到边交给 TTS 按句播报，结束时拿完整文本落库。
@@ -628,6 +647,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const irrelevant = summarized === '无关'
       const searchDigest = irrelevant ? '' : summarized
       const evidence = irrelevant ? [] : searchPages
+      // 普通网页检索（非天气/行情数据源）的命中页整理成可点链接，交给左侧历史展示。
+      if (evidence.length && !activeSearch?.digest) links = messageLinks(evidence)
       // 工具/附件资料统一成 ```tool_back 围栏，与 S2/S3 训练协议一致。
       const materialText = [
         ...(searchPages.length
@@ -731,6 +752,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             if (!digest || digest === '无关') {
               if (currentFacets.current.freshFacts) return { ...response, text: '这次没有查到可确认的结果。' }
               knowledgeOnly = true
+            }
+            // 模型自己调检索工具拿到的结果同样整理成左侧可点链接（知识兜底不算证据）。
+            if (!knowledgeOnly) {
+              const found = messageLinks(outcome.results)
+              if (found.length) links = found
             }
           } else {
             appendTopic(topicId, { role: 'assistant', source, kind: 'progress', text: `正在读取网页：${call.value}` })
@@ -990,8 +1016,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 否则聊天记录里留着 `**加粗**`、`1.` 这类标记，播报前才删会前后不一致。
       answer = plainIslandText(answer)
       answer = stripIslandToolCalls(answer)
+      // 网址不进播报：链接只在左侧历史里以可点条目出现，口播这段只留自然语言。
+      answer = stripSpeechUrls(answer)
+      if (links.length) {
+        if (!answer) answer = `我找到了 ${links.length} 个相关页面。`
+        // 只在回答没提到去处时补一句，告诉用户链接摆在哪（否则语音用户不知道还能点开）。
+        else if (!/左侧|链接|网址|对话记录|整理在/.test(answer)) {
+          answer = `${/[。！？!?…]$/.test(answer) ? answer : answer + '。'}相关链接我整理在左侧对话记录里，点开就能看。`
+        }
+      }
       if (!speechLines(answer).length) throw new Error('Empty reply')
     } catch {
+      links = []
       if (stale()) return discarded
       retry = true
       if (source === '语音') setDraft(value => value || outcome.desk.messages.at(-2)?.text || '')
@@ -1000,7 +1036,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     if (stale()) return discarded
     const caption = speechLines(answer).map(line => line.text).join(' ')
-    appendTopic(topicId, { role: 'assistant', source: retry ? '系统' : source, text: caption, kind: 'chat' })
+    appendTopic(topicId, {
+      role: 'assistant', source: retry ? '系统' : source, text: caption, kind: 'chat',
+      ...(links.length ? { links } : {}),
+    })
     queueSummary(topicId)
     return { text: answer, speak: !retry && !spoken, retry }
   }
@@ -1009,6 +1048,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const selection = dest?.startsWith('ask:') ? undefined : directedTicket.current
     directedTicket.current = undefined
     setError('')
+    // 任何新输入（语音/键盘）都消费掉待补充的追问；ask 卡片随之收起。
+    setAskCard(null)
     const turn = ++privateTurn.current
     setPendingPreference(undefined)
     setClearImages(undefined)
@@ -1160,6 +1201,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     /** 每轮只追问一个必要参数。 */
     function askToolSlot(topicId: string, kind: PendingAction, base: string, question: string) {
       pendingTool.current = { topicId, kind, base }
+      showAskCard(topicId, base, question)
       return { ...clarify(question, topicId), speak: true }
     }
     const gesture = !askDest && requestedGesture(text)
@@ -1251,8 +1293,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 展示与回执仍只用用户这一句，避免把追问原话重复写进话题。
     const answering = pendingAnswer?.answering === true
     const routedText = answering ? `${pendingAnswer.base}\n${text}` : text
+    // 文本本身就是网址（或追问「要打开哪个网址」后补的网址）：优先按导航处理。
+    // 否则 facets 容易把一条裸网址误判成「网页总结」，回一句「读不到当前网页正文」
+    // 而不是打开它（实测 ask 卡片里补 https://example.com/ 就是如此）。
+    const targetUrl = (pending?.kind === 'navigate' || (!pending && !answering && !materials.length))
+      ? navigationUrl(text.trim(), '')
+      : undefined
     // 天气问题直接查数据源：网页检索对海外/小城市天气常常只有栏目页（实测墨尔本）。
-    if (facets.weatherCity && !materials.length) {
+    if (facets.weatherCity && !materials.length && !targetUrl) {
       appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在查询天气：${facets.weatherCity}` })
       const weather = await fetchWeather(facets.weatherCity)
       if (weather) {
@@ -1272,7 +1320,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 城市名不认识/数据源失败：继续走常规检索，不直接判死。
     }
     // 「总结当前网页/页面」：宿主直接走网页总结路径，不让决策模型改写成追问网址。
-    if (facets.pageSummary && !materials.length) {
+    if (facets.pageSummary && !materials.length && !targetUrl) {
       const chosen: IntentGuess = { kind: 'qa', label: '网页总结', source: 'text', confidence: 1, probabilities: {} }
       const outcome = submit(baseDesk, text, source, { request: requestId, intent: chosen, semantic: true })
       const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, false, materials, history)
@@ -1280,7 +1328,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     // 行情直接查数据源：股价/指数这类实时数值用检索会被旧快照带偏
     // （实测把前一日涨幅 1548.79 当成最新，真实收盘是 1525.00）。
-    if (facets.freshFacts && !materials.length) {
+    if (facets.freshFacts && !materials.length && !targetUrl) {
       const stock = await stockQuery(text, islandModel(), await resolveLocalChatRef())
       if (stock) {
         appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在查询行情：${stock}` })
@@ -1302,7 +1350,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     // 明确的本地启动优先处理：零 LLM，不让决策模型把「打开浏览器」「打开记事本」
     // 解释成「打开哪个网站」或「桌面操作已暂停」。带附件/正在补参数时跳过，避免误启动。
-    const earlyRoute = !pending && !materials.length && !answering ? await routeIslandInput(text, intent) : undefined
+    const earlyRoute = !pending && !materials.length && !answering && !targetUrl ? await routeIslandInput(text, intent) : undefined
     const directRoute = isDirectLocalRoute(text, earlyRoute)
     if (directRoute && earlyRoute) {
       if (source === '语音') {
@@ -1314,9 +1362,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return { ...reply, handled: true }
     }
     // 已请求网址时，仅接受完整的结构化地址。其余自然语言一律进入语义判断。
-    const slot = pending?.kind === 'navigate'
-      ? navigationUrl(text.trim(), '') : undefined
-    let decision: Decision | undefined = slot ? { kind: 'navigate', url: slot, steps: [] } : undefined
+    let decision: Decision | undefined = targetUrl ? { kind: 'navigate', url: targetUrl, steps: [] } : undefined
     // 追问发生时 JEV 给出的原始 hint：补充句要按原请求的家族重新决策。
     let resolvedHint: string | undefined
     const guess = decision ? undefined : await classifyIslandText(routedText, currentLanguage)
@@ -1526,6 +1572,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (decision?.kind === 'clarify') {
       // 记下这次追问：下一句如果是在补充信息，就接回原请求（base），不再当成新问题。
       pendingClarify.current = { topicId: turn.topicId, base: answering ? pendingAnswer.base : text, question: decision.question!, hint: resolvedHint }
+      showAskCard(turn.topicId, answering ? pendingAnswer.base : text, decision.question!)
       return { ...clarify(decision.question!, turn.topicId), speak: true }
     }
     if (decision?.kind === 'projects' || decision?.kind === 'tasks') {
@@ -1842,6 +1889,56 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (listening || speaking) voice.cancel()
   }
 
+  /** 左侧历史里的资源链接：点开在系统浏览器查看（桌面交互，不占播报）。 */
+  function openHistoryLink(url: string) {
+    if (isTauri()) void openUrl(url).catch(error => setError(String(error)))
+    else window.open(url, '_blank', 'noopener')
+  }
+
+  function dismissAskCard() {
+    setAskCard(null)
+    setAskAnswer('')
+  }
+
+  async function submitAskCard() {
+    const value = askAnswer.trim()
+    if (!askCard || !value) return
+    dismissAskCard()
+    await sendTyped(value)
+  }
+
+  /** 把这条检索结果的链接整理进工作台任务卡（学习计划），人可在计划卡里批准执行。 */
+  async function planFromMessage(topicId: string, message: IslandTopicMessage) {
+    if (!message.links?.length || plannedJobs[message.id]) return
+    const topic = useIslandTopicStore.getState().getTopic(topicId)
+    const request = topic?.messages.filter(item => item.role === 'user' && item.at <= message.at).at(-1)?.text.trim()
+      || topic?.title?.trim() || '学习计划'
+    const title = `学习计划：${Array.from(request.replace(/\s+/g, ' ')).slice(0, 24).join('')}`
+    const notes = [
+      `用户请求：${request}`,
+      message.text ? `要点：${message.text}` : '',
+      '参考链接：',
+      ...message.links.map(link => `- ${link.title}：${link.url}`),
+    ].filter(Boolean).join('\n')
+    const item = newTicket(title, notes)
+    item.workbenchId = 'tasks'
+    update(d => ({ ...d, tickets: [item, ...d.tickets.filter(other => other.id !== item.id)] }))
+    try {
+      const taskId = await createIslandTask(item)
+      if (!taskId) return
+      item.taskId = taskId
+      updateTicket(item.id, current => ({ ...current, taskId }))
+      useIslandTopicStore.getState().linkTask(topicId, taskId)
+      setPlannedJobs(prev => ({ ...prev, [message.id]: taskId }))
+      appendTopic(topicId, {
+        role: 'assistant', source: '系统', kind: 'action',
+        text: `已建立学习计划任务「${title}」，在工作台计划卡里开始执行。`,
+      })
+      requestWorkbenchTaskFocus(taskId)
+      void WindowAPI.open('workbench').catch(() => undefined)
+    } catch (error) { setError(String(error)) }
+  }
+
   const history = <div className="island-history">
     {timeline.length > 0 && <div className="island-history__actions">
       <button type="button" title="清空对话" aria-label="清空对话"
@@ -1861,8 +1958,51 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       onLostPointerCapture={() => { historyDrag.current = null }}>
       {timeline.length ? timeline.map(({ topicId, message }) => <p key={topicId + ':' + message.id} data-kind={message.kind} data-role={message.role}>{conversationText(message)}
         {message.attachments?.map((label, index) => <small key={index}>📎 {label}</small>)}
+        {message.links?.length ? <span className="island-history__links">
+          {message.links.map(link => <button key={link.url} type="button" className="island-history__link" title={link.url}
+            onClick={() => openHistoryLink(link.url)}>
+            <Link2 size={12} aria-hidden="true" />
+            <span className="island-history__link-body">
+              <span className="island-history__link-title">{link.title}</span>
+              <span className="island-history__link-host">{link.host}<ExternalLink size={10} aria-hidden="true" /></span>
+            </span>
+          </button>)}
+          <button type="button" className="island-history__plan" disabled={Boolean(plannedJobs[message.id])}
+            onClick={() => void planFromMessage(topicId, message)}>
+            <CalendarPlus size={12} aria-hidden="true" />
+            {plannedJobs[message.id] ? '已建学习计划' : '建成学习计划'}
+          </button>
+        </span> : null}
       </p>) : <p>{t('islandTasks.noHistory')}</p>}
     </div>
+    {askCard && askCard.topicId === currentTopic?.id && (
+      <div className="island-ask-card" role="dialog" aria-modal="true" aria-label="需要补充信息">
+        <p className="island-ask-card__eyebrow">需要你补充</p>
+        <p className="island-ask-card__question">{askCard.question}</p>
+        {askCard.base && <p className="island-ask-card__context" title={askCard.base}>原请求：{askCard.base}</p>}
+        <textarea
+          ref={askInput}
+          className="island-ask-card__input"
+          value={askAnswer}
+          autoFocus
+          placeholder="补充缺少的信息，直接写在这里…"
+          aria-label="补充信息"
+          onChange={event => setAskAnswer(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Escape') { event.preventDefault(); dismissAskCard() }
+            else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              void submitAskCard()
+            }
+          }}
+        />
+        <div className="island-ask-card__actions">
+          <button type="button" className="island-ask-card__cancel" onClick={dismissAskCard}>先不用</button>
+          <button type="button" className="island-ask-card__submit" disabled={!askAnswer.trim()} onClick={() => void submitAskCard()}>提交</button>
+        </div>
+        <p className="island-ask-card__hint">也可以直接按住话筒说出来。</p>
+      </div>
+    )}
   </div>
   const attachments = [...(pendingMaterial?.window || pendingMaterial?.image ? [pendingMaterial] : []), ...(currentTopic ? materialEntries[currentTopic.id] ?? [] : [])]
   return <Popover open={attachmentsOpen && !region && !capturing} onOpenChange={setAttachmentsOpen}><section ref={setAnchor} className="island-chat island-chat--voice" aria-label="灵动岛语音对话">

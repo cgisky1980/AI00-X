@@ -8,8 +8,18 @@ export type IslandMessageSource = '文字' | '语音' | '系统'
 /** 消息类型：普通对话 / 澄清提示 / 动作回执 / 已答问题 / 进展。 */
 export type IslandMessageKind = 'chat' | 'clarify' | 'action' | 'answer' | 'progress'
 
+/** 左侧历史里的可点资源条目：只在界面展示，不进播报与字幕。 */
+export interface IslandMessageLink {
+  title: string
+  url: string
+  /** 可读域名（www. 已去掉），作为副标题。 */
+  host: string
+}
+
 export interface IslandTopicMessage {
   attachments?: string[]
+  /** 检索得到的资源链接（教程/资料/来源页），由左侧对话历史以可点条目展示。 */
+  links?: IslandMessageLink[]
   id: string
   role: IslandMessageRole
   source: IslandMessageSource

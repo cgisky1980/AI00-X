@@ -11,6 +11,7 @@ export function renderChatUser(context: string, utterance: string): string {
 }
 import rules from './chatStateRules.json'
 import type { SearchOutcome, ToolStatus, WebSearchResult } from './islandDispatch'
+import type { IslandMessageLink } from './islandTopicStore'
 
 const fenceJson = (value: unknown) => '```tool_back\n' + String(JSON.stringify(value)).replace(/```/g, "'''") + '\n```'
 
@@ -78,6 +79,46 @@ export function groundedSearchReply(answer: string, pages: WebSearchResult[], st
   const safety = cleaned.replace(/\[(?:neutral|happy|concerned|curious|calm)\]/gi, '')
   if (!cleaned || unsafeExcerpt.test(safety)) return unavailable
   return cleaned
+}
+
+/**
+ * 从检索证据里整理出左侧历史可点的链接条目（最多 4 条）。
+ *
+ * 教程、资料、政策这类内容口述不清：语音只报一句概括，真正的网页链接以可点条目
+ * 摆在左侧对话记录里（标题 + 域名），点开直接在浏览器看。
+ */
+export function messageLinks(pages: WebSearchResult[]): IslandMessageLink[] {
+  const seen = new Set<string>()
+  const links: IslandMessageLink[] = []
+  for (const page of searchEvidence({ status: 'ok', results: pages })) {
+    let parsed: URL
+    try {
+      parsed = new URL(page.url)
+    } catch {
+      continue
+    }
+    const key = page.url.replace(/\/+$/, '')
+    if (seen.has(key)) continue
+    seen.add(key)
+    const title = (page.title || '').replace(/\s+/g, ' ').trim().slice(0, 80) || parsed.hostname
+    links.push({ title, url: page.url, host: parsed.hostname.replace(/^www\./, '') })
+    if (links.length >= 4) break
+  }
+  return links
+}
+
+/**
+ * 去掉不适合朗读的裸网址（字幕与播报共用一段文本，网址只在左侧历史里以条目出现）。
+ * 清掉网址后留下的空括号/空白一并收拢，避免读出「冒号括号」这类残渣。
+ */
+export function stripSpeechUrls(text: string): string {
+  return text
+    .replace(/(?:https?:\/\/|www\.)[^\s，。；、！？：:"'“”‘’）)】>]+/gi, '')
+    .replace(/[（(]\s*[）)]/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+([，。；、！？])/g, '$1')
+    .replace(/[：:]\s*$/gm, '')
+    .trim()
 }
 
 export type ChatToolName = 'web_search' | 'web_extract'
