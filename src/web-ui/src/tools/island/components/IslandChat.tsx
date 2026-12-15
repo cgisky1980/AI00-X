@@ -521,6 +521,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           // 页面正文动辄上万字，摘要输入只取每条前 400 字；首轮给 30s，超时后用前
           // 三条再试一次，避免上游一次长尾把整轮检索拖到 90s 还判失败。
           timeoutSecs: 30,
+          // 摘要要稳定提取事实，不给发挥空间。
+          temperature: 0.2,
           history: [],
           systemPrompt: [
             '你在为用户的提问整理检索资料。先判断这些结果能不能回答用户的问题：与问题无关的结果一律丢弃。',
@@ -700,6 +702,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               ...request,
               tools: undefined,
               history: [],
+              // 拿结果成文：温度略高一点，避免把要点念成清单。
+              temperature: 0.6,
               userPrompt: renderChatUser([turnContext.text, ...evidence].filter(Boolean).join('\n'), requestText) + '\n' + instruction,
             })
           } catch {
@@ -870,6 +874,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               : '',
         ].filter(Boolean).join('\n\n'),
         history: images.length && !skipHistory ? history : [],
+        // Spark 等 GGUF：工具选择轮低温保证稳定，纯对话/成文轮稍高避免机械感。
+        temperature: chatTools ? 0.2 : 0.6,
+        topP: 0.9,
         tools: chatTools ? CHAT_TOOLS : undefined,
       })).text)
       if (chineseSearch) {

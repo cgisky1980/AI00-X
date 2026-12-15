@@ -54,6 +54,13 @@ export interface AiCompleteOnceRequest {
   stateMode?: string;
   /** 工具声明：给了就允许模型直接产出 toolCalls（原生 function calling）。 */
   tools?: AiToolDefinition[];
+  /**
+   * 采样参数（可选）：只对 OpenAI 兼容本地模型（Spark 等 GGUF）生效。
+   * 工具选择轮建议低温（0.2），成文轮可稍高（0.6）。
+   */
+  temperature?: number;
+  topP?: number;
+  topK?: number;
 }
 
 export interface AiCompleteOnceResponse {

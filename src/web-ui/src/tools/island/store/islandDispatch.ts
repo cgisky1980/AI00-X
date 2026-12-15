@@ -118,6 +118,8 @@ export async function searchKeywords(text: string, modelId = islandModel()): Pro
     const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })
     const reply = await islandComplete({
       timeoutSecs: 15,
+      // 关键词改写要稳定复现，不给发散空间。
+      temperature: 0.2,
       history: [],
       systemPrompt: `${searchKeywordPrompt}\n今天是${today}；涉及日期时以今天为准，不要猜测其他日期。`,
       userPrompt: raw,
@@ -152,6 +154,7 @@ export async function refineSearchKeywords(question: string, failed: string, mod
     const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })
     const reply = await islandComplete({
       timeoutSecs: 15,
+      temperature: 0.2,
       history: [],
       systemPrompt: `${refineKeywordPrompt}\n今天是${today}；涉及日期时以今天为准，不要猜测其他日期。`,
       userPrompt: `问题：${question.trim()}\n上一轮关键词：${failed.trim()}`,
@@ -234,6 +237,8 @@ export async function classifyIslandFacets(text: string, modelId = islandModel()
   const call = async () => {
     const reply = await islandComplete({
       timeoutSecs: 15,
+      // 分类输出要保持稳定：同一句话两次应得同一个 JSON。
+      temperature: 0.1,
       history: [],
       systemPrompt: facetPrompt,
       userPrompt: text,
@@ -368,7 +373,8 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
         method: 'POST',
         headers,
         body: JSON.stringify({ query: text, max_results: maxResults }),
-        signal: AbortSignal.timeout(60000),
+        // 抓正文是最慢的一步；30s 拿不到就交给纯检索兜底，别让一轮拖到 60s+。
+        signal: AbortSignal.timeout(30000),
       })
       if (response.ok) {
         const data = await response.json() as {
@@ -396,6 +402,7 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
         method: 'POST',
         headers,
         body: JSON.stringify({ query: text, max_results: maxResults }),
+        signal: AbortSignal.timeout(20000),
       })
       if (response.ok) {
         const data = await response.json() as { results?: WebSearchResult[] }
@@ -693,7 +700,7 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
   const history = topic?.messages.slice(-8).map(m => [m.role, m.text] as [string, string])
   const promptHistory = history && history.length ? history : undefined
   const { systemPrompt, userPrompt } = buildIslandDecisionPrompt({ text, hint, materials, history: promptHistory, snapshot })
-  const request = { modelId: model, timeoutSecs: 30, systemPrompt, userPrompt }
+  const request = { modelId: model, timeoutSecs: 30, temperature: 0.1, systemPrompt, userPrompt }
   const started = performance.now()
   // 分模式实验：off 走现行零态；enabled 允许本地提出 Decision（失败/越权 kind
   // 回退一次无 mode 调用）；shadow 只旁路运行，界面仍用现行结果。

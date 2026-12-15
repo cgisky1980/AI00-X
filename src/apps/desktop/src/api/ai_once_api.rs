@@ -43,6 +43,7 @@ async fn call_once(
     timeout_secs: u64,
     state_mode: Option<&str>,
     tools: Option<Vec<ToolDefinition>>,
+    sampling: (Option<f64>, Option<f64>, Option<u32>),
 ) -> Result<(String, String, Option<String>, Option<Vec<ToolCall>>), String> {
     let client = factory
         .get_client_resolved(model_id)
@@ -85,6 +86,16 @@ async fn call_once(
         };
         map.entry("chat_template_kwargs".to_string())
             .or_insert_with(|| serde_json::json!({"enable_thinking": false}));
+        // 调用方显式给了采样参数才覆盖，保持其他一次性调用的默认行为。
+        if let Some(temperature) = sampling.0 {
+            map.insert("temperature".to_string(), serde_json::json!(temperature));
+        }
+        if let Some(top_p) = sampling.1 {
+            map.insert("top_p".to_string(), serde_json::json!(top_p));
+        }
+        if let Some(top_k) = sampling.2 {
+            map.insert("top_k".to_string(), serde_json::json!(top_k));
+        }
         Some(serde_json::Value::Object(map))
     } else {
         extra_body
@@ -139,6 +150,14 @@ pub struct AiCompleteOnceRequest {
     /// 直接产出 tool_calls，由调用方执行后再回灌，不用解析文本协议。
     #[serde(default)]
     pub tools: Option<Vec<ToolDefinition>>,
+    /// 采样参数（可选，仅 GGUF/OpenAI 兼容本地模型生效）。
+    /// 工具选择轮用低温保证稳定，成文轮可稍高避免机械感。
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub top_p: Option<f64>,
+    #[serde(default)]
+    pub top_k: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -204,6 +223,7 @@ pub async fn ai_complete_once(
 
     let factory = state.ai_client_factory.as_ref();
     let mode = request.state_mode.as_deref();
+    let sampling = (request.temperature, request.top_p, request.top_k);
     let (text, model, effective_mode, tool_calls) = match call_once(
         factory,
         &model_id,
@@ -211,6 +231,7 @@ pub async fn ai_complete_once(
         request.timeout_secs,
         mode,
         tools.clone(),
+        sampling,
     )
     .await
     {
@@ -234,6 +255,7 @@ pub async fn ai_complete_once(
                 request.timeout_secs,
                 mode,
                 tools,
+                sampling,
             )
             .await?
         }
