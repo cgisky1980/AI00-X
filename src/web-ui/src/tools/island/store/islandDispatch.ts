@@ -293,7 +293,7 @@ export async function classifyIslandFacets(text: string, modelId = islandModel()
   if (!text.trim()) return emptyFacets
   const call = async () => {
     const reply = await completeSmall({
-      // 8 个字段的 JSON，200 tokens 足够；防止本地模型带解释或重复输出。
+      // 10 个字段的 JSON，200 tokens 足够；防止本地模型带解释或重复输出。
       maxTokens: 200,
       // 分类输出要保持稳定：同一句话两次应得同一个 JSON。
       temperature: 0.1,
@@ -311,6 +311,34 @@ export async function classifyIslandFacets(text: string, modelId = islandModel()
     return await call()
   } catch {
     return emptyFacets
+  }
+}
+
+/**
+ * 判断这句话是在回答上一轮的追问，还是一个新请求。
+ *
+ * 单独一次二元小调用，比在 facets 的 10 字段 JSON 里加第 11 个字段可靠：
+ * 4B 实测会漏掉新增字段，但二选一几乎不会错。只在存在追问时调用。
+ */
+export async function isAnsweringPending(question: string, text: string, modelId = islandModel(), localModel?: string): Promise<boolean> {
+  try {
+    const reply = await completeSmall({
+      // 只输出一个数字，4 tokens 足够。
+      maxTokens: 4,
+      temperature: 0,
+      history: [],
+      // 实测让 4B 输出英文单词时不稳（大小写/引号/带解释）；数字二选一最省 token 也最稳。
+      systemPrompt: '这句话是在补充上一条追问所需要的信息就输出 1，是开启新话题或提出新请求就输出 0。只输出一个数字。',
+      userPrompt: `上一轮追问：${question}\n用户这句话：${text}`,
+    }, 5, modelId, localModel)
+    const value = reply.text.trim()
+    const yes = /^1\b/.test(value)
+    // 诊断里保留判定结果与原文前几个字符，方便解释「为什么把补充句当成新请求」。
+    recordIslandIntent({ source: modelId, label: `pending ${yes ? 'answer' : 'new'} ${value.slice(0, 8)}`, confidence: 1 })
+    return yes
+  } catch {
+    recordIslandIntent({ source: modelId, label: 'pending 判定失败', confidence: 0 })
+    return false
   }
 }
 
@@ -743,7 +771,7 @@ export function navigationTarget(text: string, materials: string[] = []): string
   if (targets.size === 1) return targets.values().next().value
 }
 
-export async function decideIslandRequest(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[], model: string, localModel?: string, relaxQa = false): Promise<Decision> {
+export async function decideIslandRequest(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[], model: string, localModel?: string, relaxQa = false, skipRemote = false): Promise<Decision> {
   await initWorkbenchRegistry()
   if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
   const { projects, tasks } = useTodoStore.getState().data
@@ -892,6 +920,9 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
         recordIslandIntent({ source: localDecisionModel, label: `${d.kind} (local${local.repaired ? '+修复' : ''})`, confidence: 1, latencyMs: Math.round(performance.now() - started) })
       } catch {
         recordIslandIntent({ source: localDecisionModel, label: 'decision 本地回退', confidence: 0, latencyMs: Math.round(performance.now() - started) })
+        // 补充句接回原请求时，家族已经确定（原 hint），远端只能再选一次工作台/项目，
+        // 却常要 8~12s 且实测失败；直接抛给上层按原请求兜底，别把补充句拖成半分钟。
+        if (skipRemote) throw Error('decision local failed (skip remote)')
         // 远端只给一次 8s 机会：实测复杂请求上远端决策常跑 12~20s 后才失败，
         // 随后还是落回 JEV hint（规划/周报实测整轮 25s 只为建一张任务卡）。
         // 超时/失败直接抛给上层按 hint 决策，别把一次建卡拖成半分钟。

@@ -36,7 +36,7 @@ import { chatLanguageLabel, groundedSearchReply, readChatSearch, readChatToolCal
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchWeather, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -116,6 +116,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const directedTicket = useRef<{ id: string; topicId: string; text: string } | undefined>(undefined)
   /** 只允许同一话题的结构化参数直接补全，其余输入交给 JEV。 */
   const pendingTool = useRef<{ topicId: string; kind: PendingAction; base: string } | undefined>(undefined)
+  /** 上一轮缺参追问：下一句若是在补充信息，就接回原请求，而不是当成新问题。 */
+  const pendingClarify = useRef<{ topicId: string; base: string; question: string; hint?: string } | undefined>(undefined)
   /** 本轮模型判定的语义面（停播/批准/网页总结/偏好），finish 与 dispatch 共用。 */
   const currentFacets = useRef<IslandFacets>(emptyFacets)
   const ticket = tasks.find(item => item.id === target)
@@ -1076,7 +1078,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 非路由语义面一次模型判定：停播/批准/验收、进度询问、网页总结、长期偏好、选项指代。
     // 小调用本地优先（省钱且不受远端排队影响），本地模型引用在这里解析一次往下传。
     const turnLocalRef = await resolveLocalChatRef()
-    const facets = await classifyIslandFacets(text, islandModel(), turnLocalRef)
+    // 上一轮追问只用于本轮判定一次：captured 后立即清空，避免过期问题一直影响新请求。
+    const pendingQuestion = pendingClarify.current?.topicId === useIslandTopicStore.getState().timeline.id
+      ? pendingClarify.current : undefined
+    pendingClarify.current = undefined
+    // 二元判断「在补充追问 vs 新请求」用独立小调用，和 facets 并发，不增加等待。
+    const [facets, answering] = await Promise.all([
+      classifyIslandFacets(text, islandModel(), turnLocalRef),
+      pendingQuestion
+        ? isAnsweringPending(pendingQuestion.question, text, islandModel(), turnLocalRef)
+        : Promise.resolve(false),
+    ])
     currentFacets.current = facets
     if (!dest?.startsWith('ask:')) {
       const slot = preferenceQuestion(text)
@@ -1093,11 +1105,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
     }
     const viewedId = source === '语音' ? recordingTask.current : target
-    return runIslandTurn(requestId, () => dispatch(text, source, dest, intent, requestId, selection, viewedId, facets))
+    return runIslandTurn(requestId, () => dispatch(text, source, dest, intent, requestId, selection, viewedId, facets,
+      pendingQuestion ? { ...pendingQuestion, answering } : undefined))
   }
 
   async function dispatch(text: string, source: '文字' | '语音', dest: string | undefined, intent: IntentGuess | undefined, requestId: string,
-    selection: typeof directedTicket.current, viewedId: string | undefined, facets: IslandFacets) {
+    selection: typeof directedTicket.current, viewedId: string | undefined, facets: IslandFacets,
+    pendingAnswer?: { topicId: string; base: string; question: string; hint?: string; answering: boolean }) {
     const singleControl = facets.control === 'stop-speech'
 
     // Memory controls are handled before routing, topic creation and summarization.
@@ -1233,6 +1247,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const materialHints = materials.map(m => m.selection?.trim() || m.label)
     const pending = pendingTool.current?.topicId === turn.topicId ? pendingTool.current : undefined
     pendingTool.current = undefined
+    // 上一轮在追问、这一句是在补充信息：路由时把两句合起来理解，
+    // 展示与回执仍只用用户这一句，避免把追问原话重复写进话题。
+    const answering = pendingAnswer?.answering === true
+    const routedText = answering ? `${pendingAnswer.base}\n${text}` : text
     // 天气问题直接查数据源：网页检索对海外/小城市天气常常只有栏目页（实测墨尔本）。
     if (facets.weatherCity && !materials.length) {
       appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在查询天气：${facets.weatherCity}` })
@@ -1262,7 +1280,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     // 明确的本地启动优先处理：零 LLM，不让决策模型把「打开浏览器」「打开记事本」
     // 解释成「打开哪个网站」或「桌面操作已暂停」。带附件/正在补参数时跳过，避免误启动。
-    const earlyRoute = !pending && !materials.length ? await routeIslandInput(text, intent) : undefined
+    const earlyRoute = !pending && !materials.length && !answering ? await routeIslandInput(text, intent) : undefined
     const directRoute = isDirectLocalRoute(text, earlyRoute)
     if (directRoute && earlyRoute) {
       if (source === '语音') {
@@ -1277,7 +1295,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const slot = pending?.kind === 'navigate'
       ? navigationUrl(text.trim(), '') : undefined
     let decision: Decision | undefined = slot ? { kind: 'navigate', url: slot, steps: [] } : undefined
-    const guess = decision ? undefined : await classifyIslandText(text, currentLanguage)
+    // 追问发生时 JEV 给出的原始 hint：补充句要按原请求的家族重新决策。
+    let resolvedHint: string | undefined
+    const guess = decision ? undefined : await classifyIslandText(routedText, currentLanguage)
     let route = earlyRoute
     let decidedByModel = false
     const freshFactsSearch = facets.freshFacts && !facets.clockQuestion && !materials.length && !facets.pageSummary && !pending
@@ -1287,10 +1307,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const tasks = useTodoStore.getState().data.tasks.filter(task =>
         linkedTaskIds.includes(task.id) && task.origin === 'workbench' && !task.archivedAt && !task.completedAt)
       const result = resolveJevDecision({
-        text, hasMaterials: materials.length > 0, guess, tasks, linkedTaskIds,
+        text: routedText, hasMaterials: materials.length > 0, guess, tasks, linkedTaskIds,
         locale: currentLanguage, pending: pending?.kind,
       })
       const { hint } = result
+      resolvedHint = hint
       if (hint === 'desktop' && !route) route = await routeIslandInput(text, intent)
       // 本地路由已给出明确结果（含带附件时的启动/歧义/未找到）时不再问决策模型；
       // 尤其是「打开百度」这类 navigate 不在本地启动分支里，交给导航模型。
@@ -1308,32 +1329,45 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       //
       // 决策模型是整轮最贵的一步（本地 15s 超时、远端 18~25s）：能由 hint+facets
       // 直接确定的请求不再问它，否则每轮都被拖到 30s+（实测 10 条 UI 批量全部如此）。
-      if (!decision && hint === 'search' && !pending && !keepLocalRoute) {
+      if (!decision && !answering && hint === 'search' && !pending && !keepLocalRoute) {
         decision = { kind: 'search', steps: [], query: text.trim() }
-      } else if (!decision && hint === 'model' && intent?.label === 'chat' && !freshFactsSearch && !pending && !keepLocalRoute
+      } else if (!decision && !answering && hint === 'model' && intent?.label === 'chat' && !freshFactsSearch && !pending && !keepLocalRoute
         && !materials.length && !facets.pageSummary && !facets.longForm && !facets.clockQuestion) {
         // 粗路由头也认为这是聊天（chat），且没有实时事实/网页/附件/长文信号：按普通问答处理。
         // 动作类（action/tool/workbench）仍交给决策模型，保留订票追问这类缺参澄清。
         decision = { kind: 'qa', steps: [] }
-      } else if (!decision && (hint !== 'qa' || freshFactsSearch) && !pending && !keepLocalRoute) {
-        const decisionHint = hint === 'qa' ? 'search' : hint
+      } else if (!decision && (hint !== 'qa' || freshFactsSearch || answering) && !pending && !keepLocalRoute) {
+        // answering 时即使 hint 是 qa/search 也要问一次决策模型：补充句要接回原请求
+        // （「订机票」+「明天从北京到上海」应建委托，而不是当成新的检索问题）。
+        // 用追问发生时的原始 hint 决定家族：实时事实/导航沿用，其余按委托处理。
+        const originalHint = pendingAnswer?.hint
+        const decisionHint = answering
+          ? (originalHint === 'search' || originalHint === 'navigate' ? originalHint : 'delegate')
+          : (hint === 'qa' ? 'search' : hint)
         try {
           decision = await decideIslandRequest(
-            text, useIslandTopicStore.getState().getTopic(turn.topicId), decisionHint, materialHints, islandModel(), await resolveLocalChatRef(),
+            routedText, useIslandTopicStore.getState().getTopic(turn.topicId), decisionHint, materialHints, islandModel(), await resolveLocalChatRef(),
             // 粗路由头认为这是聊天、且不依赖实时事实：允许本地把 JEV 误判纠正成 qa。
             !facets.freshFacts && intent?.label === 'chat',
+            // 补充句不跑远端决策：原请求家族已定，远端只用来选工作台，不值得多等 8~12s。
+            answering,
           )
           decidedByModel = !!decision
           // 本地 JEV 已用语义头 + completeness + lookup 三重确认 search（中文要求
           // lookup≥0.95、semantic≥0.90），远端决策不得把它降级成 qa；否则天气/
           // 金价这类实时问题会跳过检索，模型只能拿旧上下文硬答，表现为答非所问。
           // 但决策模型给出的 clarify 是有用的缺参追问（如订票缺出发城市），保留。
-          if (hint === 'search' && decision?.kind !== 'search' && decision?.kind !== 'clarify') {
+          if (!answering && hint === 'search' && decision?.kind !== 'search' && decision?.kind !== 'clarify') {
             decision = { kind: 'search', steps: [], query: text.trim() }
           }
         } catch {
           decision = undefined
         }
+      }
+      // 补充句走委托家族、本地决策又失败时，直接按委托落地（默认 tasks 工作台），
+      // 不再退回 JEV 对这句话自己的 search 判断——那会把补充信息当成新检索问题。
+      if (!decision && answering && pendingAnswer?.hint !== 'search' && pendingAnswer?.hint !== 'navigate') {
+        decision = { kind: 'delegate', steps: [] }
       }
       try {
         if (decision) {
@@ -1344,10 +1378,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           // 不要工具：直接进本地 chat state。
           decision = { kind: 'qa', steps: [] }
         } else if (hint === 'search') {
-          const query = text.trim()
+          const query = routedText.trim()
           decision = { kind: 'search', steps: [], query }
         } else if (hint === 'navigate') {
-          const url = navigationTarget(text, [...materialHints, ...materials.flatMap(item => item.files ?? [])])
+          const url = navigationTarget(routedText, [...materialHints, ...materials.flatMap(item => item.files ?? [])])
           if (url) decision = { kind: 'navigate', url, steps: [] }
           else return askToolSlot(turn.topicId, 'navigate', text, t('islandTasks.urlQuestion'))
         } else if (hint === 'projects' || hint === 'tasks') {
@@ -1389,7 +1423,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       decision = { kind: 'search', steps: [], query: text.trim() }
     }
     if (decision?.kind === 'search') {
-      const asked = decision.query?.trim() || text.trim()
+      const asked = decision.query?.trim() || routedText.trim()
       if (!asked) return askToolSlot(turn.topicId, 'search', text, t('islandTasks.queryQuestion'))
       recordIslandIntent({ source: 'local', label: 'search', confidence: 1 })
       // 检索词由模型改写：整句口语丢给检索引擎只会命中虚词页面（实测天气问句返回 GitHub 题库和一个播客页）。
@@ -1451,6 +1485,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const data = useTodoStore.getState().data
     const project = decision?.projectId ? data.projects.find(p => p.id === decision.projectId) : undefined
     if (decision?.kind === 'clarify') {
+      // 记下这次追问：下一句如果是在补充信息，就接回原请求（base），不再当成新问题。
+      pendingClarify.current = { topicId: turn.topicId, base: answering ? pendingAnswer.base : text, question: decision.question!, hint: resolvedHint }
       return { ...clarify(decision.question!, turn.topicId), speak: true }
     }
     if (decision?.kind === 'projects' || decision?.kind === 'tasks') {
@@ -1490,17 +1526,20 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return { ...reply, handled: true }
     }
     if (decision?.kind !== 'delegate') {
-      const outcome = submit(baseDesk, text, source, { request: requestId, semantic: true })
+      const outcome = submit(baseDesk, answering ? routedText : text, source, { request: requestId, semantic: true })
       const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, decision?.kind === 'vision', materials, history,
         undefined, allowChatSearch(guess, materials.length > 0))
       return { ...reply, handled: false, chatOnly: true }
     }
     const kind = decision.kind
     const chosen: IntentGuess = { kind, label: intentLabels[kind], source: 'text', confidence: 1, probabilities: {} }
-    const outcome = submit(baseDesk, text, source, { request: requestId, intent: chosen, project, semantic: true })
+    // 补充句接回原请求：建卡的标题/原话用原请求，补充信息写进任务说明。
+    const delegateText = answering ? pendingAnswer.base : text
+    const outcome = submit(baseDesk, delegateText, source, { request: requestId, intent: chosen, project, semantic: true })
     const created = outcome.desk.tickets.filter(item => !baseDesk.tickets.some(old => old.id === item.id))
     for (const item of created) {
       item.workbenchId = decision?.workbenchId ?? 'tasks'
+      if (answering) item.request += '\n用户补充：' + text
       if (decision?.steps.length) item.request += '\n' + decision.steps.join('\n')
     }
     // 计划由工作台计划卡展示，不再单独生成/播报计划。
