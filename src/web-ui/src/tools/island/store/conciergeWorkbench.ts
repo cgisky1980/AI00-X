@@ -103,6 +103,28 @@ export async function resolveProjectBinding(text: string): Promise<ProjectBindin
   }
 }
 
+/** 灵动岛只能创建内置任务工作台任务；其他工作台只向灵动岛通知，不接受岛内新建。 */
+export const ISLAND_TASK_WORKBENCH_ID = 'tasks'
+
+/** 灵动岛标签类别：任务 / 其他工作台通知 / 岛内操作（图标与配色据此区分）。 */
+export type IslandTicketKind = 'task' | 'workbench' | 'island'
+
+/**
+ * 判断一张灵岛标签票的类别：
+ * - task：内置任务工作台任务（灵动岛新建的只能是这种）；
+ * - workbench：其他工作台/项目主动通知到灵动岛（workbenchId 非 tasks）；
+ * - island：岛内操作（界面代理/网页操作，不建任务卡）。
+ */
+export function islandTicketKind(
+  ticket: Pick<Ticket, 'workbenchId' | 'taskId' | 'cua' | 'browserUrl'>,
+  task?: { workbenchId?: string },
+): IslandTicketKind {
+  const workbenchId = task?.workbenchId ?? ticket.workbenchId
+  if (workbenchId && workbenchId !== ISLAND_TASK_WORKBENCH_ID) return 'workbench'
+  if (!ticket.taskId && (ticket.cua || ticket.browserUrl)) return 'island'
+  return 'task'
+}
+
 /** 委托受理时就在正确位置建真实工作台任务卡（不启动 DSH 会话）。 */
 export async function createIslandTask(ticket: Ticket): Promise<string | undefined> {
   if (!isTauri()) return undefined
@@ -111,7 +133,7 @@ export async function createIslandTask(ticket: Ticket): Promise<string | undefin
   const task = useTodoStore.getState().createWorkbenchTask({
     title: ticket.title,
     notes: ticket.request,
-    workbenchId: ticket.workbenchId ?? 'tasks',
+    workbenchId: ISLAND_TASK_WORKBENCH_ID,
     ...(ticket.projectId ? { projectId: ticket.projectId } : {}),
     ...(ticket.executionMode ? { executionMode: ticket.executionMode } : {}),
   })

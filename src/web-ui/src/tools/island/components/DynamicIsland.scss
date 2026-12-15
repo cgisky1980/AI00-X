@@ -747,7 +747,6 @@ html[data-theme-type='light'] {
 }
 .island-task-strip {
   --tab-paper: var(--color-bg-primary);
-  --tab-inactive: color-mix(in srgb, var(--color-text-primary) 30%, var(--color-bg-primary));
   --tab-ink: var(--color-text-primary);
   --tab-curve: var(--size-gap-2);
   box-sizing: border-box;
@@ -791,7 +790,11 @@ html[data-theme-type='light'] {
   min-width: 0;
   height: var(--size-gap-8);
   border-radius: var(--tab-curve) var(--tab-curve) 0 0;
-  background: var(--tab-inactive);
+  // 标签类别配色：任务=强调色；其他工作台通知=信息蓝；岛内操作=次要中性色。
+  --tab-kind: var(--island-accent);
+  &[data-kind='workbench'] { --tab-kind: color-mix(in oklab, var(--color-info, var(--island-accent)) 70%, var(--color-text-primary)); }
+  &[data-kind='island'] { --tab-kind: var(--color-text-secondary); }
+  background: color-mix(in srgb, var(--tab-kind) 22%, var(--color-bg-primary));
   &[data-selected='true'] {
     z-index: var(--z-decoration);
     background: var(--tab-paper);
@@ -806,19 +809,21 @@ html[data-theme-type='light'] {
     &::before { right: 100%; background: radial-gradient(circle at top left, transparent 69%, var(--tab-paper) 72%); }
     &::after { left: 100%; background: radial-gradient(circle at top right, transparent 69%, var(--tab-paper) 72%); }
   }
-  // 标签只显示序号数字（宽度固定成一枚小胶囊），完整信息走自定义提示层。
+  // 标签显示类别图标 + 序号数字（宽度固定成一枚小胶囊），完整信息走自定义提示层。
   .island-task-tab__title {
     height: 100%;
     min-width: calc(var(--size-gap-8) + var(--size-gap-2));
     padding: 0 var(--size-gap-2);
+    gap: var(--size-gap-1);
     justify-content: center;
     border-radius: inherit;
+    color: var(--tab-kind);
     font-weight: var(--font-weight-medium);
     span { white-space: nowrap; }
   }
   .island-task-tab__title:hover {
-    color: var(--island-accent);
-    background: none;
+    color: var(--tab-kind);
+    background: color-mix(in srgb, var(--tab-kind) 16%, transparent);
   }
   .island-task-tab__close {
     position: absolute; inset-inline-end: 0; inset-block-start: 0; padding: 0;
@@ -833,6 +838,9 @@ html[data-theme-type='light'] {
 }
 // 标签悬停/聚焦提示层：自绘小卡，不用系统 title；挂在标签条内、出现在标签下方。
 .island-task-tip {
+  --tab-kind: var(--island-accent);
+  &[data-kind='workbench'] { --tab-kind: color-mix(in oklab, var(--color-info, var(--island-accent)) 70%, var(--color-text-primary)); }
+  &[data-kind='island'] { --tab-kind: var(--color-text-secondary); }
   position: absolute;
   top: calc(100% + var(--size-gap-2));
   transform: translateX(-50%);
@@ -871,6 +879,9 @@ html[data-theme-type='light'] {
   color: var(--color-text-muted);
   font-size: var(--font-size-2xs);
   line-height: 1.4;
+}
+.island-task-tip__kind {
+  color: var(--tab-kind);
 }
 .island-l3-status {
   display: flex;

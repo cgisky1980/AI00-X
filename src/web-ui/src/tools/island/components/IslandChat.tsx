@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Lightbulb, LightbulbOff, CalendarPlus, Clipboard, Crop, ExternalLink, FilePlus, FileText, Keyboard, Link2, Mic, Monitor, Paperclip, Pencil, Play, Trash2, X } from 'lucide-react'
+import { Bell, Briefcase, Check, Lightbulb, LightbulbOff, CalendarPlus, Clipboard, Crop, ExternalLink, FilePlus, FileText, Keyboard, Link2, Mic, Monitor, Paperclip, Pencil, Play, Trash2, X } from 'lucide-react'
 import { IslandCaption, IslandSidecar } from './IslandSidecar'
 import { emotionPrompt, plainIslandText, speechLines, stripIslandToolCalls, type IslandEmotion } from '../store/islandEmotion'
 import { invoke, isTauri } from '@tauri-apps/api/core'
@@ -39,7 +39,8 @@ import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
 import { chatLanguageLabel, groundedSearchReply, messageLinks, readChatSearch, readChatToolCall, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence, stripSpeechUrls } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
-import { createIslandTask, followWorkbench, liveIslandTickets } from '../store/conciergeWorkbench'
+import { createIslandTask, followWorkbench, islandTicketKind, liveIslandTickets, type IslandTicketKind } from '../store/conciergeWorkbench'
+import { useWorkbenches } from '@/infrastructure/plugins/workbenchRegistry'
 import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
@@ -115,6 +116,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
 }) {
   const { t, currentLanguage } = useI18n('vrm')
   const { t: tCommon } = useI18n('common')
+  /** 工作台目录：用工作台标题展示「其他工作台通知」标签的提示层。 */
+  const workbenches = useWorkbenches()
   const { desk, update } = useConcierge()
   const tasks = desk.tickets.filter(item => !item.dismissed)
   const todoLoaded = useTodoStore(s => s.loaded)
@@ -1867,7 +1870,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const outcome = submit(baseDesk, delegateText, source, { request: requestId, intent: chosen, project, semantic: true })
     const created = outcome.desk.tickets.filter(item => !baseDesk.tickets.some(old => old.id === item.id))
     for (const item of created) {
-      item.workbenchId = decision?.workbenchId ?? 'tasks'
+      // 灵动岛新建只落内置任务工作台；其他工作台/项目只向灵动岛通知，不接受岛内新建。
+      item.workbenchId = 'tasks'
       if (answering) item.request += '\n用户补充：' + text
       if (decision?.steps.length) item.request += '\n' + decision.steps.join('\n')
     }
@@ -2233,22 +2237,36 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   function hideTabTip(id: string) {
     setTabTip(current => (current?.id === id ? null : current))
   }
-  const visibleTabs = tabs.slice(page * pageSize, (page + 1) * pageSize)
-  const tabTipItem = tabTip ? visibleTabs.find(item => item.id === tabTip.id) : undefined
+  const visibleTabs = tabs.slice(page * pageSize, (page + 1) * pageSize).map(item => {
+    const task = item.taskId ? todoTasks.find(candidate => candidate.id === item.taskId) : undefined
+    return { item, task, kind: islandTicketKind(item, task) }
+  })
+  const tabTipRow = tabTip ? visibleTabs.find(row => row.item.id === tabTip.id) : undefined
+  /** 标签类别文案：其他工作台通知优先显示工作台注册表里的名称。 */
+  function tabKindLabel(kind: IslandTicketKind, workbenchId?: string): string {
+    if (kind === 'workbench') {
+      const title = workbenchId ? workbenches.find(entry => entry.id === workbenchId)?.title : ''
+      return title || t('islandTasks.kindWorkbench')
+    }
+    return t(kind === 'island' ? 'islandTasks.kindIsland' : 'islandTasks.kindTask')
+  }
   const taskTabs = <nav className="island-task-strip no-penetrate" aria-label={t('islandTasks.active', { count: tabs.length })}
     onPointerDown={event => event.stopPropagation()}>
       <div className="island-task-strip__tabs">
-        {visibleTabs.map((item, offset) => {
+        {visibleTabs.map(({ item, task, kind }, offset) => {
           const focused = Boolean(item.taskId && item.taskId === focusTaskId)
           const ordinal = page * pageSize + offset + 1
-          return <div key={item.id} className="island-task-tab" data-selected={item.id === activeTab || focused}>
+          const kindLabel = tabKindLabel(kind, task?.workbenchId ?? item.workbenchId)
+          const KindIcon = kind === 'workbench' ? Bell : kind === 'island' ? Monitor : Briefcase
+          return <div key={item.id} className="island-task-tab" data-kind={kind} data-selected={item.id === activeTab || focused}>
             <button type="button" className="island-task-tab__title" aria-pressed={item.id === activeTab || focused}
-              aria-label={`${ordinal} · ${item.title}`}
+              aria-label={`${ordinal} · ${kindLabel} · ${item.title}`}
               onMouseEnter={event => showTabTip(event.currentTarget, item.id)}
               onMouseLeave={() => hideTabTip(item.id)}
               onFocus={event => showTabTip(event.currentTarget, item.id)}
               onBlur={() => hideTabTip(item.id)}
               onClick={() => openTaskTab(item)}>
+              <KindIcon aria-hidden="true" />
               <span>{ordinal}</span>
             </button>
             <button type="button" className="island-task-tab__close" aria-label={t('islandTasks.clear')}
@@ -2262,17 +2280,21 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       </div>
       {lastPage > 0 && <button type="button" aria-label={t('islandTasks.nextTabs', { page: page + 1, total: lastPage + 1 })}
         onClick={() => setTabPage(page === lastPage ? 0 : page + 1)}>›</button>}
-      {tabTip && tabTipItem && (
-        <div className="island-task-tip" role="tooltip" style={{ left: tabTip.left }}>
-          <strong className="island-task-tip__title">{tabTipItem.title}</strong>
-          {tabTipItem.request && tabTipItem.request !== tabTipItem.title && (
-            <span className="island-task-tip__request">{tabTipItem.request}</span>
+      {tabTip && tabTipRow && (
+        <div className="island-task-tip" role="tooltip" data-kind={tabTipRow.kind} style={{ left: tabTip.left }}>
+          <strong className="island-task-tip__title">{tabTipRow.item.title}</strong>
+          {tabTipRow.item.request && tabTipRow.item.request !== tabTipRow.item.title && (
+            <span className="island-task-tip__request">{tabTipRow.item.request}</span>
           )}
           <span className="island-task-tip__meta">
-            {tabTipItem.waiting || labels[tabTipItem.phase]}
+            <span className="island-task-tip__kind">
+              {tabKindLabel(tabTipRow.kind, tabTipRow.task?.workbenchId ?? tabTipRow.item.workbenchId)}
+            </span>
             {' · '}
-            {t(tabTipItem.taskId
-              ? (tabTipItem.taskId === focusTaskId ? 'islandTasks.unfocus' : 'islandTasks.followTask')
+            {tabTipRow.item.waiting || labels[tabTipRow.item.phase]}
+            {' · '}
+            {t(tabTipRow.item.taskId
+              ? (tabTipRow.item.taskId === focusTaskId ? 'islandTasks.unfocus' : 'islandTasks.followTask')
               : 'islandTasks.viewTask')}
           </span>
         </div>

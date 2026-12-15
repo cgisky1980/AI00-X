@@ -1,4 +1,3 @@
-import { getWorkbenchById } from '@/infrastructure/plugins/workbenchRegistry'
 import { createLogger } from '@/shared/utils/logger'
 import { useIslandTopicStore } from './islandTopicStore'
 import { islandModel } from './islandDispatch'
@@ -663,13 +662,13 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     let taskId: string | undefined
     let handoffFailure: string | undefined
     if (!blocked && ticket.handoff) {
-      const { workbenchId, goal, topicId } = ticket.handoff
+      const { goal, topicId } = ticket.handoff
       const store = useTodoStore.getState()
-      if ((workbenchId !== 'tasks' && !getWorkbenchById(workbenchId)) ||
-        (ticket.projectId && !store.data.projects.some(p => p.id === ticket.projectId))) {
-        handoffFailure = '读取已完成，交付工作台或目标项目已不可用。'
+      if (ticket.projectId && !store.data.projects.some(p => p.id === ticket.projectId)) {
+        handoffFailure = '读取已完成，目标项目已不可用。'
       } else {
-        const task = store.createWorkbenchTask({ workbenchId, projectId: ticket.projectId, title: goal,
+        // 灵动岛只能新建内置任务工作台任务；其他工作台只向灵动岛通知，不接受岛内新建。
+        const task = store.createWorkbenchTask({ workbenchId: 'tasks', projectId: ticket.projectId, title: goal,
           notes: [ticket.request, goal, output].filter(Boolean).join('\n\n') })
         taskId = task.id
         if (topicId) useIslandTopicStore.getState().linkTask(topicId, task.id)
@@ -686,7 +685,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       return transition({
         ...t,
         waiting: undefined,
-        ...(taskId ? { taskId, workbenchId: t.handoff?.workbenchId } : {}),
+        ...(taskId ? { taskId, workbenchId: 'tasks' } : {}),
         result: taskId ? output + '\n材料已交给工作台，等待交付。' : String(evidence),
       }, taskId ? 'queued' : 'done')
     })
