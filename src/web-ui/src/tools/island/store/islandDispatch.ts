@@ -87,6 +87,11 @@ export interface SearchOutcome {
   error?: string
   /** 本轮检索词（进 tool_result 的 query 字段）。 */
   query?: string
+  /**
+   * 已经是可直接回灌的要点文本（天气等结构化数据源）。
+   * 有值时跳过一次远端摘要：数据源本身已是中文事实，再摘要既慢又会改写数值口径。
+   */
+  digest?: string
 }
 
 /** 调度入口仅导出模型决策和参数校验。 */

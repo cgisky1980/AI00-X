@@ -510,43 +510,64 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const hasSelection = materials.some(item => item.selection?.trim())
       const paths = [...new Set(materials.flatMap(item => item.files ?? []))]
       const fileContents = paths.length ? await invoke<string[]>('island_read_attachments', { paths }) : []
-      // 检索结果先交远端，围绕用户问题总结成事实要点（不带出处），最终回答仍由本地生成。
+      // 检索结果先交远端总结成事实要点（不带出处），最终回答仍由本地生成。
+      // 远端不可用（实测 fast 队列排到 60s+）时回落到本轮本地模型：4B 摘要实测
+      // 12s 稳定出结果，比等两次 30s 超时后再回「没查到」强。
+      const localSummaryModel = /^(?:local-model:|gguf-local:)/.test(localRef) ? localRef : ''
       const summarizeSearch = async (
         pages: WebSearchResult[],
         status: SearchOutcome['status'],
         question = requestText,
         query = search?.query ?? '',
       ) => {
-        const call = (input: WebSearchResult[]) => islandComplete({
-          // 页面正文动辄上万字，摘要输入只取每条前 400 字；首轮给 30s，超时后用前
-          // 三条再试一次，避免上游一次长尾把整轮检索拖到 90s 还判失败。
-          timeoutSecs: 30,
-          // 摘要要稳定提取事实，不给发挥空间。
-          temperature: 0.2,
-          history: [],
-          systemPrompt: [
-            '你在为用户的提问整理检索资料。先判断这些结果能不能回答用户的问题：与问题无关的结果一律丢弃。',
-            '只提取能回答该问题的要点；保留与问题相关的日期、数字和单位；合并重复信息；不要列网址、来源网站名，不要原文引用，不要编造。',
-            '多条结果互相冲突时，以排序靠前的为准；如果其中有官方或权威站点（气象、政府、统计、交易所、品牌官网等），以官方为准。只采用选定来源的数字，不要并列罗列互相矛盾的数据。',
-            '页面标注的日期早于今天时，不要把旧日期当成今天；天气、价格、比分这类实时信息优先用最接近今天、且日期明确的那条，并写明采用的是哪天的数据。',
-            '资料不足时明确说不确定，不要用无关内容凑数。',
-            '只有栏目名、导航、页面标题、站点介绍，或者没有能回答问题的具体信息（数字、日期、结论）时，同样算没有相关内容。',
-            '如果没有任何一条结果与问题相关，只输出两个字：无关。',
-          ].join('\n'),
-          userPrompt: JSON.stringify({
-            问题: question,
-            检索词: query,
-            今天: new Date().toLocaleDateString('zh-CN'),
-            状态: status,
-            结果: input.map(page => ({ 标题: page.title, 摘要: String(page.snippet || '').slice(0, 400), 发布时间: page.publishedAt ?? '' })),
-          }),
-        })
+        const call = (input: WebSearchResult[], modelId = islandModel(), timeoutSecs = 20) => {
+          const payload = {
+            // 页面正文动辄上万字，摘要输入只取每条前 400 字；远端 20s 超时后交给本地，
+            // 避免上游一次长尾把整轮检索拖到 90s 还判失败。
+            timeoutSecs,
+            // 摘要要稳定提取事实，不给发挥空间。
+            temperature: 0.2,
+            history: [],
+            systemPrompt: [
+              '你在为用户的提问整理检索资料。先判断这些结果能不能回答用户的问题：与问题无关的结果一律丢弃。',
+              '只提取能回答该问题的要点；保留与问题相关的日期、数字和单位；合并重复信息；不要列网址、来源网站名，不要原文引用，不要编造。',
+              // 摘要只喂给 4B 参考，越短越快；要点全在就够，不需要完整句子。
+              '用一个自然段写要点，总字数不超过 150 字，不要分段标题或清单。',
+              '多条结果互相冲突时，以排序靠前的为准；如果其中有官方或权威站点（气象、政府、统计、交易所、品牌官网等），以官方为准。只采用选定来源的数字，不要并列罗列互相矛盾的数据。',
+              '页面标注的日期早于今天时，不要把旧日期当成今天；天气、价格、比分这类实时信息优先用最接近今天、且日期明确的那条，并写明采用的是哪天的数据。',
+              '资料不足时明确说不确定，不要用无关内容凑数。',
+              '只有栏目名、导航、页面标题、站点介绍，或者没有能回答问题的具体信息（数字、日期、结论）时，同样算没有相关内容。',
+              '如果没有任何一条结果与问题相关，只输出两个字：无关。',
+            ].join('\n'),
+            userPrompt: JSON.stringify({
+              问题: question,
+              检索词: query,
+              今天: new Date().toLocaleDateString('zh-CN'),
+              状态: status,
+              结果: input.map(page => ({ 标题: page.title, 摘要: String(page.snippet || '').slice(0, 400), 发布时间: page.publishedAt ?? '' })),
+            }),
+          }
+          // 本地模型不走 islandComplete 的「失败退回 fast」：远端已经超时过，
+          // 再退回去只会把这一轮再拖一个超时周期。
+          return /^(?:local-model:|gguf-local:)/.test(modelId)
+            ? aiApi.completeOnce({ ...payload, modelId })
+            : islandComplete(payload, modelId)
+        }
         try {
           const response = await call(pages)
           recordIslandIntent({ source: response.model ?? 'remote', label: 'summary', confidence: 1 })
           return response.text.trim()
         } catch {
-          // 超时多因输入过长或上游抖动：保留前三条再试一次，别把整轮检索判死。
+          // 远端超时/失败：先用本地模型重试，仍不行再缩短输入赌一次远端。
+          if (localSummaryModel) {
+            try {
+              const local = await call(pages.slice(0, 3), localSummaryModel, 30)
+              recordIslandIntent({ source: local.model ?? localSummaryModel, label: 'summary 本地', confidence: 1 })
+              return local.text.trim()
+            } catch {
+              // 本地也失败：继续走远端短输入重试。
+            }
+          }
           try {
             const retry = await call(pages.slice(0, 3))
             recordIslandIntent({ source: retry.model ?? 'remote', label: 'summary 重试', confidence: 1 })
@@ -557,7 +578,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           }
         }
       }
-      let summarized = searchPages.length ? await summarizeSearch(searchPages, activeSearch!.status) : ''
+      let summarized = searchPages.length
+        // 天气等数据源已给成文要点时直接采用，省掉一次远端摘要。
+        ? (activeSearch!.digest?.trim() || await summarizeSearch(searchPages, activeSearch!.status))
+        : ''
       // 没查到就换词再查一次：原词空结果、摘要判无关时，让模型换一组更短的关键词重试。
       // 检索词写法对引擎影响极大（「今天 北京 天气」常 0 条或全是无关页，写「北京天气」就正常），
       // 一次落空就回「没有查到可确认的结果」等于把改写问题和引擎抖动都甩给用户。
@@ -855,6 +879,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           '上面的当前时间、日期、星期、今年剩余天数和常见城市时间已经是最新数据，遇到时间/日期类问题直接据此回答，禁止调用任何工具。',
           // 实测 Spark 会把「翻译成英文」当成敏感请求拒绝，普通写作/改写请求要明确放行。
           '翻译、改写、润色、写邮件、写文案都是正常请求，直接完成并给出结果，不要拒绝。',
+          // 岛上回答要能听：4B 一旦展开成长清单就是 1200+ 字、近 40s。实测同一问题
+          // 加这条后从 253 字降到 82 字（生成 5.3s → 2.1s），且仍是完整回答。
+          '回答要短：先给结论，最多再补充三句关键信息，整体不超过 5 行；不要用 Markdown 标题、表格、加粗或长编号清单；确实需要完整步骤或长文时，用一句话说明可以到工作台继续。',
           // 实测问「音量调大一点」时 4B 会编造「已帮你调大音量」；明确能力边界，禁止假执行。
           '你不能直接调节系统音量/亮度、截屏、锁屏、关机、读写本机文件、点击其他应用或代订机票/下单；用户提出这类请求时如实说明做不到并给出手动替代步骤，绝不能声称已经执行。',
           '用户说「选中的内容/这段」但上下文没有给出选区或正文时，请让用户先选中或粘贴内容，不要调用工具。',
@@ -1143,6 +1170,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const weatherSearch: SearchOutcome = {
           status: 'ok',
           query: facets.weatherCity,
+          // 数据源已给出成文的中文实况，直接用，不再过远端摘要（实测会改写口径：
+          // 实况「大部晴朗」被摘要成「整体以阴为主」）。
+          digest: weather.text,
           results: [{ title: weather.place, url: 'https://open-meteo.com/', snippet: weather.text }],
         }
         const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, false, materials, history, weatherSearch)
