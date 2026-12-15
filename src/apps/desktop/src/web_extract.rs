@@ -156,6 +156,14 @@ async fn search_with_fallback(
             return (results, shortened);
         }
     }
+    // 三跳全空多半是引擎瞬时限流：短暂等待后整条链再跑一次（Bing 首页 Cookie 也重新取），
+    // 比直接把「没搜到」交给摘要更接近用户预期。
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    log::warn!("[web-extract] query={query:?} still empty, retrying chain after delay");
+    let results = attempt(query.to_string(), "all").await;
+    if !results.is_empty() {
+        return (results, query.to_string());
+    }
     (Vec::new(), query.to_string())
 }
 
