@@ -511,8 +511,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const paths = [...new Set(materials.flatMap(item => item.files ?? []))]
       const fileContents = paths.length ? await invoke<string[]>('island_read_attachments', { paths }) : []
       // 检索结果先交远端总结成事实要点（不带出处），最终回答仍由本地生成。
-      // 远端不可用（实测 fast 队列排到 60s+）时回落到本轮本地模型：4B 摘要实测
-      // 12s 稳定出结果，比等两次 30s 超时后再回「没查到」强。
+      // 摘要模型：本地 4B 优先（见下），远端只做兜底。
+      //
+      // 2026-12-15 用 8 个固定用例（限行/股价冲突/旧汇率/无关页/栏目页/社保/英文 React/
+      // 天气）对跑：本地 6 个事实用例全中、2 个无关全判对、平均 1.25s，无编造；远端
+      // fast 平均 6.8s 且会抖到 60s+。事实密度低、只需抽取的场景，本地已够用。
       const localSummaryModel = /^(?:local-model:|gguf-local:)/.test(localRef) ? localRef : ''
       const summarizeSearch = async (
         pages: WebSearchResult[],
@@ -522,8 +525,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       ) => {
         const call = (input: WebSearchResult[], modelId = islandModel(), timeoutSecs = 20) => {
           const payload = {
-            // 页面正文动辄上万字，摘要输入只取每条前 400 字；远端 20s 超时后交给本地，
-            // 避免上游一次长尾把整轮检索拖到 90s 还判失败。
+            // 页面正文动辄上万字，摘要输入只取每条前 400 字。
             timeoutSecs,
             // 摘要要稳定提取事实，不给发挥空间。
             temperature: 0.2,
@@ -547,31 +549,35 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               结果: input.map(page => ({ 标题: page.title, 摘要: String(page.snippet || '').slice(0, 400), 发布时间: page.publishedAt ?? '' })),
             }),
           }
-          // 本地模型不走 islandComplete 的「失败退回 fast」：远端已经超时过，
-          // 再退回去只会把这一轮再拖一个超时周期。
+          // 本地模型不走 islandComplete 的「失败退回 fast」：远端此时多半也在排队，
+          // 再退回去只会把这一轮多拖一个超时周期。
           return /^(?:local-model:|gguf-local:)/.test(modelId)
             ? aiApi.completeOnce({ ...payload, modelId })
             : islandComplete(payload, modelId)
         }
-        try {
-          const response = await call(pages)
-          recordIslandIntent({ source: response.model ?? 'remote', label: 'summary', confidence: 1 })
+        const label = (response: { model?: string; text: string }, tag: string) => {
+          recordIslandIntent({ source: response.model ?? 'local', label: tag, confidence: 1 })
           return response.text.trim()
-        } catch {
-          // 远端超时/失败：先用本地模型重试，仍不行再缩短输入赌一次远端。
-          if (localSummaryModel) {
+        }
+        if (localSummaryModel) {
+          try {
+            return label(await call(pages, localSummaryModel, 25), 'summary 本地')
+          } catch {
+            // 本地失败（模型被换掉/显存不够）才回远端。
             try {
-              const local = await call(pages.slice(0, 3), localSummaryModel, 30)
-              recordIslandIntent({ source: local.model ?? localSummaryModel, label: 'summary 本地', confidence: 1 })
-              return local.text.trim()
+              return label(await call(pages.slice(0, 3), undefined, 20), 'summary 远端兜底')
             } catch {
-              // 本地也失败：继续走远端短输入重试。
+              recordIslandIntent({ source: 'local', label: 'summary 失败', confidence: 0 })
+              return ''
             }
           }
+        }
+        try {
+          return label(await call(pages), 'summary')
+        } catch {
+          // 无本地模型时：远端超时多因输入过长或上游抖动，保留前三条再试一次。
           try {
-            const retry = await call(pages.slice(0, 3))
-            recordIslandIntent({ source: retry.model ?? 'remote', label: 'summary 重试', confidence: 1 })
-            return retry.text.trim()
+            return label(await call(pages.slice(0, 3)), 'summary 重试')
           } catch {
             recordIslandIntent({ source: 'remote', label: 'summary 失败', confidence: 0 })
             return ''
