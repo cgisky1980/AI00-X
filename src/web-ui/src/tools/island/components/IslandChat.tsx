@@ -1380,6 +1380,16 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       })
       const { hint } = result
       resolvedHint = hint
+      // JEV：粗路由是工作台/动作、语义头给 cancel（且本话题没有待确认动作）——
+      // 不是取消，而是「想做一件事但信息不全」（实测「订机票」route=workbench /
+      // semantic=cancel）。不跑决策模型（本地 3s + 远端 8s 后仍落普通聊天），
+      // 直接弹 ask 卡片请用户补齐；下一句补充按原请求接回并建成委托。
+      if (hint === 'clarify' && result.reason === 'incomplete-action' && !pending && !materials.length) {
+        const question = `要办理「${text.trim()}」，还需要补充必要信息（例如时间、地点、对象）。请具体说明。`
+        pendingClarify.current = { topicId: turn.topicId, base: text, question, hint: 'clarify' }
+        showAskCard(turn.topicId, text, question)
+        return { ...clarify(question, turn.topicId), speak: true }
+      }
       if (hint === 'desktop' && !route) route = await routeIslandInput(text, intent)
       // 本地路由已给出明确结果（含带附件时的启动/歧义/未找到）时不再问决策模型；
       // 尤其是「打开百度」这类 navigate 不在本地启动分支里，交给导航模型。

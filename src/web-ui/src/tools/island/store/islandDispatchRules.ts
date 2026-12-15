@@ -115,8 +115,16 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     return { hint: MODEL_HINT, reason: 'invalid-model' }
   }
   if (label === 'cancel') {
-    return input.pending && confident(confidence, 0.70)
-      ? { hint: 'cancel', reason: 'pending-cancel' } : { hint: 'qa', reason: 'no-pending-action' }
+    if (input.pending && confident(confidence, 0.70)) {
+      return { hint: 'cancel', reason: 'pending-cancel' }
+    }
+    // 粗路由把请求判成工作台/动作而不是闲聊，语义头却给 cancel（且没有待确认动作）：
+    // 这不是取消，而是「想做一件事但信息不全」（实测「订机票」）
+    // route=workbench/tasks、semantic=cancel 0.62。按追问处理，由宿主弹 ask 卡片补齐。
+    if (!input.pending && (guess.label === 'workbench' || guess.label === 'action')) {
+      return { hint: 'clarify', reason: 'incomplete-action' }
+    }
+    return { hint: 'qa', reason: 'no-pending-action' }
   }
   if (label === 'qa') return { hint: 'qa', reason: 'semantic-chat' }
   if (input.hasMaterials && (label === 'search' || label === 'desktop')) {

@@ -144,6 +144,10 @@ describe('版本化语义头', () => {
     const cancel = { ...guess, semantic: dimension('cancel') }
     expect(resolveJevDecision({ ...base, guess: cancel, pending: 'navigate' }).hint).toBe('cancel')
     expect(resolveJevDecision({ ...base, guess: cancel }).hint).toBe('qa')
+    // 粗路由是工作台/动作却给出 cancel：按「信息不全的行动请求」追问（如「订机票」）。
+    const actionCancel = { ...cancel, label: 'workbench' }
+    expect(resolveJevDecision({ ...base, guess: actionCancel })).toMatchObject({ hint: 'clarify', reason: 'incomplete-action' })
+    expect(resolveJevDecision({ ...base, guess: actionCancel, pending: 'navigate' }).hint).toBe('cancel')
   })
 })
 
