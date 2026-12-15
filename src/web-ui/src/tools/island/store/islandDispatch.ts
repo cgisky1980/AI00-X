@@ -372,50 +372,43 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
       }
     }
     let hasSummary = false
-    // 一、抓正文摘要（/web/extract 内部会做搜索 + 抓取 + 摘录）。
-    try {
-      const response = await fetch(`${base}/ai00-internal/web/extract`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ query: text, max_results: maxResults }),
-        // 抓正文是最慢的一步；30s 拿不到就交给纯检索兜底，别让一轮拖到 60s+。
-        signal: AbortSignal.timeout(30000),
-      })
-      if (response.ok) {
-        const data = await response.json() as {
-          pages?: Array<{ title?: string; url?: string; summary?: string; degraded?: boolean }>
-        }
-        const pages = (data.pages ?? []).filter(page => page && typeof page.url === 'string' && page.url.length > 0)
-        const mapped = (page: { title?: string; url?: string; summary?: string }) => ({
-          title: page.title || page.url || '',
-          url: page.url as string,
-          snippet: page.summary || '',
-          source: page.url as string,
+    // 两路检索互不依赖，并发跑：串行时总和 = 抓正文（4~17s）+ 原始检索（3s），
+    // 并发后只等最慢的一路。抓正文仍是最慢的一步，12s 拿不到就只交原始检索兜底，
+    // 别让一轮检索拖到 50s（30s 正文 + 20s 检索）。
+    const retrieve = async <T>(path: string, timeoutSecs: number): Promise<{ data?: T; ms: number }> => {
+      const started = performance.now()
+      try {
+        const response = await fetch(`${base}${path}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ query: text, max_results: maxResults }),
+          signal: AbortSignal.timeout(timeoutSecs * 1000),
         })
-        const usable = pages.filter(page => !page.degraded).map(mapped).filter(page => page.snippet.trim())
-        hasSummary = usable.length > 0
-        push(usable)
-        // degraded = 摘录失败退回原始正文，仍然是有用资料，排在整理成功的后面。
-        push(pages.filter(page => page.degraded).map(mapped).filter(page => page.snippet.trim()))
+        const data = response.ok ? await response.json() as T : undefined
+        return { data, ms: Math.round(performance.now() - started) }
+      } catch {
+        return { ms: Math.round(performance.now() - started) }
       }
-    } catch {
-      // extract 超时/失败：继续用原始检索兜底。
     }
-    // 二、原始检索补足 extract 没覆盖到的页面（标题 + snippet 往往还是唯一线索）。
-    try {
-      const response = await fetch(`${base}/ai00-internal/web/search`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ query: text, max_results: maxResults }),
-        signal: AbortSignal.timeout(20000),
-      })
-      if (response.ok) {
-        const data = await response.json() as { results?: WebSearchResult[] }
-        push((data.results ?? []).filter(item => item && typeof item.url === 'string' && item.url.length > 0))
-      }
-    } catch {
-      // 原始检索失败不影响已经拿到的摘要。
-    }
+    // 一、抓正文摘要（/web/extract 内部会做搜索 + 抓取 + 摘录）；二、原始检索补足。
+    const [extract, search] = await Promise.all([
+      retrieve<{ pages?: Array<{ title?: string; url?: string; summary?: string; degraded?: boolean }> }>('/ai00-internal/web/extract', 12),
+      retrieve<{ results?: WebSearchResult[] }>('/ai00-internal/web/search', 12),
+    ])
+    const pages = (extract.data?.pages ?? []).filter(page => page && typeof page.url === 'string' && page.url.length > 0)
+    const mapped = (page: { title?: string; url?: string; summary?: string }) => ({
+      title: page.title || page.url || '',
+      url: page.url as string,
+      snippet: page.summary || '',
+      source: page.url as string,
+    })
+    const usable = pages.filter(page => !page.degraded).map(mapped).filter(page => page.snippet.trim())
+    hasSummary = usable.length > 0
+    push(usable)
+    // degraded = 摘录失败退回原始正文，仍然是有用资料，排在整理成功的后面。
+    push(pages.filter(page => page.degraded).map(mapped).filter(page => page.snippet.trim()))
+    push((search.data?.results ?? []).filter(item => item && typeof item.url === 'string' && item.url.length > 0))
+    console.info('[island] retrieve', { query: text, extractMs: extract.ms, extractPages: pages.length, searchMs: search.ms, searchPages: search.data?.results?.length ?? 0 })
     return {
       // 引擎被限流时会串到别的查询：中文查询却整批无关结果（实测「北京天气」拿到
       // Disney 时间页/Google 帮助页，「杭州限行」拿到台湾电源厂主页）。这类结果不能
