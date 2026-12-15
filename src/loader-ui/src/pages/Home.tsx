@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
@@ -72,7 +71,7 @@ interface ResourcesOverallProgress {
 
 export function HomePage() {
   const navigate = useNavigate();
-  const { t, locale, setLocale } = useI18n();
+  const { t } = useI18n();
   const [downloadStatus, setDownloadStatus] = useState(t("initBooting"));
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
   const [startupState, setStartupState] = useState<StartupState>("booting");
@@ -514,56 +513,19 @@ export function HomePage() {
   }, [navigate, t, loadProfile]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-transparent">
-      <div
-        className="flex-1 flex flex-col items-center justify-center relative overflow-hidden rounded-lg border loader-card m-5"
-        style={{ borderColor: 'var(--border-base)', backgroundColor: 'var(--color-bg-card)' }}
-      >
-        {/* 统一页头：可拖拽 + 语言切换，始终在最上层 */}
-        <div
-          className="absolute top-0 left-0 right-0 h-10 flex items-center justify-end px-4"
-          data-tauri-drag-region
-          style={{ zIndex: 'var(--z-header)', backgroundColor: 'var(--color-bg-card)', borderBottom: '1px solid var(--border-base)' }}
-        >
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setLocale(locale === "zh" ? "en" : "zh")}
-              className="btn-plain rounded-md px-2 py-1 text-xs font-medium"
-              style={{ color: 'var(--color-text-muted)' }}
-            >
-              {locale === "zh" ? "EN" : "中"}
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const currentWindow = await getCurrentWindow();
-                await currentWindow.close();
-              }}
-              className="btn-plain rounded-lg h-7 w-7 p-0 flex items-center justify-center hover:opacity-70"
-              aria-label={t("exit")}
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* 主内容：从页头下方开始（top-10） */}
-        <div className="absolute top-10 inset-x-0 bottom-0 flex" style={{ zIndex: 'var(--z-content)' }}>
-          <OnboardingPanel
-            profile={profile}
-            profileLoaded={profileLoaded}
-            profileError={profileError}
-            onRetryProfile={() => void loadProfile()}
-            onUpdated={() => loadProfile()}
-            editMode={editMode}
-            progressInfo={progressInfo}
-            canEnter={editMode && initialized && !initFailed}
-            entering={entering}
-            onEnter={handleEnter}
-          />
-        </div>
-      </div>
+    <div className="flex h-full min-h-0 w-full flex-col">
+      <OnboardingPanel
+        profile={profile}
+        profileLoaded={profileLoaded}
+        profileError={profileError}
+        onRetryProfile={() => void loadProfile()}
+        onUpdated={() => loadProfile()}
+        editMode={editMode}
+        progressInfo={progressInfo}
+        canEnter={editMode && initialized && !initFailed}
+        entering={entering}
+        onEnter={handleEnter}
+      />
     </div>
   );
 }
