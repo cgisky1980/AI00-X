@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanSpeechText, createSpeechChunker, speechLines } from './islandEmotion'
+import { cleanSpeechText, createSpeechChunker, plainIslandText, speechLines } from './islandEmotion'
 
 describe('speechLines emotion contract', () => {
   it('parses sentence-end emotion tags', () => {
@@ -58,5 +58,37 @@ describe('cleanSpeechText TTS input', () => {
   it('keeps normal sentence punctuation and English words intact', () => {
     expect(cleanSpeechText('今天 3-6℃，有小雨。')).toBe('今天 3-6℃，有小雨。')
     expect(cleanSpeechText("It's fine, thanks.")).toBe("It's fine, thanks.")
+  })
+})
+
+describe('plainIslandText markdown cleanup', () => {
+  it('unwraps bold, list markers and headings from a numbered answer', () => {
+    expect(plainIslandText([
+      '### React 19 的主要特性',
+      '1. **React Compiler**：自动优化渲染。',
+      '2. **Actions**：表单提交更简单。',
+      '- `useOptimistic` 处理乐观更新。',
+    ].join('\n'))).toBe([
+      'React 19 的主要特性',
+      'React Compiler：自动优化渲染。',
+      'Actions：表单提交更简单。',
+      'useOptimistic 处理乐观更新。',
+    ].join('\n'))
+  })
+
+  it('keeps emotion tags and normal punctuation untouched', () => {
+    expect(plainIslandText('今天北京晴，-5℃。[neutral]\n明天多云。[calm]'))
+      .toBe('今天北京晴，-5℃。[neutral]\n明天多云。[calm]')
+  })
+
+  it('turns links and tables into readable text', () => {
+    expect(plainIslandText('详见[官方文档](https://react.dev)。'))
+      .toBe('详见官方文档。')
+    expect(plainIslandText('| 项目 | 值 |\n| --- | --- |\n| 气温 | -5℃ |'))
+      .toBe('项目 值\n--- ---\n气温 -5℃')
+  })
+
+  it('does not touch decimals or times that merely start with digits', () => {
+    expect(plainIslandText('3.5 元一斤，7:00 开门。')).toBe('3.5 元一斤，7:00 开门。')
   })
 })

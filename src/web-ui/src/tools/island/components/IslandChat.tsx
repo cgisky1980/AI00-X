@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Lightbulb, LightbulbOff, Briefcase, Clipboard, Crop, FilePlus, FileText, Keyboard, Mic, Monitor, Paperclip, Trash2, X } from 'lucide-react'
 import { IslandCaption, IslandSidecar } from './IslandSidecar'
-import { emotionPrompt, speechLines, stripIslandToolCalls, type IslandEmotion } from '../store/islandEmotion'
+import { emotionPrompt, plainIslandText, speechLines, stripIslandToolCalls, type IslandEmotion } from '../store/islandEmotion'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { createPortal } from 'react-dom'
@@ -946,6 +946,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           answer = '联网检索服务这次没有返回结果，没法确认实时信息。'
         }
       }
+      // 模型偶尔仍会带 Markdown（列清单时最容易）：落库/字幕前统一还原成纯文本，
+      // 否则聊天记录里留着 `**加粗**`、`1.` 这类标记，播报前才删会前后不一致。
+      answer = plainIslandText(answer)
       answer = stripIslandToolCalls(answer)
       if (!speechLines(answer).length) throw new Error('Empty reply')
     } catch {
