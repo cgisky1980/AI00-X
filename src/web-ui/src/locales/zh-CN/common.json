@@ -176,6 +176,12 @@
         "empty": "还没有任务",
         "preparing": "正在准备会话…",
         "startTask": "开始执行",
+        "editTask": "编辑",
+        "editTaskTitle": "编辑任务",
+        "editTaskName": "任务标题",
+        "editTaskNotes": "任务内容",
+        "editTaskSave": "保存",
+        "editTaskCancel": "取消",
         "requestLabel": "原始请求",
         "openFailed": "打开任务会话失败：{{message}}",
         "starters": {

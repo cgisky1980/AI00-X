@@ -9,8 +9,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
-import { Archive, Bug, BookOpen, ExternalLink, Link2, Loader2, Play, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
-import { Button, ConfirmDialog, Prompts, Switch } from '@/component-library';
+import { Archive, Bug, BookOpen, ExternalLink, Link2, Loader2, Pencil, Play, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Button, ConfirmDialog, Input, Prompts, Switch } from '@/component-library';
 import { AgentComposer } from '@/app/components/ai/AgentComposer';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import type { TodoTask, WorkbenchProject } from '@/tools/todo/api/types';
@@ -204,6 +204,8 @@ export const TaskScene: React.FC<TaskSceneProps> = ({ focusTaskId = null, onFocu
   /** 当前任务工作目录（计划卡「打开任务文件夹」用；默认工作区由宿主准备返回）。 */
   const [cwd, setCwd] = useState('');
   const [error, setError] = useState<string | null>(null);
+  /** 无会话任务预览卡的编辑草稿（标题 + 任务内容）；null = 只读预览。 */
+  const [previewEdit, setPreviewEdit] = useState<{ taskId: string; title: string; notes: string } | null>(null);
   /** 主干分支守卫：等用户决定「开分支 / 照旧 / 取消」。 */
   const [trunkRequest, setTrunkRequest] = useState<TrunkBranchRequest | null>(null);
   const trunkPendingRef = useRef<{
@@ -218,6 +220,18 @@ export const TaskScene: React.FC<TaskSceneProps> = ({ focusTaskId = null, onFocu
     () => (selectedTask?.notes ? parseTaskNotes(selectedTask.notes) : null),
     [selectedTask?.notes],
   );
+  const editingPreview = selectedTask && previewEdit?.taskId === selectedTask.id ? previewEdit : null;
+  /** 预览卡进入编辑：开始执行前可改标题与任务内容（用户请求/要点/链接等）。 */
+  function startPreviewEdit(): void {
+    if (!selectedTask) return;
+    setPreviewEdit({ taskId: selectedTask.id, title: selectedTask.title, notes: selectedTask.notes ?? '' });
+  }
+  function savePreviewEdit(): void {
+    if (!previewEdit) return;
+    const title = previewEdit.title.trim() || selectedTask?.title || '';
+    useTodoStore.getState().updateTask(previewEdit.taskId, { title, notes: previewEdit.notes });
+    setPreviewEdit(null);
+  }
   const phaseOf = (task: TodoTask): TaskPhase =>
     taskPhase(
       task,
@@ -489,9 +503,9 @@ export const TaskScene: React.FC<TaskSceneProps> = ({ focusTaskId = null, onFocu
             <div key={task.id} className="ai00-x-task-row">
               {/* 已归档：仍可打开只读查看（计划 / 交付物 / 对话历史），但不能继续驱动 agent；
                   没有会话的归档卡没有可看的内容，保持禁用。
-                  想法池卡（agent 新建、status=requirement、还没会话）：点开只预览，
+                  没有会话的卡（想法池 / 灵岛建出的任务）：点开只进入预览，
                   由人按「开始执行」再建会话——与通知「去查看」同一口径，
-                  避免「看一眼点子就花积分跑一轮」。 */}
+                  避免「点一下任务看内容就自动开工/自动批准」。 */}
               <button
                 type="button"
                 className={`ai00-x-task-scene__item${task.id === selectedId ? ' is-active' : ''}`}
@@ -503,7 +517,8 @@ export const TaskScene: React.FC<TaskSceneProps> = ({ focusTaskId = null, onFocu
                     : failureOf(task) || undefined
                 }
                 onClick={() => {
-                  if (task.status === 'requirement' && !task.agentSessionId) {
+                  // 开工必须经过预览卡的「开始执行」；点列表只切换查看，不建会话。
+                  if (!task.agentSessionId) {
                     selectTask(task.id);
                     return;
                   }
@@ -594,55 +609,105 @@ export const TaskScene: React.FC<TaskSceneProps> = ({ focusTaskId = null, onFocu
             <article className="ai00-x-task-scene__preview">
               <header className="ai00-x-task-scene__preview-head">
                 <p className="ai00-x-task-scene__preview-eyebrow">
-                  {t('nav.workbenchWindow.tasks.new')}
-                </p>
-                <h1 className="ai00-x-task-scene__placeholder-title">{selectedTask.title}</h1>
-              </header>
-              {selectedNotes && (selectedNotes.fields.length > 0 || selectedNotes.links.length > 0) && (
-                <dl className="ai00-x-task-scene__notes">
-                  {selectedNotes.fields.map((field, index) => (
-                    <div
-                      key={index}
-                      className={`ai00-x-task-scene__note${field.label ? '' : ' is-plain'}`}
-                    >
-                      {field.label ? <dt>{field.label}</dt> : null}
-                      <dd>{field.value}</dd>
-                    </div>
-                  ))}
-                  {selectedNotes.links.length > 0 && (
-                    <div className="ai00-x-task-scene__note">
-                      <dt>{selectedNotes.linkLabel}</dt>
-                      <dd>
-                        <ul className="ai00-x-task-scene__note-links">
-                          {selectedNotes.links.map((link) => (
-                            <li key={link.url}>
-                              <button
-                                type="button"
-                                className="ai00-x-task-scene__note-link"
-                                title={link.url}
-                                onClick={() => openNoteLink(link.url)}
-                              >
-                                <Link2 size={13} aria-hidden="true" />
-                                <span>{link.title}</span>
-                                <small>{noteHost(link.url)}</small>
-                                <ExternalLink size={11} aria-hidden="true" />
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </dd>
-                    </div>
+                  {t(
+                    editingPreview
+                      ? 'nav.workbenchWindow.tasks.editTaskTitle'
+                      : 'nav.workbenchWindow.tasks.new',
                   )}
-                </dl>
+                </p>
+                {editingPreview ? (
+                  <Input
+                    inputSize="large"
+                    className="ai00-x-task-scene__preview-title-input"
+                    value={editingPreview.title}
+                    aria-label={t('nav.workbenchWindow.tasks.editTaskName')}
+                    onChange={(event) => setPreviewEdit({ ...editingPreview, title: event.target.value })}
+                  />
+                ) : (
+                  <h1 className="ai00-x-task-scene__placeholder-title">{selectedTask.title}</h1>
+                )}
+              </header>
+              {editingPreview ? (
+                <>
+                  <label className="ai00-x-task-scene__preview-field">
+                    <span>{t('nav.workbenchWindow.tasks.editTaskNotes')}</span>
+                    <textarea
+                      className="ai00-x-task-scene__preview-notes-input"
+                      value={editingPreview.notes}
+                      rows={10}
+                      spellCheck={false}
+                      aria-label={t('nav.workbenchWindow.tasks.editTaskNotes')}
+                      onChange={(event) => setPreviewEdit({ ...editingPreview, notes: event.target.value })}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                          event.preventDefault();
+                          setPreviewEdit(null);
+                        }
+                      }}
+                    />
+                  </label>
+                  <div className="ai00-x-task-scene__preview-actions">
+                    <Button variant="secondary" size="medium" onClick={() => setPreviewEdit(null)}>
+                      {t('nav.workbenchWindow.tasks.editTaskCancel')}
+                    </Button>
+                    <Button variant="primary" size="medium" onClick={savePreviewEdit}>
+                      {t('nav.workbenchWindow.tasks.editTaskSave')}
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {selectedNotes && (selectedNotes.fields.length > 0 || selectedNotes.links.length > 0) && (
+                    <dl className="ai00-x-task-scene__notes">
+                      {selectedNotes.fields.map((field, index) => (
+                        <div
+                          key={index}
+                          className={`ai00-x-task-scene__note${field.label ? '' : ' is-plain'}`}
+                        >
+                          {field.label ? <dt>{field.label}</dt> : null}
+                          <dd>{field.value}</dd>
+                        </div>
+                      ))}
+                      {selectedNotes.links.length > 0 && (
+                        <div className="ai00-x-task-scene__note">
+                          <dt>{selectedNotes.linkLabel}</dt>
+                          <dd>
+                            <ul className="ai00-x-task-scene__note-links">
+                              {selectedNotes.links.map((link) => (
+                                <li key={link.url}>
+                                  <button
+                                    type="button"
+                                    className="ai00-x-task-scene__note-link"
+                                    title={link.url}
+                                    onClick={() => openNoteLink(link.url)}
+                                  >
+                                    <Link2 size={13} aria-hidden="true" />
+                                    <span>{link.title}</span>
+                                    <small>{noteHost(link.url)}</small>
+                                    <ExternalLink size={11} aria-hidden="true" />
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
+                  )}
+                  <div className="ai00-x-task-scene__preview-actions">
+                    <Button variant="primary" size="medium" onClick={() => void openTask(selectedTask)}>
+                      <Play size={14} aria-hidden="true" />
+                      {error
+                        ? t('nav.workbenchScene.retry')
+                        : t('nav.workbenchWindow.tasks.startTask')}
+                    </Button>
+                    <Button variant="secondary" size="medium" onClick={startPreviewEdit}>
+                      <Pencil size={14} aria-hidden="true" />
+                      {t('nav.workbenchWindow.tasks.editTask')}
+                    </Button>
+                  </div>
+                </>
               )}
-              <div className="ai00-x-task-scene__preview-actions">
-                <Button variant="primary" size="medium" onClick={() => void openTask(selectedTask)}>
-                  <Play size={14} aria-hidden="true" />
-                  {error
-                    ? t('nav.workbenchScene.retry')
-                    : t('nav.workbenchWindow.tasks.startTask')}
-                </Button>
-              </div>
             </article>
           </div>
         )}

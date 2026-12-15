@@ -176,6 +176,12 @@
         "empty": "No tasks yet",
         "preparing": "Preparing session…",
         "startTask": "Start task",
+        "editTask": "Edit",
+        "editTaskTitle": "Edit task",
+        "editTaskName": "Task title",
+        "editTaskNotes": "Task details",
+        "editTaskSave": "Save",
+        "editTaskCancel": "Cancel",
         "requestLabel": "Request",
         "openFailed": "Failed to open the task session: {{message}}",
         "starters": {
