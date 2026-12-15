@@ -769,17 +769,29 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           && chatLanguageLabel(currentLanguage) === 'Chinese'
           && stateArm('chat') === 'enabled' ? 'chat' : undefined
         if (images.length) return aiApi.completeOnce(request)
-        // 回答一律本地生成；只有“网页总结”这类总结任务交远端。远端失败回退本地。
+        // 回答一律本地生成；网页总结也本地优先（省钱），本地不可用才交远端。
         if (page) {
+          const pageRequest = {
+            ...request, stateMode: undefined, history: [],
+            userPrompt: renderChatUser(turnContext.text, requestText),
+          }
+          const localPage = /^(?:local-model:|gguf-local:)/.test(localRef)
           try {
-            const remote = await islandComplete({
-              ...request, stateMode: undefined, history: [],
-              userPrompt: renderChatUser(turnContext.text, requestText),
-            })
-            recordIslandIntent({ source: remote.model ?? 'remote', label: 'summary', confidence: 1 })
-            return remote
+            const summary = localPage
+              ? await aiApi.completeOnce({ ...pageRequest, modelId: localRef })
+              : await islandComplete(pageRequest)
+            recordIslandIntent({ source: summary.model ?? localRef, label: 'summary', confidence: 1 })
+            return summary
           } catch {
-            recordIslandIntent({ source: 'remote', label: 'summary 远端回退本地', confidence: 0 })
+            if (localPage) {
+              try {
+                const remote = await islandComplete(pageRequest)
+                recordIslandIntent({ source: remote.model ?? 'remote', label: 'summary 远端兜底', confidence: 1 })
+                return remote
+              } catch {
+                recordIslandIntent({ source: 'remote', label: 'summary 失败', confidence: 0 })
+              }
+            }
           }
         }
         if (!chatMode) {
