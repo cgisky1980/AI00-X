@@ -1429,24 +1429,31 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const decisionHint = answering
           ? (originalHint === 'search' || originalHint === 'navigate' ? originalHint : 'delegate')
           : (hint === 'qa' ? 'search' : hint)
-        try {
-          decision = await decideIslandRequest(
-            routedText, useIslandTopicStore.getState().getTopic(turn.topicId), decisionHint, materialHints, islandModel(), await resolveLocalChatRef(),
-            // 粗路由头认为这是聊天、且不依赖实时事实：允许本地把 JEV 误判纠正成 qa。
-            !facets.freshFacts && intent?.label === 'chat',
-            // 补充句不跑远端决策：原请求家族已定，远端只用来选工作台，不值得多等 8~12s。
-            answering,
-          )
-          decidedByModel = !!decision
-          // 本地 JEV 已用语义头 + completeness + lookup 三重确认 search（中文要求
-          // lookup≥0.95、semantic≥0.90），远端决策不得把它降级成 qa；否则天气/
-          // 金价这类实时问题会跳过检索，模型只能拿旧上下文硬答，表现为答非所问。
-          // 但决策模型给出的 clarify 是有用的缺参追问（如订票缺出发城市），保留。
-          if (!answering && hint === 'search' && decision?.kind !== 'search' && decision?.kind !== 'clarify') {
-            decision = { kind: 'search', steps: [], query: text.trim() }
+        // 补充句接回「信息不全」类追问（hint=clarify）：家族已定就是默认 tasks 委托。
+        // 本地 4B 对短补充句常回 tasks 家族与 delegate 不符（实测白等 ~6s 后仍兜底 delegate）。
+        if (answering && originalHint === 'clarify') {
+          decision = { kind: 'delegate', steps: [] }
+        }
+        if (!decision) {
+          try {
+            decision = await decideIslandRequest(
+              routedText, useIslandTopicStore.getState().getTopic(turn.topicId), decisionHint, materialHints, islandModel(), await resolveLocalChatRef(),
+              // 粗路由头认为这是聊天、且不依赖实时事实：允许本地把 JEV 误判纠正成 qa。
+              !facets.freshFacts && intent?.label === 'chat',
+              // 补充句不跑远端决策：原请求家族已定，远端只用来选工作台，不值得多等 8~12s。
+              answering,
+            )
+            decidedByModel = !!decision
+            // 本地 JEV 已用语义头 + completeness + lookup 三重确认 search（中文要求
+            // lookup≥0.95、semantic≥0.90），远端决策不得把它降级成 qa；否则天气/
+            // 金价这类实时问题会跳过检索，模型只能拿旧上下文硬答，表现为答非所问。
+            // 但决策模型给出的 clarify 是有用的缺参追问（如订票缺出发城市），保留。
+            if (!answering && hint === 'search' && decision?.kind !== 'search' && decision?.kind !== 'clarify') {
+              decision = { kind: 'search', steps: [], query: text.trim() }
+            }
+          } catch {
+            decision = undefined
           }
-        } catch {
-          decision = undefined
         }
       }
       // 补充句走委托家族、本地决策又失败时，直接按委托落地（默认 tasks 工作台），
