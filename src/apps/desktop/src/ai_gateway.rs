@@ -1870,6 +1870,47 @@ fn remote_fallback_ref(model: &str) -> &str {
     }
 }
 
+/// 该模型引用是否指向本地模型（内置 GGUF / 本地 RWKV）。
+fn is_local_model_ref(value: &str) -> bool {
+    let value = value.trim();
+    value.starts_with("local-model:") || value.starts_with("gguf-local:") || value == MODEL_RWKV
+}
+
+/// 「强制远端」该投哪个模型槽。
+///
+/// 用户可以把 primary 设成本地 Spark（本地优先省钱），但 `ai00-api` 是强制远端
+/// 入口：云端 code_worker、本地失败自动降级都走它。primary 指向本地时
+/// `resolve_model_selection("primary")` 找不到对应模型条目，每次云端请求都
+/// 502（实测 code_worker 连续三次 `Primary model not configured or invalid`，
+/// 代码类任务全部卡在 T1）。因此 primary 是本地模型时改投 fast 槽（远端），
+/// 只有 fast 也缺失/本地时才保持 primary 让配置问题如实暴露。
+fn remote_slot_for(primary: Option<&str>, fast: Option<&str>) -> &'static str {
+    if !primary.is_some_and(is_local_model_ref) {
+        return "primary";
+    }
+    match fast {
+        Some(value) if !is_local_model_ref(value) => "fast",
+        _ => "primary",
+    }
+}
+
+/// 读全局配置判断远端槽（见 [`remote_slot_for`]）；配置不可用时维持 primary。
+async fn remote_slot() -> &'static str {
+    let Ok(service) = ai00_x_core::service::config::get_global_config_service() else {
+        return "primary";
+    };
+    let Ok(config) = service
+        .get_config::<ai00_x_core::service::config::GlobalConfig>(None)
+        .await
+    else {
+        return "primary";
+    };
+    remote_slot_for(
+        config.ai.default_models.primary.as_deref(),
+        config.ai.default_models.fast.as_deref(),
+    )
+}
+
 /// 远端折叠触发阈值（字符）：≈128k 窗口的 80%（128k token × ~3.5 字符 ≈ 448k，
 /// 取 80% 后再留余量）。低于此值保留完整工具历史，避免把文件内容压成 300 字符。
 const REMOTE_FOLD_TRIGGER_CHARS: usize = 320_000;
@@ -1942,7 +1983,7 @@ async fn forward_to_ai00_salvo(
         }
     }
     let resolve_key = match remote_fallback_ref(model_ref) {
-        MODEL_REMOTE | MODEL_REMOTE_LEGACY => "primary",
+        MODEL_REMOTE | MODEL_REMOTE_LEGACY => remote_slot().await,
         other => other,
     };
     // 恢复登录态：dsh 侧请求可能先于任何前端登录流程到达，
@@ -5545,6 +5586,31 @@ mod tests {
             "ai00s:deepseek-v3"
         );
         assert_eq!(remote_fallback_ref("my-custom-model"), "my-custom-model");
+    }
+
+    #[test]
+    fn remote_slot_skips_local_primary() {
+        // 主模型是本地 Spark、fast 是远端 → 强制远端改投 fast（否则云端 worker 502）
+        assert_eq!(
+            remote_slot_for(
+                Some("local-model:spark-x2.6-4b-q8"),
+                Some("ai00s:deepseek-v4.1-flash")
+            ),
+            "fast"
+        );
+        assert_eq!(
+            remote_slot_for(Some("gguf-local:D:/m.gguf"), Some("ai00s:x")),
+            "fast"
+        );
+        // 主模型是远端 → 维持 primary
+        assert_eq!(remote_slot_for(Some("ai00s:x"), Some("ai00s:y")), "primary");
+        // fast 也本地/缺失 → 维持 primary，让配置问题如实暴露
+        assert_eq!(
+            remote_slot_for(Some("local-model:a"), Some("local-model:b")),
+            "primary"
+        );
+        assert_eq!(remote_slot_for(Some("local-model:a"), None), "primary");
+        assert_eq!(remote_slot_for(None, Some("ai00s:y")), "primary");
     }
 
     // ---- 2026-11-21：工具轮收尾与证据判定 ----
