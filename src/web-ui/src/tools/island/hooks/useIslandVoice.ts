@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { useAudioPlaybackStore } from '../../vrm/store/audioPlaybackStore'
 import { playReply, prepareIslandVoice, prewarmReply } from './localVoice'
-import { cleanSpeechText, emotionInstructs, emotionRates, createSpeechChunker, speechLines, type IslandEmotion, type SpeechSegment } from '../store/islandEmotion'
+import { cleanSpeechText, emotionInstructs, emotionRates, createSpeechChunker, jevEmotion, speechLines, type IslandEmotion, type SpeechSegment } from '../store/islandEmotion'
 import { getIslandPersona } from '../store/islandPersona'
+import { classifyIslandEmotion } from '../store/islandDispatch'
 import { listen as listenEvent } from '@tauri-apps/api/event'
 import { type IntentGuess } from '../store/concierge'
 
@@ -61,6 +62,22 @@ export function useIslandVoice(
   }, [visible])
   const duck = mode !== 'idle'
   const streaming = useRef(false)
+  /**
+   * 回复情绪：交给 JEV 情绪头（8 类 → TTS 5 类）。
+   *
+   * 模型已不再输出 `[neutral]` 等标签（旧协议退役），语速和情感指令统一从这里取；
+   * 置信度不足或情绪头不可用时退回 neutral。
+   */
+  async function replyEmotion(text: string, fallback: IslandEmotion = 'neutral'): Promise<IslandEmotion> {
+    try {
+      const guess = await classifyIslandEmotion(text)
+      const label = guess?.label
+      const confidence = label ? guess?.probabilities[label] ?? 0 : 0
+      return label && confidence >= 0.5 ? jevEmotion(label) : fallback
+    } catch {
+      return fallback
+    }
+  }
   async function playLine(line: SpeechSegment, signal: AbortSignal, speaker: string) {
     signal.throwIfAborted()
     // 字幕显示原文；送 TTS 前清掉会影响朗读的符号。
@@ -88,7 +105,11 @@ export function useIslandVoice(
     const controller = new AbortController()
     session.current = controller
     setMode('speaking')
-    try { await playLines(text, controller.signal, persona.speaker) }
+    try {
+      // 情绪由 JEV 判定；没有标签也要能换语速/语气。
+      const emotion = await replyEmotion(text)
+      await playLines(text, controller.signal, persona.speaker, emotion)
+    }
     catch (e) { if (!controller.signal.aborted) setError(String(e)) }
     finally { if (session.current === controller) cancel(!controller.signal.aborted) }
   }
@@ -111,6 +132,8 @@ export function useIslandVoice(
     const list: SpeechSegment[] = []
     let wake: (() => void) | undefined
     let ended = false
+    // 整段回复的 JEV 情绪：首句到达时判定一次，后续句子沿用（没有标签可用了）。
+    let defaultEmotion: IslandEmotion | undefined
     const notify = () => { const resume = wake; wake = undefined; resume?.() }
     const enqueue = (line: SpeechSegment) => { list.push(line); notify() }
     const onAbort = () => notify()
@@ -142,9 +165,17 @@ export function useIslandVoice(
         }
         // 当前句出声的同时把下一句合成好，播放时直接从缓存取，句间无缝。
         // 预合成必须用与播放相同的清理后文本，才能命中缓存。
+        if (!defaultEmotion) defaultEmotion = await replyEmotion(line.text)
+        // 旧消息里的显式标签仍然尊重；没有标签的句子用 JEV 判定的情绪。
+        const effective: SpeechSegment = line.emotion === 'neutral'
+          ? { ...line, emotion: defaultEmotion }
+          : line
         const next = list[0]
-        if (next) void prewarmReply(cleanSpeechText(next.text), speaker, emotionInstructs[next.emotion])
-        await playLine(line, signal, speaker)
+        if (next) {
+          const nextEmotion = next.emotion === 'neutral' ? defaultEmotion : next.emotion
+          void prewarmReply(cleanSpeechText(next.text), speaker, emotionInstructs[nextEmotion])
+        }
+        await playLine(effective, signal, speaker)
       }
     } catch (e) {
       if (!signal.aborted) setError(String(e))

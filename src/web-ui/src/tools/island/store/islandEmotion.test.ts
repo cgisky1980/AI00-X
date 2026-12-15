@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanSpeechText, createSpeechChunker, plainIslandText, speechLines } from './islandEmotion'
+import { cleanSpeechText, createSpeechChunker, jevEmotion, plainIslandText, speechLines } from './islandEmotion'
 
 describe('speechLines emotion contract', () => {
   it('parses sentence-end emotion tags', () => {
@@ -50,6 +50,21 @@ describe('createSpeechChunker streamed speech', () => {
   })
 })
 
+describe('jevEmotion TTS mapping', () => {
+  it('maps the 8-class JEV labels onto the 5 TTS emotions', () => {
+    expect(jevEmotion('happy')).toBe('happy')
+    expect(jevEmotion('excited')).toBe('happy')
+    expect(jevEmotion('curious')).toBe('curious')
+    expect(jevEmotion('surprised')).toBe('curious')
+    // 情绪头对事实类回复过度预测 concerned，TTS 侧一律回中性。
+    expect(jevEmotion('concerned')).toBe('neutral')
+    expect(jevEmotion('sad')).toBe('neutral')
+    expect(jevEmotion('thinking')).toBe('neutral')
+    expect(jevEmotion('neutral')).toBe('neutral')
+    expect(jevEmotion(undefined)).toBe('neutral')
+  })
+})
+
 describe('cleanSpeechText TTS input', () => {
   it('drops quotes, brackets, markdown and ellipsis that break TTS', () => {
     expect(cleanSpeechText('「你好」（微笑）**加粗**…再见！')).toBe('你好微笑加粗，再见！')
@@ -90,5 +105,14 @@ describe('plainIslandText markdown cleanup', () => {
 
   it('does not touch decimals or times that merely start with digits', () => {
     expect(plainIslandText('3.5 元一斤，7:00 开门。')).toBe('3.5 元一斤，7:00 开门。')
+  })
+
+  it('drops inline numbering that follows an emotion tag or sentence end', () => {
+    expect(plainIslandText('React 19 主要有三点： [neutral] 1. 并发渲染 2. Compiler 3. Actions'))
+      .toBe('React 19 主要有三点： [neutral] 并发渲染，Compiler，Actions')
+    expect(plainIslandText('先处理五花肉。[neutral] 1. 焯水'))
+      .toBe('先处理五花肉。[neutral] 焯水')
+    expect(plainIslandText('结论如下： [calm] 1. 天气晴 2. 气温五度'))
+      .toBe('结论如下： [calm] 天气晴，气温五度')
   })
 })

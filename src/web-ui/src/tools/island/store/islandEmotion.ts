@@ -15,23 +15,42 @@ export const emotionInstructs: Record<IslandEmotion, string> = {
   calm: '你说话的情感是neutral，用平静温和的语气说。',
 }
 /**
- * 岛上「说话」的提示词契约：每句一行 + 情绪标签，并明确这段文字直接进 TTS。
+ * 岛上「说话」的提示词契约：纯口语文本，明确这段文字直接进 TTS。
  *
- * 前端 cleanSpeechText 只能兜底删符号，删完常留下硬拼的残句（「他说「好」」变成
- * 「他说好」）；把「这段要朗读」写进提示词，让模型自己避开读不出来的写法，
- * 比事后删符号更自然。语言无关：任何语言都按同一套口语规则输出。
+ * 情绪不再由模型输出标签（旧协议 `[neutral]` 已退役）：灵动岛的表情、语速和
+ * 情感指令统一由 JEV 情绪头（`jev_classify_emotion`，8 类）判定，
+ * 见 `jevEmotion()` 与 `useIslandVoice`。模型只负责把话说清楚。
  */
 export const emotionPrompt = [
-  '你的回复会直接送进语音合成（TTS）朗读给用户听，所以只写能自然朗读的纯口语文本。',
-  '每句话单独一行，句子结束后使用一个情绪标签：[neutral]、[happy]、[concerned]、[curious] 或 [calm]。',
-  '不要用 Markdown 记号（#、*、-、`）、表格、加粗、代码块或项目符号。',
-  // 4B 对抽象规则不敏感，给它正误对照最有效：实测只写「不要 Markdown」时
-  // 列清单仍会输出「1. **React Compiler**：…」。
-  '错误写法：「**要点**：内容」「- 要点」「1. 要点」「### 标题」；正确写法：「要点：内容」，列举时直接用逗号或句子连着说。',
+  '你的回复会直接送进语音合成（TTS）朗读给用户听，所以只写能自然朗读的口语文本。',
+  // 旧协议让模型在句末输出 [neutral] 等标签；现在情绪由宿主分类器判定，
+  // 再让模型输出标签会漏进字幕并被 TTS 念出来。
+  '不要输出情绪标签、方括号标记或动作描述，情绪由宿主判断。',
   '不要写括号注释、引号、书名号、斜杠、省略号、波浪号和 emoji；需要停顿时用逗号或句号，转述别人的话用「说」引出，不要加引号。',
   '网址、文件名、代码、公式这类读不出来的内容不要念，用自然语言说明即可。',
   '数字、金额、比例按能直接读的形式写（例如「百分之四十」「六十七点五元」），不要写百分比符号或纯符号缩写。',
 ].join('\n')
+
+/**
+ * JEV 情绪头（8 类）→ 岛上 TTS 的 5 类情绪。
+ *
+ * 只采用可表达的正/负向情绪：实测情绪头对纯事实回复（天气、时间、股价）一律给
+ * `concerned`（置信度 0.94~1.0），若直接映射会把正常播报读成关切语气。
+ * 眼睛/表情仍用完整 8 类（DynamicIsland 自己判），这里只决定语速与情感指令。
+ */
+export function jevEmotion(label: string | undefined): IslandEmotion {
+  switch (label) {
+    case 'happy':
+    case 'excited':
+      return 'happy'
+    case 'curious':
+    case 'surprised':
+      // 好奇/惊讶共用 surprised 的 TTS 情感指令。
+      return 'curious'
+    default:
+      return 'neutral'
+  }
+}
 
 const EMOTIONS = 'neutral|happy|concerned|curious|calm'
 
@@ -247,6 +266,12 @@ export function plainIslandText(text: string) {
     .replace(/^ {0,3}#{1,6}\s+/gm, '')                // # 标题
     .replace(/^ {0,3}>\s?/gm, '')                     // > 引用
     .replace(/^ {0,3}(?:[-*+]|\d+[.)])\s+/gm, '')     // - / 1. 列表符号
+    // 模型常把编号和情绪标签写在同一行（「…[neutral] 1. 并发渲染 2. Compiler」），
+    // 只去行首编号会让 TTS 把「1.」念出来：标签/句末标点后的编号直接去掉，
+    // 句中其余编号改逗号（「并发渲染，Compiler」），保持停顿但不念数字。
+    .replace(/(\[(?:neutral|happy|concerned|curious|calm)\][ \t]*)\d{1,2}[.)、]\s+/gi, '$1')
+    .replace(/([。；;！!？?][ \t]*)\d{1,2}[.)、]\s+/g, '$1')
+    .replace(/([ \t])\d{1,2}[.)、]\s+/g, '$1，')
     .replace(/^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/gm, '') // 分隔线
     .replace(/\*\*([^*\n]+)\*\*/g, '$1')              // **加粗**
     .replace(/__([^_\n]+)__/g, '$1')
@@ -255,6 +280,7 @@ export function plainIslandText(text: string) {
     .replace(/\[([^\]\n]+)\]\([^)\n]*\)/g, '$1')      // [文字](链接)
     .replace(/^\s*\|(.+)\|\s*$/gm, (_line, cells: string) => cells.replace(/\|/g, ' ').trim()) // 表格行
     .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+，/g, '，')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }
