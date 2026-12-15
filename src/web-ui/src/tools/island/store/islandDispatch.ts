@@ -252,10 +252,12 @@ const facetPrompt = [
   'preference：明确让记住长期偏好=explicit；只说「以后/今后」但没让记=confirm；只针对本次或否定记忆=none；同一句里还夹着别的请求时一律 none。',
   'askChoice：回答待选问题时的指代或操作（第二个/上一个/让它继续），其余=none。',
   'clockQuestion：问当前时间、星期/日期、今年还剩多少天，或某个城市/地区的当前时间/时差换算时为 true（这些事实已在上下文给出，直接回答）；其他计算或常识为 false。',
-  'freshFacts：答案依赖会变化的外部事实（天气、价格、汇率、股价、比分、新闻、政策法规、办事流程、限行、放假安排、产品发布/在售型号）时为 true；闲聊、常识、换算、写作、翻译、代码解释、当前时间或日期为 false（当前时间及世界主要城市时间已直接给出）。',
+  'freshFacts：答案依赖会变化的外部事实（天气、价格、汇率、股价、比分、新闻、政策法规、办事流程、限行、放假安排、产品发布/在售型号）时为 true；用户明确让你上网搜索、查资料、找攻略/教程/推荐清单（如「搜索…」「查一下…」「找些…」「推荐几个…」这类请求）时也为 true；闲聊、常识、换算、写作、翻译、代码解释、当前时间或日期为 false（当前时间及世界主要城市时间已直接给出）。',
   // 实测「React 19 新特性」「cargo clippy 怎么用」这类软件文档问题被判成实时事实，
   // 检索一旦空结果就只剩「没查到」；这类知识不随时间变化，应允许模型直接用已有知识回答。
-  '软件、框架、编程语言的功能、用法、文档、版本特性，历史事实和常识解释都不算 freshFacts。',
+  // 但明确要求搜索/找资料/推荐教程是想要外部链接，不能按软件文档排除（实测
+  // 「搜索 杭州三天旅游攻略」三次里有一次 freshFacts=false，会直接不检索）。
+  '只是询问软件、框架、编程语言的功能、用法、文档或版本特性（不是要求上网搜索找资料）时不算 freshFacts；历史事实和常识解释也不算。',
   'weatherCity：问天气、气温、下雨、穿什么、要不要带伞时输出城市或地区名；国外城市用英文常用名（如 Tokyo、London、New York、Melbourne、Singapore），中国城市用中文名；不是天气问题就输出空字符串。',
   // 只用于决定本地推理超时：普通对话 10s；写代码/长文本来就要久，给 60s。
   'longForm：要求写代码、写程序、写长文、给详细步骤或完整方案时为 true；普通问答、闲聊、翻译、改写、短回答为 false。',
@@ -1079,7 +1081,11 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
       // 不合格（4B 偶发坏 JSON/越权 kind）再走远端一次，语义错误由校验兜不住，
       // 但至少不会因为格式问题整轮失败。
       const compatible = (decision: Decision) => !hint || hint === 'model' || decision.kind === hint
-        || (hint === 'search' && decision.kind === 'clarify')
+        // 实时事实检索家族下本地回 qa：4B 对教程/攻略类问题常按知识问答回 qa
+        // （实测「推荐一些 Rust 异步编程教程」local qa mismatch → 远端 8s 超时 →
+        // 10.6s 后才开始检索）。接受这次 qa（上层会按实时事实改用检索）；
+        // clarify 仍原样保留给缺参追问。
+        || (hint === 'search' && (decision.kind === 'clarify' || decision.kind === 'qa'))
         || (hint === 'desktop' && decision.kind === 'navigate')
         // JEV navigate 头常把「搜索……」判成导航（诊断实测 local kind search mismatch
         // hint navigate）；文本里没有可识别网址时，本地给出的 search 是唯一可执行

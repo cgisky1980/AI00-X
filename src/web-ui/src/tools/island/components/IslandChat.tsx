@@ -1459,10 +1459,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             )
             decidedByModel = !!decision
             // 本地 JEV 已用语义头 + completeness + lookup 三重确认 search（中文要求
-            // lookup≥0.95、semantic≥0.90），远端决策不得把它降级成 qa；否则天气/
-            // 金价这类实时问题会跳过检索，模型只能拿旧上下文硬答，表现为答非所问。
-            // 但决策模型给出的 clarify 是有用的缺参追问（如订票缺出发城市），保留。
-            if (!answering && hint === 'search' && decision?.kind !== 'search' && decision?.kind !== 'clarify') {
+            // lookup≥0.95、semantic≥0.90），或 facets 判定需要实时事实走 search 家族：
+            // 决策模型不得把它降级成 qa，否则天气/金价/找教程这类会跳过检索，
+            // 模型只能拿旧上下文硬答；但 clarify 缺参追问保留。
+            if (!answering && decisionHint === 'search' && decision && decision.kind !== 'search' && decision.kind !== 'clarify') {
               decision = { kind: 'search', steps: [], query: text.trim() }
             }
           } catch {
