@@ -138,7 +138,14 @@ pub async fn lookup(name: &str) -> Result<Value, String> {
         .and_then(Value::as_f64)
         .filter(|value| *value > 0.0)
     {
-        text.push_str(&format!("，成交额 {:.2} 亿元", amount / 1e8));
+        // 成交额按市场标币种：105=美股（美元）、116=港股（港元），其余按 A 股人民币。
+        let market = target.quote_id.split('.').next().unwrap_or_default();
+        let unit = match market {
+            "105" => "亿美元",
+            "116" => "亿港元",
+            _ => "亿元",
+        };
+        text.push_str(&format!("，成交额 {:.2} {unit}", amount / 1e8));
     }
     if let Some(timestamp) = data
         .get("f86")

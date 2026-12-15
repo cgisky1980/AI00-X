@@ -510,10 +510,13 @@ export async function stockQuery(text: string, modelId = islandModel(), localMod
       maxTokens: 16,
       temperature: 0,
       history: [],
-      systemPrompt: '如果用户是在问某只股票、指数或基金的最新价格、涨跌或行情，输出它的名称（公司全称或指数名，如「贵州茅台」「上证指数」）；否则输出 0。黄金、原油等商品，汇率和加密货币不算，输出 0。只输出名称或 0，不要解释。',
+      systemPrompt: '如果用户是在问某只股票、指数或基金的最新价格、涨跌或行情，输出它的名称（公司全称或指数名，如「贵州茅台」「上证指数」「苹果」）；否则输出 0。句子里带「股价/股票/行情/报价/涨跌」时，苹果、特斯拉、腾讯这类公司名按证券处理；问水果或物品多少钱时输出 0。黄金、原油等商品，汇率和加密货币不算，输出 0。只输出名称或 0，不要解释。',
       userPrompt: text,
     }, 6, modelId, localModel)
-    const value = reply.text.trim().replace(/^[“"「『']+|[”"」』']+$/g, '').trim()
+    const raw = reply.text.trim().replace(/^[“"「『']+|[”"」』']+$/g, '').trim()
+    // 4B 常把「股价/股票/行情」一起抄进来（「苹果股价」），行情源按名称匹配不到；
+    // 去掉这些后缀再查，指数名不动（「上证指数」本身就是要查的对象）。
+    const value = raw.replace(/(?:的)?(?:最新)?(?:股价|股票|行情|价格|报价)$/u, '').trim()
     if (!value || /^0\b/.test(value) || value.length > 20 || /[\n\r]/.test(value)) return ''
     return value
   } catch {
@@ -987,6 +990,10 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
       const compatible = (decision: Decision) => !hint || hint === 'model' || decision.kind === hint
         || (hint === 'search' && decision.kind === 'clarify')
         || (hint === 'desktop' && decision.kind === 'navigate')
+        // JEV navigate 头常把「搜索……」判成导航（诊断实测 local kind search mismatch
+        // hint navigate）；文本里没有可识别网址时，本地给出的 search 是唯一可执行
+        // 的解释，接受它，不必再等远端决策 8~11s。有网址时仍要求 navigate。
+        || (hint === 'navigate' && decision.kind === 'search' && !navigationTarget(text, materials))
         // JEV 语义/路由头会把普通问答误判成 delegate/navigate（实测「现在几点了」
         // 判成 delegate、「cargo clippy 怎么用」判成 navigate）；粗路由仍是 chat、
         // 且不是实时事实时，允许本地纠正成 qa，否则一次误判要多花 8~19s 远端决策。
@@ -1014,8 +1021,9 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
         actualMode = local.stateMode
         actualSha = local.sha
         recordIslandIntent({ source: localDecisionModel, label: `${d.kind} (local${local.repaired ? '+修复' : ''})`, confidence: 1, latencyMs: Math.round(performance.now() - started) })
-      } catch {
-        recordIslandIntent({ source: localDecisionModel, label: 'decision 本地回退', confidence: 0, latencyMs: Math.round(performance.now() - started) })
+      } catch (error) {
+        // 诊断里带上失败原因（坏 JSON / kind 家族不匹配），便于解释为什么回退远端。
+        recordIslandIntent({ source: localDecisionModel, label: `decision 本地回退 ${String((error as Error).message).slice(0, 46)}`, confidence: 0, latencyMs: Math.round(performance.now() - started) })
         // 补充句接回原请求时，家族已经确定（原 hint），远端只能再选一次工作台/项目，
         // 却常要 8~12s 且实测失败；直接抛给上层按原请求兜底，别把补充句拖成半分钟。
         if (skipRemote) throw Error('decision local failed (skip remote)')
