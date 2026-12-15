@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { emit, listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { resolveLocalChatRef } from '@/infrastructure/config/services/modelClass'
 import { useIslandStore } from '../store/islandStore'
 import { useAudioPlaybackStore } from '../../vrm/store/audioPlaybackStore'
 import { MusicActivity } from './activities/MusicActivity'
@@ -53,6 +55,14 @@ export const DynamicIsland: React.FC = () => {
   const currentAsk = asks[0]
   const reply = useIslandTopicStore(s => s.timeline.messages.at(-1))
   const [reaction, setReaction] = React.useState<IslandReaction>()
+  // 岛常驻层挂载即预热本地对话模型（Spark 等 GGUF）：llama-server 冷加载 3~8s，
+  // 不预热就压在用户第一条消息的 facets 上（实测冷 8.4s、热 1.7s）。只确保引擎就绪，不产生推理。
+  useEffect(() => {
+    if (!enabled || !isTauri()) return
+    void resolveLocalChatRef().then(ref => {
+      if (/^(?:local-model:|gguf-local:)/.test(ref)) return invoke('local_model_warmup', { reference: ref })
+    }).catch(() => {})
+  }, [enabled])
   useEffect(() => {
     if (reply?.role !== 'assistant' || Date.now() - reply.at > 2500) { setReaction(undefined); return }
     const timeout = setTimeout(() => setReaction(undefined), 1800)

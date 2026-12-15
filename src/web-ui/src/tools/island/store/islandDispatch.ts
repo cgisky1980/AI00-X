@@ -564,7 +564,7 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
     'X-Ai00-Internal-Token': await getAi00sInternalToken(),
   }
 
-  const attempt = async (text: string): Promise<{ results: WebSearchResult[]; hasSummary: boolean }> => {
+  const attempt = async (text: string): Promise<{ results: WebSearchResult[]; hasSummary: boolean; unreachable: boolean }> => {
     const merged: WebSearchResult[] = []
     const seen = new Set<string>()
     const push = (items: WebSearchResult[]) => {
@@ -606,6 +606,10 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
       if (usable) cancelSearch.abort()
     })
     const [extract, search] = await Promise.all([extractPromise, searchPromise])
+    // 两路检索都没拿到任何响应体（超时/网络错误/上游 5xx）：引擎此刻不可达。
+    // 内部去空格重试只对「引擎正常但查询写法没命中」有意义；引擎不可达时再等一轮
+    // 12s 只会拖慢失败反馈（实测两次 12s 超时后又白等 12s），留给上层换词重试。
+    const unreachable = !extract.data && !search.data
     const pages = (extract.data?.pages ?? []).filter(page => page && typeof page.url === 'string' && page.url.length > 0)
     const mapped = (page: { title?: string; url?: string; summary?: string }) => ({
       title: page.title || page.url || '',
@@ -640,13 +644,14 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
         return kept.slice(0, maxResults + 2)
       })(),
       hasSummary,
+      unreachable,
     }
   }
 
   let outcome = await attempt(query)
   // 中文之间打了空格（「北京 天气」）时引擎常返回 0 条或无关页，去掉空格重试一次。
-  // 这只影响真正空结果的情况，正常命中不会多打一次请求。
-  if (!outcome.results.length && /[\u4e00-\u9fff]\s+[\u4e00-\u9fff]/.test(query)) {
+  // 只影响引擎可达但真正空结果的情况，正常命中不会多打一次请求；引擎不可达时不重试。
+  if (!outcome.results.length && !outcome.unreachable && /[\u4e00-\u9fff]\s+[\u4e00-\u9fff]/.test(query)) {
     const compact = query.replace(/\s+/g, '')
     if (compact.length >= 2) outcome = await attempt(compact)
   }

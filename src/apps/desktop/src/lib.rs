@@ -595,6 +595,7 @@ pub async fn run() {
             model_init::check_model_updates,
             local_models::local_model_catalog,
             local_models::install_local_model,
+            local_models::local_model_warmup,
             model_init::download_model,
             model_init::get_download_progress,
             resource_manager::resources_check,

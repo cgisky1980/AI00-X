@@ -333,6 +333,15 @@ pub async fn install_local_model(id: String, version: u32) -> Result<(), String>
     Ok(())
 }
 
+/// 预热本地模型（灵动岛打开时调用）：只确保引擎已启动并加载权重，不产生推理。
+///
+/// llama-server 首次加载 GGUF 要 6~8s，原先这笔开销压在用户第一条消息的 facets
+/// 上（实测冷 8.4s、热 1.7s）；在岛打开时提前触发，第一条消息也能走热路径。
+#[tauri::command]
+pub async fn local_model_warmup(reference: String) -> Result<String, String> {
+    activate(reference.trim()).await
+}
+
 fn verify(path: &Path, file: &ModelFile) -> std::io::Result<bool> {
     let input = std::fs::File::open(path)?;
     if input.metadata()?.len() != file.size {
