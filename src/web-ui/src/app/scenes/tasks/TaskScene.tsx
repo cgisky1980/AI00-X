@@ -8,8 +8,9 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Archive, Bug, BookOpen, Loader2, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
-import { ConfirmDialog, Prompts, Switch } from '@/component-library';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { Archive, Bug, BookOpen, ExternalLink, Link2, Loader2, Play, Plus, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Button, ConfirmDialog, Prompts, Switch } from '@/component-library';
 import { AgentComposer } from '@/app/components/ai/AgentComposer';
 import { useI18n } from '@/infrastructure/i18n/hooks/useI18n';
 import type { TodoTask, WorkbenchProject } from '@/tools/todo/api/types';
@@ -53,6 +54,79 @@ const STARTERS = [
   { key: 'docs', icon: <BookOpen size={16} /> },
   { key: 'research', icon: <Search size={16} /> },
 ] as const;
+
+interface TaskNoteField {
+  label: string;
+  value: string;
+}
+
+interface TaskNoteLink {
+  title: string;
+  url: string;
+}
+
+interface TaskNotePreview {
+  fields: TaskNoteField[];
+  links: TaskNoteLink[];
+  linkLabel: string;
+}
+
+/** 链接域名（去掉 www.），用作链接行副标题。 */
+function noteHost(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+function openNoteLink(url: string): void {
+  void openUrl(url).catch(() => window.open(url, '_blank', 'noopener'));
+}
+
+/**
+ * 拆分任务备注：`标签：内容` 字段 + `- 标题：链接` 参考资料清单。
+ *
+ * 清单里的链接只展示标题与域名（百度等跳转链接粘贴成一长串会把卡片撑垮）；
+ * 没有标签的普通备注按无标签段落原样保留，不改写内容。
+ */
+function parseTaskNotes(notes: string): TaskNotePreview {
+  const fields: TaskNoteField[] = [];
+  const links: TaskNoteLink[] = [];
+  let linkLabel = '';
+  let inLinks = false;
+  for (const raw of notes.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (inLinks) {
+      const item =
+        /^[-•]\s*(.*?)[：:]\s*(https?:\/\/\S+)$/.exec(line) ??
+        /^[-•]\s*(https?:\/\/\S+)$/.exec(line);
+      if (item) {
+        const url = item[2] ?? item[1];
+        links.push({ title: (item[2] ? item[1].trim() : '') || noteHost(url) || url, url });
+        continue;
+      }
+      inLinks = false;
+    }
+    const field = /^([^：:\n]{1,10})[：:]\s*(.*)$/.exec(line);
+    if (field && !/^\/\//.test(field[2])) {
+      const label = field[1].trim();
+      const value = field[2].trim();
+      if (/^参考/.test(label) && !value) {
+        linkLabel = label;
+        inLinks = true;
+        continue;
+      }
+      fields.push({ label, value });
+      continue;
+    }
+    const previous = fields.at(-1);
+    if (previous) previous.value = previous.value ? `${previous.value}\n${line}` : line;
+    else fields.push({ label: '', value: line });
+  }
+  return { fields, links, linkLabel };
+}
 
 export const TaskScene: React.FC<TaskSceneProps> = ({ focusTaskId = null, onFocusHandled }) => {
   const { t } = useI18n('common');
@@ -140,6 +214,10 @@ export const TaskScene: React.FC<TaskSceneProps> = ({ focusTaskId = null, onFocu
   const openTokenRef = useRef(0);
   const selectedTask = openableTask(selectedId);
   const selectedProject = projectOf(selectedTask);
+  const selectedNotes = useMemo(
+    () => (selectedTask?.notes ? parseTaskNotes(selectedTask.notes) : null),
+    [selectedTask?.notes],
+  );
   const phaseOf = (task: TodoTask): TaskPhase =>
     taskPhase(
       task,
@@ -509,22 +587,63 @@ export const TaskScene: React.FC<TaskSceneProps> = ({ focusTaskId = null, onFocu
           </div>
         )}
         {selectedTask && !selectedTask.agentSessionId && !busy && (
-          <div className="ai00-x-task-scene__placeholder">
+          <div className="ai00-x-task-scene__placeholder is-preview">
             {/* 只查看进来的卡（通知 / 看板聚焦）没会话：把人要判断的内容摆出来，
-                决定是否「开始执行」——之前这里只有一个空按钮，看不出要跑什么。 */}
-            <h1 className="ai00-x-task-scene__placeholder-title">{selectedTask.title}</h1>
-            {selectedTask.notes ? (
-              <p className="ai00-x-task-scene__placeholder-notes">{selectedTask.notes}</p>
-            ) : null}
-            <button
-              type="button"
-              className="ai00-x-task-scene__button"
-              onClick={() => void openTask(selectedTask)}
-            >
-              {error
-                ? t('nav.workbenchScene.retry')
-                : t('nav.workbenchWindow.tasks.startTask')}
-            </button>
+                决定是否「开始执行」——之前这里只有一个空按钮，看不出要跑什么。
+                左对齐预览卡：标题 + 标签字段 + 可点参考链接 + 强调色主按钮。 */}
+            <article className="ai00-x-task-scene__preview">
+              <header className="ai00-x-task-scene__preview-head">
+                <p className="ai00-x-task-scene__preview-eyebrow">
+                  {t('nav.workbenchWindow.tasks.new')}
+                </p>
+                <h1 className="ai00-x-task-scene__placeholder-title">{selectedTask.title}</h1>
+              </header>
+              {selectedNotes && (selectedNotes.fields.length > 0 || selectedNotes.links.length > 0) && (
+                <dl className="ai00-x-task-scene__notes">
+                  {selectedNotes.fields.map((field, index) => (
+                    <div
+                      key={index}
+                      className={`ai00-x-task-scene__note${field.label ? '' : ' is-plain'}`}
+                    >
+                      {field.label ? <dt>{field.label}</dt> : null}
+                      <dd>{field.value}</dd>
+                    </div>
+                  ))}
+                  {selectedNotes.links.length > 0 && (
+                    <div className="ai00-x-task-scene__note">
+                      <dt>{selectedNotes.linkLabel}</dt>
+                      <dd>
+                        <ul className="ai00-x-task-scene__note-links">
+                          {selectedNotes.links.map((link) => (
+                            <li key={link.url}>
+                              <button
+                                type="button"
+                                className="ai00-x-task-scene__note-link"
+                                title={link.url}
+                                onClick={() => openNoteLink(link.url)}
+                              >
+                                <Link2 size={13} aria-hidden="true" />
+                                <span>{link.title}</span>
+                                <small>{noteHost(link.url)}</small>
+                                <ExternalLink size={11} aria-hidden="true" />
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              )}
+              <div className="ai00-x-task-scene__preview-actions">
+                <Button variant="primary" size="medium" onClick={() => void openTask(selectedTask)}>
+                  <Play size={14} aria-hidden="true" />
+                  {error
+                    ? t('nav.workbenchScene.retry')
+                    : t('nav.workbenchWindow.tasks.startTask')}
+                </Button>
+              </div>
+            </article>
           </div>
         )}
         {!selectedTask && busy !== 'create' && (
