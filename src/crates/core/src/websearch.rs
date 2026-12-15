@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::time::Duration;
 
-const DEFAULT_SEARXNG_TIMEOUT: u64 = 15;
+const DEFAULT_SEARXNG_TIMEOUT: u64 = 10;
 const DEFAULT_ANYSEARCH_URL: &str = "https://api.anysearch.com/v1/search";
 const DEFAULT_ANYSEARCH_TIMEOUT: u64 = 30;
 
@@ -327,6 +327,27 @@ impl WebSearchTool {
                 last_error = Some(error);
             }
         }
+        // Bing 结果页直抓排在最前：SearXNG 的上游引擎被限流时会整批串词/为空，
+        // 直连 bing.com 在本机实测更稳（中文实时行情/新闻/政策页都能拿到），
+        // 也让常见的 0 结果路径少等一轮 SearXNG 超时。
+        match self.search_bing_html(query, max_results).await {
+            Ok(results) if !results.is_empty() => {
+                let relevant: Vec<SearchResultItem> = results
+                    .into_iter()
+                    .filter(|item| item_matches_query(query, item))
+                    .collect();
+                if !relevant.is_empty() {
+                    info!(
+                        "WebSearch::search_simple: Bing html returned {} results",
+                        relevant.len()
+                    );
+                    return Ok(relevant);
+                }
+                warn!("WebSearch::search_simple: Bing html results unrelated to {query:?}");
+            }
+            Ok(_) => warn!("WebSearch::search_simple: Bing html returned empty"),
+            Err(error) => warn!("WebSearch::search_simple: Bing html failed: {error}"),
+        }
         if self.searxng_enabled {
             match self
                 .search_searxng(query, max_results, language, "general")
@@ -353,26 +374,6 @@ impl WebSearchTool {
                     last_error = Some(error);
                 }
             }
-        }
-        // Bing 结果页直抓：SearXNG 的上游引擎被限流时会整批串词/为空，
-        // 直连 bing.com 在本机实测稳定（中文查询也能拿到实时行情/新闻页）。
-        match self.search_bing_html(query, max_results).await {
-            Ok(results) if !results.is_empty() => {
-                let relevant: Vec<SearchResultItem> = results
-                    .into_iter()
-                    .filter(|item| item_matches_query(query, item))
-                    .collect();
-                if !relevant.is_empty() {
-                    info!(
-                        "WebSearch::search_simple: Bing html fallback returned {} results",
-                        relevant.len()
-                    );
-                    return Ok(relevant);
-                }
-                warn!("WebSearch::search_simple: Bing html results unrelated to {query:?}");
-            }
-            Ok(_) => warn!("WebSearch::search_simple: Bing html returned empty"),
-            Err(error) => warn!("WebSearch::search_simple: Bing html failed: {error}"),
         }
         // 最后一个不需要 key 的兜底：前两个后端欠费/被限流时仍然能出结果。
         match self.search_baidu(query, max_results, language).await {
@@ -422,23 +423,43 @@ impl WebSearchTool {
             urlencoding::encode(query)
         );
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(10))
             .user_agent(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                  (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
             )
             .build()
             .map_err(|error| Ai00XError::tool(format!("bing client: {error}")))?;
-        let response = client
-            .get(&url)
-            .header(
-                "Accept-Language",
-                if is_zh {
-                    "zh-CN,zh;q=0.9"
-                } else {
-                    "en-US,en;q=0.8"
-                },
-            )
+        // 先访问一次首页拿 Cookie：不带 Cookie 直接搜容易被 Bing 判定成机器人，
+        // 返回「确认是否年满 18 岁」这类拦截页（实测「茅台股价」触发过）。
+        let cookies = match client
+            .get("https://www.bing.com/?setlang=zh-CN")
+            .send()
+            .await
+        {
+            Ok(home) => home
+                .headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .filter_map(|value| value.split(';').next())
+                .filter(|pair| pair.contains('='))
+                .collect::<Vec<_>>()
+                .join("; "),
+            Err(_) => String::new(),
+        };
+        let mut request = client.get(&url).header(
+            "Accept-Language",
+            if is_zh {
+                "zh-CN,zh;q=0.9"
+            } else {
+                "en-US,en;q=0.8"
+            },
+        );
+        if !cookies.is_empty() {
+            request = request.header("Cookie", cookies);
+        }
+        let response = request
             .send()
             .await
             .map_err(|error| Ai00XError::tool(format!("bing request failed: {error}")))?;
@@ -452,6 +473,10 @@ impl WebSearchTool {
             .text()
             .await
             .map_err(|error| Ai00XError::tool(format!("bing body failed: {error}")))?;
+        // 拦截页不是结果页：交给后续兜底，别把「确认年龄」当搜索结果。
+        if html.contains("over 18") || html.contains("Just a moment") {
+            return Err(Ai00XError::tool("bing interstitial page".to_string()));
+        }
         Ok(parse_bing_results(&html, limit))
     }
 
@@ -471,7 +496,7 @@ impl WebSearchTool {
             urlencoding::encode(query)
         );
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(10))
             .user_agent(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                  (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
