@@ -42,7 +42,7 @@ import { createIslandTask, followWorkbench, liveIslandTickets } from '../store/c
 import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
-import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
+import { dshSession, foldEvents } from '@/infrastructure/api/service-api/DshAPI'
 import { launchLocalTarget, localIntent, routeIslandInput, type LaunchTarget } from '../store/desktop'
 import { useIslandVoice } from '../hooks/useIslandVoice'
 import { islandGestureRequest, requestedGesture } from '../store/islandGestures'
@@ -129,6 +129,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const voiceRef = useRef<ReturnType<typeof useIslandVoice> | null>(null)
   const [tabPage, setTabPage] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
+  /** 正在关注的任务（点任务标签进入）：历史面板与输入切到这张任务，可返回默认。 */
+  const [focusTaskId, setFocusTaskId] = useState<string>()
+  /** 关注任务的对话记录快照（来自工作台会话历史）。 */
+  const [focusMessages, setFocusMessages] = useState<{ id: string; role: 'user' | 'assistant'; text: string }[]>([])
+  const [focusLoading, setFocusLoading] = useState(false)
+  const [focusError, setFocusError] = useState('')
   /** 左侧历史里已建成任务的消息（messageId → taskId），按钮据此变成已建状态。 */
   const [plannedJobs, setPlannedJobs] = useState<Record<string, string>>({})
   /** 信息不全时的追问卡片：自动弹出左侧历史面板并整面覆盖，输入补齐后提交。 */
@@ -151,7 +157,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   useEffect(() => {
     const log = historyLog.current
     if (log && stickToEnd.current) log.scrollTop = log.scrollHeight
-  }, [historyOpen, visible, currentTopic?.id, currentTopic?.messages.length])
+  }, [historyOpen, visible, currentTopic?.id, currentTopic?.messages.length, focusTaskId, focusMessages.length])
   const pageSize = 5
   const tabs = liveIslandTickets(tasks, todoTasks, todoLoaded)
   const activeTab = target
@@ -165,6 +171,66 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   useEffect(() => {
     if (target && !tabs.some(item => item.id === target)) select(undefined)
   }, [target, tabs, select])
+  /** 正在关注的任务（任务卡被删除/已验收/已归档即失效，自动退回默认态）。 */
+  const focusedTask = focusTaskId && todoLoaded
+    ? todoTasks.find(task => task.id === focusTaskId && !task.archivedAt && !task.completedAt)
+    : undefined
+  const focusedTaskRef = useRef<{ id: string; title: string; notes?: string; agentSessionId?: string } | undefined>(undefined)
+  focusedTaskRef.current = focusedTask
+    ? { id: focusedTask.id, title: focusedTask.title, notes: focusedTask.notes, agentSessionId: focusedTask.agentSessionId }
+    : undefined
+  // 任务关注态的历史面板展示该任务的对话记录：有会话读工作台会话历史，没会话显示任务说明。
+  useEffect(() => {
+    if (!focusTaskId) {
+      setFocusMessages([])
+      setFocusError('')
+      setFocusLoading(false)
+      return undefined
+    }
+    if (!todoLoaded) return undefined
+    const task = todoTasks.find(item => item.id === focusTaskId && !item.archivedAt && !item.completedAt)
+    if (!task) {
+      setFocusTaskId(undefined)
+      return undefined
+    }
+    const sessionId = task.agentSessionId
+    if (!sessionId) {
+      setFocusMessages([])
+      setFocusError('')
+      setFocusLoading(false)
+      return undefined
+    }
+    let cancelled = false
+    const refresh = async () => {
+      try {
+        const { events } = await dshSession.history(sessionId, { maxMessages: 40 })
+        if (cancelled) return
+        const lines: { id: string; role: 'user' | 'assistant'; text: string }[] = []
+        let firstUser = true
+        for (const message of foldEvents(events.map(entry => entry.event))) {
+          if (message.role !== 'user' && message.role !== 'assistant') continue
+          let text = (message.text || '').trim()
+          // 首条用户消息是内部任务书：展示任务说明（与工作台对话区同口径）。
+          if (message.role === 'user' && firstUser) {
+            firstUser = false
+            text = (task.notes || task.title).trim() || text
+          }
+          if (!text) continue
+          lines.push({ id: message.id, role: message.role, text })
+        }
+        setFocusMessages(lines.slice(-24))
+        setFocusError('')
+      } catch (error) {
+        if (!cancelled) setFocusError(String(error))
+      } finally {
+        if (!cancelled) setFocusLoading(false)
+      }
+    }
+    setFocusLoading(true)
+    void refresh()
+    const timer = window.setInterval(() => { if (historyOpen) void refresh() }, 3000)
+    return () => { cancelled = true; window.clearInterval(timer) }
+  }, [focusTaskId, todoLoaded, todoTasks, historyOpen])
   function topicIdForTask(item: Ticket) {
     return item.taskId && currentTopic.linkedTaskIds.includes(item.taskId) ? currentTopic.id : undefined
   }
@@ -178,6 +244,22 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     useIslandAskStore.getState().setOpen(undefined)
     select(item.id)
+  }
+  /** 进入任务关注：历史面板与输入都切到这张任务，并打开左侧历史展示它的对话。 */
+  function focusTask(taskId: string) {
+    setFocusTaskId(taskId)
+    setFocusMessages([])
+    setFocusError('')
+    const topicId = useIslandTopicStore.getState().timeline.id
+    if (topicId) useIslandTopicStore.getState().linkTask(topicId, taskId)
+    useIslandAskStore.getState().setOpen(undefined)
+    setHistoryOpen(true)
+  }
+  /** 取消任务关注，回到默认的灵动岛对话与历史。 */
+  function exitFocus() {
+    setFocusTaskId(undefined)
+    setFocusMessages([])
+    setFocusError('')
   }
   const pendingMaterial = useIslandMaterials(s => s.pending)
   const materialEntries = useIslandMaterials(s => s.entries)
@@ -1259,6 +1341,24 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const reply = await finish(baseDesk, outcome, source, turn.topicId)
       return { ...reply, handled: true }
     }
+    // 关注任务态：这句话直接追加给该任务（有会话进工作台会话，没会话更新任务说明），
+    // 不再走通用问答/检索路由；点标签或「返回默认」退出关注。
+    const focused = focusedTaskRef.current
+    if (focused) {
+      const task = useTodoStore.getState().data.tasks.find(item => item.id === focused.id && !item.archivedAt && !item.completedAt)
+      if (task) {
+        const turn = beginTurn()
+        if (task.agentSessionId) {
+          const prompt = [text, ...turn.materials.map(item => JSON.stringify({ 附件: item.label, 路径: item.files, 选区: item.selection, 文件夹: item.folder }))].join('\n')
+          await dshSession.prompt(task.agentSessionId, prompt, { requestId })
+          return clarify(t('islandTasks.sent', { title: task.title }), turn.topicId)
+        }
+        if (turn.materials.length) return clarify(t('islandTasks.pick'), turn.topicId)
+        useTodoStore.getState().updateTask(task.id, { notes: [task.notes, text].filter(Boolean).join('\n') })
+        return clarify(t('islandTasks.noteSaved', { title: task.title }), turn.topicId)
+      }
+      setFocusTaskId(undefined)
+    }
     const browserTask = viewed && (viewed.browserUrl || (viewed.goal && !viewed.taskId && !viewed.cua && !viewed.agentSessionId))
     const directed = selected && selection && selection.id === selected.id && source === '文字' &&
       selection.text === text && selection.topicId === topicIdForTask(selected) && !!selected.taskId &&
@@ -1838,7 +1938,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const frame = requestAnimationFrame(refreshRegions)
     return () => { cancelAnimationFrame(frame); requestAnimationFrame(refreshRegions) }
   }, [region])
-  /** 点任务标签：有工作台任务卡 → 打开并聚焦那张卡（不改变岛上的聊天目标）；
+  /** 点任务标签：进入/退出该任务的「关注」——历史面板与输入切到这张任务，并在工作台聚焦任务卡；
    *  正在等用户点选「要跟进的任务标签」时，仍是选中它接回原请求；
    *  岛内操作（不建任务卡）→ 在岛内面板查看/承接确认。 */
   function openTaskTab(item: Ticket) {
@@ -1849,6 +1949,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return
     }
     if (item.taskId) {
+      if (focusTaskId === item.taskId) {
+        // 再点当前正在关注的任务 = 取消关注，回到默认的岛内对话与历史。
+        exitFocus()
+        return
+      }
+      focusTask(item.taskId)
       requestWorkbenchTaskFocus(item.taskId)
       void WindowAPI.open('workbench').catch(error => setError(String(error)))
       return
@@ -1867,13 +1973,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       <div className="island-task-strip__tabs">
         {tabs.slice(page * pageSize, (page + 1) * pageSize).map(item => {
           const status = item.waiting || labels[item.phase]
-          return <div key={item.id} className="island-task-tab" data-selected={item.id === activeTab}>
-            <button type="button" className="island-task-tab__title" aria-pressed={item.id === activeTab}
+          const focused = Boolean(item.taskId && item.taskId === focusTaskId)
+          return <div key={item.id} className="island-task-tab" data-selected={item.id === activeTab || focused}>
+            <button type="button" className="island-task-tab__title" aria-pressed={item.id === activeTab || focused}
               title={[
                 item.title,
                 item.request && item.request !== item.title ? item.request : '',
                 status,
-                t(item.taskId ? 'islandTasks.openTask' : 'islandTasks.viewTask'),
+                t(focused ? 'islandTasks.unfocus' : item.taskId ? 'islandTasks.openTask' : 'islandTasks.viewTask'),
               ].filter(Boolean).join('\n')}
               aria-label={item.title} onClick={() => openTaskTab(item)}>
               <Briefcase aria-hidden="true" />
@@ -1928,7 +2035,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
   const directed = directedTicket.current
   const recipientTask = directed && directed.text === draft.trim() ? tasks.find(item => item.id === directed.id) : undefined
-  const destination = openAskKey ? t('islandTasks.answer') : recipientTask ? t('islandTasks.to', { title: recipientTask.title }) : t('islandTasks.chat')
+  const destination = openAskKey
+    ? t('islandTasks.answer')
+    : focusedTask
+      ? t('islandTasks.to', { title: focusedTask.title })
+      : recipientTask
+        ? t('islandTasks.to', { title: recipientTask.title })
+        : t('islandTasks.chat')
   const talkLabel = listening ? '松开发送' : '按住说话'
 
   function openKeyboard() {
@@ -1990,13 +2103,21 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
 
   const history = <div className="island-history">
-    {timeline.length > 0 && <div className="island-history__actions">
+    {focusedTask ? (
+      <div className="island-history__focus">
+        <span className="island-history__focus-label">{t('islandTasks.focusing')}</span>
+        <span className="island-history__focus-title" title={focusedTask.title}>{focusedTask.title}</span>
+        <button type="button" className="island-history__focus-exit" onClick={exitFocus}>
+          {t('islandTasks.backToDefault')}
+        </button>
+      </div>
+    ) : timeline.length > 0 && <div className="island-history__actions">
       <button type="button" title="清空对话" aria-label="清空对话"
         onClick={() => useIslandTopicStore.getState().clearMessages(currentTopic.id)}>
         <Trash2 size={14} aria-hidden="true" />
       </button>
     </div>}
-    <div ref={historyLog} role="log" aria-label="对话记录"
+    <div ref={historyLog} role="log" aria-label={focusedTask ? `${focusedTask.title} 的对话` : '对话记录'}
       onScroll={e => { const log = e.currentTarget; stickToEnd.current = log.scrollHeight - log.clientHeight - log.scrollTop < 8 }}
       onPointerDown={e => {
         if (e.pointerType !== 'mouse' || e.button !== 0 || !e.isPrimary || (e.target as Element).closest('button')) return
@@ -2006,7 +2127,20 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }}
       onPointerMove={e => { if (historyDrag.current) e.currentTarget.scrollTop = historyDrag.current.top + historyDrag.current.y - e.clientY }}
       onLostPointerCapture={() => { historyDrag.current = null }}>
-      {timeline.length ? timeline.map(({ topicId, message }) => <p key={topicId + ':' + message.id} data-kind={message.kind} data-role={message.role}>{conversationText(message)}
+      {focusedTask ? (focusMessages.length ? focusMessages.map(message => (
+        <p key={message.id} data-role={message.role}>{message.text}</p>
+      )) : <>
+        {focusedTask.notes ? <p data-role="notes">{focusedTask.notes}</p> : null}
+        <p className="island-history__focus-hint">
+          {focusLoading
+            ? '正在读取任务对话…'
+            : focusError
+              ? `任务对话暂时读不到：${focusError}`
+              : focusedTask.agentSessionId
+                ? '任务还没有对话记录'
+                : '任务还没开始；开始执行后这里会显示它的对话。'}
+        </p>
+      </>) : timeline.length ? timeline.map(({ topicId, message }) => <p key={topicId + ':' + message.id} data-kind={message.kind} data-role={message.role}>{conversationText(message)}
         {message.attachments?.map((label, index) => <small key={index}>📎 {label}</small>)}
         {message.links?.length ? <span className="island-history__links">
           {message.links.map(link => <button key={link.url} type="button" className="island-history__link" title={link.url}

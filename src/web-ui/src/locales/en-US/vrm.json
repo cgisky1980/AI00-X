@@ -1,5 +1,5 @@
 {
-  "islandTasks": { "active": "{{count}} task tags", "stop": "Stop", "clear": "Remove tag", "openTask": "Click to open in Workbench", "viewTask": "Click to view in island",
+  "islandTasks": { "active": "{{count}} task tags", "stop": "Stop", "clear": "Remove tag", "openTask": "Click to open in Workbench", "viewTask": "Click to view in island", "unfocus": "Following · click to return to default", "focusing": "Following", "backToDefault": "Back to default", "noteSaved": "Added to the {{title}} task notes.",
     "chat": "Talk to the island",
     "searchHistory": "Search messages or attachment names",
     "noMatch": "No matching records",

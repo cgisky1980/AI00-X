@@ -1,5 +1,5 @@
 {
-  "islandTasks": { "active": "任务标签 {{count}}", "stop": "停止", "clear": "移除标签", "openTask": "点击在工作台查看", "viewTask": "点击在岛内查看",
+  "islandTasks": { "active": "任务标签 {{count}}", "stop": "停止", "clear": "移除标签", "openTask": "点击在工作台查看", "viewTask": "点击在岛内查看", "unfocus": "正在关注 · 点击返回默认", "focusing": "正在关注", "backToDefault": "返回默认", "noteSaved": "已记到「{{title}}」的任务说明里。",
     "chat": "和灵动岛说话",
     "searchHistory": "搜索聊天记录或附件名称",
     "noMatch": "没有匹配的记录",
