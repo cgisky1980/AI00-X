@@ -36,7 +36,7 @@ import { chatLanguageLabel, groundedSearchReply, readChatSearch, readChatToolCal
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, wantsSearch, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -1344,6 +1344,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       if (facets.clockQuestion && !decision) decision = { kind: 'qa', steps: [] }
       // 只要代码片段/算法示例：4B 决策仍会送工作台（提示词排除条款实测无效），宿主直接走聊天。
       if (facets.codeSnippet && !decision) decision = { kind: 'qa', steps: [] }
+      // JEV navigate 对「搜索……」也会触发，文本又没有网址：先问一次「是不是要上网搜索」，
+      // 是就直接检索，不必为它等远端决策 8~11s；否则继续按导航处理（打开某站点）。
+      if (!decision && hint === 'navigate'
+        && !navigationTarget(routedText, [...materialHints, ...materials.flatMap(item => item.files ?? [])])
+        && await wantsSearch(routedText, islandModel(), await resolveLocalChatRef())) {
+        decision = { kind: 'search', steps: [], query: routedText.trim() }
+      }
       // 工具调用与参数交给决策模型；本地 JEV 只提供 hint（没有语义头时 hint=model，
       // 同样落到这里由模型判断），不再有词面兜底规则。
       // facets 判定需要最新事实时即使 JEV 给 qa 也让决策模型判一次：能查的转 search，
@@ -1487,8 +1494,16 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       const report = async (facts: ToolReceipt) => {
         const [key, group] = await Promise.all([operation, procedure])
-        if (browserEpoch === memoryEpoch()) await reportTask(turn.topicId, text,
-          { ...facts, taskId: item.taskId, operation: key, procedure: group })
+        if (browserEpoch !== memoryEpoch()) return
+        // 网页操作回执用固定文案：让 4B 复述会带出「按规范…」「实际回复中需…」这类
+        // 自我修正（实测「打开百度」的动作消息里出现两段括号说明）。
+        await reportTask(turn.topicId, text,
+          { ...facts, taskId: item.taskId, operation: key, procedure: group }, false)
+        const note = facts.verified
+          ? `已打开并核验：${String(facts.evidence || '').split('已核验：').at(-1)?.trim() || '网页内容'}`
+          : `打开失败：${String(facts.error || '未知错误')}`
+        appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'action', text: note })
+        setTaskReport({ topicId: turn.topicId, text: note })
       }
       void runEmbeddedBrowser(item.id, decision.url, text, !!selectedBrowser, activity).then(result => {
         if (useConcierge.getState().desk.tickets.find(t => t.id === item.id)?.phase !== 'working') return

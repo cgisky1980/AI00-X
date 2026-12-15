@@ -525,6 +525,30 @@ export async function stockQuery(text: string, modelId = islandModel(), localMod
 }
 
 /**
+ * 判断这句话是不是明确要求「上网搜索/查资料」（而不是打开某个网站或应用）。
+ *
+ * JEV 的 navigate 头对「搜索……」也会触发，文本里又没有网址，宿主无法区分
+ * 「搜索 X」和「打开 X」；一次二元小调用比等远端决策 8~11s 便宜得多。
+ */
+export async function wantsSearch(text: string, modelId = islandModel(), localModel?: string): Promise<boolean> {
+  try {
+    const reply = await completeSmall({
+      maxTokens: 4,
+      temperature: 0,
+      history: [],
+      systemPrompt: '用户明确要求你上网搜索、查资料或找信息就输出 1；要求打开某个网站、应用或做其他操作就输出 0。只输出一个数字。',
+      userPrompt: text,
+    }, 5, modelId, localModel)
+    const value = reply.text.trim()
+    const yes = /^1\b/.test(value)
+    recordIslandIntent({ source: modelId, label: `wants-search ${yes ? '1' : '0'} ${value.slice(0, 8)}`, confidence: 1 })
+    return yes
+  } catch {
+    return false
+  }
+}
+
+/**
  * 宿主侧检索：正文摘要 + 原始 snippet 合并，交给模型判断相关性。
  *
  * 以前是「摘要字数不够就整批丢掉、只用原始 snippet」，实测金价这类页面摘要只有
@@ -821,7 +845,12 @@ function repairStateDecision(d: Decision, request: string, snapshot: IslandDecis
 export function validateDecisionAgainst(d: Decision, request: string, snapshot: IslandDecisionSnapshot): Decision {
   if (!d || typeof d !== 'object' || !kinds.includes(d.kind)) throw Error('kind 必须是已定义的调度类型')
   if (d.steps === undefined && (d.kind === 'qa' || d.kind === 'search' || d.kind === 'clarify' || d.kind === 'delegate')) d = { ...d, steps: [] }
-  if (!Array.isArray(d.steps) || !d.steps.every(s => typeof s === 'string' && s.trim())) throw Error('steps 必须是字符串数组')
+  if (!Array.isArray(d.steps) || !d.steps.every(s => typeof s === 'string' && s.trim())) {
+    // navigate 的 steps 只是可选的核验条件；4B 常输出对象/嵌套数组，
+    // 为此整条决策判失败会白等远端 8s（诊断实测「steps 必须是字符串数组」）。
+    if (d.kind === 'navigate') d = { ...d, steps: [] }
+    else throw Error('steps 必须是字符串数组')
+  }
   if (d.kind === 'search') d = { ...d, query: (typeof d.query === 'string' ? d.query.trim() : '') || request.trim() }
   for (const key of ['projectId', 'workbenchId', 'taskId', 'url', 'question', 'query'] as const) {
     if (d[key] !== undefined && (typeof d[key] !== 'string' || !d[key].trim())) throw Error(key + ' 必须是非空字符串')
