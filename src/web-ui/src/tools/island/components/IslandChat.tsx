@@ -561,7 +561,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 没查到就换词再查一次：原词空结果、摘要判无关时，让模型换一组更短的关键词重试。
       // 检索词写法对引擎影响极大（「今天 北京 天气」常 0 条或全是无关页，写「北京天气」就正常），
       // 一次落空就回「没有查到可确认的结果」等于把改写问题和引擎抖动都甩给用户。
-      if (activeSearch && (!searchPages.length || !summarized || summarized === '无关')) {
+      // 摘要超时（返回空）不换词重试：结果是存在的，慢的是摘要模型，再搜一轮只会更慢。
+      if (activeSearch && (!searchPages.length || summarized === '无关')) {
         const refined = await refineSearchKeywords(requestText, activeSearch.query || requestText)
         if (refined) {
           appendTopic(topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在换关键词重试：${refined}` })
@@ -668,7 +669,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
                 digest = await summarizeSearch(outcome.results, outcome.status, requestText, query)
                 if (digest && digest !== '无关') break
               }
-              const refined = attempt === 0 ? await refineSearchKeywords(requestText, query) : ''
+              const refined = attempt === 0 && (!outcome.results.length || digest === '无关')
+                ? await refineSearchKeywords(requestText, query) : ''
               if (!refined) break
               query = refined
             }
