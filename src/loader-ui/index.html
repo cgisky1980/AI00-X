@@ -7,16 +7,25 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon.png" />
     <style>
-      * {
-        margin: 0;
-        padding: 0;
-        box-sizing: border-box;
-      }
+      /* 首帧基础复位必须放在 @layer base 内：无层（unlayered）样式优先级高于
+         Tailwind v4 的 @layer utilities，会压掉 p-6 / space-y-5 / gap-3 / px-8
+         等全部间距工具类（实测导致登录页 padding 与行距全丢）。 */
+      @layer base {
+        * {
+          margin: 0;
+          padding: 0;
+          box-sizing: border-box;
+        }
 
-      html, body {
-        width: 100%;
-        height: 100%;
-        overflow: hidden;
+        html, body {
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+        }
+
+        body {
+          background-color: inherit;
+        }
       }
 
       /* 首帧背景（tokens.css 加载前）：与标准应用窗口（settings.html 等）同源，
@@ -40,10 +49,6 @@
         html:not([data-app-theme-type]):not([data-theme-type]) {
           background-color: var(--skin-bg, #f4f2ec);
         }
-      }
-
-      body {
-        background-color: inherit;
       }
     </style>
     <script>
