@@ -293,6 +293,7 @@ pub fn router() -> Router {
                 .hoop(no_cache)
                 .post(web_research),
         )
+        .push(Router::with_path("weather").hoop(no_cache).post(weather))
         .push(
             Router::with_path("text/summarize")
                 .hoop(no_cache)
@@ -366,6 +367,32 @@ async fn notify(req: &mut Request, res: &mut Response) {
 // ---------------------------------------------------------------------------
 // 纯检索（宿主侧快问快答：只搜索，不抓正文）
 // ---------------------------------------------------------------------------
+
+/// 天气查询：Open-Meteo 地理编码 + 实时/未来 3 天预报（无需 key，国内外城市通用）。
+#[handler]
+async fn weather(req: &mut Request, res: &mut Response) {
+    if !authorize(req, res, SCOPE_WEB_EXTRACT) {
+        return;
+    }
+    let Some(body) = parse_body(req, res).await else {
+        return;
+    };
+    let Some(city) = body
+        .get("city")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        err(res, StatusCode::BAD_REQUEST, "missing field: city".into());
+        return;
+    };
+    match crate::weather::lookup(city).await {
+        Ok(value) => {
+            res.body(value.to_string());
+        }
+        Err(message) => err(res, StatusCode::BAD_GATEWAY, message),
+    }
+}
 
 #[handler]
 async fn web_search(req: &mut Request, res: &mut Response) {

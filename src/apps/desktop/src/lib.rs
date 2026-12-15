@@ -66,6 +66,7 @@ pub mod usage_stats;
 pub mod vram_engines;
 pub mod vram_manager;
 pub mod vram_monitor;
+pub mod weather;
 pub mod web_extract;
 pub mod window_registry;
 pub mod window_template;

@@ -150,22 +150,25 @@ export interface IslandFacets {
   askChoice: 'none' | 'second' | 'previous' | 'command'
   /** 需要最新或外部事实（行情、政策、比分、新闻、天气等），应先检索再答。 */
   freshFacts: boolean
+  /** 问天气时给出城市/地区（保留国家或州），否则空串；用于直接查天气数据源。 */
+  weatherCity: string
 }
 
 export const emptyFacets: IslandFacets = {
-  control: 'none', statusQuestion: false, pageSummary: false, preference: 'none', askChoice: 'none', freshFacts: false,
+  control: 'none', statusQuestion: false, pageSummary: false, preference: 'none', askChoice: 'none', freshFacts: false, weatherCity: '',
 }
 
 const facetPrompt = [
   '你是输入分类器。读懂用户这句话的意图，只输出一个 JSON 对象，不要解释、不要围栏。',
   '字段：',
-  '{"control":"none|approve|accept|stop-speech","statusQuestion":true|false,"pageSummary":true|false,"preference":"none|explicit|confirm","askChoice":"none|second|previous|command","freshFacts":true|false}',
+  '{"control":"none|approve|accept|stop-speech","statusQuestion":true|false,"pageSummary":true|false,"preference":"none|explicit|confirm","askChoice":"none|second|previous|command","freshFacts":true|false,"weatherCity":""}',
   'control：要你闭嘴/别念了/停止播报=stop-speech；批准或同意已给出的计划=approve；验收或确认交付=accept；其余=none。',
   'statusQuestion：在问已在进行中的委托做到哪了、还剩什么、谁在忙。',
   'pageSummary：要求总结当前网页/页面/截图的内容。',
   'preference：明确让记住长期偏好=explicit；只说「以后/今后」但没让记=confirm；只针对本次或否定记忆=none；同一句里还夹着别的请求时一律 none。',
   'askChoice：回答待选问题时的指代或操作（第二个/上一个/让它继续），其余=none。',
   'freshFacts：答案依赖会变化的外部事实（天气、价格、汇率、股价、比分、新闻、政策法规、办事流程、限行、放假安排、产品发布/在售型号）时为 true；闲聊、常识、换算、写作、翻译、代码解释、当前时间或日期为 false（当前时间已直接给出）。',
+  'weatherCity：问天气、气温、下雨、穿什么、要不要带伞时输出城市或地区名，保留国家/州以便区分同名城市（如「澳大利亚墨尔本」「上海」）；不是天气问题就输出空字符串。',
   '按语义判断，不要求出现某个固定词；用户可能用任何语言或口语。',
 ].join('\n')
 
@@ -186,6 +189,7 @@ function parseFacets(text: string): IslandFacets {
       preference,
       askChoice,
       freshFacts: raw.freshFacts === true,
+      weatherCity: typeof raw.weatherCity === 'string' ? raw.weatherCity.trim().slice(0, 40) : '',
     }
   } catch {
     return emptyFacets
@@ -240,6 +244,41 @@ export async function extractWebPage(url: string): Promise<SearchOutcome> {
   } catch (error) {
     const timeout = /timeout|aborted/i.test(String(error))
     return { status: timeout ? 'timeout' : 'failed', results: [], error: String(error) }
+  }
+}
+
+export interface WeatherOutcome {
+  place: string
+  text: string
+}
+
+/**
+ * 直接查天气数据源（Open-Meteo，经本地 2100 `/ai00-internal/weather`）。
+ *
+ * 网页检索对海外与小城市天气几乎拿不到当天数值（实测墨尔本只拿到 15 天预报介绍
+ * 和百度快照），摘要只能判「不确定」。天气是高频问题，宿主直接查数据源更可靠。
+ */
+export async function fetchWeather(city: string): Promise<WeatherOutcome | undefined> {
+  if (!isTauri() || !city.trim()) return
+  const base = import.meta.env.DEV ? 'http://127.0.0.1:2100' : window.location.origin
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Ai00-Internal-Token': await getAi00sInternalToken(),
+  }
+  try {
+    const response = await fetch(`${base}/ai00-internal/weather`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ city: city.trim() }),
+      signal: AbortSignal.timeout(20000),
+    })
+    if (!response.ok) return
+    const data = await response.json() as { place?: string; text?: string }
+    return typeof data.text === 'string' && data.text.trim()
+      ? { place: data.place || city.trim(), text: data.text.trim() }
+      : undefined
+  } catch {
+    return undefined
   }
 }
 

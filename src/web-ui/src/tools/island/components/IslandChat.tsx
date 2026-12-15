@@ -36,7 +36,7 @@ import { chatLanguageLabel, groundedSearchReply, readChatSearch, readChatToolCal
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, islandComplete, islandModel, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchWeather, islandComplete, islandModel, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -1094,6 +1094,23 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const materialHints = materials.map(m => m.selection?.trim() || m.label)
     const pending = pendingTool.current?.topicId === turn.topicId ? pendingTool.current : undefined
     pendingTool.current = undefined
+    // 天气问题直接查数据源：网页检索对海外/小城市天气常常只有栏目页（实测墨尔本）。
+    if (facets.weatherCity && !materials.length) {
+      appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在查询天气：${facets.weatherCity}` })
+      const weather = await fetchWeather(facets.weatherCity)
+      if (weather) {
+        const chosen: IntentGuess = { kind: 'qa', label: '天气', source: 'text', confidence: 1, probabilities: {} }
+        const outcome = submit(baseDesk, text, source, { request: requestId, intent: chosen, semantic: true })
+        const weatherSearch: SearchOutcome = {
+          status: 'ok',
+          query: facets.weatherCity,
+          results: [{ title: weather.place, url: 'https://open-meteo.com/', snippet: weather.text }],
+        }
+        const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, false, materials, history, weatherSearch)
+        return { ...reply, handled: false, chatOnly: true }
+      }
+      // 城市名不认识/数据源失败：继续走常规检索，不直接判死。
+    }
     // 已请求网址时，仅接受完整的结构化地址。其余自然语言一律进入语义判断。
     const slot = pending?.kind === 'navigate'
       ? navigationUrl(text.trim(), '') : undefined
