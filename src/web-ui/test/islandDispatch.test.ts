@@ -7,7 +7,7 @@ vi.mock('../src/tools/island/store/islandTopicStore', () => ({}))
 vi.mock('../src/tools/todo/store/todoStore', () => ({
   useTodoStore: { getState: () => ({ data: { projects: [], tasks: [] } }) },
 }))
-import { fullLaunch, navigationTarget, navigationUrl, runIslandTurn, validateDecision, type Decision } from '../src/tools/island/store/islandDispatch'
+import { fullLaunch, isDirectLocalRoute, isLocalRouteResult, navigationTarget, navigationUrl, runIslandTurn, validateDecision, type Decision } from '../src/tools/island/store/islandDispatch'
 import { navigationUrl } from '../src/tools/island/store/islandDispatchRules'
 import type { IslandRoute } from '../src/tools/island/store/desktop'
 import { buildConversationHistory, islandTimeline } from '../src/tools/island/store/islandTopicContext'
@@ -37,6 +37,10 @@ describe('TTS 分片', () => {
     expect(lines.length).toBeGreaterThan(1)
     expect(lines.every(line => Array.from(line.text).length <= 60)).toBe(true)
     expect(lines.every(line => line.emotion === 'calm')).toBe(true)
+  })
+  it('连续重复的短答（不同情绪标签）只保留一次', () => {
+    const lines = speechLines("I'm tired today[neutral] I'm tired today[happy]")
+    expect(lines.map(line => line.text).join(' ')).toBe("I'm tired today")
   })
 })
 
@@ -83,6 +87,8 @@ describe('检索回执', () => {
     // 改写数字/措辞由模型决定，宿主不再因数字对不上就改回网页原文。
     expect(groundedSearchReply('票价 180 元，10:25 出发。', [item], 'ok')).toBe('票价 180 元，10:25 出发。')
     expect(groundedSearchReply('详见 https://example.org/a 票价 18 元。', pages, 'ok')).toBe('详见 票价 18 元。')
+    // 句末情绪标签是 TTS 契约，不能被当成页面注入符号整段丢弃。
+    expect(groundedSearchReply('票价 18 元。[neutral]', [item], 'ok')).toBe('票价 18 元。[neutral]')
     expect(groundedSearchReply('<tool_call>再次查找</tool_call>', pages, 'ok')).not.toContain('tool_call')
     expect(groundedSearchReply('不可靠', [{ ...item, url: '无效' }], 'ok')).toContain('没有查到')
   })
@@ -223,6 +229,28 @@ describe('灵动岛对话回放', () => {
     ['总结当前网页', '浏览器', false],
   ])('%s', (text, label, expected) => {
     expect(fullLaunch(String(text), launch(String(label)))).toBe(expected)
+  })
+  it('系统默认浏览器与倒装启动句也按整句匹配', () => {
+    const route = launch('默认浏览器')
+    route.target.kind = 'defaultBrowser'
+    expect(fullLaunch('打开浏览器', route)).toBe(true)
+    expect(fullLaunch('请帮我打开浏览器', route)).toBe(true)
+    expect(fullLaunch('把浏览器打开', route)).toBe(true)
+    expect(fullLaunch('打开浏览器，浏览百度', route)).toBe(false)
+    expect(fullLaunch('打开 github.com', route)).toBe(false)
+    expect(fullLaunch('打开记事本', route)).toBe(false)
+  })
+  it('本地路由只在结果明确时跳过决策模型', () => {
+    const browser = launch('默认浏览器')
+    browser.target.kind = 'defaultBrowser'
+    expect(isDirectLocalRoute('打开浏览器', browser)).toBe(true)
+    const github = launch('GitHub')
+    expect(isDirectLocalRoute('打开 github.com', github)).toBe(false)
+    expect(isLocalRouteResult('打开 github.com', github)).toBe(false)
+    expect(isDirectLocalRoute('打开', { kind: 'ambiguous', requestId: '1', query: '网盘', candidates: [], latencyMs: 0 })).toBe(false)
+    expect(isLocalRouteResult('打开网盘', { kind: 'ambiguous', requestId: '1', query: '网盘', candidates: [], latencyMs: 0 })).toBe(true)
+    expect(isDirectLocalRoute('别打开浏览器', { kind: 'notLaunch', reason: 'negation', message: '不启动' })).toBe(true)
+    expect(isLocalRouteResult('打开不存在', { kind: 'notFound', requestId: '1', query: '不存在', message: '没有', latencyMs: 0 })).toBe(true)
   })
   it('保留同一语音请求的执行回执', async () => {
     const values = new Map<string, string>()

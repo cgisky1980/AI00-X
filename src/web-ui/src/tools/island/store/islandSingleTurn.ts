@@ -67,7 +67,10 @@ export function groundedSearchReply(answer: string, pages: WebSearchResult[], st
   if (!searchEvidence({ results: pages, status }).length) return unavailable
   // 模型偶尔仍会带网址：去掉链接继续用它的归纳，不因一个 URL 整段丢弃。
   const cleaned = answer.replace(/https?:\/\/\S+/gi, '').replace(/\s{2,}/g, ' ').trim()
-  if (!cleaned || unsafeExcerpt.test(cleaned)) return unavailable
+  // 情绪标签是 TTS 契约的一部分（句末 [neutral] 等），不是页面注入控制符；
+  // 安全检测前先去掉标签，否则每条带情绪的检索回答都会被误判成不可用。
+  const safety = cleaned.replace(/\[(?:neutral|happy|concerned|curious|calm)\]/gi, '')
+  if (!cleaned || unsafeExcerpt.test(safety)) return unavailable
   return cleaned
 }
 

@@ -36,7 +36,7 @@ import { chatLanguageLabel, groundedSearchReply, readChatSearch, readChatToolCal
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchWeather, islandComplete, islandModel, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchWeather, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -518,8 +518,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         query = search?.query ?? '',
       ) => {
         const call = (input: WebSearchResult[]) => islandComplete({
-          // 页面正文动辄上万字，摘要输入只取每条前 400 字；超时放宽到 45s。
-          timeoutSecs: 45,
+          // 页面正文动辄上万字，摘要输入只取每条前 400 字；首轮给 30s，超时后用前
+          // 三条再试一次，避免上游一次长尾把整轮检索拖到 90s 还判失败。
+          timeoutSecs: 30,
           history: [],
           systemPrompt: [
             '你在为用户的提问整理检索资料。先判断这些结果能不能回答用户的问题：与问题无关的结果一律丢弃。',
@@ -543,9 +544,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           recordIslandIntent({ source: response.model ?? 'remote', label: 'summary', confidence: 1 })
           return response.text.trim()
         } catch {
-          // 超时多因输入过长：只保留前两条再试一次，别把整轮检索判死。
+          // 超时多因输入过长或上游抖动：保留前三条再试一次，别把整轮检索判死。
           try {
-            const retry = await call(pages.slice(0, 2))
+            const retry = await call(pages.slice(0, 3))
             recordIslandIntent({ source: retry.model ?? 'remote', label: 'summary 重试', confidence: 1 })
             return retry.text.trim()
           } catch {
@@ -606,8 +607,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         topicId,
         taskId: tasks.find(item => item.id === target && item.goal?.topicId === topicId)?.taskId,
         utterance: requestText,
-        allowMemory: !vision && !currentFacets.current.pageSummary && !materials.some(item => item.image),
+        allowMemory: !currentFacets.current.clockQuestion && !vision && !currentFacets.current.pageSummary && !materials.some(item => item.image),
         history,
+        // 时间/日期问题只信本条 system 注入的当前时间：旧摘要/历史里的「纽约时间」会过期。
+        omitHistory: currentFacets.current.clockQuestion,
         slots: pendingSlot ? { pendingTool: `${pendingSlot.kind}（等待参数）` } : undefined,
         toolBack: material.text,
       })
@@ -807,6 +810,28 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           return aiApi.completeOnce(fallbackRequest ?? { ...request, modelId: localRef })
         }
       }
+      // 日期/时区事实由宿主算好再交给模型：4B 直接算「今年还剩多少天」「纽约几点」常出错。
+      const now = new Date()
+      const year = now.getFullYear()
+      const start = new Date(year, 0, 1)
+      const end = new Date(year + 1, 0, 1)
+      const dayOfYear = Math.floor((now.getTime() - start.getTime()) / 86400000) + 1
+      const totalDays = Math.round((end.getTime() - start.getTime()) / 86400000)
+      const offset = -now.getTimezoneOffset() / 60
+      const zoneLabel = `UTC${offset >= 0 ? '+' : ''}${offset}`
+      const utcLabel = now.toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' })
+      const worldZones: [string, string][] = [
+        ['纽约', 'America/New_York'], ['洛杉矶', 'America/Los_Angeles'], ['多伦多', 'America/Toronto'],
+        ['伦敦', 'Europe/London'], ['巴黎', 'Europe/Paris'], ['柏林', 'Europe/Berlin'],
+        ['莫斯科', 'Europe/Moscow'], ['迪拜', 'Asia/Dubai'], ['东京', 'Asia/Tokyo'],
+        ['首尔', 'Asia/Seoul'], ['新加坡', 'Asia/Singapore'], ['悉尼', 'Australia/Sydney'],
+      ]
+      const worldTimes = worldZones.map(([name, zone]) => {
+        try {
+          return `${name} ${now.toLocaleString('zh-CN', { timeZone: zone, month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false })}`
+        } catch { return '' }
+      }).filter(Boolean).join('；')
+      const currentTimeLine = `当前时间：${now.toLocaleString('zh-CN', { hour12: false })}（${now.toLocaleDateString('zh-CN', { weekday: 'long' })}，本地时区 ${zoneLabel}；UTC ${utcLabel}）。今天是今年第 ${dayOfYear} 天，全年 ${totalDays} 天，距年底还有 ${totalDays - dayOfYear} 天（不含今天）。${worldTimes ? `常见城市当前时间：${worldTimes}。` : ''}回答当前时间/日期/星期/世界城市时间时以本条给出的数据为准，不要沿用历史对话或记忆里的旧时间。时间、日期、换算、常识、闲聊直接回答，不要调用工具。`
       answer = (page && !documentText && !images.length && !hasSelection
         ? '我读不到当前网页的正文。可以截取网页或选中正文后再让我总结。'
         : (await completeChat({
@@ -818,10 +843,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           images.length && !skipHistory ? buildTopicPrompt(topicId, requestText) : undefined,
           persona,
           emotionPrompt,
-          // 时间类问题必须能直接答：不注入当前时间，模型会去联网查「现在几点」拿不到结果。
-          `当前时间：${new Date().toLocaleString('zh-CN', { hour12: false })}（${new Date().toLocaleDateString('zh-CN', { weekday: 'long' })}）。时间、日期、换算、常识、闲聊直接回答，不要调用工具。`,
+          currentTimeLine,
+          // 实测 Spark 问「现在纽约几点」时会忽略已给出的时间清单去调 web_search；
+          // 在工具声明前再强调一次，时间/日期类问题禁止走工具。
+          '上面的当前时间、日期、星期、今年剩余天数和常见城市时间已经是最新数据，遇到时间/日期类问题直接据此回答，禁止调用任何工具。',
           // 实测 Spark 会把「翻译成英文」当成敏感请求拒绝，普通写作/改写请求要明确放行。
           '翻译、改写、润色、写邮件、写文案都是正常请求，直接完成并给出结果，不要拒绝。',
+          // 实测问「音量调大一点」时 4B 会编造「已帮你调大音量」；明确能力边界，禁止假执行。
+          '你不能直接调节系统音量/亮度、截屏、锁屏、关机、读写本机文件、点击其他应用或代订机票/下单；用户提出这类请求时如实说明做不到并给出手动替代步骤，绝不能声称已经执行。',
+          '用户说「选中的内容/这段」但上下文没有给出选区或正文时，请让用户先选中或粘贴内容，不要调用工具。',
           chatTools
             ? [
               '你可以调用工具。需要最新或外部事实（天气、价格、汇率、比分、新闻、政策等）时先查再答，不要凭记忆编。',
@@ -1111,12 +1141,34 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       // 城市名不认识/数据源失败：继续走常规检索，不直接判死。
     }
+    // 「总结当前网页/页面」：宿主直接走网页总结路径，不让决策模型改写成追问网址。
+    if (facets.pageSummary && !materials.length) {
+      const chosen: IntentGuess = { kind: 'qa', label: '网页总结', source: 'text', confidence: 1, probabilities: {} }
+      const outcome = submit(baseDesk, text, source, { request: requestId, intent: chosen, semantic: true })
+      const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, false, materials, history)
+      return { ...reply, handled: false, chatOnly: true }
+    }
+    // 明确的本地启动优先处理：零 LLM，不让决策模型把「打开浏览器」「打开记事本」
+    // 解释成「打开哪个网站」或「桌面操作已暂停」。带附件/正在补参数时跳过，避免误启动。
+    const earlyRoute = !pending && !materials.length ? await routeIslandInput(text, intent) : undefined
+    const directRoute = isDirectLocalRoute(text, earlyRoute)
+    if (directRoute && earlyRoute) {
+      if (source === '语音') {
+        const local = localIntent(earlyRoute)
+        recordIslandIntent({ source: local.source, label: local.label, confidence: local.confidence, latencyMs: local.latencyMs })
+      }
+      const outcome = submit(baseDesk, text, source, { request: requestId, intent, local: earlyRoute })
+      const reply = await finish(baseDesk, outcome, source, turn.topicId, 'action', false, materials, history)
+      return { ...reply, handled: true }
+    }
     // 已请求网址时，仅接受完整的结构化地址。其余自然语言一律进入语义判断。
     const slot = pending?.kind === 'navigate'
       ? navigationUrl(text.trim(), '') : undefined
     let decision: Decision | undefined = slot ? { kind: 'navigate', url: slot, steps: [] } : undefined
     const guess = decision ? undefined : await classifyIslandText(text, currentLanguage)
-    let route: Awaited<ReturnType<typeof routeIslandInput>>
+    let route = earlyRoute
+    let decidedByModel = false
+    const freshFactsSearch = facets.freshFacts && !facets.clockQuestion && !materials.length && !facets.pageSummary && !pending
     if (!decision) {
       if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
       const linkedTaskIds = useIslandTopicStore.getState().getTopic(turn.topicId)?.linkedTaskIds ?? []
@@ -1127,18 +1179,26 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         locale: currentLanguage, pending: pending?.kind,
       })
       const { hint } = result
-      if (hint === 'desktop') route = await routeIslandInput(text, intent)
+      if (hint === 'desktop' && !route) route = await routeIslandInput(text, intent)
+      // 本地路由已给出明确结果（含带附件时的启动/歧义/未找到）时不再问决策模型；
+      // 尤其是「打开百度」这类 navigate 不在本地启动分支里，交给导航模型。
+      const keepLocalRoute = hint === 'desktop' && isLocalRouteResult(text, route)
       // 工具调用与参数交给决策模型；本地 JEV 只提供 hint（没有语义头时 hint=model，
       // 同样落到这里由模型判断），不再有词面兜底规则。
-      if (hint !== 'qa' && !pending) {
+      // facets 判定需要最新事实时即使 JEV 给 qa 也让决策模型判一次：能查的转 search，
+      // 缺必要实体/不能代办的（如订票缺出发地）保留 clarify，避免被统一硬转检索。
+      if ((hint !== 'qa' || freshFactsSearch) && !pending && !keepLocalRoute) {
+        const decisionHint = hint === 'qa' ? 'search' : hint
         try {
           decision = await decideIslandRequest(
-            text, useIslandTopicStore.getState().getTopic(turn.topicId), hint, materialHints, islandModel(),
+            text, useIslandTopicStore.getState().getTopic(turn.topicId), decisionHint, materialHints, islandModel(),
           )
+          decidedByModel = !!decision
           // 本地 JEV 已用语义头 + completeness + lookup 三重确认 search（中文要求
           // lookup≥0.95、semantic≥0.90），远端决策不得把它降级成 qa；否则天气/
           // 金价这类实时问题会跳过检索，模型只能拿旧上下文硬答，表现为答非所问。
-          if (hint === 'search' && decision?.kind !== 'search') {
+          // 但决策模型给出的 clarify 是有用的缺参追问（如订票缺出发城市），保留。
+          if (hint === 'search' && decision?.kind !== 'search' && decision?.kind !== 'clarify') {
             decision = { kind: 'search', steps: [], query: text.trim() }
           }
         } catch {
@@ -1148,6 +1208,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       try {
         if (decision) {
           // 远端已给出完整决策（含工具与参数），直接进入下方执行分支。
+        } else if (keepLocalRoute) {
+          // 保留本地路由结论，下方统一处理启动/候选/未找到回执。
         } else if (hint === 'qa') {
           // 不要工具：直接进本地 chat state。
           decision = { kind: 'qa', steps: [] }
@@ -1186,9 +1248,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         return { ...clarify('这次请求没有完成，原话已保留。' + String(error), turn.topicId), retry: true }
       }
     }
+    // 城市时间问题：宿主已在上下文注入世界主要城市当前时间，直接问答，不能联网检索。
+    if (facets.clockQuestion && (!decision || decision.kind === 'search')) {
+      decision = { kind: 'qa', steps: [] }
+    }
     // 模型判定需要最新/外部事实（政策、行情、比分…），但意图头给的是 qa：
     // 补一次检索再答，否则本地模型只能凭记忆给具体条款/数字（实测社保、公积金直接答旧口径）。
-    if (facets.freshFacts && (!decision || decision.kind === 'qa') && !materials.length && !facets.pageSummary) {
+    // 已让决策模型判过时尊重其结果（search/clarify/qa），仅在模型失败回退时兜底检索。
+    if (facets.freshFacts && !facets.clockQuestion && !decidedByModel && (!decision || decision.kind === 'qa') && !materials.length && !facets.pageSummary) {
       decision = { kind: 'search', steps: [], query: text.trim() }
     }
     if (decision?.kind === 'search') {
@@ -1249,7 +1316,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       })
       return { text: '', speak: false, handled: true }
     }
-    if (decision?.kind === 'desktop') return clarify('当前只支持内嵌网页操作，请提供网页地址。', turn.topicId)
+    if (decision?.kind === 'desktop') return clarify(decision.question || '原生桌面操作目前还没有开放，我无法直接控制本机应用或系统设置；可以把要处理的内容或网址发给我。', turn.topicId)
     const data = useTodoStore.getState().data
     const project = decision?.projectId ? data.projects.find(p => p.id === decision.projectId) : undefined
     if (decision?.kind === 'clarify') {

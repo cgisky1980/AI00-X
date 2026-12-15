@@ -108,6 +108,8 @@ export function speechLines(text: string, fallback: IslandEmotion = 'neutral') {
 }
 
 const speechLength = (text: string) => Array.from(text).length
+/** 判定复读用的归一化：忽略空白、标点与大小写。 */
+const speechCanonical = (text: string) => text.replace(/[\s，,。.！!？?；;：:、'"“”‘’]/g, '').toLowerCase()
 
 /** 英文短句合并时补空格，中文直接拼接。 */
 const joinSpeech = (left: string, right: string) => /[\p{L}\p{N}]$/u.test(left) && /^[\p{L}\p{N}]/u.test(right)
@@ -147,8 +149,17 @@ export interface SpeechSegment {
  * 情绪取合并后最后一句的标签，和「句子[emotion]」的训练口径一致。
  */
 function chunkSpeechSegments(segments: { text: string; emotion: IslandEmotion }[]) {
-  const merged: { text: string; emotion: IslandEmotion }[] = []
+  // 模型偶尔把同一句翻译/短答重复两遍（常带不同情绪标签）：连续重复句只播一次。
+  const unique: { text: string; emotion: IslandEmotion }[] = []
   for (const segment of segments) {
+    const text = segment.text.trim()
+    if (!text) continue
+    const prev = unique.at(-1)
+    if (prev && speechCanonical(prev.text) && speechCanonical(prev.text) === speechCanonical(text)) continue
+    unique.push({ text, emotion: segment.emotion })
+  }
+  const merged: { text: string; emotion: IslandEmotion }[] = []
+  for (const segment of unique) {
     const text = segment.text.trim()
     if (!text) continue
     const last = merged.at(-1)
