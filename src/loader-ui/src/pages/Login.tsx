@@ -1,12 +1,11 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { User, X } from "lucide-react";
+import { User } from "lucide-react";
 import { setLoggedInPair, getCurrentUser, logout, downloadProfile } from "@/lib/auth";
 import { authApi, DeviceBindError, DEVICE_BIND_ERROR_CODES, getMyProfile } from "@/lib/api";
 import { tokenManager } from "@/lib/tokenManager";
 import { useI18n } from "@/lib/i18n";
 import { storage } from "@/lib/storage";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { BrandMark } from "@ai00-x/design-system/react";
 
 type Mode = "login" | "register" | "success";
@@ -20,7 +19,7 @@ interface SavedAuth {
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const { t, locale, setLocale } = useI18n();
+  const { t } = useI18n();
   const [mode, setMode] = useState<Mode>("login");
   const [loggedInUser, setLoggedInUser] = useState("");
 
@@ -275,112 +274,181 @@ export function LoginPage() {
   };
 
   return (
-    <div className="h-screen w-screen flex items-center justify-center bg-transparent p-5">
-      <div
-        className="w-full h-full relative overflow-hidden rounded-lg border loader-card"
-        data-part-bg="welcome"
-        style={{ borderColor: "var(--border-base)", backgroundColor: "var(--color-bg-base)" }}
-      >
-        <div className="absolute top-0 left-0 right-0 h-10 z-0" data-tauri-drag-region />
-        <div className="absolute top-2 right-4 z-50 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setLocale(locale === "zh" ? "en" : "zh")}
-            className="btn-plain rounded-md px-2 py-1 text-xs font-medium"
-            style={{ color: "var(--color-text-muted)" }}
-          >
-            {locale === "zh" ? "EN" : "中"}
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              const currentWindow = await getCurrentWindow();
-              await currentWindow.close();
-            }}
-            className="btn-plain rounded-lg h-7 w-7 p-0 flex items-center justify-center hover:opacity-70"
-            aria-label={t("exit")}
-          >
-            <X className="w-4 h-4" />
-          </button>
+    <div
+      className="flex h-full min-h-0 w-full flex-col items-center justify-center px-8 py-6"
+      data-part-bg="welcome"
+    >
+      <div className="w-full max-w-md">
+        {/* 门面：灵印 lockup 放大单件（印 + wordmark + Agentic OS 副标；规范 2.5/6.3） */}
+        <div className="flex flex-col items-center text-center mb-8 ds-brush-reveal">
+          <BrandMark variant="lockup" size={64} subtitle={t("appDescription")} className="login-brand" animated />
         </div>
 
-        <div className="h-full flex flex-col items-center justify-center px-8">
-          <div className="w-full max-w-md">
-            {/* 门面：灵印 lockup 放大单件（印 + wordmark + Agentic OS 副标；规范 2.5/6.3） */}
-            <div className="flex flex-col items-center text-center mb-8 ds-brush-reveal">
-              <BrandMark variant="lockup" size={64} subtitle={t("appDescription")} className="login-brand" animated />
+        {mode === "success" ? (
+          <div className="text-center">
+            <div className="text-2xl font-light mb-4" style={{ color: "var(--color-text-primary)" }}>
+              {t("welcomeBack")}, {loggedInUser}
+            </div>
+            <button className="btn-primary w-full" onClick={handleContinue}>
+              {t("continue")}
+            </button>
+          </div>
+        ) : savedAuth ? (
+          <div className="text-center space-y-5">
+            {/* 免登录卡片：显示用户形象占位 + 昵称 */}
+            <div
+              className="mx-auto rounded-md p-6 flex flex-col items-center gap-3 border"
+              style={{
+                borderColor: "var(--border-base)",
+                backgroundColor: "var(--element-bg-subtle)",
+              }}
+            >
+              {/* 服务端无损 WebP 快照；缺失时只显示占位，不回退旧头像。 */}
+              <div className="relative flex h-24 w-24 items-center justify-center overflow-hidden rounded-full border" style={{ borderColor: "var(--border-base)", backgroundColor: "var(--element-bg-subtle)" }}>
+                {savedAuth.avatarSnapshot ? (
+                  <img src={savedAuth.avatarSnapshot} alt={savedAuth.nickname || savedAuth.username} className="h-full w-full object-contain [image-rendering:pixelated]" />
+                ) : (
+                  <User className="h-10 w-10" style={{ color: "var(--color-accent-500)" }} />
+                )}
+              </div>
+              <div>
+                <div className="text-lg font-medium" style={{ color: "var(--color-text-primary)" }}>
+                  {savedAuth.nickname || savedAuth.username}
+                </div>
+                <div className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+                  @{savedAuth.username}
+                </div>
+              </div>
             </div>
 
-            {mode === "success" ? (
-              <div className="text-center">
-                <div className="text-2xl font-light mb-4" style={{ color: "var(--color-text-primary)" }}>
-                  {t("welcomeBack")}, {loggedInUser}
-                </div>
-                <button className="btn-primary w-full" onClick={handleContinue}>
-                  {t("continue")}
-                </button>
-              </div>
-            ) : savedAuth ? (
-              <div className="text-center space-y-5">
-                {/* 免登录卡片：显示用户形象占位 + 昵称 */}
-                <div
-                  className="mx-auto rounded-md p-6 flex flex-col items-center gap-3 border"
-                  style={{
-                    borderColor: "var(--border-base)",
-                    backgroundColor: "var(--element-bg-subtle)",
-                  }}
-                >
-                  {/* 服务端无损 WebP 快照；缺失时只显示占位，不回退旧头像。 */}
-                  <div className="relative flex h-24 w-24 items-center justify-center overflow-hidden rounded-full border" style={{ borderColor: "var(--border-base)", backgroundColor: "var(--element-bg-subtle)" }}>
-                    {savedAuth.avatarSnapshot ? (
-                      <img src={savedAuth.avatarSnapshot} alt={savedAuth.nickname || savedAuth.username} className="h-full w-full object-contain [image-rendering:pixelated]" />
-                    ) : (
-                      <User className="h-10 w-10" style={{ color: "var(--color-accent-500)" }} />
-                    )}
-                  </div>
-                  <div>
-                    <div className="text-lg font-medium" style={{ color: "var(--color-text-primary)" }}>
-                      {savedAuth.nickname || savedAuth.username}
-                    </div>
-                    <div className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-                      @{savedAuth.username}
-                    </div>
-                  </div>
-                </div>
+            {error && (
+              <p className="text-sm" style={{ color: "var(--color-error)" }}>
+                {error}
+              </p>
+            )}
 
+            <button
+              className="btn-primary w-full"
+              onClick={handleQuickEnter}
+              disabled={quickEntering}
+            >
+              {quickEntering ? "..." : t("quickEnter") || "免登录进入"}
+            </button>
+
+            <div className="text-center">
+              <button
+                type="button"
+                className="btn-plain text-sm"
+                style={{ color: "var(--color-accent-500)" }}
+                onClick={handleSwitchToLogin}
+              >
+                {t("switchAccount") || "切换账号登录"}
+              </button>
+            </div>
+          </div>
+        ) : mode === "login" ? (
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div>
+              <input
+                type="text"
+                placeholder={t("username")}
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <input
+                type="password"
+                placeholder={t("password")}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+            </div>
+            {error && (
+              <p className="text-sm" style={{ color: "var(--color-error)" }}>
+                {error}
+              </p>
+            )}
+            <button type="submit" className="btn-primary w-full" disabled={loading}>
+              {loading ? "..." : t("login")}
+            </button>
+            <div className="text-right">
+              <button
+                type="button"
+                className="btn-plain text-sm"
+                style={{ color: "var(--color-accent-500)" }}
+                onClick={() => navigate("/forgot-password")}
+              >
+                {t("forgotPassword") || "忘记密码？"}
+              </button>
+            </div>
+            <div className="text-center">
+              <span style={{ color: "var(--color-text-muted)" }}>{t("noAccount")} </span>
+              <button
+                type="button"
+                className="btn-plain text-sm"
+                style={{ color: "var(--color-accent-500)" }}
+                onClick={() => {
+                  setMode("register");
+                  setError("");
+                }}
+              >
+                {t("goRegister")}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleRegister} className="space-y-4">
+            {!registrationId ? (
+              <>
+                <div>
+                  <input
+                    type="text"
+                    placeholder={t("inviteCode")}
+                    value={inviteCode}
+                    onChange={(e) => setInviteCode(e.target.value)}
+                    required
+                  />
+                  <p
+                    className="text-xs"
+                    style={{ margin: "4px 0 0", color: "var(--color-text-muted)" }}
+                  >
+                    好友邀请 · 凭邀请码注册，邀请制内测中
+                  </p>
+                </div>
                 {error && (
                   <p className="text-sm" style={{ color: "var(--color-error)" }}>
                     {error}
                   </p>
                 )}
-
                 <button
+                  type="button"
                   className="btn-primary w-full"
-                  onClick={handleQuickEnter}
-                  disabled={quickEntering}
+                  disabled={loading}
+                  onClick={handleInviteLock}
                 >
-                  {quickEntering ? "..." : t("quickEnter") || "免登录进入"}
+                  {loading ? "..." : t("continue")}
                 </button>
-
-                <div className="text-center">
-                  <button
-                    type="button"
-                    className="btn-plain text-sm"
-                    style={{ color: "var(--color-accent-500)" }}
-                    onClick={handleSwitchToLogin}
-                  >
-                    {t("switchAccount") || "切换账号登录"}
-                  </button>
-                </div>
-              </div>
-            ) : mode === "login" ? (
-              <form onSubmit={handleLogin} className="space-y-4">
+              </>
+            ) : (
+              <>
                 <div>
                   <input
                     type="text"
                     placeholder={t("username")}
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
+                    value={regUsername}
+                    onChange={(e) => setRegUsername(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <input
+                    type="email"
+                    placeholder={t("email")}
+                    value={regEmail}
+                    onChange={(e) => setRegEmail(e.target.value)}
                     required
                   />
                 </div>
@@ -388,10 +456,41 @@ export function LoginPage() {
                   <input
                     type="password"
                     placeholder={t("password")}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    value={regPassword}
+                    onChange={(e) => setRegPassword(e.target.value)}
                     required
                   />
+                </div>
+                <div>
+                  <input
+                    type="password"
+                    placeholder={t("confirmPassword")}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder={t("emailCode")}
+                    value={emailCode}
+                    onChange={(e) => setEmailCode(e.target.value)}
+                    className="flex-1"
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="btn-primary text-sm px-3 whitespace-nowrap"
+                    disabled={emailCooldown > 0 || !regEmail.trim()}
+                    onClick={handleSendEmailCode}
+                  >
+                    {emailCooldown > 0
+                      ? `${emailCooldown}s`
+                      : emailCodeSent
+                      ? t("emailCodeSent")
+                      : t("sendEmailCode")}
+                  </button>
                 </div>
                 {error && (
                   <p className="text-sm" style={{ color: "var(--color-error)" }}>
@@ -399,155 +498,27 @@ export function LoginPage() {
                   </p>
                 )}
                 <button type="submit" className="btn-primary w-full" disabled={loading}>
-                  {loading ? "..." : t("login")}
+                  {loading ? "..." : t("register")}
                 </button>
-                <div className="text-right">
-                  <button
-                    type="button"
-                    className="btn-plain text-sm"
-                    style={{ color: "var(--color-accent-500)" }}
-                    onClick={() => navigate("/forgot-password")}
-                  >
-                    {t("forgotPassword") || "忘记密码？"}
-                  </button>
-                </div>
-                <div className="text-center">
-                  <span style={{ color: "var(--color-text-muted)" }}>{t("noAccount")} </span>
-                  <button
-                    type="button"
-                    className="btn-plain text-sm"
-                    style={{ color: "var(--color-accent-500)" }}
-                    onClick={() => {
-                      setMode("register");
-                      setError("");
-                    }}
-                  >
-                    {t("goRegister")}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <form onSubmit={handleRegister} className="space-y-4">
-                {!registrationId ? (
-                  <>
-                    <div>
-                      <input
-                        type="text"
-                        placeholder={t("inviteCode")}
-                        value={inviteCode}
-                        onChange={(e) => setInviteCode(e.target.value)}
-                        required
-                      />
-                      <p
-                        className="text-xs"
-                        style={{ margin: "4px 0 0", color: "var(--color-text-muted)" }}
-                      >
-                        好友邀请 · 凭邀请码注册，邀请制内测中
-                      </p>
-                    </div>
-                    {error && (
-                      <p className="text-sm" style={{ color: "var(--color-error)" }}>
-                        {error}
-                      </p>
-                    )}
-                    <button
-                      type="button"
-                      className="btn-primary w-full"
-                      disabled={loading}
-                      onClick={handleInviteLock}
-                    >
-                      {loading ? "..." : t("continue")}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <div>
-                      <input
-                        type="text"
-                        placeholder={t("username")}
-                        value={regUsername}
-                        onChange={(e) => setRegUsername(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div>
-                      <input
-                        type="email"
-                        placeholder={t("email")}
-                        value={regEmail}
-                        onChange={(e) => setRegEmail(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div>
-                      <input
-                        type="password"
-                        placeholder={t("password")}
-                        value={regPassword}
-                        onChange={(e) => setRegPassword(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div>
-                      <input
-                        type="password"
-                        placeholder={t("confirmPassword")}
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        placeholder={t("emailCode")}
-                        value={emailCode}
-                        onChange={(e) => setEmailCode(e.target.value)}
-                        className="flex-1"
-                        required
-                      />
-                      <button
-                        type="button"
-                        className="btn-primary text-sm px-3 whitespace-nowrap"
-                        disabled={emailCooldown > 0 || !regEmail.trim()}
-                        onClick={handleSendEmailCode}
-                      >
-                        {emailCooldown > 0
-                          ? `${emailCooldown}s`
-                          : emailCodeSent
-                          ? t("emailCodeSent")
-                          : t("sendEmailCode")}
-                      </button>
-                    </div>
-                    {error && (
-                      <p className="text-sm" style={{ color: "var(--color-error)" }}>
-                        {error}
-                      </p>
-                    )}
-                    <button type="submit" className="btn-primary w-full" disabled={loading}>
-                      {loading ? "..." : t("register")}
-                    </button>
-                  </>
-                )}
-                <div className="text-center">
-                  <span style={{ color: "var(--color-text-muted)" }}>{t("hasAccount")} </span>
-                  <button
-                    type="button"
-                    className="btn-plain text-sm"
-                    style={{ color: "var(--color-accent-500)" }}
-                    onClick={() => {
-                      setMode("login");
-                      setError("");
-                      setRegistrationId("");
-                    }}
-                  >
-                    {t("goLogin")}
-                  </button>
-                </div>
-              </form>
+              </>
             )}
-          </div>
-        </div>
+            <div className="text-center">
+              <span style={{ color: "var(--color-text-muted)" }}>{t("hasAccount")} </span>
+              <button
+                type="button"
+                className="btn-plain text-sm"
+                style={{ color: "var(--color-accent-500)" }}
+                onClick={() => {
+                  setMode("login");
+                  setError("");
+                  setRegistrationId("");
+                }}
+              >
+                {t("goLogin")}
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     </div>
   );

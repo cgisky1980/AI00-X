@@ -23,6 +23,9 @@ void i18nInstance.use(initReactI18next).init({
   initImmediate: false,
 });
 
+/** 供 React 树外取文案（如包组件 label 注入）；组件内仍用 useI18n()。 */
+export const i18n = i18nInstance;
+
 interface I18nContextType {
   locale: Locale;
   setLocale: (locale: Locale) => void;

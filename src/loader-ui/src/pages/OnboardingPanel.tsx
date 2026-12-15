@@ -41,7 +41,7 @@ export function OnboardingPanel({
   return (
     <div
       className="flex h-full min-h-0 w-full flex-col"
-      style={{ background: 'var(--color-bg-card)', color: 'var(--color-text-primary)' }}
+      style={{ background: 'var(--color-bg-primary)', color: 'var(--color-text-primary)' }}
     >
       <div className="shrink-0 px-4 pt-3">
         <ProgressInfoBlock info={progressInfo} />

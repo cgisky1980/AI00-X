@@ -14,9 +14,17 @@ html, body, #root {
   margin: 0;
   padding: 0;
   overflow: hidden;
-  background-color: transparent;
+  /* 窗口不透明（tauri.conf.json transparent:false）：底色跟皮肤表面走，
+     避免 WebView 默认白底在深色皮肤下透出。页面自身不再画悬浮卡。 */
+  background-color: var(--color-bg-primary);
   color: var(--color-text-primary);
   font-family: var(--font-family-sans);
+}
+
+/* 窗口三键里的关闭态描边色：web-ui 在 global.scss 里定义，loader 无该入口，
+   这里补同名别名（design-system 的 WindowControls 读取该变量）。 */
+:root {
+  --window-control-close-hover-color: var(--color-error);
 }
 
 /* ==== 页面基础类（token 化） ====
@@ -72,16 +80,8 @@ input:focus {
   border-color: var(--input-border-focus);
 }
 
-/* ==== 透明无边框窗口悬浮卡（loader 专属） ====
- * 窗口 transparent + shadow:false，阴影只能由 webview 内 CSS 绘制。
- * 阴影必须在卡片外 20px 透明 gutter（页面外层 p-5 / m-5）内自然衰减完毕，
- * 否则会被窗口边缘硬切成方形暗环（模糊半径 ≤ gutter 宽度）。
- * 颜色经 --color-overlay color-mix，明暗两档主题下均保持深色。 */
-.loader-card {
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--color-overlay) 60%, transparent);
-}
-
-/* 登录门面 lockup 放大：印 64px 时 wordmark 同步升档（默认 name=base/sub=2xs 过小） */
+/* ==== 登录门面 lockup 放大 ==== */
+/* 印 64px 时 wordmark 同步升档（默认 name=base/sub=2xs 过小） */
 .login-brand .ds-brand-mark__name {
   font-size: var(--font-size-4xl);
 }
