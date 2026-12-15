@@ -1421,6 +1421,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         // 粗路由头也认为这是聊天（chat），且没有实时事实/网页/附件/长文信号：按普通问答处理。
         // 动作类（action/tool/workbench）仍交给决策模型，保留订票追问这类缺参澄清。
         decision = { kind: 'qa', steps: [] }
+      } else if (!decision && freshFactsSearch && guess?.semantic?.label === 'search' && !pending && !keepLocalRoute) {
+        // JEV 语义头已指向 search（只是 lookup 置信度略低于直接放行阈值），facets 也独立
+        // 判定需要最新事实（实测「杭州限行规定」semantic 0.86 / lookup 0.84）：两个信号
+        // 一致时直接检索，不再让决策模型确认（省 ~1.6s，也避免本地误判拖远端 8s）。
+        decision = { kind: 'search', steps: [], query: text.trim() }
       } else if (!decision && (hint !== 'qa' || freshFactsSearch || answering) && !pending && !keepLocalRoute) {
         // answering 时即使 hint 是 qa/search 也要问一次决策模型：补充句要接回原请求
         // （「订机票」+「明天从北京到上海」应建委托，而不是当成新的检索问题）。
