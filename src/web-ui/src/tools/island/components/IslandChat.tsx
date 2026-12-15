@@ -36,7 +36,7 @@ import { chatLanguageLabel, groundedSearchReply, readChatSearch, readChatToolCal
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -1277,6 +1277,28 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const outcome = submit(baseDesk, text, source, { request: requestId, intent: chosen, semantic: true })
       const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, false, materials, history)
       return { ...reply, handled: false, chatOnly: true }
+    }
+    // 行情直接查数据源：股价/指数这类实时数值用检索会被旧快照带偏
+    // （实测把前一日涨幅 1548.79 当成最新，真实收盘是 1525.00）。
+    if (facets.freshFacts && !materials.length) {
+      const stock = await stockQuery(text, islandModel(), await resolveLocalChatRef())
+      if (stock) {
+        appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在查询行情：${stock}` })
+        const quote = await fetchQuote(stock)
+        if (quote) {
+          const chosen: IntentGuess = { kind: 'qa', label: '行情', source: 'text', confidence: 1, probabilities: {} }
+          const outcome = submit(baseDesk, text, source, { request: requestId, intent: chosen, semantic: true })
+          const quoteSearch: SearchOutcome = {
+            status: 'ok',
+            query: stock,
+            digest: quote.text,
+            results: [{ title: quote.place, url: 'https://quote.eastmoney.com/', snippet: quote.text }],
+          }
+          const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, false, materials, history, quoteSearch)
+          return { ...reply, handled: false, chatOnly: true }
+        }
+        // 行情源失败（名称不匹配/停牌）：继续走常规检索，不直接判死。
+      }
     }
     // 明确的本地启动优先处理：零 LLM，不让决策模型把「打开浏览器」「打开记事本」
     // 解释成「打开哪个网站」或「桌面操作已暂停」。带附件/正在补参数时跳过，避免误启动。

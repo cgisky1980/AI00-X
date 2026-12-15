@@ -51,6 +51,7 @@ pub mod tray;
 pub use ai00_x_inference::runtime;
 pub mod chat_history_backup;
 pub mod profile_sync;
+pub mod quote;
 pub mod rwkv_choose;
 pub mod rwkv_engine_adapter;
 pub mod rwkv_llm;

@@ -294,6 +294,7 @@ pub fn router() -> Router {
                 .post(web_research),
         )
         .push(Router::with_path("weather").hoop(no_cache).post(weather))
+        .push(Router::with_path("quote").hoop(no_cache).post(quote))
         .push(
             Router::with_path("text/summarize")
                 .hoop(no_cache)
@@ -387,6 +388,32 @@ async fn weather(req: &mut Request, res: &mut Response) {
         return;
     };
     match crate::weather::lookup(city).await {
+        Ok(value) => {
+            res.body(value.to_string());
+        }
+        Err(message) => err(res, StatusCode::BAD_GATEWAY, message),
+    }
+}
+
+/// 行情查询：东方财富搜索 + 实时报价（股票/指数/基金/港美股）。
+#[handler]
+async fn quote(req: &mut Request, res: &mut Response) {
+    if !authorize(req, res, SCOPE_WEB_EXTRACT) {
+        return;
+    }
+    let Some(body) = parse_body(req, res).await else {
+        return;
+    };
+    let Some(name) = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        err(res, StatusCode::BAD_REQUEST, "missing field: name".into());
+        return;
+    };
+    match crate::quote::lookup(name).await {
         Ok(value) => {
             res.body(value.to_string());
         }
