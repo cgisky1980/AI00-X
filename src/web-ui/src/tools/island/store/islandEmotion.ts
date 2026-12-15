@@ -14,7 +14,21 @@ export const emotionInstructs: Record<IslandEmotion, string> = {
   curious: '你说话的情感是surprised，用好奇疑问的语气说。',
   calm: '你说话的情感是neutral，用平静温和的语气说。',
 }
-export const emotionPrompt = '每句话单独一行，句子结束后使用一个情绪标签：[neutral]、[happy]、[concerned]、[curious] 或 [calm]。使用自然口语。'
+/**
+ * 岛上「说话」的提示词契约：每句一行 + 情绪标签，并明确这段文字直接进 TTS。
+ *
+ * 前端 cleanSpeechText 只能兜底删符号，删完常留下硬拼的残句（「他说「好」」变成
+ * 「他说好」）；把「这段要朗读」写进提示词，让模型自己避开读不出来的写法，
+ * 比事后删符号更自然。语言无关：任何语言都按同一套口语规则输出。
+ */
+export const emotionPrompt = [
+  '你的回复会直接送进语音合成（TTS）朗读给用户听，所以只写能自然朗读的纯口语文本。',
+  '每句话单独一行，句子结束后使用一个情绪标签：[neutral]、[happy]、[concerned]、[curious] 或 [calm]。',
+  '不要用 Markdown 记号（#、*、-、`）、表格、加粗、代码块或项目符号。',
+  '不要写括号注释、引号、书名号、斜杠、省略号、波浪号和 emoji；需要停顿时用逗号或句号，转述别人的话用「说」引出，不要加引号。',
+  '网址、文件名、代码、公式这类读不出来的内容不要念，用自然语言说明即可。',
+  '数字、金额、比例按能直接读的形式写（例如「百分之四十」「六十七点五元」），不要写百分比符号或纯符号缩写。',
+].join('\n')
 
 const EMOTIONS = 'neutral|happy|concerned|curious|calm'
 
