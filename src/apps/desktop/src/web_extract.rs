@@ -193,20 +193,67 @@ pub async fn extract(query: &str, max_results: Option<usize>) -> Vec<PageExtract
         results.len()
     );
 
-    // 并发抓取（失败页 markdown=None，筛选项丢弃但保留 snippet 兜底席位）
-    let fetched: Vec<FetchedPage> =
-        futures::future::join_all(results.into_iter().map(|item| async move {
+    // 并发抓取，给整段抓取一个总预算：个别站点会卡到 10s 单页超时，原来的
+    // join_all 要等最慢的一页，客户端 12s 超时后整批丢回纯 snippet（实测
+    // extractMs=12001、extractPages=0）。改为先到先收、到点就停：超时未完成的页
+    // 按 snippet 降级收录（仍保留原排序位置），整条 extract 在「搜索时长 + 预算」
+    // 内必定返回。
+    const FETCH_PHASE_BUDGET_MS: u64 = 5500;
+    let total = results.len();
+    let meta: Vec<(String, String, String)> = results
+        .iter()
+        .map(|item| (item.title.clone(), item.url.clone(), item.snippet.clone()))
+        .collect();
+    let mut pending: futures::stream::FuturesUnordered<_> = results
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| async move {
             let markdown = fetch_page_markdown(&item.url).await;
-            FetchedPage {
-                title: item.title,
-                url: item.url,
-                snippet: item.snippet,
-                markdown,
+            (index, markdown)
+        })
+        .collect();
+    let mut markdowns: Vec<Option<String>> = vec![None; total];
+    let mut finished = vec![false; total];
+    let mut completed = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(FETCH_PHASE_BUDGET_MS);
+    {
+        use futures::StreamExt;
+        while completed < total {
+            match tokio::time::timeout_at(deadline, pending.next()).await {
+                Ok(Some((index, markdown))) => {
+                    markdowns[index] = markdown;
+                    finished[index] = true;
+                    completed += 1;
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    log::warn!(
+                        "[web-extract] fetch budget {FETCH_PHASE_BUDGET_MS}ms exhausted: {completed}/{total} pages done"
+                    );
+                    break;
+                }
             }
-        }))
-        .await;
+        }
+    }
+    drop(pending);
+    // 按搜索排序还原，靠前的页仍优先；未抓完的页 markdown=None → snippet 降级。
+    let fetched: Vec<FetchedPage> = meta
+        .into_iter()
+        .zip(finished)
+        .enumerate()
+        .map(|(index, ((title, url, snippet), is_done))| FetchedPage {
+            title,
+            url,
+            snippet,
+            markdown: if is_done {
+                markdowns[index].take()
+            } else {
+                None
+            },
+        })
+        .collect();
     let fetched_ok = fetched.iter().filter(|p| p.markdown.is_some()).count();
-    log::info!("[web-extract] fetched {fetched_ok}/{} pages", fetched.len());
+    log::info!("[web-extract] fetched {fetched_ok}/{total} pages");
 
     // 默认：确定性摘录（主模型归纳）；`AI00X_WEB_EXTRACT_LLM=1` 恢复旧的
     // 3B 并发筛选（本地小模型在真实网页上频繁跑偏，见模块注释）。
