@@ -10,7 +10,7 @@ import { MusicActivity } from './activities/MusicActivity'
 import { NetworkRadio, RadioIslandRow, useRadioState } from '../../music-window/NetworkRadio'
 import { useI18n } from '@/infrastructure/i18n'
 import { ToolsActivity } from './activities/ToolsActivity'
-import { AudioLines, Minus, Settings, Volume2, VolumeX } from 'lucide-react'
+import { AudioLines, Minus, Settings, Volume2, VolumeX, X } from 'lucide-react'
 import { requestWorkbenchScene, WORKBENCH_SETTINGS_SCENE_ID } from '@/infrastructure/plugins/workbenchSession'
 import { useHorizontalScroll } from '../hooks/useHorizontalScroll'
 import { SoundIcon, soundIdFromPath } from '../../music-window/SoundIcon'
@@ -28,6 +28,7 @@ import { useIslandGesture } from '../hooks/useIslandGesture'
 import { useIslandQuestions, type IslandAsk } from './IslandQuestion'
 import { askKeyOf, useIslandAskStore } from '../store/islandAskStore'
 import { useIslandEnabled } from '../store/islandSettings'
+import { dismissIslandNotice, runIslandNotice, useIslandNoticeStore } from '../store/islandNoticeStore'
 import { useIslandTopicStore } from '../store/islandTopicStore'
 import { summonMaterial, useIslandMaterials, type IslandSummon } from '../store/islandMaterials'
 import './DynamicIsland.scss'
@@ -53,6 +54,14 @@ export const DynamicIsland: React.FC = () => {
   const radio = useRadioState()
   const asks = useIslandQuestions()
   const currentAsk = asks[0]
+  const notices = useIslandNoticeStore(s => s.notices)
+  /** 通知按严重度（error > warning > info）+ 新到优先排序；L2 单行待办只展示第一条。 */
+  const sortedNotices = React.useMemo(() => {
+    const rank = { error: 0, warning: 1, info: 2 } as const
+    return [...notices].sort((a, b) => rank[a.tone] - rank[b.tone] || b.createdAt - a.createdAt)
+  }, [notices])
+  const primaryNotice = sortedNotices[0]
+  const pendingAttention = asks.length > 0 || notices.length > 0
   const reply = useIslandTopicStore(s => s.timeline.messages.at(-1))
   const [reaction, setReaction] = React.useState<IslandReaction>()
   // 岛常驻层挂载即预热本地对话模型（Spark 等 GGUF）：llama-server 冷加载 3~8s，
@@ -108,7 +117,7 @@ export const DynamicIsland: React.FC = () => {
   const [panel, setPanel] = React.useState<'sounds' | 'radio' | 'tools' | null>(null)
   const [soundsTouched, setSoundsTouched] = React.useState(false)
   const level: 1 | 2 | 3 = state === 'compact' ? 1 : state === 'voice' || panel ? 3 : 2
-  const gestures = useIslandGesture(level, enabled, asks.length > 0, state === 'voice' ? voiceMode : 'idle', voiceEmotion)
+  const gestures = useIslandGesture(level, enabled, pendingAttention, state === 'voice' ? voiceMode : 'idle', voiceEmotion)
   const animation = gestures.active
 
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -339,7 +348,10 @@ export const DynamicIsland: React.FC = () => {
 
   const stateClass = `dynamic-island--${state}`
   const playingClass = isPlaying ? ' dynamic-island--playing' : ''
-  const attentionClass = asks.length > 0 ? ' dynamic-island--attention' : ''
+  const attentionClass = pendingAttention ? ' dynamic-island--attention' : ''
+  const listAsks = currentAsk ? asks.slice(1) : []
+  const listNotices = currentAsk ? sortedNotices : sortedNotices.slice(1)
+  const extraPending = listAsks.length + listNotices.length
 
   if (!enabled) return null
 
@@ -404,27 +416,55 @@ export const DynamicIsland: React.FC = () => {
                 )}
               </div>
 
-              {overview && currentAsk && (
+              {overview && (currentAsk || primaryNotice) && (
                 <div className="dynamic-island__pending">
-                  <button ref={pendingRow} type="button" className="island-pending-row"
-                    aria-label={`回答${currentAsk.title}的问题：${currentAsk.questions[0]?.question ?? ''}`}
-                    onClick={() => openAsk(currentAsk)}>
-                    <span className="island-pending-row__task">{currentAsk.title}</span>
-                    <span className="island-pending-row__sep" aria-hidden="true">·</span>
-                    <span className="island-pending-row__question">{truncate(currentAsk.questions[0]?.question ?? '', 26)}</span>
-                    <span className="island-pending-row__action">回答 ›</span>
-                  </button>
-                  {asks.length > 1 && <button type="button" className="island-pending-more"
-                    aria-expanded={showAskList} onClick={() => setShowAskList(v => !v)}>
-                    还有 {asks.length - 1} 项
-                  </button>}
-                  {showAskList && (
-                    <ul className="island-pending-list" aria-label="待回答列表">
-                      {asks.slice(1).map(ask => (
+                  {currentAsk ? (
+                    <button ref={pendingRow} type="button" className="island-pending-row"
+                      aria-label={`回答${currentAsk.title}的问题：${currentAsk.questions[0]?.question ?? ''}`}
+                      onClick={() => openAsk(currentAsk)}>
+                      <span className="island-pending-row__task">{currentAsk.title}</span>
+                      <span className="island-pending-row__sep" aria-hidden="true">·</span>
+                      <span className="island-pending-row__question">{truncate(currentAsk.questions[0]?.question ?? '', 26)}</span>
+                      <span className="island-pending-row__action">回答 ›</span>
+                    </button>
+                  ) : primaryNotice ? (
+                    <>
+                      <button ref={pendingRow} type="button" className="island-pending-row" data-tone={primaryNotice.tone}
+                        aria-label={`${primaryNotice.title}：${primaryNotice.message}`}
+                        onClick={() => runIslandNotice(primaryNotice)}>
+                        <span className="island-pending-row__task">{primaryNotice.title}</span>
+                        <span className="island-pending-row__sep" aria-hidden="true">·</span>
+                        <span className="island-pending-row__question">{truncate(primaryNotice.message, 26)}</span>
+                        <span className="island-pending-row__action">{primaryNotice.actions?.[0]?.label ?? t('islandTasks.gotIt')} ›</span>
+                      </button>
+                      <button type="button" className="island-pending-dismiss"
+                        aria-label={t('islandTasks.dismissNotice')} title={t('islandTasks.dismissNotice')}
+                        onClick={() => dismissIslandNotice(primaryNotice.id)}>
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    </>
+                  ) : null}
+                  {extraPending > 0 && (
+                    <button type="button" className="island-pending-more"
+                      aria-expanded={showAskList} onClick={() => setShowAskList(v => !v)}>
+                      {t('islandTasks.pendingMore', { count: extraPending })}
+                    </button>
+                  )}
+                  {showAskList && (listAsks.length > 0 || listNotices.length > 0) && (
+                    <ul className="island-pending-list" aria-label={t('islandTasks.pendingList')}>
+                      {listAsks.map(ask => (
                         <li key={askKeyOf(ask.sessionId, ask.rpcId)}>
                           <button type="button" onClick={() => openAsk(ask)}>
                             <strong>{ask.title}</strong>
                             <small>{truncate(ask.questions[0]?.question ?? '', 40)}</small>
+                          </button>
+                        </li>
+                      ))}
+                      {listNotices.map(notice => (
+                        <li key={notice.id}>
+                          <button type="button" onClick={() => runIslandNotice(notice)}>
+                            <strong>{notice.title}</strong>
+                            <small>{truncate(notice.message, 40)}</small>
                           </button>
                         </li>
                       ))}
@@ -495,7 +535,7 @@ export const DynamicIsland: React.FC = () => {
         ) : <IslandLimbs
           key={currentAsk ? askKeyOf(currentAsk.sessionId, currentAsk.rpcId) : 'idle'}
           level={level}
-          attention={level !== 2 && asks.length > 0}
+          attention={level !== 2 && pendingAttention}
           mood={level !== 3 ? 'idle' : voiceMode === 'idle' ? (reaction ? REACTION_MOOD[reaction] : openAskKey ? 'curious' : 'idle')
             : voiceMode === 'speaking' && voiceEmotion === 'happy' ? 'pleased'
             : voiceMode === 'speaking' && (voiceEmotion === 'concerned' || voiceEmotion === 'curious' || voiceEmotion === 'calm') ? voiceEmotion

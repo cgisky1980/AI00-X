@@ -33,7 +33,8 @@ import {
 import { buildChildStallPrompt } from '../ai/prompts';
 import { initTodoWindowSync } from '../sync/todoWindowSync';
 import { useWorkbenchTaskStore } from '@/app/scenes/tasks/workbenchTaskStore';
-import { dismissTaskNotification, goToTask, notifyTask, type NotifyAction } from '../utils/notify';
+import { dismissTaskNotification, goToTask, notifyTask, setTaskNoticeRoute, type NotifyAction } from '../utils/notify';
+import { islandTaskNoticeRoute } from '@/tools/island/store/islandNoticeStore';
 import {
   continueTaskRun,
   PLAN_NOT_APPROVED_MESSAGE,
@@ -191,6 +192,12 @@ export const TodoOverlay: React.FC = () => {
   /** 会话 → 提问通知 id：问一次只留一条，答完即收（同一时刻允许覆盖）。 */
   const questionToastRef = useRef(new Map<string, string>());
   const islandEnabled = useIslandEnabled();
+  // 岛开启时任务/提醒通知全部收进灵岛内提示，不再弹左下角浮层；关闭岛恢复原通知。
+  useEffect(() => {
+    if (!islandEnabled) return undefined;
+    setTaskNoticeRoute(islandTaskNoticeRoute);
+    return () => setTaskNoticeRoute(null);
+  }, [islandEnabled]);
   /** `${sessionId}:${approvalId}` → 审批通知 id：解答后收起（删卡时由轮询兜底收）。 */
   const approvalToastRef = useRef(new Map<string, string>());
   /** 本次运行里见过在跑的会话（父会话含「有子代理在跑」）：只在它们身上判「停住」。 */

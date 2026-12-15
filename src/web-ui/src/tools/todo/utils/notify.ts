@@ -22,6 +22,27 @@ export interface NotifyAction {
   variant?: 'primary' | 'secondary';
 }
 
+/** 通知接管路由（岛开启时由 overlay 注册，把任务通知收进灵岛提示）。 */
+export interface TaskNoticeInput {
+  title: string;
+  message: string;
+  tone: 'info' | 'warning' | 'error';
+  duration: number;
+  actions?: NotifyAction[];
+}
+
+export interface TaskNoticeRoute {
+  notify: (input: TaskNoticeInput) => string;
+  dismiss: (id: string) => void;
+}
+
+let taskNoticeRoute: TaskNoticeRoute | null = null;
+
+/** 注册/注销任务通知接管路由；null = 走默认左下角通知。 */
+export function setTaskNoticeRoute(route: TaskNoticeRoute | null): void {
+  taskNoticeRoute = route;
+}
+
 /**
  * 「需要你」通知的动作：开（或聚焦）工作台窗口并定位到这张任务卡。
  *
@@ -51,14 +72,25 @@ export function notifyTask(
   /** 覆盖默认停留时长（ms，0 = 不自动消失）。审批这类必须动手再走的提示要常驻。 */
   opts?: { duration?: number },
 ): string {
+  const duration = opts?.duration ?? (tone === 'error' ? 0 : 8000);
+  if (taskNoticeRoute) {
+    return taskNoticeRoute.notify({
+      title,
+      message,
+      tone,
+      duration,
+      ...(actions && actions.length > 0 ? { actions } : {}),
+    });
+  }
   return notificationService[tone](message, {
     title,
-    duration: opts?.duration ?? (tone === 'error' ? 0 : 8000),
+    duration,
     ...(actions && actions.length > 0 ? { actions } : {}),
   });
 }
 
 /** 收起一条已发出的通知（error 档不自动消失，同一任务重复失败要先收旧条）。 */
 export function dismissTaskNotification(id: string): void {
+  taskNoticeRoute?.dismiss(id);
   notificationService.dismiss(id);
 }

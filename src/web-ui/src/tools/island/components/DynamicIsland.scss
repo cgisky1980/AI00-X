@@ -975,6 +975,7 @@ html[data-theme-type='light'] {
   white-space: nowrap;
 }
 .island-pending-row__action { flex: none; color: var(--island-accent); }
+.island-pending-row[data-tone='error'] .island-pending-row__action { color: var(--color-error); }
 .island-pending-more {
   flex: none;
   padding: var(--size-gap-1) var(--size-gap-2);
@@ -986,6 +987,18 @@ html[data-theme-type='light'] {
   white-space: nowrap;
   cursor: pointer;
   &:hover { background: color-mix(in oklab, var(--island-accent) 12%, transparent); }
+}
+.island-pending-dismiss {
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: var(--size-gap-1);
+  border: 0;
+  border-radius: var(--size-radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  &:hover, &:focus-visible { color: var(--island-accent); background: color-mix(in oklab, var(--island-accent) 12%, transparent); }
 }
 .island-pending-list {
   position: absolute;
