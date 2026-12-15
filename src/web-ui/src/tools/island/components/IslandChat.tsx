@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Lightbulb, LightbulbOff, Briefcase, CalendarPlus, Clipboard, Crop, ExternalLink, FilePlus, FileText, Keyboard, Link2, Mic, Monitor, Paperclip, Trash2, X } from 'lucide-react'
+import { Check, Lightbulb, LightbulbOff, CalendarPlus, Clipboard, Crop, ExternalLink, FilePlus, FileText, Keyboard, Link2, Mic, Monitor, Paperclip, Pencil, Play, Trash2, X } from 'lucide-react'
 import { IslandCaption, IslandSidecar } from './IslandSidecar'
 import { emotionPrompt, plainIslandText, speechLines, stripIslandToolCalls, type IslandEmotion } from '../store/islandEmotion'
 import { invoke, isTauri } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { requestWorkbenchTaskFocus } from '@/infrastructure/plugins/workbenchSession'
@@ -42,7 +43,13 @@ import { createIslandTask, followWorkbench, liveIslandTickets } from '../store/c
 import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
-import { dshSession, foldEvents } from '@/infrastructure/api/service-api/DshAPI'
+import { dshApproval, dshSession, foldEvents } from '@/infrastructure/api/service-api/DshAPI'
+import { ensureTaskSession } from '@/app/scenes/tasks/taskSession'
+import { useWorkbenchTaskStore } from '@/app/scenes/tasks/workbenchTaskStore'
+import { TrunkBranchError } from '@/app/scenes/projects/projectGit'
+import { parsePlanGoal, parsePlanSteps } from '@/tools/todo/utils/planStructure'
+import { diffPlanSteps, type PlanStepDiff } from '@/tools/todo/utils/planEdit'
+import { continueTaskRun } from '@/tools/todo/utils/continueRun'
 import { launchLocalTarget, localIntent, routeIslandInput, type LaunchTarget } from '../store/desktop'
 import { useIslandVoice } from '../hooks/useIslandVoice'
 import { islandGestureRequest, requestedGesture } from '../store/islandGestures'
@@ -107,6 +114,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   statusSlot: HTMLElement | null
 }) {
   const { t, currentLanguage } = useI18n('vrm')
+  const { t: tCommon } = useI18n('common')
   const { desk, update } = useConcierge()
   const tasks = desk.tickets.filter(item => !item.dismissed)
   const todoLoaded = useTodoStore(s => s.loaded)
@@ -128,6 +136,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   // finish() 在 hook 之前定义，流式播报通过这个 ref 取到最新的 voice。
   const voiceRef = useRef<ReturnType<typeof useIslandVoice> | null>(null)
   const [tabPage, setTabPage] = useState(0)
+  /** 任务标签自定义提示层（不用系统 title）：对应票 id + 锚点相对标签条的横向位置。 */
+  const [tabTip, setTabTip] = useState<{ id: string; left: number } | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   /** 正在关注的任务（点任务标签进入）：历史面板与输入切到这张任务，可返回默认。 */
   const [focusTaskId, setFocusTaskId] = useState<string>()
@@ -135,6 +145,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const [focusMessages, setFocusMessages] = useState<{ id: string; role: 'user' | 'assistant'; text: string }[]>([])
   const [focusLoading, setFocusLoading] = useState(false)
   const [focusError, setFocusError] = useState('')
+  /** 关注任务的计划书文件（todo_plan_get 读取，todo-plan-updated 热刷新）。 */
+  const [focusPlan, setFocusPlan] = useState<string | null>(null)
+  /** exit_plan_mode 的计划参数（计划文件缺失时的只读预览兜底）。 */
+  const [focusReviewPlan, setFocusReviewPlan] = useState('')
+  /** 计划原文编辑草稿（null = 只读预览）。 */
+  const [focusPlanDraft, setFocusPlanDraft] = useState<string | null>(null)
+  /** 无会话任务的预览卡编辑草稿（标题 + 任务说明）。 */
+  const [focusTaskDraft, setFocusTaskDraft] = useState<{ title: string; notes: string } | null>(null)
+  const [focusPlanBusy, setFocusPlanBusy] = useState(false)
+  const [focusPlanError, setFocusPlanError] = useState('')
+  /** 会话 state 快照的 running（3 秒轮询，用于区分「执行中」与「已批准停住」）。 */
+  const [focusProbeRunning, setFocusProbeRunning] = useState<boolean | undefined>(undefined)
   /** 左侧历史里已建成任务的消息（messageId → taskId），按钮据此变成已建状态。 */
   const [plannedJobs, setPlannedJobs] = useState<Record<string, string>>({})
   /** 信息不全时的追问卡片：自动弹出左侧历史面板并整面覆盖，输入补齐后提交。 */
@@ -179,12 +201,38 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   focusedTaskRef.current = focusedTask
     ? { id: focusedTask.id, title: focusedTask.title, notes: focusedTask.notes, agentSessionId: focusedTask.agentSessionId }
     : undefined
+  const focusSessionId = focusedTask?.agentSessionId
+  const focusAgentRunning = useTodoStore(s => (focusSessionId ? Boolean(s.agentRunning[focusSessionId]) : false))
+  const focusRunning = focusProbeRunning ?? focusAgentRunning
+  /** 只在会话 state 明确回报不在跑时才算停住（避免刚开工的会话误显示「已暂停」）。 */
+  const focusStopped = focusProbeRunning === false
+  /** 关注任务的计划内容：文件优先，exit_plan_mode 载荷兜底。 */
+  const focusPlanShown = focusPlan ?? (focusReviewPlan || null)
+  const focusPlanFileBacked = Boolean(focusPlan && focusPlan.trim())
+  const focusSteps = useMemo(() => parsePlanSteps(focusPlanShown), [focusPlanShown])
+  const focusGoal = useMemo(() => parsePlanGoal(focusPlanShown), [focusPlanShown])
+  /** 旧格式计划（无 T 编号）的勾选项预览。 */
+  const legacyFocusSteps = useMemo(() => {
+    if (!focusPlanShown || focusSteps.length) return []
+    const items: { title: string; done: boolean }[] = []
+    for (const line of focusPlanShown.split('\n')) {
+      const match = /^\s*-\s*\[([ xX])\]\s+(.+)$/.exec(line)
+      if (match) items.push({ title: match[2].trim(), done: match[1].toLowerCase() === 'x' })
+    }
+    return items.slice(0, 12)
+  }, [focusPlanShown, focusSteps.length])
+  const focusPlanExcerpt = useMemo(() => {
+    if (!focusPlanShown || focusSteps.length || legacyFocusSteps.length) return ''
+    return focusPlanShown.split('\n').map(line => line.trim()).filter(line => line && !/^#{1,2}\s/.test(line)).slice(0, 4).join('\n')
+  }, [focusPlanShown, focusSteps.length, legacyFocusSteps.length])
   // 任务关注态的历史面板展示该任务的对话记录：有会话读工作台会话历史，没会话显示任务说明。
   useEffect(() => {
     if (!focusTaskId) {
       setFocusMessages([])
       setFocusError('')
       setFocusLoading(false)
+      setFocusProbeRunning(undefined)
+      setFocusReviewPlan('')
       return undefined
     }
     if (!todoLoaded) return undefined
@@ -198,16 +246,23 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       setFocusMessages([])
       setFocusError('')
       setFocusLoading(false)
+      setFocusProbeRunning(undefined)
+      setFocusReviewPlan('')
       return undefined
     }
     let cancelled = false
     const refresh = async () => {
       try {
-        const { events } = await dshSession.history(sessionId, { maxMessages: 40 })
+        const [{ events }, state] = await Promise.all([
+          dshSession.history(sessionId, { maxMessages: 40 }),
+          dshSession.state(sessionId).catch(() => null),
+        ])
         if (cancelled) return
+        if (state) setFocusProbeRunning(state.running)
+        const folded = foldEvents(events.map(entry => entry.event))
         const lines: { id: string; role: 'user' | 'assistant'; text: string }[] = []
         let firstUser = true
-        for (const message of foldEvents(events.map(entry => entry.event))) {
+        for (const message of folded) {
           if (message.role !== 'user' && message.role !== 'assistant') continue
           let text = (message.text || '').trim()
           // 首条用户消息是内部任务书：展示任务说明（与工作台对话区同口径）。
@@ -218,6 +273,23 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           if (!text) continue
           lines.push({ id: message.id, role: message.role, text })
         }
+        // exit_plan_mode 的 plan 参数：计划文件缺失时作为只读预览兜底。
+        let reviewPlan = ''
+        for (let index = folded.length - 1; index >= 0 && !reviewPlan; index--) {
+          for (const call of folded[index].toolCalls ?? []) {
+            if (call.name !== 'exit_plan_mode') continue
+            try {
+              const args = JSON.parse(call.arguments) as { plan?: unknown }
+              if (typeof args?.plan === 'string' && args.plan.trim()) {
+                reviewPlan = args.plan
+                break
+              }
+            } catch {
+              // 参数不是 JSON：退回计划文件
+            }
+          }
+        }
+        setFocusReviewPlan(reviewPlan)
         setFocusMessages(lines.slice(-24))
         setFocusError('')
       } catch (error) {
@@ -231,6 +303,42 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const timer = window.setInterval(() => { if (historyOpen) void refresh() }, 3000)
     return () => { cancelled = true; window.clearInterval(timer) }
   }, [focusTaskId, todoLoaded, todoTasks, historyOpen])
+  // 关注任务的计划书：todo_plan_get 读取 + todo-plan-updated 热刷新（含 3 秒轮询兜底）。
+  useEffect(() => {
+    if (!focusTaskId) {
+      setFocusPlan(null)
+      return undefined
+    }
+    let cancelled = false
+    const load = () => {
+      void invoke<string | null>('todo_plan_get', { taskId: focusTaskId })
+        .then(markdown => {
+          if (!cancelled) setFocusPlan(markdown && markdown.trim() ? markdown : null)
+        })
+        .catch(() => undefined)
+    }
+    load()
+    let unlisten: (() => void) | undefined
+    if (isTauri()) {
+      void listen<{ taskId?: string }>('todo-plan-updated', event => {
+        if (event.payload?.taskId === focusTaskId) load()
+      }).then(dispose => { unlisten = dispose }).catch(() => undefined)
+    }
+    const timer = window.setInterval(load, 3000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      unlisten?.()
+    }
+  }, [focusTaskId, focusSessionId])
+  // 切换关注任务 / 任务开工后退出编辑草稿，避免草稿串到别的任务。
+  useEffect(() => {
+    setFocusPlanDraft(null)
+    setFocusPlanError('')
+  }, [focusTaskId])
+  useEffect(() => {
+    if (focusSessionId) setFocusTaskDraft(null)
+  }, [focusSessionId])
   function topicIdForTask(item: Ticket) {
     return item.taskId && currentTopic.linkedTaskIds.includes(item.taskId) ? currentTopic.id : undefined
   }
@@ -245,11 +353,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     useIslandAskStore.getState().setOpen(undefined)
     select(item.id)
   }
-  /** 进入任务关注：历史面板与输入都切到这张任务，并打开左侧历史展示它的对话。 */
+  /** 进入任务关注：历史面板与输入都切到这张任务，并打开左侧历史展示它的对话与计划。 */
   function focusTask(taskId: string) {
     setFocusTaskId(taskId)
     setFocusMessages([])
     setFocusError('')
+    setFocusPlan(null)
+    setFocusReviewPlan('')
+    setFocusPlanDraft(null)
+    setFocusTaskDraft(null)
+    setFocusPlanError('')
+    setFocusProbeRunning(undefined)
     const topicId = useIslandTopicStore.getState().timeline.id
     if (topicId) useIslandTopicStore.getState().linkTask(topicId, taskId)
     useIslandAskStore.getState().setOpen(undefined)
@@ -260,6 +374,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     setFocusTaskId(undefined)
     setFocusMessages([])
     setFocusError('')
+    setFocusPlan(null)
+    setFocusReviewPlan('')
+    setFocusPlanDraft(null)
+    setFocusTaskDraft(null)
+    setFocusPlanError('')
+    setFocusProbeRunning(undefined)
   }
   const pendingMaterial = useIslandMaterials(s => s.pending)
   const materialEntries = useIslandMaterials(s => s.entries)
@@ -1938,10 +2058,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const frame = requestAnimationFrame(refreshRegions)
     return () => { cancelAnimationFrame(frame); requestAnimationFrame(refreshRegions) }
   }, [region])
-  /** 点任务标签：进入/退出该任务的「关注」——历史面板与输入切到这张任务，并在工作台聚焦任务卡；
+  /** 点任务标签：进入/退出该任务的「关注」——历史面板与输入切到这张任务，并展示任务预览/计划批准；
    *  正在等用户点选「要跟进的任务标签」时，仍是选中它接回原请求；
-   *  岛内操作（不建任务卡）→ 在岛内面板查看/承接确认。 */
+   *  岛内操作（不建任务卡）→ 在岛内面板查看/承接确认。工作台从关注栏的按钮显式打开，不再强制弹窗。 */
   function openTaskTab(item: Ticket) {
+    setTabTip(null)
     const pending = pendingTool.current
     if (item.taskId && pending?.kind === 'followup' && pending.topicId === topicIdForTask(item)) {
       switchTask(item)
@@ -1955,8 +2076,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         return
       }
       focusTask(item.taskId)
-      requestWorkbenchTaskFocus(item.taskId)
-      void WindowAPI.open('workbench').catch(error => setError(String(error)))
       return
     }
     switchTask(item)
@@ -1964,38 +2083,200 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }
   /** 移除标签：只收起岛上的标签，不动工作台任务、不再等停止结果；票对应的任务已删除时也能立即移除。 */
   function closeTaskTab(item: Ticket) {
+    setTabTip(null)
     updateTicket(item.id, value => ({ ...value, dismissed: true }))
     if (item.id === target) select(undefined)
     if (directedTicket.current?.id === item.id) directedTicket.current = undefined
   }
+  /** 关注栏的「在工作台打开」：按需显式打开工作台并聚焦任务卡。 */
+  function openFocusedInWorkbench(taskId: string) {
+    requestWorkbenchTaskFocus(taskId)
+    void WindowAPI.open('workbench').catch(error => setError(String(error)))
+  }
+  function freshFocusedTask() {
+    if (!focusTaskId) return undefined
+    return useTodoStore.getState().data.tasks.find(item => item.id === focusTaskId && !item.archivedAt && !item.completedAt)
+  }
+  function describePlanDiff(diff: PlanStepDiff): string {
+    const parts: string[] = []
+    if (diff.changed.length) parts.push(tCommon('nav.workbenchWindow.planCard.diffChanged', { ids: diff.changed.join(', ') }))
+    if (diff.added.length) parts.push(tCommon('nav.workbenchWindow.planCard.diffAdded', { ids: diff.added.join(', ') }))
+    if (diff.removed.length) parts.push(tCommon('nav.workbenchWindow.planCard.diffRemoved', { ids: diff.removed.join(', ') }))
+    return parts.length
+      ? parts.join(tCommon('nav.workbenchWindow.planCard.diffJoin'))
+      : tCommon('nav.workbenchWindow.planCard.diffBody')
+  }
+  /** 无会话的新任务：在岛内直接开工（与工作台预览卡「开始执行」同一条建会话/首轮任务书链路）。 */
+  async function startFocusTask() {
+    const task = freshFocusedTask()
+    if (!task || task.agentSessionId || focusPlanBusy) return
+    setFocusPlanBusy(true)
+    setFocusPlanError('')
+    try {
+      const projects = useTodoStore.getState().data.projects
+      const project = task.projectId ? projects.find(item => item.id === task.projectId) ?? null : null
+      await ensureTaskSession(task, tCommon('nav.workbenchWindow.tasks.title'), project)
+      setFocusTaskDraft(null)
+    } catch (e) {
+      const message = e instanceof TrunkBranchError
+        ? t('islandTasks.startTrunkBlocked', { branch: e.branch })
+        : e instanceof Error ? e.message : String(e)
+      setFocusPlanError(t('islandTasks.startFailed', { message }))
+    } finally {
+      setFocusPlanBusy(false)
+    }
+  }
+  /** 批准计划：与工作台计划卡同口径——写 planApprovedAt；exit_plan_mode 走审批应答，否则发确认消息。 */
+  async function approveFocusPlan() {
+    const task = freshFocusedTask()
+    if (!task || focusPlanBusy) return
+    setFocusPlanBusy(true)
+    setFocusPlanError('')
+    try {
+      const sessionId = task.agentSessionId
+      const review = sessionId ? useWorkbenchTaskStore.getState().planReviews[sessionId] : undefined
+      if (review && sessionId) {
+        const receipt = await dshApproval.respond(review.rpcId, sessionId, review.approvalId, 'allowed-once')
+        if (!receipt.accepted) throw new Error(t('islandTasks.approveStale'))
+        useTodoStore.getState().updateTask(task.id, { planApprovedAt: Date.now() })
+        return
+      }
+      useTodoStore.getState().updateTask(task.id, { planApprovedAt: Date.now() })
+      if (sessionId) {
+        await dshSession.prompt(sessionId, tCommon('nav.workbenchWindow.progress.approvePlanMessage'), { mode: 'queue' })
+      }
+    } catch (e) {
+      setFocusPlanError(t('islandTasks.approveFailed', { message: e instanceof Error ? e.message : String(e) }))
+    } finally {
+      setFocusPlanBusy(false)
+    }
+  }
+  function startFocusPlanEdit() {
+    if (!focusPlanFileBacked) return
+    setFocusPlanDraft(focusPlan ?? '')
+    setFocusPlanError('')
+  }
+  /** 保存计划原文：已批准的计划改动会复位待批准并通知 agent 重读（同 WorkbenchPlanCard.commitPlan）。 */
+  async function saveFocusPlanEdit() {
+    const task = freshFocusedTask()
+    if (!task || focusPlanDraft == null || focusPlanBusy) return
+    if (!focusPlanDraft.trim()) {
+      setFocusPlanError(t('islandTasks.planEmpty'))
+      return
+    }
+    setFocusPlanBusy(true)
+    setFocusPlanError('')
+    try {
+      const previous = focusPlan
+      const next = focusPlanDraft
+      await invoke('todo_plan_set', { taskId: task.id, markdown: next })
+      setFocusPlan(next)
+      setFocusPlanDraft(null)
+      if (task.planApprovedAt) {
+        useTodoStore.getState().updateTask(task.id, { planApprovedAt: null })
+        if (task.agentSessionId) {
+          const summary = describePlanDiff(diffPlanSteps(previous, next))
+          await dshSession.prompt(
+            task.agentSessionId,
+            tCommon('nav.workbenchWindow.planCard.changedMessage', { summary }),
+            { mode: 'queue' },
+          )
+        }
+      }
+    } catch (e) {
+      setFocusPlanError(t('islandTasks.savePlanFailed', { message: e instanceof Error ? e.message : String(e) }))
+    } finally {
+      setFocusPlanBusy(false)
+    }
+  }
+  function startFocusTaskEdit() {
+    const task = freshFocusedTask()
+    if (!task || task.agentSessionId) return
+    setFocusTaskDraft({ title: task.title, notes: task.notes ?? '' })
+    setFocusPlanError('')
+  }
+  /** 续跑：计划未批准时继续规划（补写计划），已批准时按计划推进（同工作台「继续规划/继续执行」）。 */
+  async function continueFocusRun() {
+    const task = freshFocusedTask()
+    if (!task || !task.agentSessionId || focusPlanBusy) return
+    setFocusPlanBusy(true)
+    setFocusPlanError('')
+    try {
+      const err = useTodoStore.getState().agentErrors[task.agentSessionId]
+      const failureLine = err ? [err.code, err.message].filter(Boolean).join(' · ') : undefined
+      await continueTaskRun(task, focusPlan ?? null, failureLine)
+    } catch (e) {
+      setFocusPlanError(t('islandTasks.continueFailed', { message: e instanceof Error ? e.message : String(e) }))
+    } finally {
+      setFocusPlanBusy(false)
+    }
+  }
+  function saveFocusTaskEdit() {
+    if (!focusTaskDraft) return
+    const task = freshFocusedTask()
+    if (!task) return
+    const title = focusTaskDraft.title.trim() || task.title
+    useTodoStore.getState().updateTask(task.id, { title, notes: focusTaskDraft.notes })
+    const ticketItem = useConcierge.getState().desk.tickets.find(item => item.taskId === task.id && !item.dismissed)
+    if (ticketItem && ticketItem.title !== title) updateTicket(ticketItem.id, value => ({ ...value, title }))
+    setFocusTaskDraft(null)
+  }
+  /** 悬停/聚焦任务标签时，按标签条相对坐标定位自定义提示层（替代系统 title 提示）。 */
+  function showTabTip(element: HTMLElement, id: string) {
+    const strip = element.closest('.island-task-strip')
+    const anchor = element.closest('.island-task-tab') ?? element
+    if (!strip) return
+    const rect = anchor.getBoundingClientRect()
+    const stripRect = strip.getBoundingClientRect()
+    setTabTip({ id, left: rect.left - stripRect.left + rect.width / 2 })
+  }
+  function hideTabTip(id: string) {
+    setTabTip(current => (current?.id === id ? null : current))
+  }
+  const visibleTabs = tabs.slice(page * pageSize, (page + 1) * pageSize)
+  const tabTipItem = tabTip ? visibleTabs.find(item => item.id === tabTip.id) : undefined
   const taskTabs = <nav className="island-task-strip no-penetrate" aria-label={t('islandTasks.active', { count: tabs.length })}
     onPointerDown={event => event.stopPropagation()}>
       <div className="island-task-strip__tabs">
-        {tabs.slice(page * pageSize, (page + 1) * pageSize).map(item => {
-          const status = item.waiting || labels[item.phase]
+        {visibleTabs.map((item, offset) => {
           const focused = Boolean(item.taskId && item.taskId === focusTaskId)
+          const ordinal = page * pageSize + offset + 1
           return <div key={item.id} className="island-task-tab" data-selected={item.id === activeTab || focused}>
             <button type="button" className="island-task-tab__title" aria-pressed={item.id === activeTab || focused}
-              title={[
-                item.title,
-                item.request && item.request !== item.title ? item.request : '',
-                status,
-                t(focused ? 'islandTasks.unfocus' : item.taskId ? 'islandTasks.openTask' : 'islandTasks.viewTask'),
-              ].filter(Boolean).join('\n')}
-              aria-label={item.title} onClick={() => openTaskTab(item)}>
-              <Briefcase aria-hidden="true" />
-              <span>{item.title}</span>
+              aria-label={`${ordinal} · ${item.title}`}
+              onMouseEnter={event => showTabTip(event.currentTarget, item.id)}
+              onMouseLeave={() => hideTabTip(item.id)}
+              onFocus={event => showTabTip(event.currentTarget, item.id)}
+              onBlur={() => hideTabTip(item.id)}
+              onClick={() => openTaskTab(item)}>
+              <span>{ordinal}</span>
             </button>
-            <button type="button" className="island-task-tab__close"
-              title={t('islandTasks.clear')} aria-label={t('islandTasks.clear')}
+            <button type="button" className="island-task-tab__close" aria-label={t('islandTasks.clear')}
+              onMouseEnter={event => showTabTip(event.currentTarget, item.id)}
+              onMouseLeave={() => hideTabTip(item.id)}
               onClick={() => closeTaskTab(item)}>
               <X aria-hidden="true" />
             </button>
           </div>
         })}
       </div>
-      {lastPage > 0 && <button type="button" title={t('islandTasks.nextTabs', { page: page + 1, total: lastPage + 1 })}
+      {lastPage > 0 && <button type="button" aria-label={t('islandTasks.nextTabs', { page: page + 1, total: lastPage + 1 })}
         onClick={() => setTabPage(page === lastPage ? 0 : page + 1)}>›</button>}
+      {tabTip && tabTipItem && (
+        <div className="island-task-tip" role="tooltip" style={{ left: tabTip.left }}>
+          <strong className="island-task-tip__title">{tabTipItem.title}</strong>
+          {tabTipItem.request && tabTipItem.request !== tabTipItem.title && (
+            <span className="island-task-tip__request">{tabTipItem.request}</span>
+          )}
+          <span className="island-task-tip__meta">
+            {tabTipItem.waiting || labels[tabTipItem.phase]}
+            {' · '}
+            {t(tabTipItem.taskId
+              ? (tabTipItem.taskId === focusTaskId ? 'islandTasks.unfocus' : 'islandTasks.followTask')
+              : 'islandTasks.viewTask')}
+          </span>
+        </div>
+      )}
     </nav>
   // 历史面板只显示最近四对问答；「正在检索」这类进展提示不算对话记录。
   const timeline = useMemo(() => {
@@ -2102,11 +2383,179 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     } catch (error) { setError(String(error)) }
   }
 
+  const focusPlanEditable = Boolean(focusedTask && focusPlanFileBacked && !focusedTask.completedAt && !focusedTask.agentCompletedAt)
+  const canStartFocusedTask = Boolean(focusedTask && (!focusedTask.workbenchId || focusedTask.workbenchId === 'tasks'))
+  const focusPlanStatus = !focusedTask
+    ? ''
+    : focusedTask.completedAt
+      ? t('islandTasks.planDone')
+      : focusedTask.agentCompletedAt
+        ? t('islandTasks.planAwaiting')
+        : !focusedTask.planApprovedAt
+          ? t('islandTasks.planPending')
+          : focusRunning && !focusStopped
+            ? t('islandTasks.planRunning')
+            : t('islandTasks.planApproved')
+  const focusPanel = focusedTask ? (
+    <section className="island-task-panel" aria-label={t('islandTasks.planTitle')}>
+      {focusTaskDraft ? (
+        <>
+          <p className="island-task-panel__eyebrow">{t('islandTasks.editTask')}</p>
+          <input
+            className="island-task-panel__title-input"
+            value={focusTaskDraft.title}
+            aria-label={t('islandTasks.editTaskTitle')}
+            onChange={event => setFocusTaskDraft({ ...focusTaskDraft, title: event.target.value })}
+            onKeyDown={event => { if (event.key === 'Escape') setFocusTaskDraft(null) }}
+          />
+          <textarea
+            className="island-task-panel__notes-input"
+            value={focusTaskDraft.notes}
+            rows={5}
+            spellCheck={false}
+            aria-label={t('islandTasks.editTaskNotes')}
+            onChange={event => setFocusTaskDraft({ ...focusTaskDraft, notes: event.target.value })}
+            onKeyDown={event => { if (event.key === 'Escape') setFocusTaskDraft(null) }}
+          />
+          <div className="island-task-panel__actions">
+            <button type="button" className="island-task-panel__btn" onClick={() => setFocusTaskDraft(null)} disabled={focusPlanBusy}>
+              {t('islandTasks.cancel')}
+            </button>
+            <button type="button" className="island-task-panel__btn is-primary" onClick={saveFocusTaskEdit}>
+              {t('islandTasks.save')}
+            </button>
+          </div>
+        </>
+      ) : focusPlanDraft != null ? (
+        <>
+          <p className="island-task-panel__eyebrow">{t('islandTasks.editPlan')}</p>
+          <textarea
+            className="island-task-panel__plan-input"
+            value={focusPlanDraft}
+            rows={6}
+            spellCheck={false}
+            aria-label={t('islandTasks.editPlan')}
+            onChange={event => setFocusPlanDraft(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Escape') { setFocusPlanDraft(null); setFocusPlanError('') } }}
+          />
+          <p className="island-task-panel__hint">{t('islandTasks.planEditHint')}</p>
+          {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
+          <div className="island-task-panel__actions">
+            <button type="button" className="island-task-panel__btn" disabled={focusPlanBusy}
+              onClick={() => { setFocusPlanDraft(null); setFocusPlanError('') }}>
+              {t('islandTasks.cancel')}
+            </button>
+            <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy || focusPlanDraft === focusPlan}
+              onClick={() => void saveFocusPlanEdit()}>
+              {t('islandTasks.save')}
+            </button>
+          </div>
+        </>
+      ) : focusPlanShown ? (
+        <>
+          <div className="island-task-panel__head">
+            <span className="island-task-panel__eyebrow">{t('islandTasks.planTitle')}</span>
+            <span className="island-task-panel__status">{focusPlanStatus}</span>
+          </div>
+          {focusGoal && <p className="island-task-panel__goal">{focusGoal}</p>}
+          {focusSteps.length > 0 || legacyFocusSteps.length > 0 ? (
+            <ul className="island-task-panel__steps">
+              {focusSteps.length > 0
+                ? focusSteps.map(step => (
+                  <li key={step.id} data-done={step.done}>
+                    <Check size={12} aria-hidden="true" />
+                    <span className="island-task-panel__step-id">{step.id}</span>
+                    <span className="island-task-panel__step-title">{step.title}</span>
+                  </li>
+                ))
+                : legacyFocusSteps.map((step, index) => (
+                  <li key={index} data-done={step.done}>
+                    <Check size={12} aria-hidden="true" />
+                    <span className="island-task-panel__step-title">{step.title}</span>
+                  </li>
+                ))}
+            </ul>
+          ) : focusPlanExcerpt ? (
+            <p className="island-task-panel__excerpt">{focusPlanExcerpt}</p>
+          ) : null}
+          {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
+          {!focusedTask.completedAt && !focusedTask.agentCompletedAt && (
+            <div className="island-task-panel__actions">
+              {focusPlanEditable && (
+                <button type="button" className="island-task-panel__btn" onClick={startFocusPlanEdit} disabled={focusPlanBusy}>
+                  <Pencil size={12} aria-hidden="true" />
+                  {t('islandTasks.editPlan')}
+                </button>
+              )}
+              {!focusedTask.planApprovedAt && (
+                <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy} onClick={() => void approveFocusPlan()}>
+                  {t('islandTasks.approvePlan')}
+                </button>
+              )}
+              {focusedTask.planApprovedAt && focusStopped && focusedTask.agentSessionId && (
+                <button type="button" className="island-task-panel__btn" disabled={focusPlanBusy} onClick={() => void continueFocusRun()}>
+                  <Play size={12} aria-hidden="true" />
+                  {t('islandTasks.continueRun')}
+                </button>
+              )}
+            </div>
+          )}
+          {!focusedTask.planApprovedAt && !focusedTask.agentCompletedAt && (
+            <p className="island-task-panel__hint">{t('islandTasks.planApproveHint')}</p>
+          )}
+        </>
+      ) : focusedTask.agentSessionId ? (
+        <>
+          <div className="island-task-panel__head">
+            <span className="island-task-panel__eyebrow">{t('islandTasks.planTitle')}</span>
+            <span className="island-task-panel__status">{focusStopped ? t('islandTasks.planStopped') : t('islandTasks.planPlanning')}</span>
+          </div>
+          <p className="island-task-panel__hint">{focusStopped ? t('islandTasks.planStoppedHint') : t('islandTasks.planPlanningHint')}</p>
+          {focusedTask.notes && <p className="island-task-panel__notes">{focusedTask.notes}</p>}
+          {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
+          {focusStopped && (
+            <div className="island-task-panel__actions">
+              <button type="button" className="island-task-panel__btn" disabled={focusPlanBusy} onClick={() => void continueFocusRun()}>
+                <Play size={12} aria-hidden="true" />
+                {t('islandTasks.continuePlanning')}
+              </button>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="island-task-panel__head">
+            <span className="island-task-panel__eyebrow">{t('islandTasks.taskPreview')}</span>
+          </div>
+          <p className="island-task-panel__preview-title">{focusedTask.title}</p>
+          {focusedTask.notes && <p className="island-task-panel__notes">{focusedTask.notes}</p>}
+          {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
+          <div className="island-task-panel__actions">
+            {canStartFocusedTask && (
+              <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy} onClick={() => void startFocusTask()}>
+                <Play size={12} aria-hidden="true" />
+                {focusPlanBusy ? t('islandTasks.starting') : t('islandTasks.startTask')}
+              </button>
+            )}
+            <button type="button" className="island-task-panel__btn" onClick={startFocusTaskEdit}>
+              <Pencil size={12} aria-hidden="true" />
+              {t('islandTasks.editTask')}
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  ) : null
+
   const history = <div className="island-history">
     {focusedTask ? (
       <div className="island-history__focus">
         <span className="island-history__focus-label">{t('islandTasks.focusing')}</span>
         <span className="island-history__focus-title" title={focusedTask.title}>{focusedTask.title}</span>
+        <button type="button" className="island-history__focus-open" title={t('islandTasks.openInWorkbench')} aria-label={t('islandTasks.openInWorkbench')}
+          onClick={() => openFocusedInWorkbench(focusedTask.id)}>
+          <ExternalLink size={13} aria-hidden="true" />
+        </button>
         <button type="button" className="island-history__focus-exit" onClick={exitFocus}>
           {t('islandTasks.backToDefault')}
         </button>
@@ -2117,6 +2566,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         <Trash2 size={14} aria-hidden="true" />
       </button>
     </div>}
+    {focusPanel}
     <div ref={historyLog} role="log" aria-label={focusedTask ? `${focusedTask.title} 的对话` : '对话记录'}
       onScroll={e => { const log = e.currentTarget; stickToEnd.current = log.scrollHeight - log.clientHeight - log.scrollTop < 8 }}
       onPointerDown={e => {
@@ -2129,8 +2579,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       onLostPointerCapture={() => { historyDrag.current = null }}>
       {focusedTask ? (focusMessages.length ? focusMessages.map(message => (
         <p key={message.id} data-role={message.role}>{message.text}</p>
-      )) : <>
-        {focusedTask.notes ? <p data-role="notes">{focusedTask.notes}</p> : null}
+      )) : (
         <p className="island-history__focus-hint">
           {focusLoading
             ? '正在读取任务对话…'
@@ -2138,9 +2587,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               ? `任务对话暂时读不到：${focusError}`
               : focusedTask.agentSessionId
                 ? '任务还没有对话记录'
-                : '任务还没开始；开始执行后这里会显示它的对话。'}
+                : '开始执行后，这里会显示任务的对话。'}
         </p>
-      </>) : timeline.length ? timeline.map(({ topicId, message }) => <p key={topicId + ':' + message.id} data-kind={message.kind} data-role={message.role}>{conversationText(message)}
+      )) : timeline.length ? timeline.map(({ topicId, message }) => <p key={topicId + ':' + message.id} data-kind={message.kind} data-role={message.role}>{conversationText(message)}
         {message.attachments?.map((label, index) => <small key={index}>📎 {label}</small>)}
         {message.links?.length ? <span className="island-history__links">
           {message.links.map(link => <button key={link.url} type="button" className="island-history__link" title={link.url}

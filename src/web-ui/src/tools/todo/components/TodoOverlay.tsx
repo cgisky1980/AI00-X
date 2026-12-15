@@ -498,6 +498,15 @@ export const TodoOverlay: React.FC = () => {
         }
         // 工具审批挂起 = 等人工点击——合法静默，看门狗豁免
         awaitingApprovalRef.current.add(frame.sessionId);
+        // exit_plan_mode 是计划批准闸口：登记到 workbenchTaskStore，供灵动岛关注面板用
+        // 本窗口 mux 的 rpcId 应答（不弹通用「工具审批」提示，计划待批准另有提示）。
+        if (frame.toolName === 'exit_plan_mode') {
+          useWorkbenchTaskStore.getState().setPlanReview(frame.sessionId, {
+            rpcId,
+            approvalId: frame.approvalId,
+          });
+          return;
+        }
         // 但「等人点击」不等于「人知道要点」：审批以前只有看门狗豁免、没有任何提示，
         // 人离开工作台时任务会一直挂着。补一条常驻「审批 · 需要你」（去查看直达审批卡），
         // 答完（approval/resolved）即收。
@@ -522,6 +531,10 @@ export const TodoOverlay: React.FC = () => {
       } else if (frame.type === 'approval/resolved') {
         awaitingApprovalRef.current.delete(frame.sessionId);
         activityRef.current.set(frame.sessionId, Date.now());
+        const review = useWorkbenchTaskStore.getState().planReviews[frame.sessionId];
+        if (review && review.approvalId === frame.approvalId) {
+          useWorkbenchTaskStore.getState().setPlanReview(frame.sessionId, null);
+        }
         const key = `${frame.sessionId}:${frame.approvalId}`;
         const toastId = approvalToastRef.current.get(key);
         if (toastId) {
