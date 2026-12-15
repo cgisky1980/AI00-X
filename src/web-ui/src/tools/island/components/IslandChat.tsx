@@ -923,6 +923,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           // 加这条后从 253 字降到 82 字（生成 5.3s → 2.1s），且仍是完整回答。
           // 只约束长度；Markdown 符号由 plainIslandText 统一清洗，不在这里要求模型规避。
           '回答要短：先给结论，最多再补充三句关键信息，整体不超过 5 行；需要完整步骤或长文时，用一句话说明可以到工作台继续。',
+          // 实测 4B 会把上一轮的回答当成本轮答案复读（「cargo clippy」回出「已为你打开计算器」）。
+          '不要复述、续写或模仿上一轮的回答；每轮只回答用户这次说的话，历史只用来理解指代。',
           // 实测问「音量调大一点」时 4B 会编造「已帮你调大音量」；明确能力边界，禁止假执行。
           '你不能直接调节系统音量/亮度、截屏、锁屏、关机、读写本机文件、点击其他应用或代订机票/下单；用户提出这类请求时如实说明做不到并给出手动替代步骤，绝不能声称已经执行。',
           '用户说「选中的内容/这段」但上下文没有给出选区或正文时，请让用户先选中或粘贴内容，不要调用工具。',
@@ -1291,17 +1293,29 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 实测 JEV 路由头会把「现在几点了」判成 delegate，本地决策再按家族校验拒绝、
       // 落到远端决策要 15~23s，整轮被拖到 13s+。
       if (facets.clockQuestion && !decision) decision = { kind: 'qa', steps: [] }
+      // 只要代码片段/算法示例：4B 决策仍会送工作台（提示词排除条款实测无效），宿主直接走聊天。
+      if (facets.codeSnippet && !decision) decision = { kind: 'qa', steps: [] }
       // 工具调用与参数交给决策模型；本地 JEV 只提供 hint（没有语义头时 hint=model，
       // 同样落到这里由模型判断），不再有词面兜底规则。
       // facets 判定需要最新事实时即使 JEV 给 qa 也让决策模型判一次：能查的转 search，
       // 缺必要实体/不能代办的（如订票缺出发地）保留 clarify，避免被统一硬转检索。
-      if (!decision && (hint !== 'qa' || freshFactsSearch) && !pending && !keepLocalRoute) {
+      //
+      // 决策模型是整轮最贵的一步（本地 15s 超时、远端 18~25s）：能由 hint+facets
+      // 直接确定的请求不再问它，否则每轮都被拖到 30s+（实测 10 条 UI 批量全部如此）。
+      if (!decision && hint === 'search' && !pending && !keepLocalRoute) {
+        decision = { kind: 'search', steps: [], query: text.trim() }
+      } else if (!decision && hint === 'model' && intent?.label === 'chat' && !freshFactsSearch && !pending && !keepLocalRoute
+        && !materials.length && !facets.pageSummary && !facets.longForm && !facets.clockQuestion) {
+        // 粗路由头也认为这是聊天（chat），且没有实时事实/网页/附件/长文信号：按普通问答处理。
+        // 动作类（action/tool/workbench）仍交给决策模型，保留订票追问这类缺参澄清。
+        decision = { kind: 'qa', steps: [] }
+      } else if (!decision && (hint !== 'qa' || freshFactsSearch) && !pending && !keepLocalRoute) {
         const decisionHint = hint === 'qa' ? 'search' : hint
         try {
           decision = await decideIslandRequest(
             text, useIslandTopicStore.getState().getTopic(turn.topicId), decisionHint, materialHints, islandModel(), await resolveLocalChatRef(),
-            // 非长文、非实时事实：允许本地把 JEV 误判的 delegate 纠正成 qa。
-            !facets.longForm && !facets.freshFacts,
+            // 粗路由头认为这是聊天、且不依赖实时事实：允许本地把 JEV 误判纠正成 qa。
+            !facets.freshFacts && intent?.label === 'chat',
           )
           decidedByModel = !!decision
           // 本地 JEV 已用语义头 + completeness + lookup 三重确认 search（中文要求
