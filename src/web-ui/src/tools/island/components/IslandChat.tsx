@@ -38,7 +38,7 @@ import { buildPersonaPrompt, getIslandPersona } from '../store/islandPersona'
 import { chatLanguageLabel, groundedSearchReply, messageLinks, readChatSearch, readChatToolCall, renderChatSystem, renderChatUser, renderSearchResult, renderToolResult, searchEvidence, stripSpeechUrls } from '../store/islandSingleTurn'
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
-import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
+import { createIslandTask, followWorkbench, liveIslandTickets } from '../store/conciergeWorkbench'
 import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
@@ -52,7 +52,6 @@ import { matchIslandAsk } from '../store/islandAskMatcher'
 import { getIslandAskQueue, type IslandAsk } from './IslandQuestion'
 import {
   answerIslandCua,
-  stopIslandCua,
 } from '../store/islandCua'
 
 
@@ -110,6 +109,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const { t, currentLanguage } = useI18n('vrm')
   const { desk, update } = useConcierge()
   const tasks = desk.tickets.filter(item => !item.dismissed)
+  const todoLoaded = useTodoStore(s => s.loaded)
+  const todoTasks = useTodoStore(s => s.data.tasks)
   const currentTopic = useIslandTopicStore(s => s.timeline)
   const [taskReport, setTaskReport] = useState<{ topicId: string; text: string }>()
   const workbenchPhases = useRef(new Map<string, Ticket['phase']>())
@@ -124,7 +125,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   /** 本轮模型判定的语义面（停播/批准/网页总结/偏好），finish 与 dispatch 共用。 */
   const currentFacets = useRef<IslandFacets>(emptyFacets)
   const ticket = tasks.find(item => item.id === target)
-  const stopPending = useRef(new Set<string>())
   // finish() 在 hook 之前定义，流式播报通过这个 ref 取到最新的 voice。
   const voiceRef = useRef<ReturnType<typeof useIslandVoice> | null>(null)
   const [tabPage, setTabPage] = useState(0)
@@ -153,7 +153,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (log && stickToEnd.current) log.scrollTop = log.scrollHeight
   }, [historyOpen, visible, currentTopic?.id, currentTopic?.messages.length])
   const pageSize = 5
-  const tabs = tasks
+  const tabs = liveIslandTickets(tasks, todoTasks, todoLoaded)
   const activeTab = target
   const lastPage = Math.max(0, Math.ceil(tabs.length / pageSize) - 1)
   const page = Math.min(tabPage, lastPage)
@@ -161,6 +161,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   useEffect(() => {
     if (selectedPage >= 0) setTabPage(selectedPage)
   }, [activeTab, selectedPage])
+  // 当前看中的票已失效（任务卡被删除/已验收）→ 清掉选择，不再指向空任务。
+  useEffect(() => {
+    if (target && !tabs.some(item => item.id === target)) select(undefined)
+  }, [target, tabs, select])
   function topicIdForTask(item: Ticket) {
     return item.taskId && currentTopic.linkedTaskIds.includes(item.taskId) ? currentTopic.id : undefined
   }
@@ -174,18 +178,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     useIslandAskStore.getState().setOpen(undefined)
     select(item.id)
-  }
-  async function stopTask(item: Ticket) {
-    if (stopPending.current.has(item.id)) return
-    stopPending.current.add(item.id)
-    try {
-      if (item.cua) await stopIslandCua(item.id)
-      else {
-        if (item.agentSessionId) await dshSession.cancel(item.agentSessionId)
-        updateTicket(item.id, current => transition({ ...current, waiting: undefined, approvalPending: false }, 'stopped'))
-      }
-    } catch (e) { setError(String(e)) }
-    finally { stopPending.current.delete(item.id) }
   }
   const pendingMaterial = useIslandMaterials(s => s.pending)
   const materialEntries = useIslandMaterials(s => s.entries)
@@ -1846,8 +1838,26 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const frame = requestAnimationFrame(refreshRegions)
     return () => { cancelAnimationFrame(frame); requestAnimationFrame(refreshRegions) }
   }, [region])
-  function closeTask(item: Ticket) {
-    if (unfinished(item)) { void stopTask(item); return }
+  /** 点任务标签：有工作台任务卡 → 打开并聚焦那张卡（不改变岛上的聊天目标）；
+   *  正在等用户点选「要跟进的任务标签」时，仍是选中它接回原请求；
+   *  岛内操作（不建任务卡）→ 在岛内面板查看/承接确认。 */
+  function openTaskTab(item: Ticket) {
+    const pending = pendingTool.current
+    if (item.taskId && pending?.kind === 'followup' && pending.topicId === topicIdForTask(item)) {
+      switchTask(item)
+      openChat()
+      return
+    }
+    if (item.taskId) {
+      requestWorkbenchTaskFocus(item.taskId)
+      void WindowAPI.open('workbench').catch(error => setError(String(error)))
+      return
+    }
+    switchTask(item)
+    openChat()
+  }
+  /** 移除标签：只收起岛上的标签，不动工作台任务、不再等停止结果；票对应的任务已删除时也能立即移除。 */
+  function closeTaskTab(item: Ticket) {
     updateTicket(item.id, value => ({ ...value, dismissed: true }))
     if (item.id === target) select(undefined)
     if (directedTicket.current?.id === item.id) directedTicket.current = undefined
@@ -1855,21 +1865,27 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const taskTabs = <nav className="island-task-strip no-penetrate" aria-label={t('islandTasks.active', { count: tabs.length })}
     onPointerDown={event => event.stopPropagation()}>
       <div className="island-task-strip__tabs">
-        {tabs.slice(page * pageSize, (page + 1) * pageSize).map(item => <div key={item.id} className="island-task-tab" data-selected={item.id === activeTab}>
-          <button type="button" className="island-task-tab__title" aria-pressed={item.id === activeTab}
-            title={[item.request || item.title, labels[item.phase]].join('\n')} aria-label={item.title} onClick={() => {
-              switchTask(item)
-              openChat()
-            }}>
-            <Briefcase aria-hidden="true" />
-          </button>
-          <button type="button" className="island-task-tab__close" disabled={item.phase === 'stopping'}
-            title={t(unfinished(item) ? 'islandTasks.stop' : 'islandTasks.clear')}
-            aria-label={t(unfinished(item) ? 'islandTasks.stop' : 'islandTasks.clear')}
-            onClick={() => closeTask(item)}>
-            <X aria-hidden="true" />
-          </button>
-        </div>)}
+        {tabs.slice(page * pageSize, (page + 1) * pageSize).map(item => {
+          const status = item.waiting || labels[item.phase]
+          return <div key={item.id} className="island-task-tab" data-selected={item.id === activeTab}>
+            <button type="button" className="island-task-tab__title" aria-pressed={item.id === activeTab}
+              title={[
+                item.title,
+                item.request && item.request !== item.title ? item.request : '',
+                status,
+                t(item.taskId ? 'islandTasks.openTask' : 'islandTasks.viewTask'),
+              ].filter(Boolean).join('\n')}
+              aria-label={item.title} onClick={() => openTaskTab(item)}>
+              <Briefcase aria-hidden="true" />
+              <span>{item.title}</span>
+            </button>
+            <button type="button" className="island-task-tab__close"
+              title={t('islandTasks.clear')} aria-label={t('islandTasks.clear')}
+              onClick={() => closeTaskTab(item)}>
+              <X aria-hidden="true" />
+            </button>
+          </div>
+        })}
       </div>
       {lastPage > 0 && <button type="button" title={t('islandTasks.nextTabs', { page: page + 1, total: lastPage + 1 })}
         onClick={() => setTabPage(page === lastPage ? 0 : page + 1)}>›</button>}

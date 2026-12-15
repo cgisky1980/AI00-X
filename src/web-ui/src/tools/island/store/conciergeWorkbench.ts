@@ -5,10 +5,59 @@ import { requestWorkbenchTaskFocus } from '@/infrastructure/plugins/workbenchSes
 import { WindowAPI } from '@/infrastructure/windows/WindowAPI'
 import type { WorkbenchProject } from '../../todo/api/types'
 import { useTodoStore } from '../../todo/store/todoStore'
-import { PLAN_APPROVAL_WAITING, transition, type Ticket } from './concierge'
+import { PLAN_APPROVAL_WAITING, active, transition, type Ticket } from './concierge'
 import { updateTicket, useConcierge } from './conciergeStore'
 
 export interface ProjectBinding { id: string; name: string }
+
+type TagTask = { id: string; archivedAt?: number | null; completedAt?: number | null }
+
+/**
+ * 岛上任务标签的可见性（2026-12-16 重新规划）：
+ * - 挂在真实任务卡上的标签只展示「任务卡还在、未归档、未验收」的；同一任务只留最新一张签名；
+ *   任务卡被删除后标签自动收起，不再出现点不动也删不掉的死标签。
+ * - 不建任务卡的岛内操作（界面操作 / 打开网页）只在未结束时展示。
+ */
+export function liveIslandTickets(
+  tickets: readonly Ticket[],
+  tasks: readonly TagTask[],
+  todoLoaded: boolean,
+): Ticket[] {
+  const byId = new Map(tasks.map(task => [task.id, task]))
+  const seen = new Set<string>()
+  const out: Ticket[] = []
+  for (const ticket of tickets) {
+    if (ticket.dismissed) continue
+    if (ticket.taskId) {
+      if (!todoLoaded) continue
+      const task = byId.get(ticket.taskId)
+      if (!task || task.archivedAt || task.completedAt) continue
+      if (seen.has(ticket.taskId)) continue
+      seen.add(ticket.taskId)
+      out.push(ticket)
+      continue
+    }
+    if (ticket.cua || ticket.browserUrl) {
+      if (['done', 'stopped', 'failed'].includes(ticket.phase)) continue
+      out.push(ticket)
+      continue
+    }
+    if (active(ticket) && ticket.phase !== 'failed') out.push(ticket)
+  }
+  return out
+}
+
+/** 把已失效的标签票收起（任务卡被删除/已验收/已归档、岛内操作已结束），避免残留死标签。 */
+function pruneDeadTickets(tasks: readonly TagTask[]): void {
+  const desk = useConcierge.getState().desk
+  const live = new Set(liveIslandTickets(desk.tickets, tasks, true).map(ticket => ticket.id))
+  const dead = new Set(desk.tickets.filter(ticket => !ticket.dismissed && !live.has(ticket.id)).map(ticket => ticket.id))
+  if (!dead.size) return
+  useConcierge.getState().update(d => ({
+    ...d,
+    tickets: d.tickets.map(ticket => dead.has(ticket.id) ? { ...ticket, dismissed: true } : ticket),
+  }))
+}
 
 function isExplicitProjectMention(text: string) {
   return /项目|工程|仓库|放进|放到|送到|归属/.test(text)
@@ -232,9 +281,14 @@ export function followWorkbench() {
       else if (ticket.phase === 'review' && task && !task.agentCompletedAt &&
         previous.data.tasks.find(t => t.id === task.id)?.agentCompletedAt) updateTicket(ticket.id, t => transition(t, 'working'))
     }
+    if (next.loaded) pruneDeadTickets(next.data.tasks)
     syncRuntime()
   })
   const runtimeSubscription = useWorkbenchTaskStore.subscribe(() => syncRuntime())
+  // 任务标签与任务卡对齐：启动时保证读到任务数据，已失效标签（任务卡已删/已验收）自动收起。
+  const todo = useTodoStore.getState()
+  if (todo.loaded) pruneDeadTickets(todo.data.tasks)
+  else void todo.load()
   syncRuntime()
   return () => {
     unlistenPlan?.()

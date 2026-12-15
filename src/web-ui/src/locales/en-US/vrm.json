@@ -1,5 +1,5 @@
 {
-  "islandTasks": { "active": "{{count}} tasks", "stop": "Stop", "clear": "Dismiss task",
+  "islandTasks": { "active": "{{count}} task tags", "stop": "Stop", "clear": "Remove tag", "openTask": "Click to open in Workbench", "viewTask": "Click to view in island",
     "chat": "Talk to the island",
     "searchHistory": "Search messages or attachment names",
     "noMatch": "No matching records",

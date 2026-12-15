@@ -1,5 +1,5 @@
 {
-  "islandTasks": { "active": "任务 {{count}}", "stop": "停止", "clear": "收起任务",
+  "islandTasks": { "active": "任务标签 {{count}}", "stop": "停止", "clear": "移除标签", "openTask": "点击在工作台查看", "viewTask": "点击在岛内查看",
     "chat": "和灵动岛说话",
     "searchHistory": "搜索聊天记录或附件名称",
     "noMatch": "没有匹配的记录",
