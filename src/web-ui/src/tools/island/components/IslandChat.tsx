@@ -304,7 +304,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
   }
 
-  async function reportTask(topicId: string, request: string, facts: ToolReceipt) {
+  async function reportTask(topicId: string, request: string, facts: ToolReceipt, narrate = true) {
     if (isIslandMemoryWithheld()) return
     const revision = memoryEpoch()
     const observation = facts.error || facts.evidence
@@ -318,6 +318,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       })
       void retainExperience(topicId, id, facts).catch(() => {})
     }
+    // 启动/打开这类回执本身就是完整答复（「已打开「计算器」。」），再让小模型
+    // 复述一遍只会多一条重复动作（实测还带出「按规范…」这类自述）。只记录证据。
+    if (!narrate) return
     const text = await narrateTask(request, facts)
     if (revision !== memoryEpoch()) return
     if (!text) return
@@ -447,7 +450,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         }))
         appendTopic(topicId, { role: 'assistant', source, text: message, kind: 'action', ...(outcome.replyId ? { replyTo: outcome.replyId } : {}) })
         queueSummary(topicId)
-        if (topicId) void reportTask(topicId, outcome.target.label, { evidence: message })
+        if (topicId) void reportTask(topicId, outcome.target.label, { evidence: message }, false)
         return { text: message, speak: false }
       } catch (error) {
         const message = `没有打开「${outcome.target.label}」：${String(error)}`
@@ -457,7 +460,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         }))
         appendTopic(topicId, { role: 'assistant', source, text: message, kind: 'action', ...(outcome.replyId ? { replyTo: outcome.replyId } : {}) })
         queueSummary(topicId)
-        if (topicId) void reportTask(topicId, outcome.target.label, { verified: false, error: String(error) })
+        if (topicId) void reportTask(topicId, outcome.target.label, { verified: false, error: String(error) }, false)
         return { text: message, speak: false }
       }
     }
@@ -538,6 +541,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               // 摘要只喂给 4B 参考，越短越快；要点全在就够，不需要完整句子。
               '用一个自然段写要点，总字数不超过 150 字，不要分段标题或清单。',
               '多条结果互相冲突时，以排序靠前的为准；如果其中有官方或权威站点（气象、政府、统计、交易所、品牌官网等），以官方为准。只采用选定来源的数字，不要并列罗列互相矛盾的数据。',
+              // 实测股价页正文摘要常只有「行情中心」这类导航文字，真正的价格在标题里；
+              // 4B 会因此判「无关」，把已经命中的实时行情页丢掉。
+              '标题或摘要里出现与问题相关的数字、价格、日期或结论（如「贵州茅台 1534.25(-0.36%)」这样的行情标题）就算有效信息，不要因为正文只是导航或栏目名就判定无关；行情类只取最新的价格与涨跌幅，并写明对应的交易日或时刻。',
               '页面标注的日期早于今天时，不要把旧日期当成今天；天气、价格、比分这类实时信息优先用最接近今天、且日期明确的那条，并写明采用的是哪天的数据。',
               '资料不足时明确说不确定，不要用无关内容凑数。',
               '只有栏目名、导航、页面标题、站点介绍，或者没有能回答问题的具体信息（数字、日期、结论）时，同样算没有相关内容。',

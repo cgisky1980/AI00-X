@@ -15,6 +15,7 @@ import { collapseRepeats, isEchoReply, isIslandMemoryWithheld, memoryEpoch, reca
   skipIslandMemory, turnMemoryReader, usableHistoryLine } from './islandMemory'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { useIslandTopicStore, type IslandTopic } from './islandTopicStore'
+import { chatTurns } from './islandTopicContext'
 import { stripIslandToolCalls } from './islandEmotion'
 import { readBrowserPage } from './browserContext'
 
@@ -82,8 +83,7 @@ const roleLabel = (role: string) => role === 'user' ? 'U: ' : role === 'assistan
 
 /** 与 islandTopicContext.recentStart 同口径：最近四个用户轮次（含其后的助手回复）。 */
 function recentChat(topic?: IslandTopic) {
-  const chat = (topic?.messages ?? []).filter(message => message.kind === 'chat'
-    && message.source !== '系统' && message.role !== 'system' && message.text.trim())
+  const chat = chatTurns(topic?.messages ?? [])
   const starts = chat.flatMap((message, index) => message.role === 'user' ? [index] : [])
   return chat.slice(starts.at(-4) ?? starts[0] ?? chat.length)
 }

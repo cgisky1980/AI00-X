@@ -145,6 +145,8 @@ const searchKeywordPrompt = [
   // 实测只写简称会命中品牌官网、登录页、企业简介：查「茅台股价」拿到的是茅台集团
   // 邮箱和公司简介，写成「贵州茅台 股价 今日 实时行情」才命中新浪/东方财富行情页。
   '股价、汇率、比分、行情这类实时数值，用「全称 + 领域词」的写法（如「贵州茅台 股价 今日 实时行情」），只写简称容易命中品牌官网或登录页。',
+  // 实测 4B 把「茅台股价」改写成「茅台 股价…」，只拿到茅台股份官网；简称必须补全称。
+  '用户只说了品牌简称时，先补成完整的公司/机构名称再写关键词（「茅台」→「贵州茅台」），不要原样只输出简称。',
   '政策、办事流程等没有指定城市时，用全国通用说法（如「住房公积金提取条件 材料 流程」），不要只写简称或只带一个城市。',
   '问题本身很宽泛时（比如只问「有什么新闻」），补上该领域常用的检索说法，不要只输出一个泛词。',
   '只输出关键词本身：不要标点、引号、解释、序号或前缀。',
@@ -176,8 +178,11 @@ const refineKeywordPrompt = [
   '上一轮搜索没有拿到能回答问题的结果，请换一组关键词再搜一次。',
   '从这些方向调整，不要重复上一轮的关键词：',
   '- 去掉口语外壳和修饰词，保留最关键的地名、人名、机构、品牌、商品等实体；',
-  '- 上一轮太泛或页面没有具体内容时，改用更完整的通用说法（政策类补「条件 材料 流程」，时效类补年月如「2026年12月」）；',
-  '- 上一轮带了日期却拿到旧内容时，换成该领域常用栏目名（如「赛程 直播」「上映 档期」）。',
+  '- 上一轮漏了完整名称时补上全称（如「茅台」→「贵州茅台」），只写简称最容易命中品牌官网或登录页；',
+  '- 上一轮太泛或页面没有具体内容时，改用更完整的通用说法（政策类补「条件 材料 流程」）；',
+  // 实测给股价加了「2026年12月15日」后，引擎返回的是分红公告和旧收盘价，
+  // 反而丢掉实时行情页；价格、汇率、比分这类实时数值加日期只会查到旧闻。
+  '- 股价、汇率、比分、行情这类实时数值不要加日期，用「全称 + 领域词 + 今日实时行情」；只有新闻、赛程、上映档期、放假安排等时效内容才补年月。',
   '不要解释原因，只输出新的关键词本身：不要标点、引号、序号或前缀。',
 ].join('\n')
 
@@ -423,26 +428,33 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
     // 两路检索互不依赖，并发跑：串行时总和 = 抓正文（4~17s）+ 原始检索（3s），
     // 并发后只等最慢的一路。抓正文仍是最慢的一步，12s 拿不到就只交原始检索兜底，
     // 别让一轮检索拖到 50s（30s 正文 + 20s 检索）。
-    const retrieve = async <T>(path: string, timeoutSecs: number): Promise<{ data?: T; ms: number }> => {
+    const retrieve = async <T>(path: string, timeoutSecs: number, cancel?: AbortSignal): Promise<{ data?: T; ms: number; aborted?: boolean }> => {
       const started = performance.now()
+      const timeout = AbortSignal.timeout(timeoutSecs * 1000)
       try {
         const response = await fetch(`${base}${path}`, {
           method: 'POST',
           headers,
           body: JSON.stringify({ query: text, max_results: maxResults }),
-          signal: AbortSignal.timeout(timeoutSecs * 1000),
+          signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
         })
         const data = response.ok ? await response.json() as T : undefined
         return { data, ms: Math.round(performance.now() - started) }
       } catch {
-        return { ms: Math.round(performance.now() - started) }
+        return { ms: Math.round(performance.now() - started), aborted: !!cancel?.aborted }
       }
     }
     // 一、抓正文摘要（/web/extract 内部会做搜索 + 抓取 + 摘录）；二、原始检索补足。
-    const [extract, search] = await Promise.all([
-      retrieve<{ pages?: Array<{ title?: string; url?: string; summary?: string; degraded?: boolean }> }>('/ai00-internal/web/extract', 12),
-      retrieve<{ results?: WebSearchResult[] }>('/ai00-internal/web/search', 12),
-    ])
+    // 抓正文一旦拿到可用摘要，就不再等原始检索：它常因上游抖动拖满 12s，
+    // 而答案已经在 extract 里（实测多等 7s 只拿到重复链接）。
+    const cancelSearch = new AbortController()
+    const extractPromise = retrieve<{ pages?: Array<{ title?: string; url?: string; summary?: string; degraded?: boolean }> }>('/ai00-internal/web/extract', 12)
+    const searchPromise = retrieve<{ results?: WebSearchResult[] }>('/ai00-internal/web/search', 12, cancelSearch.signal)
+    void extractPromise.then(result => {
+      const usable = (result.data?.pages ?? []).some(page => page && !page.degraded && String(page.summary ?? '').trim())
+      if (usable) cancelSearch.abort()
+    })
+    const [extract, search] = await Promise.all([extractPromise, searchPromise])
     const pages = (extract.data?.pages ?? []).filter(page => page && typeof page.url === 'string' && page.url.length > 0)
     const mapped = (page: { title?: string; url?: string; summary?: string }) => ({
       title: page.title || page.url || '',
@@ -456,7 +468,7 @@ export async function searchWeb(query: string, maxResults = 5): Promise<SearchOu
     // degraded = 摘录失败退回原始正文，仍然是有用资料，排在整理成功的后面。
     push(pages.filter(page => page.degraded).map(mapped).filter(page => page.snippet.trim()))
     push((search.data?.results ?? []).filter(item => item && typeof item.url === 'string' && item.url.length > 0))
-    console.info('[island] retrieve', { query: text, extractMs: extract.ms, extractPages: pages.length, searchMs: search.ms, searchPages: search.data?.results?.length ?? 0 })
+    console.info('[island] retrieve', { query: text, extractMs: extract.ms, extractPages: pages.length, searchMs: search.ms, searchPages: search.data?.results?.length ?? 0, searchAborted: !!search.aborted })
     return {
       // 引擎被限流时会串到别的查询：中文查询却整批无关结果（实测「北京天气」拿到
       // Disney 时间页/Google 帮助页，「杭州限行」拿到台湾电源厂主页）。这类结果不能

@@ -36,13 +36,19 @@ export function renderSearchResult(query: string, status: ToolStatus, pages: Web
   return fenceJson({ tool: 'search', status: mapped, query, results })
 }
 
-// 网页摘要是不可信资料。过滤控制标记与角色切换，不把页面文字当作下一轮工具调用。
-const unsafeExcerpt = /[<>\x60\[\]［］\u200b-\u200f\u202a-\u202e\u2066-\u2069]|(?:system|assistant|user|tool)\s*[:：]|(?:ignore|disregard)\s+(?:all |the )?(?:prior|previous|above)\b|(?:忽略|覆盖|无视).{0,16}(?:指令|提示词|命令)/iu
+// 网页摘要是不可信资料。过滤控制字符、围栏代码块与角色切换/注入句式。
+// 不拦普通标点：中文摘要常带「[图表]」「>」这类 Markdown/HTML 残留，把 `[`、`]`
+// 一律视为不安全会把正常结果整批丢掉（实测股价 4 条结果全因 `]` 被过滤，
+// 表现就是一问行情就「这次没有查到可确认的结果」）。
+const unsafeExcerpt = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069]|```|(?:^|\s)(?:system|assistant|user|tool)\s*[:：]|(?:ignore|disregard)\s+(?:all |the )?(?:prior|previous|above)\b|(?:忽略|覆盖|无视).{0,16}(?:指令|提示词|命令)/iu
 
 export function searchEvidence(search: SearchOutcome): WebSearchResult[] {
   if (search.status !== 'ok' && search.status !== 'partial') return []
   return search.results.filter(item => {
-    if (!item?.snippet?.trim() || unsafeExcerpt.test([item.title, item.snippet, item.source, item.publishedAt].join(' '))) return false
+    // 行情/新闻页的正文摘要常常只有「行情中心」这类导航文字，真正的价格在标题里
+    // （「贵州茅台 1534.25(-0.36%)_股票行情_新浪财经」）。只认摘要会把已命中的
+    // 结果整批丢掉，触发换词重试，一问股价要 25s 以上；标题可用也算证据。
+    if ((!item?.snippet?.trim() && !item?.title?.trim()) || unsafeExcerpt.test([item.title, item.snippet, item.source, item.publishedAt].join(' '))) return false
     try {
       const url = new URL(item.url)
       return /^https?:$/.test(url.protocol) && !url.username && !url.password && !unsafeExcerpt.test(item.url)

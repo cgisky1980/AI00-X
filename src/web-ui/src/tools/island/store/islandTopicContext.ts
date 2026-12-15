@@ -35,11 +35,23 @@ export function islandTimeline(topic: IslandTopic, query = '') {
     .sort((a, b) => a.message.at - b.message.at)
 }
 
-export function buildConversationHistory(topic?: IslandTopic): NonNullable<AiCompleteOnceRequest['history']> {
-  const messages = (topic?.messages ?? [])
+/**
+ * 只保留成对的有效对话轮次。
+ *
+ * 动作/澄清类指令（如「打开计算器」）没有 kind=chat 的助手回复，直接把用户那句留在
+ * 历史里会变成一条悬空的请求，4B 下一轮会去补答它（实测问「cargo clippy 怎么用」
+ * 回出「已为你打开计算器」）。只保留紧接着已有聊天回复的用户消息。
+ */
+export function chatTurns(messages: IslandTopic['messages']) {
+  const chat = messages
     .filter(m => m.kind === 'chat' && m.role !== 'system' && m.source !== '系统'
       && !m.taskId && !m.sessionId && m.text.trim() && usableHistoryLine(m.text))
     .sort((a, b) => a.at - b.at)
+  return chat.filter((message, index) => message.role !== 'user' || chat[index + 1]?.role === 'assistant')
+}
+
+export function buildConversationHistory(topic?: IslandTopic): NonNullable<AiCompleteOnceRequest['history']> {
+  const messages = chatTurns(topic?.messages ?? [])
     .flatMap(({ role, text }) => {
       const content = truncate(role === 'assistant' ? stripIslandToolCalls(text) : text, 2000)
       return role === 'system' || !content ? [] : [{ role, content }]
