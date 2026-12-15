@@ -1,0 +1,1339 @@
+diff --git a/src/apps/desktop/tauri.conf.json b/src/apps/desktop/tauri.conf.json
+index 9069292..5518dfe 100644
+--- a/src/apps/desktop/tauri.conf.json
++++ b/src/apps/desktop/tauri.conf.json
+@@ -59,11 +59,13 @@
+         "center": true,
+         "width": 1024,
+         "height": 680,
++        "minWidth": 640,
++        "minHeight": 480,
+         "resizable": true,
+         "decorations": false,
+-        "transparent": true,
+-        "shadow": false,
+-        "alwaysOnTop": true,
++        "transparent": false,
++        "shadow": true,
++        "alwaysOnTop": false,
+         "visible": false,
+         "url": "http://127.0.0.1:2100/"
+       },
+diff --git a/src/loader-ui/index.html b/src/loader-ui/index.html
+index 4cfdd4e..2c874e4 100644
+--- a/src/loader-ui/index.html
++++ b/src/loader-ui/index.html
+@@ -35,7 +35,7 @@
+       })();
+     </script>
+   </head>
+-  <body style="margin:0;padding:0;overflow:hidden;background-color:transparent;">
++  <body style="margin:0;padding:0;overflow:hidden;">
+     <div id="root"></div>
+     <script type="module" src="/src/main.tsx"></script>
+   </body>
+diff --git a/src/loader-ui/src/App.tsx b/src/loader-ui/src/App.tsx
+index f24954b..1dd2f3b 100644
+--- a/src/loader-ui/src/App.tsx
++++ b/src/loader-ui/src/App.tsx
+@@ -1,5 +1,6 @@
+ import { BrowserRouter, Routes, Route } from "react-router-dom";
+ import { AuthProvider, AuthGuard, GuestGuard } from "@/components/AuthProvider";
++import { WindowShell } from "@/components/WindowShell";
+ import { I18nProvider } from "@/lib/i18n";
+ import { LoginPage } from "@/pages/Login";
+ import { ForgotPasswordPage } from "@/pages/ForgotPassword";
+@@ -10,29 +11,32 @@ function App() {
+     <BrowserRouter>
+       <I18nProvider>
+         <AuthProvider>
+-          <Routes>
+-            <Route
+-              path="/login"
+-              element={
+-                <GuestGuard>
+-                  <LoginPage />
+-                </GuestGuard>
+-              }
+-            />
+-            {/* 忘记密码：公开路由，无需鉴权 */}
+-            <Route
+-              path="/forgot-password"
+-              element={<ForgotPasswordPage />}
+-            />
+-            <Route
+-              path="/"
+-              element={
+-                <AuthGuard>
+-                  <HomePage />
+-                </AuthGuard>
+-              }
+-            />
+-          </Routes>
++          {/* 窗口框架（标题栏 + 内容区）全窗口只此一处，页面只负责内容 */}
++          <WindowShell>
++            <Routes>
++              <Route
++                path="/login"
++                element={
++                  <GuestGuard>
++                    <LoginPage />
++                  </GuestGuard>
++                }
++              />
++              {/* 忘记密码：公开路由，无需鉴权 */}
++              <Route
++                path="/forgot-password"
++                element={<ForgotPasswordPage />}
++              />
++              <Route
++                path="/"
++                element={
++                  <AuthGuard>
++                    <HomePage />
++                  </AuthGuard>
++                }
++              />
++            </Routes>
++          </WindowShell>
+         </AuthProvider>
+       </I18nProvider>
+     </BrowserRouter>
+diff --git a/src/loader-ui/src/components/AuthProvider.tsx b/src/loader-ui/src/components/AuthProvider.tsx
+index 75de4da..6b0d26f 100644
+--- a/src/loader-ui/src/components/AuthProvider.tsx
++++ b/src/loader-ui/src/components/AuthProvider.tsx
+@@ -141,7 +141,7 @@ export function AuthGuard({ children }: { children: ReactNode }) {
+ 
+   if (isLoading) {
+     return (
+-      <div className="min-h-screen flex items-center justify-center" style={{ background: 'var(--color-bg-base)' }}>
++      <div className="flex h-full min-h-0 items-center justify-center">
+         <div className="animate-spin w-8 h-8 border-2 rounded-full" style={{ borderColor: 'var(--color-accent-500)', borderTopColor: 'transparent' }} />
+       </div>
+     );
+@@ -160,7 +160,7 @@ export function GuestGuard({ children }: { children: ReactNode }) {
+ 
+   if (isLoading) {
+     return (
+-      <div className="min-h-screen flex items-center justify-center" style={{ background: 'var(--color-bg-base)' }}>
++      <div className="flex h-full min-h-0 items-center justify-center">
+         <div className="animate-spin w-8 h-8 border-2 rounded-full" style={{ borderColor: 'var(--color-accent-500)', borderTopColor: 'transparent' }} />
+       </div>
+     );
+diff --git a/src/loader-ui/src/components/WindowShell.css b/src/loader-ui/src/components/WindowShell.css
+new file mode 100644
+index 0000000..f9827a2
+--- /dev/null
++++ b/src/loader-ui/src/components/WindowShell.css
+@@ -0,0 +1,90 @@
++/**
++ * WindowShell styles — loader 窗口统一框架。
++ *
++ * 与 web-ui 的 `.app-window-shell` / `.app-window-titlebar` 同构同色：
++ * 标题栏走 `--color-bg-shell`（窗口 chrome 层），内容区走 `--color-bg-primary`。
++ * 窗口不透明 + 系统阴影，页面内不再有悬浮卡与透明 gutter。
++ * （loader-ui 无 SCSS 工具链，这里写扁平选择器）
++ */
++.loader-window-shell {
++  display: flex;
++  flex-direction: column;
++  width: 100%;
++  height: 100%;
++  background-color: var(--color-bg-primary);
++  color: var(--color-text-primary);
++}
++
++.loader-window-shell__titlebar {
++  display: flex;
++  align-items: center;
++  flex-shrink: 0;
++  height: 40px;
++  padding: 0 var(--spacing-2);
++  gap: var(--spacing-1);
++  user-select: none;
++  background-color: var(--color-bg-shell);
++  border-bottom: var(--style-stroke-width, 1px) solid var(--border-subtle);
++}
++
++.loader-window-shell__brand {
++  flex-shrink: 0;
++}
++
++.loader-window-shell__title {
++  font-size: var(--font-size-base);
++  color: var(--color-text-secondary);
++  white-space: nowrap;
++}
++
++.loader-window-shell__drag {
++  flex: 1;
++  min-width: 0;
++  align-self: stretch;
++}
++
++.loader-window-shell__actions {
++  display: flex;
++  align-items: center;
++  gap: var(--spacing-1);
++  flex-shrink: 0;
++}
++
++.loader-window-shell__lang {
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  height: 28px;
++  min-width: 28px;
++  padding: 0 var(--spacing-1);
++  border: none;
++  border-radius: var(--size-radius-sm);
++  background-color: transparent;
++  color: var(--color-text-muted);
++  font-size: var(--font-size-xs);
++  font-weight: var(--font-weight-medium);
++  cursor: pointer;
++  transition: color var(--motion-fast) var(--easing-standard);
++}
++
++.loader-window-shell__lang:hover {
++  color: var(--color-text-primary);
++}
++
++.loader-window-shell__lang:focus-visible {
++  outline: 2px solid var(--style-focus-ring, var(--color-accent-400));
++  outline-offset: 2px;
++}
++
++.loader-window-shell__window-controls {
++  flex-shrink: 0;
++  display: flex;
++  align-items: center;
++}
++
++.loader-window-shell__content {
++  position: relative;
++  flex: 1;
++  min-height: 0;
++  overflow: auto;
++}
+diff --git a/src/loader-ui/src/components/WindowShell.tsx b/src/loader-ui/src/components/WindowShell.tsx
+new file mode 100644
+index 0000000..381f4be
+--- /dev/null
++++ b/src/loader-ui/src/components/WindowShell.tsx
+@@ -0,0 +1,115 @@
++/**
++ * WindowShell — loader 窗口的统一框架。
++ *
++ * 与其他窗口（web-ui `infrastructure/windows/WindowTitleBar`）共用同一套 chrome：
++ *   标题栏（灵印 + 标题 + 拖拽区 + 右侧工具 + 窗口三键）+ 内容区
++ *
++ * 对应窗口参数（`src/apps/desktop/tauri.conf.json` 的 loader 窗口）已与
++ * `packages/shared/app-windows.json` 的标准应用窗口对齐：无边框、不透明、
++ * 系统阴影（DWM）、默认不置顶。因此页面不再自绘「悬浮卡 + 透明 gutter」，
++ * 框架统一由本组件提供。
++ *
++ * 置顶改为显式操作（与标准窗口标题栏的钉住按钮同义），不再默认常驻顶层。
++ */
++import { useCallback, useEffect, useState, type ReactNode } from 'react';
++import { getCurrentWindow } from '@tauri-apps/api/window';
++import { BrandMark } from '@ai00-x/design-system/react';
++import { WindowControls, setComponentLabels } from '@ai00-x/design-system/web';
++import { i18n, useI18n } from '@/lib/i18n';
++import './WindowShell.css';
++
++// 包组件文案接入 loader 自己的 i18n（动态 getter：切语言后重新取值）
++setComponentLabels({
++  'windowControls.minimize': () => i18n.t('windowMinimize'),
++  'windowControls.maximize': () => i18n.t('windowMaximize'),
++  'windowControls.restore': () => i18n.t('windowRestore'),
++  'windowControls.close': () => i18n.t('windowClose'),
++});
++
++export interface WindowShellProps {
++  children: ReactNode;
++}
++
++/** 纯浏览器预览（`pnpm dev:loader`）没有 Tauri 窗口 API，控件降级为无操作。 */
++const isTauriRuntime = (): boolean =>
++  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
++
++export function WindowShell({ children }: WindowShellProps) {
++  const { t, locale, setLocale } = useI18n();
++  const [isMaximized, setIsMaximized] = useState(false);
++
++  // 最大化态跟随窗口尺寸变化（双击标题栏 / 三键 / 系统贴边都能同步图标）
++  useEffect(() => {
++    if (!isTauriRuntime()) return;
++    const appWindow = getCurrentWindow();
++    let unlisten: (() => void) | undefined;
++    let disposed = false;
++
++    const sync = () => {
++      void appWindow.isMaximized().then(setIsMaximized).catch(() => undefined);
++    };
++
++    sync();
++    void appWindow
++      .onResized(sync)
++      .then((fn) => {
++        if (disposed) fn();
++        else unlisten = fn;
++      })
++      .catch(() => undefined);
++
++    return () => {
++      disposed = true;
++      unlisten?.();
++    };
++  }, []);
++
++  const handleMinimize = useCallback(() => {
++    if (!isTauriRuntime()) return;
++    void getCurrentWindow().minimize().catch(() => undefined);
++  }, []);
++
++  const handleMaximize = useCallback(() => {
++    if (!isTauriRuntime()) return;
++    void getCurrentWindow().toggleMaximize().catch(() => undefined);
++  }, []);
++
++  const handleClose = useCallback(() => {
++    if (!isTauriRuntime()) return;
++    void getCurrentWindow().close().catch(() => undefined);
++  }, []);
++
++  return (
++    <div className="loader-window-shell">
++      <div className="loader-window-shell__titlebar">
++        <BrandMark variant="seal" size={24} animated className="loader-window-shell__brand" />
++        <span className="loader-window-shell__title">{t('appName')}</span>
++        <div
++          className="loader-window-shell__drag"
++          data-tauri-drag-region
++          onDoubleClick={handleMaximize}
++        />
++        <div className="loader-window-shell__actions">
++          <button
++            type="button"
++            onClick={() => setLocale(locale === 'zh' ? 'en' : 'zh')}
++            className="loader-window-shell__lang"
++            aria-label={t('languageSwitch')}
++            title={t('languageSwitch')}
++          >
++            {locale === 'zh' ? 'EN' : '中'}
++          </button>
++        </div>
++        <div className="loader-window-shell__window-controls">
++          <WindowControls
++            onMinimize={handleMinimize}
++            onMaximize={handleMaximize}
++            onClose={handleClose}
++            isMaximized={isMaximized}
++          />
++        </div>
++      </div>
++      <div className="loader-window-shell__content">{children}</div>
++    </div>
++  );
++}
+diff --git a/src/loader-ui/src/index.css b/src/loader-ui/src/index.css
+index 8e1f3a4..66123cb 100644
+--- a/src/loader-ui/src/index.css
++++ b/src/loader-ui/src/index.css
+@@ -14,11 +14,19 @@ html, body, #root {
+   margin: 0;
+   padding: 0;
+   overflow: hidden;
+-  background-color: transparent;
++  /* 窗口不透明（tauri.conf.json transparent:false）：底色跟皮肤表面走，
++     避免 WebView 默认白底在深色皮肤下透出。页面自身不再画悬浮卡。 */
++  background-color: var(--color-bg-primary);
+   color: var(--color-text-primary);
+   font-family: var(--font-family-sans);
+ }
+ 
++/* 窗口三键里的关闭态描边色：web-ui 在 global.scss 里定义，loader 无该入口，
++   这里补同名别名（design-system 的 WindowControls 读取该变量）。 */
++:root {
++  --window-control-close-hover-color: var(--color-error);
++}
++
+ /* ==== 页面基础类（token 化） ====
+  * 迁移期兼容层（--page-bg/--card-bg/--text-90/--text-50/--primary 等旧名映射）
+  * 已于 2026-08 全量替换为直接 token 引用后删除。 */
+@@ -72,16 +80,8 @@ input:focus {
+   border-color: var(--input-border-focus);
+ }
+ 
+-/* ==== 透明无边框窗口悬浮卡（loader 专属） ====
+- * 窗口 transparent + shadow:false，阴影只能由 webview 内 CSS 绘制。
+- * 阴影必须在卡片外 20px 透明 gutter（页面外层 p-5 / m-5）内自然衰减完毕，
+- * 否则会被窗口边缘硬切成方形暗环（模糊半径 ≤ gutter 宽度）。
+- * 颜色经 --color-overlay color-mix，明暗两档主题下均保持深色。 */
+-.loader-card {
+-  box-shadow: 0 6px 16px color-mix(in srgb, var(--color-overlay) 60%, transparent);
+-}
+-
+-/* 登录门面 lockup 放大：印 64px 时 wordmark 同步升档（默认 name=base/sub=2xs 过小） */
++/* ==== 登录门面 lockup 放大 ==== */
++/* 印 64px 时 wordmark 同步升档（默认 name=base/sub=2xs 过小） */
+ .login-brand .ds-brand-mark__name {
+   font-size: var(--font-size-4xl);
+ }
+diff --git a/src/loader-ui/src/lib/i18n/index.tsx b/src/loader-ui/src/lib/i18n/index.tsx
+index 9768a4a..5baa9b3 100644
+--- a/src/loader-ui/src/lib/i18n/index.tsx
++++ b/src/loader-ui/src/lib/i18n/index.tsx
+@@ -23,6 +23,9 @@ void i18nInstance.use(initReactI18next).init({
+   initImmediate: false,
+ });
+ 
++/** 供 React 树外取文案（如包组件 label 注入）；组件内仍用 useI18n()。 */
++export const i18n = i18nInstance;
++
+ interface I18nContextType {
+   locale: Locale;
+   setLocale: (locale: Locale) => void;
+diff --git a/src/loader-ui/src/lib/i18n/locales/en.json b/src/loader-ui/src/lib/i18n/locales/en.json
+index 34f7125..6456bd4 100644
+--- a/src/loader-ui/src/lib/i18n/locales/en.json
++++ b/src/loader-ui/src/lib/i18n/locales/en.json
+@@ -24,6 +24,11 @@
+   "switchAccount": "Switch Account",
+   "tokenExpired": "Session expired, please log in again",
+   "exit": "Exit",
++  "windowMinimize": "Minimize",
++  "windowMaximize": "Maximize",
++  "windowRestore": "Restore",
++  "windowClose": "Close window",
++  "languageSwitch": "Switch language",
+   "passwordMismatch": "Passwords do not match",
+   "accountBoundOtherDevice": "This account is bound to another device. Please unbind it on the original device first.",
+   "deviceBoundOtherAccount": "This device is bound to another account. Please unbind the original account first.",
+diff --git a/src/loader-ui/src/lib/i18n/locales/zh.json b/src/loader-ui/src/lib/i18n/locales/zh.json
+index cddf1ae..bc4d8b2 100644
+--- a/src/loader-ui/src/lib/i18n/locales/zh.json
++++ b/src/loader-ui/src/lib/i18n/locales/zh.json
+@@ -24,6 +24,11 @@
+   "switchAccount": "切换账号登录",
+   "tokenExpired": "登录已过期，请重新登录",
+   "exit": "退出",
++  "windowMinimize": "最小化",
++  "windowMaximize": "最大化",
++  "windowRestore": "还原",
++  "windowClose": "关闭窗口",
++  "languageSwitch": "切换语言",
+   "passwordMismatch": "两次密码不一致",
+   "accountBoundOtherDevice": "该账号已绑定其他设备，请先在原设备上解绑",
+   "deviceBoundOtherAccount": "该设备已绑定其他账号，请先解绑原账号",
+diff --git a/src/loader-ui/src/pages/ForgotPassword.tsx b/src/loader-ui/src/pages/ForgotPassword.tsx
+index e339885..014f3dd 100644
+--- a/src/loader-ui/src/pages/ForgotPassword.tsx
++++ b/src/loader-ui/src/pages/ForgotPassword.tsx
+@@ -1,15 +1,13 @@
+ import { useState, useEffect } from "react";
+ import { useNavigate } from "react-router-dom";
+-import { X } from "lucide-react";
+ import { authApi } from "@/lib/api";
+ import { useI18n } from "@/lib/i18n";
+-import { getCurrentWindow } from "@tauri-apps/api/window";
+ 
+ type Step = "identifier" | "reset" | "success";
+ 
+ export function ForgotPasswordPage() {
+   const navigate = useNavigate();
+-  const { t, locale, setLocale } = useI18n();
++  const { t } = useI18n();
+ 
+   const [step, setStep] = useState<Step>("identifier");
+   const [identifier, setIdentifier] = useState("");
+@@ -107,155 +105,125 @@ export function ForgotPasswordPage() {
+   })();
+ 
+   return (
+-    <div className="h-screen w-screen flex items-center justify-center bg-transparent p-5">
+-      <div
+-        className="w-full h-full relative overflow-hidden rounded-lg border loader-card"
+-        style={{ borderColor: "var(--border-base)", backgroundColor: "var(--color-bg-card)" }}
+-      >
+-        <div className="absolute top-0 left-0 right-0 h-10 z-0" data-tauri-drag-region />
+-        <div className="absolute top-2 right-4 z-50 flex items-center gap-2">
+-          <button
+-            type="button"
+-            onClick={() => setLocale(locale === "zh" ? "en" : "zh")}
+-            className="btn-plain rounded-md px-2 py-1 text-xs font-medium"
+-            style={{ color: "var(--color-text-muted)" }}
+-          >
+-            {locale === "zh" ? "EN" : "中"}
+-          </button>
+-          <button
+-            type="button"
+-            onClick={async () => {
+-              const currentWindow = await getCurrentWindow();
+-              await currentWindow.close();
+-            }}
+-            className="btn-plain rounded-lg h-7 w-7 p-0 flex items-center justify-center hover:opacity-70"
+-            aria-label={t("exit")}
+-          >
+-            <X className="w-4 h-4" />
+-          </button>
++    <div className="flex h-full min-h-0 w-full flex-col items-center justify-center px-8 py-6">
++      <div className="w-full max-w-md">
++        {/* 门面：衬线 Display 标题 + 笔触动效（对齐 Login 门面标准，规范 6.1 #2） */}
++        <div className="text-center mb-8 ds-brush-reveal">
++          <h1 className="ds-display mb-2" style={{ color: "var(--color-text-primary)" }}>
++            {t("forgotPasswordTitle") || "重置密码"}
++          </h1>
+         </div>
+ 
+-        <div className="h-full flex flex-col items-center justify-center px-8">
+-          <div className="w-full max-w-md">
+-            {/* 门面：衬线 Display 标题 + 笔触动效（对齐 Login 门面标准，规范 6.1 #2） */}
+-            <div className="text-center mb-8 ds-brush-reveal">
+-              <h1 className="ds-display mb-2" style={{ color: "var(--color-text-primary)" }}>
+-                {t("forgotPasswordTitle") || "重置密码"}
+-              </h1>
++        {step === "identifier" ? (
++          <form onSubmit={handleSendCode} className="space-y-4">
++            <p className="text-sm text-center" style={{ color: "var(--color-text-muted)" }}>
++              {t("forgotPasswordStep1Desc") ||
++                "输入用户名或邮箱，我们将发送验证码到绑定邮箱"}
++            </p>
++            <div>
++              <input
++                type="text"
++                placeholder={t("forgotPasswordIdentifier") || "用户名或邮箱"}
++                value={identifier}
++                onChange={(e) => setIdentifier(e.target.value)}
++                required
++              />
+             </div>
+-
+-            {step === "identifier" ? (
+-              <form onSubmit={handleSendCode} className="space-y-4">
+-                <p className="text-sm text-center" style={{ color: "var(--color-text-muted)" }}>
+-                  {t("forgotPasswordStep1Desc") ||
+-                    "输入用户名或邮箱，我们将发送验证码到绑定邮箱"}
+-                </p>
+-                <div>
+-                  <input
+-                    type="text"
+-                    placeholder={t("forgotPasswordIdentifier") || "用户名或邮箱"}
+-                    value={identifier}
+-                    onChange={(e) => setIdentifier(e.target.value)}
+-                    required
+-                  />
+-                </div>
+-                {error && (
+-                  <p className="text-sm" style={{ color: "var(--color-error)" }}>
+-                    {error}
+-                  </p>
+-                )}
+-                <button type="submit" className="btn-primary w-full" disabled={loading}>
+-                  {loading ? "..." : t("sendCode") || "发送验证码"}
+-                </button>
+-                <div className="text-center">
+-                  <button
+-                    type="button"
+-                    className="btn-plain text-sm"
+-                    style={{ color: "var(--color-accent-500)" }}
+-                    onClick={handleBackToLogin}
+-                  >
+-                    {t("backToLogin") || "返回登录"}
+-                  </button>
+-                </div>
+-              </form>
+-            ) : step === "reset" ? (
+-              <form onSubmit={handleReset} className="space-y-4">
+-                <p className="text-sm text-center" style={{ color: "var(--color-text-muted)" }}>
+-                  {step2Desc}
+-                </p>
+-                <div>
+-                  <input
+-                    type="text"
+-                    placeholder={t("emailCode") || "邮箱验证码"}
+-                    value={code}
+-                    onChange={(e) => setCode(e.target.value)}
+-                    required
+-                  />
+-                </div>
+-                <div className="flex gap-2">
+-                  <input
+-                    type="password"
+-                    placeholder={t("newPassword") || "新密码"}
+-                    value={newPassword}
+-                    onChange={(e) => setNewPassword(e.target.value)}
+-                    className="flex-1"
+-                    required
+-                  />
+-                  <button
+-                    type="button"
+-                    className="btn-primary text-sm px-3 whitespace-nowrap"
+-                    disabled={cooldown > 0}
+-                    onClick={handleResendCode}
+-                  >
+-                    {cooldown > 0
+-                      ? `${cooldown}s`
+-                      : t("resend") || "重新发送"}
+-                  </button>
+-                </div>
+-                <div>
+-                  <input
+-                    type="password"
+-                    placeholder={t("confirmNewPassword") || "确认新密码"}
+-                    value={confirmPassword}
+-                    onChange={(e) => setConfirmPassword(e.target.value)}
+-                    required
+-                  />
+-                </div>
+-                {error && (
+-                  <p className="text-sm" style={{ color: "var(--color-error)" }}>
+-                    {error}
+-                  </p>
+-                )}
+-                <button type="submit" className="btn-primary w-full" disabled={loading}>
+-                  {loading ? "..." : t("resetPassword") || "重置密码"}
+-                </button>
+-                <div className="text-center">
+-                  <button
+-                    type="button"
+-                    className="btn-plain text-sm"
+-                    style={{ color: "var(--color-accent-500)" }}
+-                    onClick={handleBackToLogin}
+-                  >
+-                    {t("backToLogin") || "返回登录"}
+-                  </button>
+-                </div>
+-              </form>
+-            ) : (
+-              <div className="text-center space-y-5">
+-                <div className="text-2xl font-light mb-4" style={{ color: "var(--color-text-primary)" }}>
+-                  {t("passwordReset") || "密码已重置"}
+-                </div>
+-                <p className="text-sm" style={{ color: "var(--color-text-muted)" }}>
+-                  {t("passwordResetSuccess") ||
+-                    "密码已成功重置，请使用新密码登录"}
+-                </p>
+-                <button className="btn-primary w-full" onClick={handleBackToLogin}>
+-                  {t("backToLogin") || "返回登录"}
+-                </button>
+-              </div>
++            {error && (
++              <p className="text-sm" style={{ color: "var(--color-error)" }}>
++                {error}
++              </p>
+             )}
++            <button type="submit" className="btn-primary w-full" disabled={loading}>
++              {loading ? "..." : t("sendCode") || "发送验证码"}
++            </button>
++            <div className="text-center">
++              <button
++                type="button"
++                className="btn-plain text-sm"
++                style={{ color: "var(--color-accent-500)" }}
++                onClick={handleBackToLogin}
++              >
++                {t("backToLogin") || "返回登录"}
++              </button>
++            </div>
++          </form>
++        ) : step === "reset" ? (
++          <form onSubmit={handleReset} className="space-y-4">
++            <p className="text-sm text-center" style={{ color: "var(--color-text-muted)" }}>
++              {step2Desc}
++            </p>
++            <div>
++              <input
++                type="text"
++                placeholder={t("emailCode") || "邮箱验证码"}
++                value={code}
++                onChange={(e) => setCode(e.target.value)}
++                required
++              />
++            </div>
++            <div className="flex gap-2">
++              <input
++                type="password"
++                placeholder={t("newPassword") || "新密码"}
++                value={newPassword}
++                onChange={(e) => setNewPassword(e.target.value)}
++                className="flex-1"
++                required
++              />
++              <button
++                type="button"
++                className="btn-primary text-sm px-3 whitespace-nowrap"
++                disabled={cooldown > 0}
++                onClick={handleResendCode}
++              >
++                {cooldown > 0
++                  ? `${cooldown}s`
++                  : t("resend") || "重新发送"}
++              </button>
++            </div>
++            <div>
++              <input
++                type="password"
++                placeholder={t("confirmNewPassword") || "确认新密码"}
++                value={confirmPassword}
++                onChange={(e) => setConfirmPassword(e.target.value)}
++                required
++              />
++            </div>
++            {error && (
++              <p className="text-sm" style={{ color: "var(--color-error)" }}>
++                {error}
++              </p>
++            )}
++            <button type="submit" className="btn-primary w-full" disabled={loading}>
++              {loading ? "..." : t("resetPassword") || "重置密码"}
++            </button>
++            <div className="text-center">
++              <button
++                type="button"
++                className="btn-plain text-sm"
++                style={{ color: "var(--color-accent-500)" }}
++                onClick={handleBackToLogin}
++              >
++                {t("backToLogin") || "返回登录"}
++              </button>
++            </div>
++          </form>
++        ) : (
++          <div className="text-center space-y-5">
++            <div className="text-2xl font-light mb-4" style={{ color: "var(--color-text-primary)" }}>
++              {t("passwordReset") || "密码已重置"}
++            </div>
++            <p className="text-sm" style={{ color: "var(--color-text-muted)" }}>
++              {t("passwordResetSuccess") ||
++                "密码已成功重置，请使用新密码登录"}
++            </p>
++            <button className="btn-primary w-full" onClick={handleBackToLogin}>
++              {t("backToLogin") || "返回登录"}
++            </button>
+           </div>
+-        </div>
++        )}
+       </div>
+     </div>
+   );
+diff --git a/src/loader-ui/src/pages/Home.tsx b/src/loader-ui/src/pages/Home.tsx
+index f533048..0014eca 100644
+--- a/src/loader-ui/src/pages/Home.tsx
++++ b/src/loader-ui/src/pages/Home.tsx
+@@ -1,6 +1,5 @@
+ import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+ import { useNavigate } from "react-router-dom";
+-import { X } from "lucide-react";
+ import { invoke } from "@tauri-apps/api/core";
+ import { getCurrentWindow } from "@tauri-apps/api/window";
+ import { listen } from "@tauri-apps/api/event";
+@@ -72,7 +71,7 @@ interface ResourcesOverallProgress {
+ 
+ export function HomePage() {
+   const navigate = useNavigate();
+-  const { t, locale, setLocale } = useI18n();
++  const { t } = useI18n();
+   const [downloadStatus, setDownloadStatus] = useState(t("initBooting"));
+   const [downloadProgress, setDownloadProgress] = useState<number>(0);
+   const [startupState, setStartupState] = useState<StartupState>("booting");
+@@ -514,56 +513,19 @@ export function HomePage() {
+   }, [navigate, t, loadProfile]);
+ 
+   return (
+-    <div className="h-screen w-screen flex flex-col bg-transparent">
+-      <div
+-        className="flex-1 flex flex-col items-center justify-center relative overflow-hidden rounded-lg border loader-card m-5"
+-        style={{ borderColor: 'var(--border-base)', backgroundColor: 'var(--color-bg-card)' }}
+-      >
+-        {/* 统一页头：可拖拽 + 语言切换，始终在最上层 */}
+-        <div
+-          className="absolute top-0 left-0 right-0 h-10 flex items-center justify-end px-4"
+-          data-tauri-drag-region
+-          style={{ zIndex: 'var(--z-header)', backgroundColor: 'var(--color-bg-card)', borderBottom: '1px solid var(--border-base)' }}
+-        >
+-          <div className="flex items-center gap-2">
+-            <button
+-              type="button"
+-              onClick={() => setLocale(locale === "zh" ? "en" : "zh")}
+-              className="btn-plain rounded-md px-2 py-1 text-xs font-medium"
+-              style={{ color: 'var(--color-text-muted)' }}
+-            >
+-              {locale === "zh" ? "EN" : "中"}
+-            </button>
+-            <button
+-              type="button"
+-              onClick={async () => {
+-                const currentWindow = await getCurrentWindow();
+-                await currentWindow.close();
+-              }}
+-              className="btn-plain rounded-lg h-7 w-7 p-0 flex items-center justify-center hover:opacity-70"
+-              aria-label={t("exit")}
+-            >
+-              <X className="w-4 h-4" />
+-            </button>
+-          </div>
+-        </div>
+-
+-        {/* 主内容：从页头下方开始（top-10） */}
+-        <div className="absolute top-10 inset-x-0 bottom-0 flex" style={{ zIndex: 'var(--z-content)' }}>
+-          <OnboardingPanel
+-            profile={profile}
+-            profileLoaded={profileLoaded}
+-            profileError={profileError}
+-            onRetryProfile={() => void loadProfile()}
+-            onUpdated={() => loadProfile()}
+-            editMode={editMode}
+-            progressInfo={progressInfo}
+-            canEnter={editMode && initialized && !initFailed}
+-            entering={entering}
+-            onEnter={handleEnter}
+-          />
+-        </div>
+-      </div>
++    <div className="flex h-full min-h-0 w-full flex-col">
++      <OnboardingPanel
++        profile={profile}
++        profileLoaded={profileLoaded}
++        profileError={profileError}
++        onRetryProfile={() => void loadProfile()}
++        onUpdated={() => loadProfile()}
++        editMode={editMode}
++        progressInfo={progressInfo}
++        canEnter={editMode && initialized && !initFailed}
++        entering={entering}
++        onEnter={handleEnter}
++      />
+     </div>
+   );
+ }
+diff --git a/src/loader-ui/src/pages/Login.tsx b/src/loader-ui/src/pages/Login.tsx
+index 578df39..64999f5 100644
+--- a/src/loader-ui/src/pages/Login.tsx
++++ b/src/loader-ui/src/pages/Login.tsx
+@@ -1,12 +1,11 @@
+ import { useState, useEffect } from "react";
+ import { useNavigate } from "react-router-dom";
+-import { User, X } from "lucide-react";
++import { User } from "lucide-react";
+ import { setLoggedInPair, getCurrentUser, logout, downloadProfile } from "@/lib/auth";
+ import { authApi, DeviceBindError, DEVICE_BIND_ERROR_CODES, getMyProfile } from "@/lib/api";
+ import { tokenManager } from "@/lib/tokenManager";
+ import { useI18n } from "@/lib/i18n";
+ import { storage } from "@/lib/storage";
+-import { getCurrentWindow } from "@tauri-apps/api/window";
+ import { BrandMark } from "@ai00-x/design-system/react";
+ 
+ type Mode = "login" | "register" | "success";
+@@ -20,7 +19,7 @@ interface SavedAuth {
+ 
+ export function LoginPage() {
+   const navigate = useNavigate();
+-  const { t, locale, setLocale } = useI18n();
++  const { t } = useI18n();
+   const [mode, setMode] = useState<Mode>("login");
+   const [loggedInUser, setLoggedInUser] = useState("");
+ 
+@@ -275,112 +274,181 @@ export function LoginPage() {
+   };
+ 
+   return (
+-    <div className="h-screen w-screen flex items-center justify-center bg-transparent p-5">
+-      <div
+-        className="w-full h-full relative overflow-hidden rounded-lg border loader-card"
+-        data-part-bg="welcome"
+-        style={{ borderColor: "var(--border-base)", backgroundColor: "var(--color-bg-base)" }}
+-      >
+-        <div className="absolute top-0 left-0 right-0 h-10 z-0" data-tauri-drag-region />
+-        <div className="absolute top-2 right-4 z-50 flex items-center gap-2">
+-          <button
+-            type="button"
+-            onClick={() => setLocale(locale === "zh" ? "en" : "zh")}
+-            className="btn-plain rounded-md px-2 py-1 text-xs font-medium"
+-            style={{ color: "var(--color-text-muted)" }}
+-          >
+-            {locale === "zh" ? "EN" : "中"}
+-          </button>
+-          <button
+-            type="button"
+-            onClick={async () => {
+-              const currentWindow = await getCurrentWindow();
+-              await currentWindow.close();
+-            }}
+-            className="btn-plain rounded-lg h-7 w-7 p-0 flex items-center justify-center hover:opacity-70"
+-            aria-label={t("exit")}
+-          >
+-            <X className="w-4 h-4" />
+-          </button>
++    <div
++      className="flex h-full min-h-0 w-full flex-col items-center justify-center px-8 py-6"
++      data-part-bg="welcome"
++    >
++      <div className="w-full max-w-md">
++        {/* 门面：灵印 lockup 放大单件（印 + wordmark + Agentic OS 副标；规范 2.5/6.3） */}
++        <div className="flex flex-col items-center text-center mb-8 ds-brush-reveal">
++          <BrandMark variant="lockup" size={64} subtitle={t("appDescription")} className="login-brand" animated />
+         </div>
+ 
+-        <div className="h-full flex flex-col items-center justify-center px-8">
+-          <div className="w-full max-w-md">
+-            {/* 门面：灵印 lockup 放大单件（印 + wordmark + Agentic OS 副标；规范 2.5/6.3） */}
+-            <div className="flex flex-col items-center text-center mb-8 ds-brush-reveal">
+-              <BrandMark variant="lockup" size={64} subtitle={t("appDescription")} className="login-brand" animated />
++        {mode === "success" ? (
++          <div className="text-center">
++            <div className="text-2xl font-light mb-4" style={{ color: "var(--color-text-primary)" }}>
++              {t("welcomeBack")}, {loggedInUser}
+             </div>
+-
+-            {mode === "success" ? (
+-              <div className="text-center">
+-                <div className="text-2xl font-light mb-4" style={{ color: "var(--color-text-primary)" }}>
+-                  {t("welcomeBack")}, {loggedInUser}
+-                </div>
+-                <button className="btn-primary w-full" onClick={handleContinue}>
+-                  {t("continue")}
+-                </button>
++            <button className="btn-primary w-full" onClick={handleContinue}>
++              {t("continue")}
++            </button>
++          </div>
++        ) : savedAuth ? (
++          <div className="text-center space-y-5">
++            {/* 免登录卡片：显示用户形象占位 + 昵称 */}
++            <div
++              className="mx-auto rounded-md p-6 flex flex-col items-center gap-3 border"
++              style={{
++                borderColor: "var(--border-base)",
++                backgroundColor: "var(--element-bg-subtle)",
++              }}
++            >
++              {/* 服务端无损 WebP 快照；缺失时只显示占位，不回退旧头像。 */}
++              <div className="relative flex h-24 w-24 items-center justify-center overflow-hidden rounded-full border" style={{ borderColor: "var(--border-base)", backgroundColor: "var(--element-bg-subtle)" }}>
++                {savedAuth.avatarSnapshot ? (
++                  <img src={savedAuth.avatarSnapshot} alt={savedAuth.nickname || savedAuth.username} className="h-full w-full object-contain [image-rendering:pixelated]" />
++                ) : (
++                  <User className="h-10 w-10" style={{ color: "var(--color-accent-500)" }} />
++                )}
+               </div>
+-            ) : savedAuth ? (
+-              <div className="text-center space-y-5">
+-                {/* 免登录卡片：显示用户形象占位 + 昵称 */}
+-                <div
+-                  className="mx-auto rounded-md p-6 flex flex-col items-center gap-3 border"
+-                  style={{
+-                    borderColor: "var(--border-base)",
+-                    backgroundColor: "var(--element-bg-subtle)",
+-                  }}
+-                >
+-                  {/* 服务端无损 WebP 快照；缺失时只显示占位，不回退旧头像。 */}
+-                  <div className="relative flex h-24 w-24 items-center justify-center overflow-hidden rounded-full border" style={{ borderColor: "var(--border-base)", backgroundColor: "var(--element-bg-subtle)" }}>
+-                    {savedAuth.avatarSnapshot ? (
+-                      <img src={savedAuth.avatarSnapshot} alt={savedAuth.nickname || savedAuth.username} className="h-full w-full object-contain [image-rendering:pixelated]" />
+-                    ) : (
+-                      <User className="h-10 w-10" style={{ color: "var(--color-accent-500)" }} />
+-                    )}
+-                  </div>
+-                  <div>
+-                    <div className="text-lg font-medium" style={{ color: "var(--color-text-primary)" }}>
+-                      {savedAuth.nickname || savedAuth.username}
+-                    </div>
+-                    <div className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+-                      @{savedAuth.username}
+-                    </div>
+-                  </div>
++              <div>
++                <div className="text-lg font-medium" style={{ color: "var(--color-text-primary)" }}>
++                  {savedAuth.nickname || savedAuth.username}
++                </div>
++                <div className="text-xs" style={{ color: "var(--color-text-muted)" }}>
++                  @{savedAuth.username}
+                 </div>
++              </div>
++            </div>
+ 
++            {error && (
++              <p className="text-sm" style={{ color: "var(--color-error)" }}>
++                {error}
++              </p>
++            )}
++
++            <button
++              className="btn-primary w-full"
++              onClick={handleQuickEnter}
++              disabled={quickEntering}
++            >
++              {quickEntering ? "..." : t("quickEnter") || "免登录进入"}
++            </button>
++
++            <div className="text-center">
++              <button
++                type="button"
++                className="btn-plain text-sm"
++                style={{ color: "var(--color-accent-500)" }}
++                onClick={handleSwitchToLogin}
++              >
++                {t("switchAccount") || "切换账号登录"}
++              </button>
++            </div>
++          </div>
++        ) : mode === "login" ? (
++          <form onSubmit={handleLogin} className="space-y-4">
++            <div>
++              <input
++                type="text"
++                placeholder={t("username")}
++                value={identifier}
++                onChange={(e) => setIdentifier(e.target.value)}
++                required
++              />
++            </div>
++            <div>
++              <input
++                type="password"
++                placeholder={t("password")}
++                value={password}
++                onChange={(e) => setPassword(e.target.value)}
++                required
++              />
++            </div>
++            {error && (
++              <p className="text-sm" style={{ color: "var(--color-error)" }}>
++                {error}
++              </p>
++            )}
++            <button type="submit" className="btn-primary w-full" disabled={loading}>
++              {loading ? "..." : t("login")}
++            </button>
++            <div className="text-right">
++              <button
++                type="button"
++                className="btn-plain text-sm"
++                style={{ color: "var(--color-accent-500)" }}
++                onClick={() => navigate("/forgot-password")}
++              >
++                {t("forgotPassword") || "忘记密码？"}
++              </button>
++            </div>
++            <div className="text-center">
++              <span style={{ color: "var(--color-text-muted)" }}>{t("noAccount")} </span>
++              <button
++                type="button"
++                className="btn-plain text-sm"
++                style={{ color: "var(--color-accent-500)" }}
++                onClick={() => {
++                  setMode("register");
++                  setError("");
++                }}
++              >
++                {t("goRegister")}
++              </button>
++            </div>
++          </form>
++        ) : (
++          <form onSubmit={handleRegister} className="space-y-4">
++            {!registrationId ? (
++              <>
++                <div>
++                  <input
++                    type="text"
++                    placeholder={t("inviteCode")}
++                    value={inviteCode}
++                    onChange={(e) => setInviteCode(e.target.value)}
++                    required
++                  />
++                  <p
++                    className="text-xs"
++                    style={{ margin: "4px 0 0", color: "var(--color-text-muted)" }}
++                  >
++                    好友邀请 · 凭邀请码注册，邀请制内测中
++                  </p>
++                </div>
+                 {error && (
+                   <p className="text-sm" style={{ color: "var(--color-error)" }}>
+                     {error}
+                   </p>
+                 )}
+-
+                 <button
++                  type="button"
+                   className="btn-primary w-full"
+-                  onClick={handleQuickEnter}
+-                  disabled={quickEntering}
++                  disabled={loading}
++                  onClick={handleInviteLock}
+                 >
+-                  {quickEntering ? "..." : t("quickEnter") || "免登录进入"}
++                  {loading ? "..." : t("continue")}
+                 </button>
+-
+-                <div className="text-center">
+-                  <button
+-                    type="button"
+-                    className="btn-plain text-sm"
+-                    style={{ color: "var(--color-accent-500)" }}
+-                    onClick={handleSwitchToLogin}
+-                  >
+-                    {t("switchAccount") || "切换账号登录"}
+-                  </button>
+-                </div>
+-              </div>
+-            ) : mode === "login" ? (
+-              <form onSubmit={handleLogin} className="space-y-4">
++              </>
++            ) : (
++              <>
+                 <div>
+                   <input
+                     type="text"
+                     placeholder={t("username")}
+-                    value={identifier}
+-                    onChange={(e) => setIdentifier(e.target.value)}
++                    value={regUsername}
++                    onChange={(e) => setRegUsername(e.target.value)}
++                    required
++                  />
++                </div>
++                <div>
++                  <input
++                    type="email"
++                    placeholder={t("email")}
++                    value={regEmail}
++                    onChange={(e) => setRegEmail(e.target.value)}
+                     required
+                   />
+                 </div>
+@@ -388,166 +456,69 @@ export function LoginPage() {
+                   <input
+                     type="password"
+                     placeholder={t("password")}
+-                    value={password}
+-                    onChange={(e) => setPassword(e.target.value)}
++                    value={regPassword}
++                    onChange={(e) => setRegPassword(e.target.value)}
+                     required
+                   />
+                 </div>
+-                {error && (
+-                  <p className="text-sm" style={{ color: "var(--color-error)" }}>
+-                    {error}
+-                  </p>
+-                )}
+-                <button type="submit" className="btn-primary w-full" disabled={loading}>
+-                  {loading ? "..." : t("login")}
+-                </button>
+-                <div className="text-right">
+-                  <button
+-                    type="button"
+-                    className="btn-plain text-sm"
+-                    style={{ color: "var(--color-accent-500)" }}
+-                    onClick={() => navigate("/forgot-password")}
+-                  >
+-                    {t("forgotPassword") || "忘记密码？"}
+-                  </button>
++                <div>
++                  <input
++                    type="password"
++                    placeholder={t("confirmPassword")}
++                    value={confirmPassword}
++                    onChange={(e) => setConfirmPassword(e.target.value)}
++                    required
++                  />
+                 </div>
+-                <div className="text-center">
+-                  <span style={{ color: "var(--color-text-muted)" }}>{t("noAccount")} </span>
++                <div className="flex gap-2">
++                  <input
++                    type="text"
++                    placeholder={t("emailCode")}
++                    value={emailCode}
++                    onChange={(e) => setEmailCode(e.target.value)}
++                    className="flex-1"
++                    required
++                  />
+                   <button
+                     type="button"
+-                    className="btn-plain text-sm"
+-                    style={{ color: "var(--color-accent-500)" }}
+-                    onClick={() => {
+-                      setMode("register");
+-                      setError("");
+-                    }}
++                    className="btn-primary text-sm px-3 whitespace-nowrap"
++                    disabled={emailCooldown > 0 || !regEmail.trim()}
++                    onClick={handleSendEmailCode}
+                   >
+-                    {t("goRegister")}
++                    {emailCooldown > 0
++                      ? `${emailCooldown}s`
++                      : emailCodeSent
++                      ? t("emailCodeSent")
++                      : t("sendEmailCode")}
+                   </button>
+                 </div>
+-              </form>
+-            ) : (
+-              <form onSubmit={handleRegister} className="space-y-4">
+-                {!registrationId ? (
+-                  <>
+-                    <div>
+-                      <input
+-                        type="text"
+-                        placeholder={t("inviteCode")}
+-                        value={inviteCode}
+-                        onChange={(e) => setInviteCode(e.target.value)}
+-                        required
+-                      />
+-                      <p
+-                        className="text-xs"
+-                        style={{ margin: "4px 0 0", color: "var(--color-text-muted)" }}
+-                      >
+-                        好友邀请 · 凭邀请码注册，邀请制内测中
+-                      </p>
+-                    </div>
+-                    {error && (
+-                      <p className="text-sm" style={{ color: "var(--color-error)" }}>
+-                        {error}
+-                      </p>
+-                    )}
+-                    <button
+-                      type="button"
+-                      className="btn-primary w-full"
+-                      disabled={loading}
+-                      onClick={handleInviteLock}
+-                    >
+-                      {loading ? "..." : t("continue")}
+-                    </button>
+-                  </>
+-                ) : (
+-                  <>
+-                    <div>
+-                      <input
+-                        type="text"
+-                        placeholder={t("username")}
+-                        value={regUsername}
+-                        onChange={(e) => setRegUsername(e.target.value)}
+-                        required
+-                      />
+-                    </div>
+-                    <div>
+-                      <input
+-                        type="email"
+-                        placeholder={t("email")}
+-                        value={regEmail}
+-                        onChange={(e) => setRegEmail(e.target.value)}
+-                        required
+-                      />
+-                    </div>
+-                    <div>
+-                      <input
+-                        type="password"
+-                        placeholder={t("password")}
+-                        value={regPassword}
+-                        onChange={(e) => setRegPassword(e.target.value)}
+-                        required
+-                      />
+-                    </div>
+-                    <div>
+-                      <input
+-                        type="password"
+-                        placeholder={t("confirmPassword")}
+-                        value={confirmPassword}
+-                        onChange={(e) => setConfirmPassword(e.target.value)}
+-                        required
+-                      />
+-                    </div>
+-                    <div className="flex gap-2">
+-                      <input
+-                        type="text"
+-                        placeholder={t("emailCode")}
+-                        value={emailCode}
+-                        onChange={(e) => setEmailCode(e.target.value)}
+-                        className="flex-1"
+-                        required
+-                      />
+-                      <button
+-                        type="button"
+-                        className="btn-primary text-sm px-3 whitespace-nowrap"
+-                        disabled={emailCooldown > 0 || !regEmail.trim()}
+-                        onClick={handleSendEmailCode}
+-                      >
+-                        {emailCooldown > 0
+-                          ? `${emailCooldown}s`
+-                          : emailCodeSent
+-                          ? t("emailCodeSent")
+-                          : t("sendEmailCode")}
+-                      </button>
+-                    </div>
+-                    {error && (
+-                      <p className="text-sm" style={{ color: "var(--color-error)" }}>
+-                        {error}
+-                      </p>
+-                    )}
+-                    <button type="submit" className="btn-primary w-full" disabled={loading}>
+-                      {loading ? "..." : t("register")}
+-                    </button>
+-                  </>
++                {error && (
++                  <p className="text-sm" style={{ color: "var(--color-error)" }}>
++                    {error}
++                  </p>
+                 )}
+-                <div className="text-center">
+-                  <span style={{ color: "var(--color-text-muted)" }}>{t("hasAccount")} </span>
+-                  <button
+-                    type="button"
+-                    className="btn-plain text-sm"
+-                    style={{ color: "var(--color-accent-500)" }}
+-                    onClick={() => {
+-                      setMode("login");
+-                      setError("");
+-                      setRegistrationId("");
+-                    }}
+-                  >
+-                    {t("goLogin")}
+-                  </button>
+-                </div>
+-              </form>
++                <button type="submit" className="btn-primary w-full" disabled={loading}>
++                  {loading ? "..." : t("register")}
++                </button>
++              </>
+             )}
+-          </div>
+-        </div>
++            <div className="text-center">
++              <span style={{ color: "var(--color-text-muted)" }}>{t("hasAccount")} </span>
++              <button
++                type="button"
++                className="btn-plain text-sm"
++                style={{ color: "var(--color-accent-500)" }}
++                onClick={() => {
++                  setMode("login");
++                  setError("");
++                  setRegistrationId("");
++                }}
++              >
++                {t("goLogin")}
++              </button>
++            </div>
++          </form>
++        )}
+       </div>
+     </div>
+   );
+diff --git a/src/loader-ui/src/pages/OnboardingPanel.tsx b/src/loader-ui/src/pages/OnboardingPanel.tsx
+index 6afb06f..622f7c8 100644
+--- a/src/loader-ui/src/pages/OnboardingPanel.tsx
++++ b/src/loader-ui/src/pages/OnboardingPanel.tsx
+@@ -41,7 +41,7 @@ export function OnboardingPanel({
+   return (
+     <div
+       className="flex h-full min-h-0 w-full flex-col"
+-      style={{ background: 'var(--color-bg-card)', color: 'var(--color-text-primary)' }}
++      style={{ background: 'var(--color-bg-primary)', color: 'var(--color-text-primary)' }}
+     >
+       <div className="shrink-0 px-4 pt-3">
+         <ProgressInfoBlock info={progressInfo} />
