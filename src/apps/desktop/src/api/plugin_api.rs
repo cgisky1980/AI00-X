@@ -1424,7 +1424,7 @@ pub async fn plugin_ai_complete(
                 .await?;
             Some("rwkv-local".to_string())
         }
-        Some(r) => Some(crate::local_models::activate(r).await?),
+        Some(r) => Some(crate::local_models::resolve_local_slot(r).await?),
         None => None,
     };
     let ai_client = if let Some(model_ref) = effective_model.as_deref() {
@@ -1487,9 +1487,12 @@ pub async fn plugin_ai_complete(
                 "[plugin-ai] plugin model failed, falling back to primary: {}",
                 e
             );
+            let fallback_ref = crate::local_models::resolve_local_slot("primary")
+                .await
+                .map_err(|e2| format!("{} (primary fallback: {})", e, e2))?;
             let fallback = state
                 .ai_client_factory
-                .get_client_resolved("primary")
+                .get_client_resolved(&fallback_ref)
                 .await
                 .map_err(|e2| format!("{} (primary fallback: {})", e, e2))?;
             let fallback = plugin_ai_with_overrides(

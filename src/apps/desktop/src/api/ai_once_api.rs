@@ -196,18 +196,12 @@ pub async fn ai_complete_once(
     // AI00S_AUTH_TOKEN 是进程内存态——从 Vault 兜底恢复（幂等，已有则秒回）。
     let _ = crate::auth::ensure_auth_synced().await;
 
-    // 显式本地模型引用（Spark 等 GGUF / curated 本地包）：先确保引擎已加载该模型
-    // 并写入 client_factory 的全局 base URL，否则解析会直接报未启动。
+    // 显式本地模型引用（Spark 等 GGUF / curated 本地包）或 primary/fast 槽位指向本地模型：
+    // 先确保引擎已加载该模型并写入 client_factory 的全局 base URL，否则解析会直接报未启动。
     // 激活返回的是 client_factory 能解析的引用（如 local-model:spark → gguf-local:路径）。
-    let model_id = if request.model_id.starts_with("gguf-local:")
-        || request.model_id.starts_with("local-model:")
-    {
-        crate::local_models::activate(&request.model_id)
-            .await
-            .map_err(|error| format!("local model unavailable: {error}"))?
-    } else {
-        request.model_id.clone()
-    };
+    let model_id = crate::local_models::resolve_local_slot(&request.model_id)
+        .await
+        .map_err(|error| format!("local model unavailable: {error}"))?;
 
     let tools = request.tools.clone();
     let mut messages: Vec<AIMessage> = Vec::new();

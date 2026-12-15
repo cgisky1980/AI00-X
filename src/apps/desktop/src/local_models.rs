@@ -342,6 +342,49 @@ pub async fn local_model_warmup(reference: String) -> Result<String, String> {
     activate(reference.trim()).await
 }
 
+/// 把模型槽或显式引用解析成 `client_factory` 可用的引用。
+///
+/// 槽位（`primary`/`fast` 及网关别名 `ai00-api`/`ai00-salvo`）指向本地模型
+/// （`local-model:`/`gguf-local:`，如 Spark）时，先激活引擎并返回 `gguf-local:<路径>`；
+/// 槽位是远端或普通 id 时原样返回。
+///
+/// 背景：编辑器内联 AI、一次性补全等入口直接 `get_client_resolved("primary")`，
+/// 而 primary 设成虚拟本地 id 时模型清单里没有对应条目，工厂解析失败，表现为
+/// 「Primary model not configured or invalid」。这里与 `ai_complete_once` 同一口径：
+/// 先激活本地引擎（加载 GGUF 并写入 base URL），再交给工厂解析。
+pub async fn resolve_local_slot(model_ref: &str) -> Result<String, String> {
+    let trimmed = model_ref.trim();
+    if trimmed.starts_with("local-model:") || trimmed.starts_with("gguf-local:") {
+        return activate(trimmed).await;
+    }
+    let slot_name = match trimmed {
+        "primary" | "ai00-api" | "ai00-salvo" => "primary",
+        "fast" => "fast",
+        _ => return Ok(trimmed.to_string()),
+    };
+    let Ok(service) = ai00_x_core::service::config::get_global_config_service() else {
+        return Ok(trimmed.to_string());
+    };
+    let Ok(config) = service
+        .get_config::<ai00_x_core::service::config::GlobalConfig>(None)
+        .await
+    else {
+        return Ok(trimmed.to_string());
+    };
+    let defaults = &config.ai.default_models;
+    let slot = if slot_name == "primary" {
+        defaults.primary.as_deref()
+    } else {
+        defaults.fast.as_deref().or(defaults.primary.as_deref())
+    };
+    match slot.map(str::trim) {
+        Some(value) if value.starts_with("local-model:") || value.starts_with("gguf-local:") => {
+            activate(value).await
+        }
+        _ => Ok(trimmed.to_string()),
+    }
+}
+
 fn verify(path: &Path, file: &ModelFile) -> std::io::Result<bool> {
     let input = std::fs::File::open(path)?;
     if input.metadata()?.len() != file.size {

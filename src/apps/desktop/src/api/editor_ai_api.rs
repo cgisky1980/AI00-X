@@ -142,6 +142,8 @@ pub async fn editor_ai_stream(
         .filter(|value| !value.is_empty())
         .unwrap_or("primary")
         .to_string();
+    // primary/fast 指向本地模型（Spark 等）时先激活引擎，否则工厂解析不到虚拟本地 id。
+    let model_id = crate::local_models::resolve_local_slot(&model_id).await?;
 
     let client = state
         .ai_client_factory
