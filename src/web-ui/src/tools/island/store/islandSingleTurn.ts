@@ -49,7 +49,7 @@ export function searchEvidence(search: SearchOutcome): WebSearchResult[] {
     } catch {
       return false
     }
-  }).slice(0, 3)
+  }).slice(0, 5)
 }
 
 const unavailable = '这次没有查到可确认的结果。'
