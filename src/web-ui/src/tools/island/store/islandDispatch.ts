@@ -5,7 +5,7 @@ import { initWorkbenchRegistry, listWorkbenchEntries } from '@/infrastructure/pl
 import type { AiCompleteOnceRequest, AiCompleteOnceResponse } from '@/infrastructure/api/service-api/AIApi'
 import { useTodoStore } from '../../todo/store/todoStore'
 import type { IslandRoute } from './desktop'
-import type { IslandTopic } from './islandTopicStore'
+import type { IslandTaskSuggestion, IslandTopic } from './islandTopicStore'
 import { recordIslandIntent } from './islandDiagnostics'
 import { allowedKindsForState, dispatchStateModeForHint, readIslandStateExperiment, type IslandStateMode } from './islandStateExperiment'
 import { navigationUrl, type TextIntent } from './islandDispatchRules'
@@ -246,7 +246,9 @@ const facetPrompt = [
   '{"control":"none|approve|accept|stop-speech","statusQuestion":true|false,"pageSummary":true|false,"preference":"none|explicit|confirm","askChoice":"none|second|previous|command","clockQuestion":true|false,"freshFacts":true|false,"weatherCity":"","longForm":true|false,"codeSnippet":true|false}',
   'control：要你闭嘴/别念了/停止播报=stop-speech；批准或同意已给出的计划=approve；验收或确认交付=accept；其余=none。',
   'statusQuestion：在问已在进行中的委托做到哪了、还剩什么、谁在忙。',
-  'pageSummary：要求总结当前网页/页面/截图的内容。',
+  // 4B 会把任何「总结」都当成总结网页（实测「你总结一下」被当成网页总结，回了「读不到当前网页」）：
+  // 必须写清对象是网页/屏幕/截图，并明确否定对聊天/历史的总结。
+  'pageSummary：只有用户明确要求总结或翻译当前网页、这个页面、屏幕上的文章、截图或选中的内容时才为 true；用户让你总结或回忆你们的对话、聊天记录、一起做过的事情、今天的经历或任务时一律为 false，即使说了「总结一下」。',
   'preference：明确让记住长期偏好=explicit；只说「以后/今后」但没让记=confirm；只针对本次或否定记忆=none；同一句里还夹着别的请求时一律 none。',
   'askChoice：回答待选问题时的指代或操作（第二个/上一个/让它继续），其余=none。',
   'clockQuestion：问当前时间、星期/日期、今年还剩多少天，或某个城市/地区的当前时间/时差换算时为 true（这些事实已在上下文给出，直接回答）；其他计算或常识为 false。',
@@ -545,6 +547,61 @@ export async function wantsSearch(text: string, modelId = islandModel(), localMo
     return yes
   } catch {
     return false
+  }
+}
+
+/**
+ * 链接消息的任务建议提示词：由模型判断「要不要建成任务、建成哪类任务」。
+ *
+ * 不能把所有带链接的检索结果都建成「学习计划」：查教程适合学习计划，对比选型
+ * 适合调研任务，出行安排适合行程规划，而限行/股价/天气这类一次性查询根本不需要
+ * 建任务。类型和标题都交给模型按实际目的给出。
+ */
+const linkTaskPrompt = [
+  '你帮用户判断：一条已经回答过的检索结果，是否值得交给工作台建一个后续任务，并给出任务类型和标题。',
+  '只输出一个 JSON 对象，不要解释、不要围栏：{"useful":true|false,"kind":"…","title":"…"}',
+  'useful：只在本次查询就结束、信息很快过时或无需后续行动的（天气、股价、汇率、比分、限行、单条新闻、简单事实问答、打开网址）为 false；需要后续行动、系统学习、深度调研、行程安排、对比选型、整理清单或文档的（找教程、学某项技能、怎么做某事、调研某个领域、规划行程）为 true。',
+  'kind：按用户真正要做的事给类型，不能一律写「学习计划」：找教程/入门/学某项技能=「学习计划」；对比选型/行业或技术调研=「调研任务」；出行安排=「行程规划」；办事流程=「办事清单」；其他按实际目的命名，不超过 6 个字。',
+  'title：一句简短的任务标题，说清要做什么，不超过 24 个字，不要带序号、引号或书名号，也不要以「推荐/搜索/查询」开头。',
+  'kind 和 title 使用用户的语言。',
+].join('\n')
+
+/** 解析模型建议：容忍围栏与多余文本，只取第一个 JSON 对象。 */
+export async function suggestLinkTask(
+  request: string,
+  answer: string,
+  links: readonly { title: string; url: string }[],
+  modelId = islandModel(),
+  localModel?: string,
+): Promise<IslandTaskSuggestion> {
+  // 模型失败时退回通用任务：仍保留按钮，但不假称是学习计划。
+  const fallback: IslandTaskSuggestion = { useful: true, kind: '', title: '' }
+  try {
+    const reply = await completeSmall({
+      maxTokens: 120,
+      temperature: 0.1,
+      history: [],
+      systemPrompt: linkTaskPrompt,
+      userPrompt: JSON.stringify({
+        请求: request.slice(0, 300),
+        回答: answer.slice(0, 300),
+        链接: links.slice(0, 5).map(link => ({ 标题: link.title.slice(0, 80), 网址: link.url })),
+      }),
+    }, 8, modelId, localModel)
+    const start = reply.text.indexOf('{')
+    const end = reply.text.lastIndexOf('}')
+    if (start < 0 || end <= start) return fallback
+    const raw = JSON.parse(reply.text.slice(start, end + 1)) as Record<string, unknown>
+    const clean = (value: unknown, max: number) => typeof value === 'string'
+      ? Array.from(value.trim().replace(/^[“"「『']+|[”"」』']+$/g, '')).slice(0, max).join('').trim()
+      : ''
+    const useful = typeof raw.useful === 'boolean' ? raw.useful : true
+    const kind = clean(raw.kind, 8)
+    const title = clean(raw.title, 30)
+    recordIslandIntent({ source: modelId, label: `link-task ${useful ? 'yes' : 'no'} ${kind}`, confidence: 1 })
+    return { useful, kind, title }
+  } catch {
+    return fallback
   }
 }
 

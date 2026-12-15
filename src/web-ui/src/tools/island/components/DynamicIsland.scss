@@ -398,7 +398,8 @@ html[data-theme-type='light'] {
 }
 .island-history p { align-self: flex-start; padding: var(--size-gap-2); margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .island-history p[data-role=user] { align-self: flex-end; color: var(--island-accent); background: color-mix(in srgb, var(--island-accent) 12%, transparent); border-radius: var(--size-radius-base); }
-// 检索结果的可点链接与「学习计划」动作：只出现在左侧历史里，和语音播报分开。
+// 检索结果的可点链接与任务建议动作：只出现在左侧历史里，和语音播报分开；
+// 任务类型由模型建议（学习计划/调研任务/行程规划…），不再一律叫学习计划。
 .island-history__links {
   display: flex;
   flex-direction: column;

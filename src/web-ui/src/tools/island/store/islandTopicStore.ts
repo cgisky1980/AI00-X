@@ -16,10 +16,22 @@ export interface IslandMessageLink {
   host: string
 }
 
+/** 模型对「这条检索结果要不要建成任务、建成什么任务」的建议。 */
+export interface IslandTaskSuggestion {
+  /** 是否值得交给工作台做成后续任务；一次性事实查询为 false。 */
+  useful: boolean
+  /** 建议的任务类型（学习计划 / 调研任务 / 行程规划…），空串表示模型未给出。 */
+  kind: string
+  /** 建议的任务标题，空串表示模型未给出。 */
+  title: string
+}
+
 export interface IslandTopicMessage {
   attachments?: string[]
   /** 检索得到的资源链接（教程/资料/来源页），由左侧对话历史以可点条目展示。 */
   links?: IslandMessageLink[]
+  /** 由模型判断的任务建议：不同类型的结果建成不同类型的任务，不统一叫学习计划。 */
+  suggestion?: IslandTaskSuggestion
   id: string
   role: IslandMessageRole
   source: IslandMessageSource
@@ -49,6 +61,7 @@ interface TimelineState {
   timeline: IslandTopic
   getTopic: (id?: string) => IslandTopic | undefined
   appendMessage: (topicId: string, message: IslandTopicMessage) => void
+  setTaskSuggestion: (topicId: string, messageId: string, suggestion: IslandTaskSuggestion) => void
   updateSummary: (topicId: string, summary: string) => void
   addDecision: (topicId: string, decision: string) => void
   linkTask: (topicId: string, taskId: string, sessionId?: string) => void
@@ -79,6 +92,10 @@ export const useIslandTopicStore = create<TimelineState>()(persist((set, get) =>
       title: !timeline.messages.length && message.role === 'user' ? titleOf(message.text) : timeline.title,
       messages: [...timeline.messages, message],
       updatedAt: Math.max(timeline.updatedAt, message.at),
+    })),
+    setTaskSuggestion: (id, messageId, suggestion) => update(id, timeline => ({
+      ...timeline,
+      messages: timeline.messages.map(message => message.id === messageId ? { ...message, suggestion } : message),
     })),
     updateSummary: (id, summary) => update(id, timeline => timeline.messages.length
       ? { ...timeline, summary, updatedAt: Date.now() }

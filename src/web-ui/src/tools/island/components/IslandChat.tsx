@@ -39,7 +39,7 @@ import { chatLanguageLabel, groundedSearchReply, messageLinks, readChatSearch, r
 import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench } from '../store/conciergeWorkbench'
-import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, wantsSearch, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshSession } from '@/infrastructure/api/service-api/DshAPI'
@@ -129,7 +129,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const voiceRef = useRef<ReturnType<typeof useIslandVoice> | null>(null)
   const [tabPage, setTabPage] = useState(0)
   const [historyOpen, setHistoryOpen] = useState(false)
-  /** 左侧历史里已建成学习计划的消息（messageId → taskId），按钮据此变成已建状态。 */
+  /** 左侧历史里已建成任务的消息（messageId → taskId），按钮据此变成已建状态。 */
   const [plannedJobs, setPlannedJobs] = useState<Record<string, string>>({})
   /** 信息不全时的追问卡片：自动弹出左侧历史面板并整面覆盖，输入补齐后提交。 */
   const [askCard, setAskCard] = useState<{ topicId: string; base: string; question: string } | null>(null)
@@ -266,18 +266,20 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }))
   }
 
-  /** 话题消息用于恢复岛身字幕和历史记录。 */
+  /** 话题消息用于恢复岛身字幕和历史记录；返回消息 id 供后续更新（如任务建议）。 */
   function appendTopic(
     topicId: string | undefined,
     message: Omit<IslandTopicMessage, 'id' | 'at'> & { at?: number },
   ) {
-    if (!topicId) return
+    if (!topicId) return undefined
     const { at, ...rest } = message
+    const id = crypto.randomUUID()
     useIslandTopicStore.getState().appendMessage(topicId, {
-      id: crypto.randomUUID(),
+      id,
       at: at ?? Date.now(),
       ...rest,
     })
+    return id
   }
 
   function queueSummary(topicId?: string) {
@@ -521,8 +523,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       search: search?.status ?? 'none',
       pages: searchPages.length,
     })
+    const requestText = outcome.desk.messages.at(-2)?.text ?? ''
     try {
-      const requestText = outcome.desk.messages.at(-2)?.text ?? ''
       const pendingSlot = pendingTool.current?.topicId === topicId ? pendingTool.current : undefined
       const skipHistory = isIslandMemoryWithheld() || skipIslandMemory(requestText)
       const persona = buildPersonaPrompt(getIslandPersona(), 'chat')
@@ -1036,10 +1038,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     if (stale()) return discarded
     const caption = speechLines(answer).map(line => line.text).join(' ')
-    appendTopic(topicId, {
+    const messageId = appendTopic(topicId, {
       role: 'assistant', source: retry ? '系统' : source, text: caption, kind: 'chat',
       ...(links.length ? { links } : {}),
     })
+    if (topicId && messageId && links.length) {
+      // 任务建议在回答落库后异步生成：不拖慢本轮播报，模型返回后再显示对应按钮。
+      void resolveLocalChatRef()
+        .then(localRef => suggestLinkTask(requestText, caption, links, islandModel(), localRef))
+        .then(suggestion => useIslandTopicStore.getState().setTaskSuggestion(topicId, messageId, suggestion))
+        .catch(() => undefined)
+    }
     queueSummary(topicId)
     return { text: answer, speak: !retry && !spoken, retry }
   }
@@ -1929,15 +1938,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     await sendTyped(value)
   }
 
-  /** 把这条检索结果的链接整理进工作台任务卡（学习计划），人可在计划卡里批准执行。 */
+  /** 把这条检索结果的链接整理进工作台任务卡；任务类型与标题用模型对这条消息的建议。 */
   async function planFromMessage(topicId: string, message: IslandTopicMessage) {
     if (!message.links?.length || plannedJobs[message.id]) return
     const topic = useIslandTopicStore.getState().getTopic(topicId)
     const request = topic?.messages.filter(item => item.role === 'user' && item.at <= message.at).at(-1)?.text.trim()
-      || topic?.title?.trim() || '学习计划'
-    const title = `学习计划：${Array.from(request.replace(/\s+/g, ' ')).slice(0, 24).join('')}`
+      || topic?.title?.trim() || message.text.trim() || '工作台任务'
+    const kind = message.suggestion?.kind?.trim() || '任务'
+    const title = message.suggestion?.title?.trim()
+      || `${kind === '任务' ? '' : kind + '：'}${Array.from(request.replace(/\s+/g, ' ')).slice(0, 24).join('')}`
     const notes = [
       `用户请求：${request}`,
+      `任务类型：${kind}`,
       message.text ? `要点：${message.text}` : '',
       '参考链接：',
       ...message.links.map(link => `- ${link.title}：${link.url}`),
@@ -1954,7 +1966,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       setPlannedJobs(prev => ({ ...prev, [message.id]: taskId }))
       appendTopic(topicId, {
         role: 'assistant', source: '系统', kind: 'action',
-        text: `已建立学习计划任务「${title}」，在工作台计划卡里开始执行。`,
+        text: `已把「${title}」建成${kind}，在工作台计划卡里开始执行。`,
       })
       requestWorkbenchTaskFocus(taskId)
       void WindowAPI.open('workbench').catch(() => undefined)
@@ -1989,11 +2001,16 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               <span className="island-history__link-host">{link.host}<ExternalLink size={10} aria-hidden="true" /></span>
             </span>
           </button>)}
-          <button type="button" className="island-history__plan" disabled={Boolean(plannedJobs[message.id])}
-            onClick={() => void planFromMessage(topicId, message)}>
-            <CalendarPlus size={12} aria-hidden="true" />
-            {plannedJobs[message.id] ? '已建学习计划' : '建成学习计划'}
-          </button>
+          {message.suggestion?.useful && (
+            <button type="button" className="island-history__plan" disabled={Boolean(plannedJobs[message.id])}
+              title={message.suggestion.title || undefined}
+              onClick={() => void planFromMessage(topicId, message)}>
+              <CalendarPlus size={12} aria-hidden="true" />
+              {plannedJobs[message.id]
+                ? `已建${message.suggestion.kind || '任务'}`
+                : `建成${message.suggestion.kind || '任务'}`}
+            </button>
+          )}
         </span> : null}
       </p>) : <p>{t('islandTasks.noHistory')}</p>}
     </div>
