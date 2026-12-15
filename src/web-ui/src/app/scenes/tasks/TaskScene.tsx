@@ -221,6 +221,10 @@ export const TaskScene: React.FC<TaskSceneProps> = ({ focusTaskId = null, onFocu
     [selectedTask?.notes],
   );
   const editingPreview = selectedTask && previewEdit?.taskId === selectedTask.id ? previewEdit : null;
+  // 切换任务即退出预览编辑，避免带着上一张卡的草稿回来。
+  useEffect(() => {
+    setPreviewEdit(null);
+  }, [selectedId]);
   /** 预览卡进入编辑：开始执行前可改标题与任务内容（用户请求/要点/链接等）。 */
   function startPreviewEdit(): void {
     if (!selectedTask) return;

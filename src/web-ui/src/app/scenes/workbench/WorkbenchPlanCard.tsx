@@ -640,6 +640,13 @@ export const WorkbenchPlanCard: React.FC<WorkbenchPlanCardProps> = ({
     [busy, planMd, writePlan],
   );
 
+  /** 打开计划源码编辑（批准前先改内容再批准）：批准区与底部源码栏共用。 */
+  const startSourceEdit = useCallback((): void => {
+    sourceWasOpenRef.current = sourceOpen;
+    setSourceDraft(planMd ?? '');
+    setSourceOpen(true);
+  }, [planMd, sourceOpen]);
+
   // ---------------------------------------------------------------------------
   // 渲染块
   // ---------------------------------------------------------------------------
@@ -1166,6 +1173,13 @@ export const WorkbenchPlanCard: React.FC<WorkbenchPlanCardProps> = ({
           {t('nav.workbenchWindow.planCard.revise')}
         </Button>
       )}
+      {/* 批准前先改内容：直接打开计划原文编辑，保存后仍是待批准，改完再点批准。 */}
+      {!readOnly && editable && sourceDraft == null && (
+        <Button variant="secondary" size="small" onClick={startSourceEdit}>
+          <Pencil size={12} />
+          {t('nav.workbenchWindow.plan.edit')}
+        </Button>
+      )}
       {!readOnly && (
         <DsButton variant="seal" size="base" className="ai00-x-plan-card__cta" onClick={approve}>
           {t('nav.workbenchWindow.planCard.approve')}
@@ -1327,11 +1341,7 @@ export const WorkbenchPlanCard: React.FC<WorkbenchPlanCardProps> = ({
           <button
             type="button"
             className="ai00-x-plan-card__link"
-            onClick={() => {
-              sourceWasOpenRef.current = sourceOpen;
-              setSourceDraft(planMd ?? '');
-              setSourceOpen(true);
-            }}
+            onClick={startSourceEdit}
           >
             {t('nav.workbenchWindow.plan.edit')}
           </button>
