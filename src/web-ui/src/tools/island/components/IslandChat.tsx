@@ -593,7 +593,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 一次落空就回「没有查到可确认的结果」等于把改写问题和引擎抖动都甩给用户。
       // 摘要超时（返回空）不换词重试：结果是存在的，慢的是摘要模型，再搜一轮只会更慢。
       if (activeSearch && (!searchPages.length || summarized === '无关')) {
-        const refined = await refineSearchKeywords(requestText, activeSearch.query || requestText)
+        const refined = await refineSearchKeywords(requestText, activeSearch.query || requestText, islandModel(), localRef)
         if (refined) {
           appendTopic(topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在换关键词重试：${refined}` })
           let retried: SearchOutcome = { status: 'failed', results: [], query: refined }
@@ -704,7 +704,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
                 if (digest && digest !== '无关') break
               }
               const refined = attempt === 0 && (!outcome.results.length || digest === '无关')
-                ? await refineSearchKeywords(requestText, query) : ''
+                ? await refineSearchKeywords(requestText, query, islandModel(), localRef) : ''
               if (!refined) break
               query = refined
             }
@@ -903,7 +903,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           '翻译、改写、润色、写邮件、写文案都是正常请求，直接完成并给出结果，不要拒绝。',
           // 岛上回答要能听：4B 一旦展开成长清单就是 1200+ 字、近 40s。实测同一问题
           // 加这条后从 253 字降到 82 字（生成 5.3s → 2.1s），且仍是完整回答。
-          '回答要短：先给结论，最多再补充三句关键信息，整体不超过 5 行；不要用 Markdown 标题、表格、加粗或长编号清单；确实需要完整步骤或长文时，用一句话说明可以到工作台继续。',
+          // 只约束长度；Markdown 符号由 plainIslandText 统一清洗，不在这里要求模型规避。
+          '回答要短：先给结论，最多再补充三句关键信息，整体不超过 5 行；需要完整步骤或长文时，用一句话说明可以到工作台继续。',
           // 实测问「音量调大一点」时 4B 会编造「已帮你调大音量」；明确能力边界，禁止假执行。
           '你不能直接调节系统音量/亮度、截屏、锁屏、关机、读写本机文件、点击其他应用或代订机票/下单；用户提出这类请求时如实说明做不到并给出手动替代步骤，绝不能声称已经执行。',
           '用户说「选中的内容/这段」但上下文没有给出选区或正文时，请让用户先选中或粘贴内容，不要调用工具。',
@@ -1036,7 +1037,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return { text: '', speak: false, handled: true }
     }
     // 非路由语义面一次模型判定：停播/批准/验收、进度询问、网页总结、长期偏好、选项指代。
-    const facets = await classifyIslandFacets(text)
+    // 小调用本地优先（省钱且不受远端排队影响），本地模型引用在这里解析一次往下传。
+    const turnLocalRef = await resolveLocalChatRef()
+    const facets = await classifyIslandFacets(text, islandModel(), turnLocalRef)
     currentFacets.current = facets
     if (!dest?.startsWith('ask:')) {
       const slot = preferenceQuestion(text)
@@ -1263,7 +1266,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const decisionHint = hint === 'qa' ? 'search' : hint
         try {
           decision = await decideIslandRequest(
-            text, useIslandTopicStore.getState().getTopic(turn.topicId), decisionHint, materialHints, islandModel(),
+            text, useIslandTopicStore.getState().getTopic(turn.topicId), decisionHint, materialHints, islandModel(), await resolveLocalChatRef(),
           )
           decidedByModel = !!decision
           // 本地 JEV 已用语义头 + completeness + lookup 三重确认 search（中文要求
@@ -1335,7 +1338,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       if (!asked) return askToolSlot(turn.topicId, 'search', text, t('islandTasks.queryQuestion'))
       recordIslandIntent({ source: 'local', label: 'search', confidence: 1 })
       // 检索词由模型改写：整句口语丢给检索引擎只会命中虚词页面（实测天气问句返回 GitHub 题库和一个播客页）。
-      const query = await searchKeywords(asked)
+      // 本地优先（省钱），本地不可用时 searchKeywords 内部回落远端。
+      const query = await searchKeywords(asked, islandModel(), await resolveLocalChatRef())
       appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在检索：${query}` })
       let search: SearchOutcome = { status: 'failed', results: [], query }
       try {

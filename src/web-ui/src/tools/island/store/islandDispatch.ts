@@ -40,6 +40,30 @@ export async function islandComplete(
   }
 }
 
+/**
+ * 小调用（facets/关键词改写）的统一出口：**本地优先**，本地不可用才走远端。
+ *
+ * 成本原则：只有浏览器/CUA 这类必须跑远端的任务才用远端，其余能在本地做就在本地。
+ * 实测本地 4B 在 facets 上准确率与远端 fast 持平（8/8），关键词改写 3/3、
+ * 平均 5.4s（远端 13.4s），且完全不受远端排队影响。
+ * 本地模型引用由调用方传入（避免这里依赖配置服务，把 monaco 之类的重依赖拖进单测）。
+ */
+export async function completeSmall(
+  request: Omit<AiCompleteOnceRequest, 'modelId'>,
+  timeoutSecs = 8,
+  modelId = islandModel(),
+  localModel?: string,
+): Promise<AiCompleteOnceResponse> {
+  if (localModel && /^(?:local-model:|gguf-local:)/.test(localModel)) {
+    try {
+      return await aiApi.completeOnce({ ...request, modelId: localModel, timeoutSecs: 20 })
+    } catch {
+      // 本地模型被换掉/显存不足：落到远端兜底。
+    }
+  }
+  return await islandComplete({ ...request, timeoutSecs }, modelId)
+}
+
 export function fullLaunch(text: string, route?: IslandRoute) {
   if (route?.kind !== 'launch') return false
   const trimmed = text.trim().replace(/[。！!\s]+$/u, '')
@@ -120,18 +144,17 @@ const searchKeywordPrompt = [
   '只输出关键词本身：不要标点、引号、解释、序号或前缀。',
 ].join('\n')
 
-export async function searchKeywords(text: string, modelId = islandModel()): Promise<string> {
+export async function searchKeywords(text: string, modelId = islandModel(), localModel?: string): Promise<string> {
   const raw = text.trim()
   try {
     const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })
-    const reply = await islandComplete({
-      timeoutSecs: 15,
+    const reply = await completeSmall({
       // 关键词改写要稳定复现，不给发散空间。
       temperature: 0.2,
       history: [],
       systemPrompt: `${searchKeywordPrompt}\n今天是${today}；涉及日期时以今天为准，不要猜测其他日期。`,
       userPrompt: raw,
-    }, modelId)
+    }, 8, modelId, localModel)
     const keyword = reply.text.trim().replace(/^[“"「『']+|[”"」』']+$/g, '').replace(/[。！？!?，,；;]+$/u, '').trim()
     const size = Array.from(keyword).length
     // 空答/整段复述原句都没有意义，退回原话，别让改写把检索搞坏。
@@ -157,16 +180,15 @@ const refineKeywordPrompt = [
  * 写成「北京天气」就正常。原词空结果或摘要判无关时，让模型换一组更短的说法重试，
  * 而不是直接把「没有查到可确认的结果」甩给用户。语言无关，不靠词表。
  */
-export async function refineSearchKeywords(question: string, failed: string, modelId = islandModel()): Promise<string> {
+export async function refineSearchKeywords(question: string, failed: string, modelId = islandModel(), localModel?: string): Promise<string> {
   try {
     const today = new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })
-    const reply = await islandComplete({
-      timeoutSecs: 15,
+    const reply = await completeSmall({
       temperature: 0.2,
       history: [],
       systemPrompt: `${refineKeywordPrompt}\n今天是${today}；涉及日期时以今天为准，不要猜测其他日期。`,
       userPrompt: `问题：${question.trim()}\n上一轮关键词：${failed.trim()}`,
-    }, modelId)
+    }, 8, modelId, localModel)
     const keyword = reply.text.trim().replace(/^[“"「『']+|[”"」』']+$/g, '').replace(/[。！？!?，,；;]+$/u, '').trim()
     const size = Array.from(keyword).length
     if (size < 2 || size > 40) return ''
@@ -243,17 +265,16 @@ function parseFacets(text: string): IslandFacets {
   }
 }
 
-export async function classifyIslandFacets(text: string, modelId = islandModel()): Promise<IslandFacets> {
+export async function classifyIslandFacets(text: string, modelId = islandModel(), localModel?: string): Promise<IslandFacets> {
   if (!text.trim()) return emptyFacets
   const call = async () => {
-    const reply = await islandComplete({
-      timeoutSecs: 15,
+    const reply = await completeSmall({
       // 分类输出要保持稳定：同一句话两次应得同一个 JSON。
       temperature: 0.1,
       history: [],
       systemPrompt: facetPrompt,
       userPrompt: text,
-    }, modelId)
+    }, 8, modelId, localModel)
     return parseFacets(reply.text)
   }
   try {
@@ -689,7 +710,7 @@ export function navigationTarget(text: string, materials: string[] = []): string
   if (targets.size === 1) return targets.values().next().value
 }
 
-export async function decideIslandRequest(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[], model: string): Promise<Decision> {
+export async function decideIslandRequest(text: string, topic: IslandTopic | undefined, hint: string | undefined, materials: string[], model: string, localModel?: string): Promise<Decision> {
   await initWorkbenchRegistry()
   if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
   const { projects, tasks } = useTodoStore.getState().data
@@ -704,7 +725,7 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
   const history = topic?.messages.slice(-8).map(m => [m.role, m.text] as [string, string])
   const promptHistory = history && history.length ? history : undefined
   const { systemPrompt, userPrompt } = buildIslandDecisionPrompt({ text, hint, materials, history: promptHistory, snapshot })
-  const request = { modelId: model, timeoutSecs: 30, temperature: 0.1, systemPrompt, userPrompt }
+  const request = { modelId: model, timeoutSecs: 15, temperature: 0.1, systemPrompt, userPrompt }
   const started = performance.now()
   // 分模式实验：off 走现行零态；enabled 允许本地提出 Decision（失败/越权 kind
   // 回退一次无 mode 调用）；shadow 只旁路运行，界面仍用现行结果。
@@ -749,12 +770,17 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
     }
     return decision
   }
-  const requestOnce = async (stateMode: IslandStateMode | undefined) => {
+  const requestOnce = async (stateMode: IslandStateMode | undefined, override?: string) => {
     const payload = stateMode
       ? { ...request, systemPrompt: buildIslandStateSystemPrompt(hint), stateMode }
       : request
     const { modelId, ...rest } = payload
-    const response = await islandComplete(rest, modelId)
+    const target = override ?? modelId
+    // 本地 GGUF 直接调，不走 islandComplete 的「失败退 fast」——本地失败时由上层
+    // 决定是否换远端，避免这一次调用里又悄悄产生一笔远端费用。
+    const response = /^(?:local-model:|gguf-local:)/.test(target)
+      ? await aiApi.completeOnce({ ...rest, modelId: target, timeoutSecs: 20 })
+      : await islandComplete(rest, target)
     return { text: response.text, stateMode: response.stateMode, stateSha256: response.stateSha256 }
   }
   /** 一次调用 + 一次「带校验错误的重试」（现行路径的原有容错）。 */
@@ -776,7 +802,32 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
     let d: Decision
     let actualMode: string | undefined
     let actualSha: string | undefined
-    if (arm === 'enabled' && mode) {
+    const localDecisionModel = localModel && /^(?:local-model:|gguf-local:)/.test(localModel) ? localModel : ''
+    if (!mode && localDecisionModel && localDecisionModel !== model) {
+      // 成本原则：能在本地判就本地判。本地输出必须通过同一套 schema 校验，
+      // 不合格（4B 偶发坏 JSON/越权 kind）再走远端一次，语义错误由校验兜不住，
+      // 但至少不会因为格式问题整轮失败。
+      try {
+        const local = await requestOnce(undefined, localDecisionModel)
+        d = parseDecision(local.text, undefined)
+        // 4B 会给出 schema 合法但方向错的 kind（把「打开计算器」判成 search）：
+        // 本地结果必须落在 JEV hint 的同一家族，否则当作不合格换远端。
+        // 允许的越级只有 search→clarify（缺参数）与 desktop→navigate（打开网址）。
+        const compatible = !hint || hint === 'model' || d.kind === hint
+          || (hint === 'search' && d.kind === 'clarify')
+          || (hint === 'desktop' && d.kind === 'navigate')
+        if (!compatible) throw Error(`local kind ${d.kind} mismatch hint ${hint}`)
+        actualMode = local.stateMode
+        actualSha = local.stateSha256
+        recordIslandIntent({ source: localDecisionModel, label: `${d.kind} (local)`, confidence: 1, latencyMs: Math.round(performance.now() - started) })
+      } catch {
+        recordIslandIntent({ source: localDecisionModel, label: 'decision 本地回退', confidence: 0, latencyMs: Math.round(performance.now() - started) })
+        const fallback = await decideWithRepair(undefined)
+        d = fallback.decision
+        actualMode = fallback.actualMode
+        actualSha = fallback.actualSha
+      }
+    } else if (arm === 'enabled' && mode) {
       try {
         const result = await decideWithRepair(mode)
         d = result.decision
