@@ -678,6 +678,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           const searching = call.name === 'web_search'
           let outcome: SearchOutcome = { status: 'failed', results: [], query: call.value }
           let digest = ''
+          // 检索结果判无关、但问题不依赖实时数据时，不直接回「没查到」，
+          // 让模型凭已有知识回答并注明没联网核实（实测 React 特性这类问题，
+          // 引擎只返回入门教程，模型自己答得更准）。
+          let knowledgeOnly = false
           if (searching) {
             let query = call.value
             // 检索词写法对引擎影响很大；空结果或摘要判无关时换一组关键词再查一次。
@@ -706,10 +710,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             }
             recordIslandIntent({ source: localRef, label: `chat 工具: ${call.name}`, confidence: 1 })
             if (!outcome.results.length) {
-              const down = outcome.status === 'failed' || outcome.status === 'timeout'
-              return { ...response, text: down ? '联网检索服务这次没有返回结果，没法确认实时信息。' : '这次没有查到可确认的结果。' }
+              // 检索一条都没拿到：实时事实只能如实说，通用知识仍允许模型自己答
+              // （实测 React 特性这类问题引擎常返回空，4B 自己答得更好）。
+              if (currentFacets.current.freshFacts) {
+                const down = outcome.status === 'failed' || outcome.status === 'timeout'
+                return { ...response, text: down ? '联网检索服务这次没有返回结果，没法确认实时信息。' : '这次没有查到可确认的结果。' }
+              }
+              knowledgeOnly = true
             }
-            if (!digest || digest === '无关') return { ...response, text: '这次没有查到可确认的结果。' }
+            if (!digest || digest === '无关') {
+              if (currentFacets.current.freshFacts) return { ...response, text: '这次没有查到可确认的结果。' }
+              knowledgeOnly = true
+            }
           } else {
             appendTopic(topicId, { role: 'assistant', source, kind: 'progress', text: `正在读取网页：${call.value}` })
             try {
@@ -723,13 +735,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             digest = await summarizeSearch(outcome.results, outcome.status, requestText, call.value)
             if (!digest || digest === '无关') return { ...response, text: '这个网页没有读到可用的正文。' }
           }
-          evidence.push(renderToolResult('search', outcome.status, digest))
+          evidence.push(knowledgeOnly
+            ? renderToolResult('search', 'failed', '检索没有可用结果')
+            : renderToolResult('search', outcome.status, digest))
           try {
             // 实测本地模型拿到结果后仍会再调一次工具：除了明说「不要再调」，
             // 第二轮回灌直接不传 tools，从机制上断掉二次调用。
-            const instruction = round === 0
-              ? '工具已执行完，上面的 tool_back 就是结果。现在只根据它回答用户的问题，不要再调用工具；资料里有的就说清楚，结果里确实没有的才说明缺哪一项，不要编造。'
-              : '不要再次调用工具。只根据上面的结果回答用户的问题；资料里有的就说清楚，确实缺的才说明缺哪一项，不要编造。'
+            const instruction = knowledgeOnly
+              ? '工具没有返回可用结果。这个问题不依赖实时数据：按你已有的知识直接回答，并说明这次没有联网核实；不要编造数字、日期、来源或条款，也不要再次调用工具。'
+              : round === 0
+                ? '工具已执行完，上面的 tool_back 就是结果。现在只根据它回答用户的问题，不要再调用工具；资料里有的就说清楚，结果里确实没有的才说明缺哪一项，不要编造。'
+                : '不要再次调用工具。只根据上面的结果回答用户的问题；资料里有的就说清楚，确实缺的才说明缺哪一项，不要编造。'
             response = await aiApi.completeOnce({
               ...request,
               tools: undefined,
@@ -905,7 +921,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           evidence.length
             ? `上面的搜索结果 JSON 是刚刚联网检索到的网页摘要，状态为 ${activeSearch!.status}，今天是 ${new Date().toLocaleDateString('zh-CN')}。先判断这些结果能不能回答用户的问题：能回答就用一段连贯自然的话综合归纳，先给结论再补充关键信息；不要列网址、来源网站名，也不要原文引用。只使用结果中出现过的数字、日期和单位。多条资料互相冲突时，以排序靠前、且来自官方或权威站点的为准，只采用一处的数字，不要并列罗列互相矛盾的数据；页面日期早于今天的，不要当成今天的数据。只有这些结果确实与问题无关或答不了时，才直接说没查到，不要复述网页标题或摘要，不要编造。`
             : activeSearch
-              ? '上面的检索结果不可用或与问题无关：只能如实说明这次没拿到可靠信息，不得给出具体事实、数字、价格、日期或来源，也不得声称已经查到。'
+              // 检索结果被判无关时，按「要不要实时事实」分流：股价、政策这类必须诚实
+              // 说没查到；React 特性、cargo 用法这类通用知识不给答案反而更差（实测
+              // 检索拿到的是入门教程，4B 自己答得更好），允许凭知识回答并说明没联网核实。
+              ? (currentFacets.current.freshFacts
+                ? '上面的检索结果不可用或与问题无关：只能如实说明这次没拿到可靠信息，不得给出具体事实、数字、价格、日期或来源，也不得声称已经查到。'
+                : '上面的检索结果不可用或与问题无关。这个问题不依赖实时数据，可以直接按你已有的知识回答，但要说清这是通用知识、这次没有联网核实；不要编造具体数字、日期、来源或条款。')
               : '',
         ].filter(Boolean).join('\n\n'),
         history: images.length && !skipHistory ? history : [],
@@ -914,7 +935,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         topP: 0.9,
         tools: chatTools ? CHAT_TOOLS : undefined,
       })).text)
-      if (chineseSearch) {
+      // 通用知识兜底时不要用 groundedSearchReply 覆写：那时 evidence 必然为空，
+      // 它会把「按已有知识回答」的答案直接替换成「没查到」。
+      const knowledgeFallback = irrelevant && !currentFacets.current.freshFacts
+      if (chineseSearch && !knowledgeFallback) {
         answer = groundedSearchReply(answer, evidence, chineseSearch.status)
         // 检索服务本身不可用（402/被限流/无结果）和「结果与问题无关」是两回事，
         // 不能都回「没查到」——前者要让人知道是检索链路的问题。
