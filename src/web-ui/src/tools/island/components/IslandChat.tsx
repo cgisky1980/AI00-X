@@ -519,7 +519,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       ) => {
         try {
           const response = await islandComplete({
-            timeoutSecs: 20,
+            // 页面正文动辄上万字，摘要输入只取每条前 400 字；超时放宽到 30s。
+            timeoutSecs: 30,
             history: [],
             systemPrompt: [
               '你在为用户的提问整理检索资料。先判断这些结果能不能回答用户的问题：与问题无关的结果一律丢弃。',
@@ -535,7 +536,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
               检索词: query,
               今天: new Date().toLocaleDateString('zh-CN'),
               状态: status,
-              结果: pages.map(page => ({ 标题: page.title, 摘要: page.snippet, 发布时间: page.publishedAt ?? '' })),
+              结果: pages.map(page => ({ 标题: page.title, 摘要: String(page.snippet || '').slice(0, 400), 发布时间: page.publishedAt ?? '' })),
             }),
           })
           recordIslandIntent({ source: response.model ?? 'remote', label: 'summary', confidence: 1 })
@@ -817,7 +818,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             ? [
               '你可以调用工具。需要最新或外部事实（天气、价格、汇率、比分、新闻、政策等）时先查再答，不要凭记忆编。',
               // 政策/办事流程各地不同且会更新，模型凭记忆答容易给错城市的口径。
-              '政策、规定、办事流程（社保、公积金、签证、限行、补贴、落户等）也要先查再答，不要凭记忆给具体条款。',
+              '政策、规定、办事流程（社保、公积金、签证、限行、补贴、落户等）也要先查再答，不要凭记忆给具体条款；即使你大概知道，也要先查最新规定。',
               '可用工具：web_search（检索关键词）、web_extract（读指定网址正文）。',
               '一次只调用一个工具，不要编造工具名或参数；拿到结果后再用自然语言回答。',
               '只有确实缺外部信息时才调用：闲聊、常识、讲笑话、翻译、写作、解释代码都不要调用工具，直接回答。',

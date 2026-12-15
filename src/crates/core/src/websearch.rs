@@ -354,6 +354,26 @@ impl WebSearchTool {
                 }
             }
         }
+        // Bing 结果页直抓：SearXNG 的上游引擎被限流时会整批串词/为空，
+        // 直连 bing.com 在本机实测稳定（中文查询也能拿到实时行情/新闻页）。
+        match self.search_bing_html(query, max_results).await {
+            Ok(results) if !results.is_empty() => {
+                let relevant: Vec<SearchResultItem> = results
+                    .into_iter()
+                    .filter(|item| item_matches_query(query, item))
+                    .collect();
+                if !relevant.is_empty() {
+                    info!(
+                        "WebSearch::search_simple: Bing html fallback returned {} results",
+                        relevant.len()
+                    );
+                    return Ok(relevant);
+                }
+                warn!("WebSearch::search_simple: Bing html results unrelated to {query:?}");
+            }
+            Ok(_) => warn!("WebSearch::search_simple: Bing html returned empty"),
+            Err(error) => warn!("WebSearch::search_simple: Bing html failed: {error}"),
+        }
         // 最后一个不需要 key 的兜底：前两个后端欠费/被限流时仍然能出结果。
         match self.search_baidu(query, max_results, language).await {
             Ok(results) if !results.is_empty() => {
@@ -381,6 +401,58 @@ impl WebSearchTool {
                 }
             }
         }
+    }
+
+    /// Bing 结果页直抓（SearXNG 上游引擎抖动/串词时的稳定兜底）。
+    ///
+    /// 实测自建 SearXNG 的 bing 引擎会整批返回别的查询结果或空，而直连
+    /// `www.bing.com/search` 能稳定拿到中文实时结果（行情、新闻、政策页）。
+    async fn search_bing_html(
+        &self,
+        query: &str,
+        max_results: usize,
+    ) -> Ai00XResult<Vec<SearchResultItem>> {
+        let limit = max_results.clamp(1, 10);
+        let is_zh = query
+            .chars()
+            .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
+        let lang = if is_zh { "zh-CN" } else { "en-US" };
+        let url = format!(
+            "https://www.bing.com/search?q={}&count={limit}&setlang={lang}",
+            urlencoding::encode(query)
+        );
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            )
+            .build()
+            .map_err(|error| Ai00XError::tool(format!("bing client: {error}")))?;
+        let response = client
+            .get(&url)
+            .header(
+                "Accept-Language",
+                if is_zh {
+                    "zh-CN,zh;q=0.9"
+                } else {
+                    "en-US,en;q=0.8"
+                },
+            )
+            .send()
+            .await
+            .map_err(|error| Ai00XError::tool(format!("bing request failed: {error}")))?;
+        if !response.status().is_success() {
+            return Err(Ai00XError::tool(format!(
+                "bing HTTP error: {}",
+                response.status()
+            )));
+        }
+        let html = response
+            .text()
+            .await
+            .map_err(|error| Ai00XError::tool(format!("bing body failed: {error}")))?;
+        Ok(parse_bing_results(&html, limit))
     }
 
     /// 百度网页搜索（无需 key 的最后兜底）。
@@ -661,6 +733,61 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+/// 解析 Bing 结果页：`<h2><a href>` 取标题，同段 `<p>` 取摘要。
+fn parse_bing_results(html: &str, limit: usize) -> Vec<SearchResultItem> {
+    let Ok(item_re) = regex::Regex::new(r#"(?is)<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
+    else {
+        return Vec::new();
+    };
+    let Ok(tag_re) = regex::Regex::new(r"<[^>]+>") else {
+        return Vec::new();
+    };
+    let Ok(snippet_re) = regex::Regex::new(r"(?is)<p[^>]*>(.*?)</p>") else {
+        return Vec::new();
+    };
+    let captures: Vec<_> = item_re.captures_iter(html).collect();
+    let mut items = Vec::new();
+    for (index, caps) in captures.iter().enumerate() {
+        if items.len() >= limit {
+            break;
+        }
+        let url = caps.get(1).map(|m| m.as_str()).unwrap_or_default();
+        // Bing 的站内跳转/脚本链接不能交给抓取器。
+        if url.is_empty()
+            || url.starts_with("javascript")
+            || url.contains("bing.com/search")
+            || url.contains("bing.com/ck")
+        {
+            continue;
+        }
+        let title = clean_html(caps.get(2).map(|m| m.as_str()).unwrap_or_default(), &tag_re);
+        if title.is_empty() {
+            continue;
+        }
+        let start = caps.get(0).map(|m| m.end()).unwrap_or(0);
+        let end = captures
+            .get(index + 1)
+            .and_then(|next| next.get(0))
+            .map(|m| m.start())
+            .unwrap_or(html.len());
+        let segment = html.get(start..end).unwrap_or_default();
+        let snippet = snippet_re
+            .captures(segment)
+            .and_then(|caps| caps.get(1))
+            .map(|m| clean_html(m.as_str(), &tag_re))
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| clean_html(segment, &tag_re));
+        items.push(SearchResultItem {
+            title,
+            url: url.to_string(),
+            snippet: truncate_chars(&snippet, 320),
+            source: Some("bing".to_string()),
+            published_at: None,
+        });
+    }
+    items
+}
+
 /// 结果与查询是否沾边（引擎串词/默认页的最低防线）。
 ///
 /// 引擎被限流时，SearXNG 会拿到默认页或别的查询的结果：实测「React 19 新特性」返回
@@ -691,7 +818,9 @@ fn item_matches_query(query: &str, item: &SearchResultItem) -> bool {
                 .windows(2)
                 .map(|pair| pair.iter().collect::<String>())
                 .collect();
-            let needed = bigrams.len().clamp(1, 2);
+            // 长查询要求命中两个相邻词，避免只共享一个词（「苹果发布会时间」≠ 苹果这种水果）；
+            // 四字以内的短查询命中一个相邻词即可（「茅台股价」的结果往往只写「茅台」）。
+            let needed = if cjk.len() >= 6 { 2 } else { 1 };
             let shared = bigrams
                 .iter()
                 .filter(|pair| haystack.contains(pair.as_str()))
@@ -811,5 +940,26 @@ mod decode_tests {
                 "限行时间:工作日7:00-9:00"
             )]
         ));
+    }
+
+    /// Bing 结果页解析：标题、直链、摘要；站内跳转链接丢弃。
+    #[test]
+    fn parses_bing_result_page() {
+        let html = r#"<html><body>
+        <li class="b_algo"><h2><a href="https://quote.eastmoney.com/sh600519.html">贵州茅台 (600519)_最新价格_行情_走势图</a></h2>
+        <p>贵州茅台 1539.80 -0.14% 实时行情</p></li>
+        <li class="b_algo"><h2><a href="https://www.bing.com/ck/a?u=abc">跳转链接</a></h2><p>跳过</p></li>
+        <li class="b_algo"><h2><a href="https://xueqiu.com/S/SH600519">贵州茅台 股票股价</a></h2><p>雪球行情</p></li>
+        </body></html>"#;
+        let items = super::parse_bing_results(html, 5);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].url, "https://quote.eastmoney.com/sh600519.html");
+        assert!(
+            items[0].snippet.contains("1539.80"),
+            "{:?}",
+            items[0].snippet
+        );
+        assert_eq!(items[1].source.as_deref(), Some("bing"));
+        assert!(super::item_matches_query("茅台股价", &items[0]));
     }
 }
