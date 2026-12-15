@@ -17,7 +17,7 @@
     "requestCancelled": "已取消刚才等待补充的请求。",
     "urlQuestion": "要打开哪个网址？请发链接或域名。",
     "sent": "已发给「{{title}}」。",
-    "saved": "补充已记在「{{title}}」中。"
+    "saved": "已把补充记到「{{title}}」的任务里。要另开一张任务，说「新建」。"
   },
   "networkRadio": {
     "topPicks": "优先推荐",

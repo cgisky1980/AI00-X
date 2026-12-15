@@ -1419,7 +1419,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 模型判定需要最新/外部事实（政策、行情、比分…），但意图头给的是 qa：
     // 补一次检索再答，否则本地模型只能凭记忆给具体条款/数字（实测社保、公积金直接答旧口径）。
     // 已让决策模型判过时尊重其结果（search/clarify/qa），仅在模型失败回退时兜底检索。
-    if (facets.freshFacts && !facets.clockQuestion && !decidedByModel && (!decision || decision.kind === 'qa') && !materials.length && !facets.pageSummary) {
+    // 语义头判成 cancel（「订机票」这类行动请求会被它误标）时不强制检索：
+    // 订票缺参数应由聊天追问补齐，检索一条「订机票」既慢又答不了。
+    if (facets.freshFacts && !facets.clockQuestion && !decidedByModel && guess?.semantic?.label !== 'cancel' && (!decision || decision.kind === 'qa') && !materials.length && !facets.pageSummary) {
       decision = { kind: 'search', steps: [], query: text.trim() }
     }
     if (decision?.kind === 'search') {

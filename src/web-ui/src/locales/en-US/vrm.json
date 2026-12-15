@@ -17,7 +17,7 @@
     "requestCancelled": "Cancelled the pending request.",
     "urlQuestion": "Which site should I open? Send the link or domain.",
     "sent": "Sent to {{title}}.",
-    "saved": "Added a note to {{title}}."
+    "saved": "Added the note to the {{title}} task. Say \"new task\" to create a separate one."
   },
   "networkRadio": {
     "topPicks": "Top picks",
