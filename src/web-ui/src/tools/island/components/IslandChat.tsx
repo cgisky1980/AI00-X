@@ -517,33 +517,41 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         question = requestText,
         query = search?.query ?? '',
       ) => {
+        const call = (input: WebSearchResult[]) => islandComplete({
+          // 页面正文动辄上万字，摘要输入只取每条前 400 字；超时放宽到 45s。
+          timeoutSecs: 45,
+          history: [],
+          systemPrompt: [
+            '你在为用户的提问整理检索资料。先判断这些结果能不能回答用户的问题：与问题无关的结果一律丢弃。',
+            '只提取能回答该问题的要点；保留与问题相关的日期、数字和单位；合并重复信息；不要列网址、来源网站名，不要原文引用，不要编造。',
+            '多条结果互相冲突时，以排序靠前的为准；如果其中有官方或权威站点（气象、政府、统计、交易所、品牌官网等），以官方为准。只采用选定来源的数字，不要并列罗列互相矛盾的数据。',
+            '页面标注的日期早于今天时，不要把旧日期当成今天；天气、价格、比分这类实时信息优先用最接近今天、且日期明确的那条，并写明采用的是哪天的数据。',
+            '资料不足时明确说不确定，不要用无关内容凑数。',
+            '只有栏目名、导航、页面标题、站点介绍，或者没有能回答问题的具体信息（数字、日期、结论）时，同样算没有相关内容。',
+            '如果没有任何一条结果与问题相关，只输出两个字：无关。',
+          ].join('\n'),
+          userPrompt: JSON.stringify({
+            问题: question,
+            检索词: query,
+            今天: new Date().toLocaleDateString('zh-CN'),
+            状态: status,
+            结果: input.map(page => ({ 标题: page.title, 摘要: String(page.snippet || '').slice(0, 400), 发布时间: page.publishedAt ?? '' })),
+          }),
+        })
         try {
-          const response = await islandComplete({
-            // 页面正文动辄上万字，摘要输入只取每条前 400 字；超时放宽到 30s。
-            timeoutSecs: 30,
-            history: [],
-            systemPrompt: [
-              '你在为用户的提问整理检索资料。先判断这些结果能不能回答用户的问题：与问题无关的结果一律丢弃。',
-              '只提取能回答该问题的要点；保留与问题相关的日期、数字和单位；合并重复信息；不要列网址、来源网站名，不要原文引用，不要编造。',
-              '多条结果互相冲突时，以排序靠前的为准；如果其中有官方或权威站点（气象、政府、统计、交易所、品牌官网等），以官方为准。只采用选定来源的数字，不要并列罗列互相矛盾的数据。',
-              '页面标注的日期早于今天时，不要把旧日期当成今天；天气、价格、比分这类实时信息优先用最接近今天、且日期明确的那条，并写明采用的是哪天的数据。',
-              '资料不足时明确说不确定，不要用无关内容凑数。',
-              '只有栏目名、导航、页面标题、站点介绍，或者没有能回答问题的具体信息（数字、日期、结论）时，同样算没有相关内容。',
-              '如果没有任何一条结果与问题相关，只输出两个字：无关。',
-            ].join('\n'),
-            userPrompt: JSON.stringify({
-              问题: question,
-              检索词: query,
-              今天: new Date().toLocaleDateString('zh-CN'),
-              状态: status,
-              结果: pages.map(page => ({ 标题: page.title, 摘要: String(page.snippet || '').slice(0, 400), 发布时间: page.publishedAt ?? '' })),
-            }),
-          })
+          const response = await call(pages)
           recordIslandIntent({ source: response.model ?? 'remote', label: 'summary', confidence: 1 })
           return response.text.trim()
         } catch {
-          recordIslandIntent({ source: 'remote', label: 'summary 失败', confidence: 0 })
-          return ''
+          // 超时多因输入过长：只保留前两条再试一次，别把整轮检索判死。
+          try {
+            const retry = await call(pages.slice(0, 2))
+            recordIslandIntent({ source: retry.model ?? 'remote', label: 'summary 重试', confidence: 1 })
+            return retry.text.trim()
+          } catch {
+            recordIslandIntent({ source: 'remote', label: 'summary 失败', confidence: 0 })
+            return ''
+          }
         }
       }
       let summarized = searchPages.length ? await summarizeSearch(searchPages, activeSearch!.status) : ''
@@ -1160,6 +1168,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         if (source === '语音') setDraft(value => value || text)
         return { ...clarify('这次请求没有完成，原话已保留。' + String(error), turn.topicId), retry: true }
       }
+    }
+    // 模型判定需要最新/外部事实（政策、行情、比分…），但意图头给的是 qa：
+    // 补一次检索再答，否则本地模型只能凭记忆给具体条款/数字（实测社保、公积金直接答旧口径）。
+    if (facets.freshFacts && (!decision || decision.kind === 'qa') && !materials.length && !facets.pageSummary) {
+      decision = { kind: 'search', steps: [], query: text.trim() }
     }
     if (decision?.kind === 'search') {
       const asked = decision.query?.trim() || text.trim()

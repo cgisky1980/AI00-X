@@ -148,21 +148,24 @@ export interface IslandFacets {
   pageSummary: boolean
   preference: 'none' | 'explicit' | 'confirm'
   askChoice: 'none' | 'second' | 'previous' | 'command'
+  /** 需要最新或外部事实（行情、政策、比分、新闻、天气等），应先检索再答。 */
+  freshFacts: boolean
 }
 
 export const emptyFacets: IslandFacets = {
-  control: 'none', statusQuestion: false, pageSummary: false, preference: 'none', askChoice: 'none',
+  control: 'none', statusQuestion: false, pageSummary: false, preference: 'none', askChoice: 'none', freshFacts: false,
 }
 
 const facetPrompt = [
   '你是输入分类器。读懂用户这句话的意图，只输出一个 JSON 对象，不要解释、不要围栏。',
   '字段：',
-  '{"control":"none|approve|accept|stop-speech","statusQuestion":true|false,"pageSummary":true|false,"preference":"none|explicit|confirm","askChoice":"none|second|previous|command"}',
+  '{"control":"none|approve|accept|stop-speech","statusQuestion":true|false,"pageSummary":true|false,"preference":"none|explicit|confirm","askChoice":"none|second|previous|command","freshFacts":true|false}',
   'control：要你闭嘴/别念了/停止播报=stop-speech；批准或同意已给出的计划=approve；验收或确认交付=accept；其余=none。',
   'statusQuestion：在问已在进行中的委托做到哪了、还剩什么、谁在忙。',
   'pageSummary：要求总结当前网页/页面/截图的内容。',
   'preference：明确让记住长期偏好=explicit；只说「以后/今后」但没让记=confirm；只针对本次或否定记忆=none；同一句里还夹着别的请求时一律 none。',
   'askChoice：回答待选问题时的指代或操作（第二个/上一个/让它继续），其余=none。',
+  'freshFacts：答案依赖会变化的外部事实（天气、价格、汇率、股价、比分、新闻、政策法规、办事流程、限行、放假安排、产品发布/在售型号）时为 true；闲聊、常识、换算、写作、翻译、代码解释为 false。',
   '按语义判断，不要求出现某个固定词；用户可能用任何语言或口语。',
 ].join('\n')
 
@@ -182,6 +185,7 @@ function parseFacets(text: string): IslandFacets {
       pageSummary: raw.pageSummary === true,
       preference,
       askChoice,
+      freshFacts: raw.freshFacts === true,
     }
   } catch {
     return emptyFacets
