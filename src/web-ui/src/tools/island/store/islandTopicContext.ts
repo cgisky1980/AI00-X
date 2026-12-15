@@ -38,13 +38,14 @@ export function islandTimeline(topic: IslandTopic, query = '') {
 /**
  * 只保留成对的有效对话轮次。
  *
- * 动作/澄清类指令（如「打开计算器」）没有 kind=chat 的助手回复，直接把用户那句留在
- * 历史里会变成一条悬空的请求，4B 下一轮会去补答它（实测问「cargo clippy 怎么用」
- * 回出「已为你打开计算器」）。只保留紧接着已有聊天回复的用户消息。
+ * 动作类指令（如「打开计算器」）没有聊天回复，直接把用户那句留在历史里会变成一条
+ * 悬空的请求，4B 下一轮会去补答它（实测问「cargo clippy 怎么用」回出「已为你打开
+ * 计算器」）。只保留紧接着已有聊天/追问回复的用户消息——追问（clarify）是正常对话
+ * 轮次，后续回答（「明天从北京到上海」）要靠它才能理解，不能一起丢掉。
  */
 export function chatTurns(messages: IslandTopic['messages']) {
   const chat = messages
-    .filter(m => m.kind === 'chat' && m.role !== 'system' && m.source !== '系统'
+    .filter(m => (m.kind === 'chat' || m.kind === 'clarify') && m.role !== 'system' && m.source !== '系统'
       && !m.taskId && !m.sessionId && m.text.trim() && usableHistoryLine(m.text))
     .sort((a, b) => a.at - b.at)
   return chat.filter((message, index) => message.role !== 'user' || chat[index + 1]?.role === 'assistant')
