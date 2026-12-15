@@ -384,6 +384,15 @@ export interface WeatherOutcome {
 }
 
 /**
+ * 天气查询结果缓存（按城市，10 分钟）。
+ *
+ * 天气是重复率最高的问题（先问今天再问明天、同一城市多次问）；数据源一次要
+ * 1~10s，10 分钟内结果不会有区别。缓存只影响数据源读取，回答仍由本地模型现生成。
+ */
+const WEATHER_TTL_MS = 10 * 60_000
+const weatherCache = new Map<string, { at: number; value: WeatherOutcome }>()
+
+/**
  * 直接查天气数据源（Open-Meteo，经本地 2100 `/ai00-internal/weather`）。
  *
  * 网页检索对海外与小城市天气几乎拿不到当天数值（实测墨尔本只拿到 15 天预报介绍
@@ -397,6 +406,9 @@ export async function fetchWeather(city: string): Promise<WeatherOutcome | undef
     'X-Ai00-Internal-Token': await getAi00sInternalToken(),
   }
   const lookup = async (name: string): Promise<WeatherOutcome | undefined> => {
+    const key = name.trim().toLowerCase()
+    const cached = weatherCache.get(key)
+    if (cached && Date.now() - cached.at < WEATHER_TTL_MS) return cached.value
     try {
       const response = await fetch(`${base}/ai00-internal/weather`, {
         method: 'POST',
@@ -406,9 +418,18 @@ export async function fetchWeather(city: string): Promise<WeatherOutcome | undef
       })
       if (!response.ok) return
       const data = await response.json() as { place?: string; text?: string }
-      return typeof data.text === 'string' && data.text.trim()
+      const value = typeof data.text === 'string' && data.text.trim()
         ? { place: data.place || name, text: data.text.trim() }
         : undefined
+      if (value) {
+        weatherCache.set(key, { at: Date.now(), value })
+        // 只保留最近 32 个城市，避免长时间使用后无限增长。
+        if (weatherCache.size > 32) {
+          const oldest = weatherCache.keys().next().value
+          if (oldest) weatherCache.delete(oldest)
+        }
+      }
+      return value
     } catch {
       return undefined
     }
