@@ -34,7 +34,7 @@ import { buildChildStallPrompt } from '../ai/prompts';
 import { initTodoWindowSync } from '../sync/todoWindowSync';
 import { useWorkbenchTaskStore } from '@/app/scenes/tasks/workbenchTaskStore';
 import { dismissTaskNotification, goToTask, notifyTask, setTaskNoticeRoute, type NotifyAction } from '../utils/notify';
-import { islandTaskNoticeRoute } from '@/tools/island/store/islandNoticeStore';
+import { clearIslandNotices, islandTaskNoticeRoute } from '@/tools/island/store/islandNoticeStore';
 import {
   continueTaskRun,
   PLAN_NOT_APPROVED_MESSAGE,
@@ -196,7 +196,11 @@ export const TodoOverlay: React.FC = () => {
   useEffect(() => {
     if (!islandEnabled) return undefined;
     setTaskNoticeRoute(islandTaskNoticeRoute);
-    return () => setTaskNoticeRoute(null);
+    return () => {
+      setTaskNoticeRoute(null);
+      // 岛隐藏期间岛内通知既看不到也收不到后续 dismiss，关闭时统一清空，避免重开后冒出旧提示。
+      clearIslandNotices();
+    };
   }, [islandEnabled]);
   /** `${sessionId}:${approvalId}` → 审批通知 id：解答后收起（删卡时由轮询兜底收）。 */
   const approvalToastRef = useRef(new Map<string, string>());

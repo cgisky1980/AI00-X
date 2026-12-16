@@ -65,6 +65,15 @@ export function dismissIslandNotice(id: string): void {
   })
 }
 
+/** 清空全部岛内通知与计时器（关闭灵动岛时调用，避免再次开启时冒出过期提示）。 */
+export function clearIslandNotices(): void {
+  for (const timer of timers.values()) clearTimeout(timer)
+  timers.clear()
+  if (useIslandNoticeStore.getState().notices.length > 0) {
+    useIslandNoticeStore.setState({ notices: [] })
+  }
+}
+
 /** 点击提示行/列表项：执行主操作并收起该通知（与 NotificationItem 行为一致）。 */
 export function runIslandNotice(notice: IslandNotice): void {
   const action = notice.actions?.[0]

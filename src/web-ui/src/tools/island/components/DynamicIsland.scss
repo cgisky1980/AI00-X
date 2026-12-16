@@ -1081,6 +1081,14 @@ html[data-theme-type='light'] {
 .island-chat__scroll [role='log'] { overflow: visible; }
 .island-chat form input { padding: var(--size-gap-2); border-radius: var(--size-radius-lg); }
 .island-chat__notice, .island-chat__target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.island-sidecar .island-chat__notice {
+  display: block;
+  max-width: 100%;
+  color: var(--island-accent);
+  font-size: var(--font-size-xs);
+  &[data-tone='error'] { color: var(--color-error); }
+  &:hover, &:focus-visible { color: var(--island-accent); background: color-mix(in oklab, var(--island-accent) 12%, transparent); }
+}
 .island-chat__intent {
   display: flex; align-items: center; justify-content: space-between; gap: var(--size-gap-2);
   padding: var(--size-gap-1) var(--size-gap-2);

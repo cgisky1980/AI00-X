@@ -41,6 +41,7 @@ import { recordIslandIntent } from '../store/islandDiagnostics'
 import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench, islandTicketKind, liveIslandTickets, type IslandTicketKind } from '../store/conciergeWorkbench'
 import { useWorkbenches } from '@/infrastructure/plugins/workbenchRegistry'
+import { runIslandNotice, useIslandNoticeStore } from '../store/islandNoticeStore'
 import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
@@ -123,6 +124,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const todoLoaded = useTodoStore(s => s.loaded)
   const todoTasks = useTodoStore(s => s.data.tasks)
   const currentTopic = useIslandTopicStore(s => s.timeline)
+  const islandNotices = useIslandNoticeStore(s => s.notices)
+  const primaryIslandNotice = useMemo(() => {
+    const rank = { error: 0, warning: 1, info: 2 } as const
+    return [...islandNotices].sort((a, b) => rank[a.tone] - rank[b.tone] || b.createdAt - a.createdAt)[0]
+  }, [islandNotices])
   const [taskReport, setTaskReport] = useState<{ topicId: string; text: string }>()
   const workbenchPhases = useRef(new Map<string, Ticket['phase']>())
   const recordingRecipient = useRef<string | undefined>(undefined)
@@ -2675,7 +2681,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     </div>
 
     {statusSlot && createPortal(<span className="island-chat__screen-reader-status" role="status">{statusText}</span>, statusSlot)}
-    {anchor && !region && !capturing && (privateReply || clearImages || forgetPlan || noticeText || candidates || pendingPreference || asks.length > 0 && !openAskKey || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
+    {anchor && !region && !capturing && (privateReply || clearImages || forgetPlan || noticeText || candidates || pendingPreference || asks.length > 0 && !openAskKey || primaryIslandNotice && !openAskKey || desk.pendingDesktop) && <IslandSidecar anchor={anchor}>
+    {primaryIslandNotice && !openAskKey && <button className="island-chat__notice" type="button" data-tone={primaryIslandNotice.tone}
+      aria-label={`${primaryIslandNotice.title}：${primaryIslandNotice.message}`}
+      onClick={() => runIslandNotice(primaryIslandNotice)}>
+      {primaryIslandNotice.title} · {primaryIslandNotice.message} · {primaryIslandNotice.actions?.[0]?.label ?? t('islandTasks.gotIt')} ›
+    </button>}
     {clearImages && clearImages === currentTopic?.id && <div className="island-chat__preference" role="group" aria-label="清除截图索引">
       <p>清除本话题全部截图记忆？</p>
       <div>
