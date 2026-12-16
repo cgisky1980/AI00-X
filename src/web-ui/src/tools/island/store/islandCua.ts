@@ -25,8 +25,10 @@ import { islandCuaModel, isLocalEngineModel, takeDecisionLatency } from './islan
 import { matchWindowsByMention, mentionedAppLabel, pickBestWindow } from './islandDispatchRules'
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import {
-  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, friendlyTool,
-  isCuaStopCommand, isDeliveryHint, parseArgs, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary,
+  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, deliveryEventLabel,
+  deliveryForegroundAdvice, formatAppProfileNote, friendlyTool, isCuaStopCommand, isDeliveryHint, mergeProfileLesson,
+  mergeProfileRun, parseArgs, parseDeliveryHint, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary,
+  type CuaAppProfile, type CuaLessonKind,
 } from './islandCuaPolicy'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -186,6 +188,116 @@ interface ExecutionTrace {
   envelopeFallbacks: number
   /** 本轮遥测是否已落盘：停止/换窗口与正常结束可能撞车，只报一次。 */
   reported?: boolean
+  /** 目标窗口的进程名与窗口类：后台投递能力记忆按它们区分。 */
+  processName?: string
+  windowClass?: string
+  /** 本轮已提醒过模型的后台能力限制（窗口类|事件类型），避免重复 steer。 */
+  deliverySteers: Set<string>
+  /** 本轮已经写入软件档案的经验键（避免同一轮把确认次数刷高）。 */
+  profileLessons: Set<string>
+}
+
+/**
+ * 软件操作档案（类似 Skill）：按「窗口类型」= 进程名 + 窗口类 持久沉淀该窗口的
+ * 能力限制、成功做法与失败教训；每轮任务结束追加成败记录，下次操作同类窗口时直接读回注入。
+ * 例如 QQ.exe + Chrome_WidgetWin_1 是 QQ 的档案，Weixin.exe + Qt51514QWindowIcon 是微信的档案。
+ */
+const APP_PROFILES_KEY = 'ai00-x:island-cua-app-profiles'
+const APP_PROFILE_MAX = 30
+const profileKey = (processName: string, windowClass: string) =>
+  `${processName.trim().toLowerCase()}|${windowClass.trim().toLowerCase()}`
+
+function readAppProfiles(): Record<string, CuaAppProfile> {
+  try {
+    if (typeof localStorage === 'undefined') return {}
+    const raw = localStorage.getItem(APP_PROFILES_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as { profiles?: Record<string, CuaAppProfile> }
+    return parsed?.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {}
+  } catch {
+    return {}
+  }
+}
+function writeAppProfiles(profiles: Record<string, CuaAppProfile>) {
+  try {
+    if (typeof localStorage === 'undefined') return
+    const recent = Object.entries(profiles)
+      .sort((a, b) => (b[1].updatedAt ?? 0) - (a[1].updatedAt ?? 0))
+      .slice(0, APP_PROFILE_MAX)
+    localStorage.setItem(APP_PROFILES_KEY, JSON.stringify({ version: 1, profiles: Object.fromEntries(recent) }))
+  } catch {
+    // localStorage 不可用时本次会话继续，下次重新学习。
+  }
+}
+/** 按窗口类型读取操作档案；窗口类缺失时退回该进程最近更新的档案。 */
+export function readAppProfile(processName?: string, windowClass?: string): CuaAppProfile | undefined {
+  const name = processName?.trim()
+  if (!name) return undefined
+  const profiles = readAppProfiles()
+  const cls = windowClass?.trim()
+  if (cls) return profiles[profileKey(name, cls)]
+  return Object.values(profiles)
+    .filter(profile => profile.processName.trim().toLowerCase() === name.toLowerCase())
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+}
+function withAppProfile(processName: string, windowClass: string, change: (profile: CuaAppProfile) => CuaAppProfile) {
+  const name = processName.trim()
+  const cls = windowClass.trim()
+  if (!name || !cls) return
+  const profiles = readAppProfiles()
+  const key = profileKey(name, cls)
+  const profile = profiles[key] ?? { processName: name, windowClass: cls, updatedAt: Date.now(), lessons: [], runs: [] }
+  profiles[key] = { ...change(profile), processName: name, windowClass: cls }
+  writeAppProfiles(profiles)
+}
+/** 追加/合并一条经验（同 key 只累加确认次数）。 */
+function recordAppLesson(processName: string | undefined, windowClass: string | undefined, lesson: { key: string; kind: CuaLessonKind; text: string }) {
+  if (!processName?.trim() || !windowClass?.trim() || !lesson.key) return
+  withAppProfile(processName, windowClass, profile => mergeProfileLesson(profile, lesson, Date.now()))
+}
+/** 同一轮同一个经验只记一次，避免一次任务把次数刷爆。 */
+function recordAppLessonOnce(
+  trace: ExecutionTrace,
+  processName: string | undefined,
+  windowClass: string | undefined,
+  lesson: { key: string; kind: CuaLessonKind; text: string },
+) {
+  const guard = `${profileKey(processName ?? '', windowClass ?? '')}|${lesson.key}`
+  if (trace.profileLessons.has(guard)) return
+  trace.profileLessons.add(guard)
+  recordAppLesson(processName, windowClass, lesson)
+}
+/** 追加本轮任务成败记录。 */
+function recordAppRun(processName: string | undefined, windowClass: string | undefined, run: { ok: boolean; instruction: string; outcome: string }) {
+  if (!processName?.trim() || !windowClass?.trim()) return
+  withAppProfile(processName, windowClass, profile => mergeProfileRun(profile, run, Date.now()))
+}
+/** 工具名 + 参数对应的事件类型（用于把「前台成功」记成可复用经验）。 */
+function deliveryEventKindsOf(tool: string, args: Record<string, unknown>): string[] {
+  const name = tool.split('__').at(-1) ?? tool
+  const kindOf = (stepTool: string) => {
+    if (/^type_text$|^set_value$/i.test(stepTool)) return 'text_input'
+    if (/^scroll$/i.test(stepTool)) return 'mouse_scroll'
+    if (/^(?:double_|right_)?click$/i.test(stepTool)) return 'mouse_click'
+    if (/^(?:hotkey|press_key)$/i.test(stepTool)) return 'key_input'
+    return ''
+  }
+  if (name === 'run_steps') {
+    const steps = Array.isArray(args.steps) ? args.steps : []
+    const kinds = new Set<string>()
+    for (const raw of steps) {
+      if (!raw || typeof raw !== 'object') continue
+      const step = raw as { tool?: unknown; args?: Record<string, unknown> }
+      const foreground = args.foreground_fallback === true || step.args?.delivery_mode === 'foreground'
+      if (!foreground) continue
+      const kind = kindOf(String(step.tool ?? ''))
+      if (kind) kinds.add(kind)
+    }
+    return [...kinds]
+  }
+  if (args.delivery_mode !== 'foreground' && name !== 'run_steps') return []
+  const kind = kindOf(name)
+  return kind ? [kind] : []
 }
 
 /** P1.1：一轮 CUA 的阶段耗时（毫秒），整轮结束或超时时一次性落盘。 */
@@ -827,11 +939,36 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     const failed = envelope ? !envelope.success : engineFailed
     const errorText = envelope?.error?.message ?? value.trim().slice(0, 180) ?? '失败'
     if (failed) {
+      const hintText = `${value}\n${errorText}`
       const okSteps = runStepsOkCount(value)
-      if (isDeliveryHint(`${value}\n${errorText}`)) {
-        // 能力提示：后台通道不支持该输入，模型按提示改前台重试即可，不算失败。
-        narrate('后台输入用不了，我换前台再试一次')
-        updateTicket(ticket.id, t => ({ ...t, waiting: PROGRESS_PREFIX + '后台输入不可用，改前台重试…' }))
+      if (isDeliveryHint(hintText)) {
+        // 能力提示：后台通道不支持这类事件，模型改前台重试即可，不算失败；
+        // 同时写进该软件的操作档案，下次任务直接走前台，不再重复踩坑。
+        const hint = parseDeliveryHint(hintText)
+        const windowClass = hint?.windowClass ?? trace.windowClass ?? ''
+        const eventKind = hint?.eventKind
+        const label = deliveryEventLabel(eventKind)
+        if (eventKind) {
+          recordAppLessonOnce(trace, trace.processName ?? ticket.cua?.processName, windowClass, {
+            key: `delivery:${windowClass.toLowerCase()}:${eventKind}`,
+            kind: 'capability',
+            text: `不支持后台 ${eventKind}（${label}${windowClass ? `，窗口类 ${windowClass}` : ''}）：${deliveryForegroundAdvice(eventKind)}`,
+          })
+          const steerKey = `${windowClass}|${eventKind}`
+          if (!trace.deliverySteers.has(steerKey)) {
+            trace.deliverySteers.add(steerKey)
+            void dshSession.prompt(
+              sessionId,
+              `已记入该软件的操作档案：窗口类 ${windowClass || '未知'} 不支持 ${eventKind}（${label}）的后台投递。`
+                + `本轮后续的 ${eventKind} 动作请直接用 delivery_mode:"foreground"（run_steps 可在对应步骤里传 delivery_mode:"foreground"，或在顶层设 "foreground_fallback": true），不要再先试后台；其他事件仍可先试后台。`,
+              { mode: 'steer' },
+            ).catch(() => {})
+          }
+          narrate(`这个窗口后台${label}不了，我换前台再试，已经记进它的操作档案了，下次直接走前台`)
+        } else {
+          narrate('这个窗口后台投递不了，我换前台再试一次')
+        }
+        updateTicket(ticket.id, t => ({ ...t, waiting: PROGRESS_PREFIX + `后台${label}不可用，改前台重试…` }))
       } else if (okSteps > 0) {
         // 批量步骤部分生效：不能整步播报成失败；保留回执里的观察供验收。
         trace.error = undefined
@@ -845,6 +982,17 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       } else {
         trace.error = friendlyTool(tool) + '：' + errorText
         narrate('嗯，这一步没成功，我调整一下')
+        // 失败教训也沉淀到该软件档案（瞬时超时不记，避免污染经验）。
+        const errorLine = errorText.replace(/\s+/g, ' ').trim()
+        if (errorLine && !/timeout|timed out|超时/i.test(errorLine)) {
+          const toolName = tool.split('__').at(-1) ?? tool
+          const clipped = Array.from(errorLine).slice(0, 70).join('')
+          recordAppLessonOnce(trace, trace.processName ?? ticket.cua?.processName, trace.windowClass, {
+            key: `fail:${toolName}:${clipped.replace(/\d+/g, '#')}`,
+            kind: 'failure',
+            text: `失败教训：${friendlyTool(tool)} 报「${clipped}」，遇到同样报错时先换方式，不要重复同一操作`,
+          })
+        }
         // 有些动作报错后界面其实已经变化，观察仍送给验收，避免把成功操作判死。
         recordObservation(trace, call, id, tool, value)
       }
@@ -854,6 +1002,25 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       monitor(sessionId, ticket)
       // 工具回执即时回显：waiting 写当前动作，progressSteps 留最近 8 步。
       const summary = envelope?.summary?.trim() || toolSummary(tool, call.args)
+      // 成功经验沉淀：空/截断的 UIA 树、前台投递成功都记进该软件档案。
+      const appProcess = trace.processName ?? ticket.cua?.processName
+      if (/elements=0\b/i.test(value)) {
+        recordAppLessonOnce(trace, appProcess, trace.windowClass, {
+          key: 'uia:empty', kind: 'capability',
+          text: '该窗口 UIA 元素树常为空（elements=0）：不要反复重读树，直接看截图按像素坐标操作',
+        })
+      } else if (/PARTIAL TREE/i.test(value)) {
+        recordAppLessonOnce(trace, appProcess, trace.windowClass, {
+          key: 'uia:partial', kind: 'capability',
+          text: '窗口元素树可能被截断（PARTIAL TREE）：找不到控件时用 query 缩小范围或直接看截图，不要反复全量重读',
+        })
+      }
+      for (const eventKind of deliveryEventKindsOf(tool, call.args)) {
+        recordAppLessonOnce(trace, appProcess, trace.windowClass, {
+          key: `foreground-ok:${eventKind}`, kind: 'success',
+          text: `前台 ${eventKind}（${deliveryEventLabel(eventKind)}）投递已成功：今后该窗口的这类事件可以直接走前台`,
+        })
+      }
       updateTicket(ticket.id, t => ({
         ...t,
         waiting: PROGRESS_PREFIX + summary,
@@ -964,6 +1131,12 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
             : '搞定，已经核对过了：' + verifiedResult,
       { interrupt: true, maxChars: 500 },
     )
+    // 本轮成败记入该软件的操作档案（下次任务注入，逐步沉淀为类似 Skill 的经验）。
+    recordAppRun(trace?.processName ?? ticket.cua?.processName, trace?.windowClass, {
+      ok: !failureNote,
+      instruction: ticket.cua?.instruction ?? ticket.goal?.request ?? ticket.request ?? '',
+      outcome: failureNote ? String(failureNote) : softDone ? softResult : (report || evidenceText || '已完成'),
+    })
   }
 }
 
@@ -1718,6 +1891,10 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     timeoutMs, startedAt: Date.now(), tools: [], timeouts: [], parallelOverlaps: 0,
     actionRepeats: new Map(),
     ticketId,
+    processName: context.processName,
+    windowClass: context.className,
+    deliverySteers: new Set(),
+    profileLessons: new Set(),
     firstResponseSeen: false,
     envelopeHits: 0,
     envelopeFallbacks: 0,
@@ -1762,12 +1939,14 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
   // CUA 的 get_window_state 截图按长边约 1568 缩放（与窗口物理尺寸不同）。
   // 不在任务书里写清截图坐标空间时，模型会拿上面的物理尺寸（如 1828×1700）换算，
   // click x/y 系统性偏大 10%~16%，正好落到目标行的下方/右方。
+  const appProfileNote = formatAppProfileNote(readAppProfile(context.processName, context.className))
   const brief = [
     `用户指令：${text}`,
     ...(ticket.handoff ? ['本轮仅负责获取材料，最终交付由后续工作台处理。请在回复中完整给出读取的材料。'] : []),
     `本次操作的窗口「${context.title}」（进程 ${context.processName}，HWND ${context.windowId}，`
       + `${context.rect.width}×${context.rect.height} @ ${context.rect.left},${context.rect.top}）；`
       + `工作目录：${projectDir}${entry.projectId || entry.dirPicked ? '' : '（岛内工作区）'}。只能操作这个窗口、只能写这个目录。`,
+    ...(appProfileNote ? [appProfileNote] : []),
     `截图坐标空间：mcp__cua_driver__get_window_state 返回的截图长边约 1568 像素，精确宽高以工具回执里的「Screenshot size: WxH px」为准（微信等窗口常见 1568×1465）。`
       + `click / double_click / right_click / drag / scroll 的 x/y 必须使用这张截图自身的像素坐标（左上角 0,0），`
       + `不要用窗口物理尺寸 ${context.rect.width}×${context.rect.height} 或屏幕坐标换算。`

@@ -236,6 +236,143 @@ export function isDeliveryHint(text: string): boolean {
 }
 
 /**
+ * 从后台投递失败回执里解析窗口类与事件类型。
+ *
+ * 例：`Background delivery is not available for target window class
+ * 'Chrome_WidgetWin_1' on this event kind (text_input)` → `{ windowClass: 'Chrome_WidgetWin_1', eventKind: 'text_input' }`。
+ * 宿主按「窗口类 + 事件类型」记住该能力，下次对同一类窗口直接走前台。
+ */
+export function parseDeliveryHint(text: string): { windowClass?: string; eventKind?: string } | undefined {
+  if (!isDeliveryHint(text)) return undefined
+  const hit = /target window class ['"]([^'"]+)['"][^()\n]*\(([^)]+)\)/i.exec(text)
+  if (!hit) return {}
+  const windowClass = hit[1].trim()
+  const eventKind = hit[2].trim().toLowerCase().replace(/\s+/g, '_')
+  return { ...(windowClass ? { windowClass } : {}), ...(eventKind ? { eventKind } : {}) }
+}
+
+/** 后台投递事件类型的中文叫法（播报与记忆说明共用）。 */
+export function deliveryEventLabel(eventKind?: string): string {
+  switch (eventKind) {
+    case 'text_input': return '输入文字'
+    case 'mouse_scroll': return '滚动'
+    case 'mouse_click': return '点击'
+    case 'key':
+    case 'keyboard':
+    case 'key_input':
+      return '按键'
+    default:
+      return eventKind ? `操作（${eventKind}）` : '操作'
+  }
+}
+
+/** 后台投递不可用时该用哪种前台写法（写进软件操作档案的结论）。 */
+export function deliveryForegroundAdvice(eventKind?: string): string {
+  switch (eventKind) {
+    case 'text_input':
+      return '输入文字请直接 type_text（或 run_steps 对应步骤）传 delivery_mode:"foreground"，不要在后台失败后再重试'
+    case 'mouse_scroll':
+      return '滚动请直接 scroll（或 run_steps 对应步骤）传 delivery_mode:"foreground"；run_steps 也可在顶层设 "foreground_fallback": true'
+    default:
+      return '这类动作请直接传 delivery_mode:"foreground"（run_steps 可在对应步骤传或在顶层设 "foreground_fallback": true）'
+  }
+}
+
+export type CuaLessonKind = 'capability' | 'success' | 'failure'
+export interface CuaProfileLesson {
+  /** 归一化唯一键：同一结论重复出现只累加确认次数。 */
+  key: string
+  kind: CuaLessonKind
+  /** 给模型看的一句话结论（简短、可直接执行）。 */
+  text: string
+  /** 该结论被确认/遇到的次数。 */
+  hits: number
+  updatedAt: number
+}
+export interface CuaProfileRun {
+  at: number
+  ok: boolean
+  instruction: string
+  outcome: string
+}
+export interface CuaAppProfile {
+  processName: string
+  /** 窗口类名：与进程名一起唯一确定一种「窗口类型」档案（QQ.exe 与微信互不混用）。 */
+  windowClass: string
+  updatedAt: number
+  lessons: CuaProfileLesson[]
+  runs: CuaProfileRun[]
+}
+
+const PROFILE_LESSON_LIMIT = 8
+const PROFILE_RUN_LIMIT = 5
+const LESSON_WEIGHT: Record<CuaLessonKind, number> = { capability: 0, success: 1, failure: 2 }
+
+/** 把一条经验并入软件档案：同 key 去重计数，按「能力限制 > 成功做法 > 失败教训」保留前 8 条。 */
+export function mergeProfileLesson(
+  profile: CuaAppProfile,
+  lesson: { key: string; kind: CuaLessonKind; text: string },
+  now: number,
+): CuaAppProfile {
+  const existing = profile.lessons.find(item => item.key === lesson.key)
+  const lessons = existing
+    ? profile.lessons.map(item => item.key === lesson.key
+      ? { ...item, kind: lesson.kind, text: lesson.text, hits: item.hits + 1, updatedAt: now }
+      : item)
+    : [...profile.lessons, { ...lesson, hits: 1, updatedAt: now }]
+  const kept = [...lessons].sort((a, b) =>
+    LESSON_WEIGHT[a.kind] - LESSON_WEIGHT[b.kind] || b.hits - a.hits || b.updatedAt - a.updatedAt
+  ).slice(0, PROFILE_LESSON_LIMIT)
+  return { ...profile, lessons: kept, updatedAt: now }
+}
+
+/** 记录一轮任务结果（成功/未成 + 一句话结果），只保留最近 5 条。 */
+export function mergeProfileRun(
+  profile: CuaAppProfile,
+  run: { ok: boolean; instruction: string; outcome: string },
+  now: number,
+): CuaAppProfile {
+  const clip = (text: string, max: number) => {
+    const value = text.replace(/\s+/g, ' ').trim()
+    const chars = Array.from(value)
+    return chars.length > max ? `${chars.slice(0, max).join('')}…` : value
+  }
+  return {
+    ...profile,
+    updatedAt: now,
+    runs: [...profile.runs, {
+      at: now,
+      ok: run.ok,
+      instruction: clip(run.instruction, 48),
+      outcome: clip(run.outcome, 96),
+    }].slice(-PROFILE_RUN_LIMIT),
+  }
+}
+
+/**
+ * 把某软件的操作档案压成任务书里的一段「类似 Skill 的经验」。
+ *
+ * 只注入已经沉淀下来的结论与最近成败记录，让界面代理下一次避开已知坑、
+ * 复用已验证做法；没有档案时返回空串（任务书不出现这一段）。
+ */
+export function formatAppProfileNote(profile: CuaAppProfile | undefined): string {
+  if (!profile) return ''
+  const lessons = [...profile.lessons]
+    .sort((a, b) => LESSON_WEIGHT[a.kind] - LESSON_WEIGHT[b.kind] || b.hits - a.hits || b.updatedAt - a.updatedAt)
+    .slice(0, PROFILE_LESSON_LIMIT)
+  const runs = [...profile.runs].sort((a, b) => b.at - a.at).slice(0, 2)
+  if (!lessons.length && !runs.length) return ''
+  const target = [profile.processName, profile.windowClass].filter(Boolean).join(' · ')
+  const parts = [`软件操作档案（${target}，按窗口类型独立沉淀并持续更新，类似该软件的操作 Skill；仅供参考，与当前界面不符时以当前观察为准；若其中记录某个事件不支持后台投递，则直接按记录走前台，优先于默认「先试后台」规则）：`]
+  if (lessons.length) parts.push(...lessons.map(item => `- ${item.text}${item.hits > 1 ? `（已确认 ${item.hits} 次）` : ''}`))
+  if (runs.length) {
+    parts.push('最近操作记录：')
+    for (const run of runs) parts.push(`- ${run.ok ? '成功' : '未成功'}：${run.instruction}${run.outcome ? ` → ${run.outcome}` : ''}`)
+  }
+  return parts.join('\n')
+}
+
+/**
  * `run_steps` 回执里已经成功执行的步数：用于区分「整批失败」和「部分步骤已生效」，
  * 后者不能整步播报成失败，否则用户会看到前面步骤明明生效了却说失败。
  */

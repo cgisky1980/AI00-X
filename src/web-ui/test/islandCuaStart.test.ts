@@ -6,6 +6,15 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(), prompt: vi.fn(), create: vi.fn(), list: vi.fn(), verify: vi.fn(), appendMessage: vi.fn(), ticket: {} as Ticket,
   frame: undefined as unknown as (frame: DshMuxFrame, rpc: string) => Promise<void>,
 }))
+const storage = vi.hoisted(() => {
+  const map = new Map<string, string>()
+  return {
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => { map.set(key, value) },
+    removeItem: (key: string) => { map.delete(key) },
+    clear: () => map.clear(),
+  }
+})
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn().mockResolvedValue(() => {}) }))
 vi.mock('@/shared/utils/logger', () => ({
@@ -49,6 +58,9 @@ import { answerIslandCua, startIslandCua, stopIslandCua, subscribeIslandCuaNarra
 
 beforeEach(() => {
   vi.clearAllMocks()
+  storage.clear()
+  vi.stubGlobal('localStorage', storage)
+  mocks.prompt.mockResolvedValue(undefined)
   mocks.verify.mockRejectedValue(Error())
   mocks.ticket = { id: 't', notes: [] } as unknown as Ticket
   mocks.invoke.mockImplementation(async command => command === 'island_list_windows' ? [] : command === 'island_cua_workspace' ? 'C:/island' :
@@ -307,4 +319,54 @@ it('验收引文与界面文本仅空格差异也算匹配，并汇报代理正�
   expect(mocks.ticket.result).not.toContain('已核验')
   expect(lines.some(line => line.includes('群里在聊 G1n state tuning'))).toBe(true)
   expect(mocks.appendMessage).toHaveBeenCalledWith('topic-1', expect.objectContaining({ kind: 'chat' }))
+})
+
+it('QQ 后台输入不可用会写入该软件的操作档案，本轮改前台并在下次任务注入档案', async () => {
+  const qq = { windowId: '0x1096C', title: 'QQ', processName: 'QQ.exe', processId: 17672, className: 'Chrome_WidgetWin_1', rect: { left: 0, top: 0, width: 1923, height: 1633 } }
+  mocks.invoke.mockImplementation(async command => command === 'island_list_windows' ? [] : command === 'island_cua_workspace' ? 'C:/island' : qq)
+  const lines: string[] = []
+  const unsubscribe = subscribeIslandCuaNarration(line => lines.push(line.text))
+  try {
+    expect(await startIslandCua('t', '看看群里在聊什么')).toBe('started')
+    const hint = 'Error: run_steps: step 1 of 1 failed; 0 step(s) ran before it, 0 not run\n 1. type_text ERROR (action): Background delivery is not available for target window class \'Chrome_WidgetWin_1\' on this event kind (text_input). Retry this action with delivery_mode:"foreground";'
+    await event('tool/call', { name: 'mcp__cua_driver__run_steps', callId: 'type', arguments: JSON.stringify({ steps: [{ tool: 'type_text', args: { text: 'hi' } }] }) })
+    await event('tool/result', { error: 'failed', message: { source: { callId: 'type' }, isError: true, content: [{ type: 'text', text: hint, isError: true }] } })
+    expect(mocks.prompt).toHaveBeenCalledWith('session', expect.stringContaining('已记入该软件的操作档案'), { mode: 'steer' })
+    // 改前台成功后也记成成功经验
+    await event('tool/call', { name: 'mcp__cua_driver__run_steps', callId: 'fg', arguments: JSON.stringify({ steps: [{ tool: 'type_text', args: { text: 'hi', delivery_mode: 'foreground' } }] }) })
+    await event('tool/result', { message: { source: { callId: 'fg' }, content: [{ type: 'text', text: 'run_steps: 1/1 steps ok' }] } })
+    await mocks.frame({ type: 'session/assistant-stream', sessionId: 'session', live: { text: '已输入文字。' } } as DshMuxFrame, 'rpc')
+    await event('turn/end', {})
+  } finally {
+    unsubscribe()
+  }
+  expect(lines.some(line => line.includes('已经记进它的操作档案'))).toBe(true)
+  const parsed = JSON.parse(storage.getItem('ai00-x:island-cua-app-profiles') ?? '{}') as {
+    profiles: Record<string, { processName: string; windowClass: string; lessons: Array<{ key: string; kind: string; text: string; hits: number }>; runs: Array<{ ok: boolean; instruction: string }> }>
+  }
+  const profile = parsed.profiles['qq.exe|chrome_widgetwin_1']
+  expect(profile).toBeTruthy()
+  expect(profile.processName).toBe('QQ.exe')
+  expect(profile.windowClass).toBe('Chrome_WidgetWin_1')
+  expect(profile.lessons.some(item => item.key.includes('text_input') && item.kind === 'capability' && item.text.includes('delivery_mode:"foreground"'))).toBe(true)
+  expect(profile.lessons.some(item => item.key === 'foreground-ok:text_input' && item.kind === 'success')).toBe(true)
+  expect(profile.runs.at(-1)?.ok).toBe(true)
+})
+
+it('新任务任务书按窗口类型注入进化操作档案，直接提示走前台', async () => {
+  storage.setItem('ai00-x:island-cua-app-profiles', JSON.stringify({ version: 1, profiles: { 'qq.exe|chrome_widgetwin_1': {
+    processName: 'QQ.exe', windowClass: 'Chrome_WidgetWin_1', updatedAt: 1,
+    lessons: [{ key: 'delivery:chrome_widgetwin_1:text_input', kind: 'capability', text: '不支持后台 text_input（输入文字）：输入文字请直接 type_text（或 run_steps 对应步骤）传 delivery_mode:"foreground"', hits: 2, updatedAt: 1 }],
+    runs: [{ at: 1, ok: true, instruction: '在 QQ 找群', outcome: '已打开群聊' }],
+  } } }))
+  const qq = { windowId: '0x1096C', title: 'QQ', processName: 'QQ.exe', processId: 17672, className: 'Chrome_WidgetWin_1', rect: { left: 0, top: 0, width: 1923, height: 1633 } }
+  mocks.invoke.mockImplementation(async command => command === 'island_list_windows' ? [] : command === 'island_cua_workspace' ? 'C:/island' : qq)
+  expect(await startIslandCua('t', '看看群里在聊什么')).toBe('started')
+  const briefCall = mocks.prompt.mock.calls.find(call => (call[2] as { requestId?: string } | undefined)?.requestId === 't')
+  expect(briefCall).toBeTruthy()
+  const brief = String(briefCall![1])
+  expect(brief).toContain('软件操作档案（QQ.exe · Chrome_WidgetWin_1')
+  expect(brief).toContain('delivery_mode:"foreground"')
+  expect(brief).toContain('已确认 2 次')
+  expect(brief).toContain('最近操作记录')
 })

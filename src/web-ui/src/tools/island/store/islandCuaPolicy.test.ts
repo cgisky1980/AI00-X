@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout,
-  friendlyTool, isCuaStopCommand, isDeliveryHint, parseArgs, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary,
+  deliveryEventLabel, deliveryForegroundAdvice, formatAppProfileNote, friendlyTool, isCuaStopCommand, isDeliveryHint,
+  mergeProfileLesson, mergeProfileRun, parseArgs, parseDeliveryHint, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary,
 } from './islandCuaPolicy'
 
 describe('P2.2 工作流总超时表', () => {
@@ -200,5 +201,42 @@ describe('工具名与参数解析', () => {
     expect(runStepsOkCount('Error: run_steps: step 2 of 2 failed; 1 step(s) ran before it, 0 not run')).toBe(1)
     expect(runStepsOkCount('Error: run_steps: step 1 of 1 failed; 0 step(s) ran before it, 0 not run')).toBe(0)
     expect(runStepsOkCount('Error: window not found')).toBe(0)
+  })
+})
+
+describe('软件操作档案（类似 Skill 的经验沉淀）', () => {
+  const hint = 'Error: run_steps: step 1 of 1 failed\n1. type_text ERROR (action): Background delivery is not available for target window class \'Chrome_WidgetWin_1\' on this event kind (text_input). Retry this action with delivery_mode:"foreground"'
+
+  it('从后台不可用回执解析窗口类与事件类型', () => {
+    expect(parseDeliveryHint(hint)).toEqual({ windowClass: 'Chrome_WidgetWin_1', eventKind: 'text_input' })
+    expect(parseDeliveryHint('Error: window not found')).toBeUndefined()
+    expect(deliveryEventLabel('mouse_scroll')).toBe('滚动')
+    expect(deliveryForegroundAdvice('text_input')).toContain('delivery_mode:"foreground"')
+  })
+
+  it('同一经验合并计数，只保留最近 5 条成败记录并压缩成任务书提示', () => {
+    const base = { processName: 'QQ.exe', windowClass: 'Chrome_WidgetWin_1', updatedAt: 1, lessons: [], runs: [] }
+    const lesson = {
+      key: 'delivery:chrome_widgetwin_1:text_input',
+      kind: 'capability' as const,
+      text: `不支持后台 text_input（输入文字）：${deliveryForegroundAdvice('text_input')}`,
+    }
+    const once = mergeProfileLesson(base, lesson, 10)
+    const twice = mergeProfileLesson(once, lesson, 20)
+    expect(twice.lessons[0].hits).toBe(2)
+    let profile = twice
+    for (let index = 0; index < 7; index++) {
+      profile = mergeProfileRun(profile, { ok: index % 2 === 0, instruction: `指令 ${index}`, outcome: `结果 ${index}` }, 30 + index)
+    }
+    expect(profile.runs).toHaveLength(5)
+    expect(profile.runs[0].instruction).toBe('指令 2')
+    const note = formatAppProfileNote(profile)
+    expect(note).toContain('软件操作档案（QQ.exe · Chrome_WidgetWin_1')
+    expect(note).toContain('delivery_mode:"foreground"')
+    expect(note).toContain('已确认 2 次')
+    expect(note).toContain('最近操作记录')
+    expect(note).toContain('成功')
+    expect(note).toContain('未成功')
+    expect(formatAppProfileNote(undefined)).toBe('')
   })
 })
