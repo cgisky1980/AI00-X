@@ -219,7 +219,9 @@ const idempotentTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browse
  */
 function recordObservation(trace: ExecutionTrace, call: ToolCallTracker, id: string, tool: string, value: string) {
   if (call.revision !== trace.revision || !value.trim()) return
-  if (!readTool.test(tool) && !/(?:^|\n)observation:/i.test(value)) return
+  // `run_steps` 的 observe 块可能跟在上一步结果同一行（"1. click ok ... observation: ..."），
+  // 不能要求 observation: 必须在行首，否则最后一步的观察会被漏掉。
+  if (!readTool.test(tool) && !/\bobservation\s*:/i.test(value)) return
   trace.observations = trace.observations.map(o => ({ ...o, text: clipObservation(o.text) }))
   trace.observations.push({
     id, tool, index: trace.tools.length, revision: call.revision,
@@ -859,7 +861,14 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       reportTelemetry(trace, evidence ? 'verified' : error ? 'turn-error' : 'unverified')
     }
     if (ticketOf(sessionId)?.phase === 'stopped' || !ticketOf(sessionId)) return
-    const blocked = error || (!evidence && (trace?.error || trace?.timeouts.at(-1) || '尚未从界面观察中核实用户要求的结果'))
+    const hardFailure = error || trace?.error || trace?.timeouts.at(-1)
+    // 真正执行过写操作（只读观察不算动作）：只有代理自述或只读取不能算「已操作」。
+    const acted = Boolean(trace?.tools.some(item => !observeTool.test(item.tool)))
+    // 本轮正常结束、没有报错且确实执行了写操作，但自动验收没能从文字观察里核实
+    // （例如微信等 Qt 窗口 UIA 树为空，证据只在截图里）：不直接判「未能完成操作」，
+    // 改成「已执行完，请你核对一下结果」，不能把已经成功的操作直接说成失败。
+    const softDone = !hardFailure && !ticket.handoff && !evidence && acted
+    const blocked = hardFailure || (!evidence && !softDone && '尚未从界面观察中核实用户要求的结果')
     let taskId: string | undefined
     let handoffFailure: string | undefined
     if (!blocked && ticket.handoff) {
@@ -875,6 +884,9 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         if (topicId) useIslandTopicStore.getState().linkTask(topicId, task.id)
       }
     }
+    // 未自动核验的完成态：去掉代理自述里的「已核验：」前缀，避免被完成态展示逻辑误裁掉提示语。
+    const checkSummary = output.replace(/已核验[:：]\s*/g, '').trim()
+    const checkNote = '界面操作已执行完，请你核对一下结果。'
     updateTicket(ticket.id, t => {
       if (blocked || handoffFailure) {
         return transition({
@@ -883,6 +895,14 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           notes: [...t.notes, handoffFailure ?? `界面代理失败：${blocked}`].slice(-20),
         }, 'failed')
       }
+      if (softDone) {
+        return transition({
+          ...t,
+          waiting: undefined,
+          result: checkSummary ? `${checkNote}\n${checkSummary}` : checkNote,
+          notes: [...t.notes, checkNote].slice(-20),
+        }, 'done')
+      }
       return transition({
         ...t,
         waiting: undefined,
@@ -890,11 +910,17 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         result: taskId ? output + '\n材料已交给工作台，等待交付。' : String(evidence),
       }, taskId ? 'queued' : 'done')
     })
-    publish(ticket, blocked || handoffFailure ? '未能确认目标已完成：' + (blocked || handoffFailure) : taskId ? '材料已核验，已交给工作台。' : String(evidence))
+    publish(
+      ticket,
+      blocked || handoffFailure ? '未能确认目标已完成：' + (blocked || handoffFailure)
+        : softDone ? checkNote.replace(/。$/, '') + (checkSummary ? '：' + checkSummary : '。')
+          : taskId ? '材料已核验，已交给工作台。' : String(evidence),
+    )
     narrate(
       blocked || handoffFailure ? '未能完成操作：' + (blocked || handoffFailure)
-        : taskId ? '操作完成，材料已核验并已交给工作台'
-          : '操作完成。' + String(evidence),
+        : softDone ? '操作已执行完，请你核对一下结果'
+          : taskId ? '操作完成，材料已核验并已交给工作台'
+            : '操作完成。' + String(evidence),
       { interrupt: true },
     )
   }

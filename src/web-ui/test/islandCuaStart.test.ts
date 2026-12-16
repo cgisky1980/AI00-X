@@ -237,5 +237,23 @@ it.each(['只有代理自述', '观察后又输入', '引用不匹配', '有已�
     complete: true, evidenceId: 'read', quote: scenario === '引用不匹配' ? '不存在的引文' : sent, summary: '已回复 BO。',
   }) })
   await event('turn/end', {})
-  expect(mocks.ticket.phase).toBe(scenario === '有已发送回执' ? 'done' : 'failed')
+  // 只有自述/只读取且验收不通过 → 仍判失败；已执行写操作但验收没确认 → 完成态请用户核对。
+  expect(mocks.ticket.phase).toBe(scenario === '有已发送回执' || scenario === '观察后又输入' ? 'done' : 'failed')
+  if (scenario === '观察后又输入') expect(mocks.ticket.result).toContain('核对')
+})
+
+it('操作已执行但界面文字无法核验（Qt 窗口 UIA 为空）：完成态提示核对，不报未能完成操作', async () => {
+  await startIslandCua('t', '在会话里找到刘潇并打开聊天')
+  await mocks.frame({ type: 'session/assistant-stream', sessionId: 'session', live: { text: '在微信会话列表中找到了“刘潇”，已打开与他的聊天窗口。已核验：微信会话标题为“刘潇”。' } } as DshMuxFrame, 'rpc')
+  await tool('mcp__cua_driver__get_window_state', 'read', 'window_id=1247656 pid=56392 elements=0 snapshot_id=s00000001 Screenshot size: 1568x1465 px')
+  await tool('mcp__cua_driver__run_steps', 'send', 'run_steps: 1/1 steps ok 1. click ok: Sent, effect not verified: Posted click to pid 56392. observation: no change since s00000001 window_id=1247656 elements=0 Screenshot size: 1568x1465 px')
+  mocks.verify.mockClear()
+  mocks.verify.mockResolvedValue({ text: '{"complete":false,"reason":"观察文本里没有刘潇"}' })
+  await event('turn/end', {})
+  // 最后一步 run_steps 同一行里的 observation 也要进入验收观察。
+  expect(mocks.verify).toHaveBeenCalledWith(expect.objectContaining({ userPrompt: expect.stringContaining('observation: no change') }))
+  expect(mocks.ticket.phase).toBe('done')
+  expect(mocks.ticket.result).toContain('核对')
+  expect(mocks.ticket.result).toContain('刘潇')
+  expect(mocks.ticket.result).not.toContain('已核验：')
 })
