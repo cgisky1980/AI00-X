@@ -552,6 +552,7 @@ pub async fn run() {
             island_capture_window_at_cursor,
             island_summon::island_capture_region,
             island_summon::island_read_attachments,
+            island_summon::island_read_image,
             island_summon::island_read_document,
             island_cua_workspace,
             island_telemetry::island_cua_telemetry,

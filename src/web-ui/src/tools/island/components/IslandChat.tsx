@@ -105,6 +105,9 @@ export type IslandVoiceMode = 'idle' | 'listening' | 'processing' | 'speaking'
 
 const unfinished = (item: Ticket) => active(item) && item.phase !== 'failed'
 
+/** 可作为图片理解附件读取的文件扩展名（与后端 island_read_image 支持范围一致）。 */
+const IMAGE_FILE_PATTERN = /\.(?:png|jpe?g|webp|gif|bmp)$/i
+
 const conversationText = (message: IslandTopicMessage) => message.role === 'assistant'
   ? stripIslandToolCalls(message.text) || '这条回复未完成，请重试。'
   : message.text
@@ -995,7 +998,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       })
       const prompt = [turnContext.memoryText, requestText, materialText].filter(Boolean).join('\n\n')
       const images: { type: 'image_url'; image_url: { url: string } }[] = []
-      const attachedImages = materials.flatMap(item => item.image ? [item.image] : []).slice(-4)
+      // 文件路径里的图片（文件选择 / 资源管理器选中）也读成图片附件，统一走远端视觉；
+      // 读取失败（太大/损坏）则保留路径文本，不影响其它附件。
+      const pathImages: string[] = []
+      for (const path of paths.filter(item => IMAGE_FILE_PATTERN.test(item)).slice(0, 4)) {
+        const dataUrl = await invoke<string>('island_read_image', { path }).catch(() => '')
+        if (dataUrl) pathImages.push(dataUrl)
+      }
+      const attachedImages = [
+        ...materials.flatMap(item => item.image ? [item.image] : []),
+        ...pathImages,
+      ].slice(-4)
       const perImageBudget = Math.max(180_000, Math.floor(700_000 / Math.max(1, attachedImages.length)))
       for (const url of attachedImages) {
         images.push({ type: 'image_url', image_url: { url: await prepareVisionImage(url, perImageBudget) } })
@@ -2139,7 +2152,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const { open } = await import('@tauri-apps/plugin-dialog')
       const paths = await open({ multiple: true, directory: false })
       if (!paths) return
-      for (const path of paths) addAttachment({ label: path.split(/[\\/]/).at(-1) || path, files: [path] })
+      for (const path of paths) {
+        const name = path.split(/[\\/]/).at(-1) || path
+        if (IMAGE_FILE_PATTERN.test(path)) {
+          try {
+            const image = await invoke<string>('island_read_image', { path })
+            addAttachment({ label: name, image })
+            continue
+          } catch (e) { setError(String(e)) }
+        }
+        addAttachment({ label: name, files: [path] })
+      }
     } catch (e) { setError(String(e)) }
   }
 

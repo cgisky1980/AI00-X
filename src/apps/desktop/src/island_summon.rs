@@ -77,6 +77,44 @@ pub async fn island_read_attachments(paths: Vec<String>) -> Result<Vec<String>, 
     .map_err(|error| error.to_string())
 }
 
+/// 把图片文件读成 data URL，供灵动岛作为图片附件发给远端视觉模型。
+/// 只接受常见位图格式并限制大小；失败时前端仍按普通文件路径处理。
+#[tauri::command]
+pub async fn island_read_image(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        const MAX_BYTES: u64 = 24 * 1024 * 1024;
+        let file = std::path::Path::new(&path);
+        if !file.is_absolute() {
+            return Err("仅支持绝对路径图片".to_string());
+        }
+        let extension = file
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mime = match extension.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            _ => return Err("仅支持 png/jpg/jpeg/webp/gif/bmp 图片".to_string()),
+        };
+        let metadata = std::fs::metadata(file).map_err(|error| format!("无法读取图片：{error}"))?;
+        if !metadata.is_file() {
+            return Err("不是有效的图片文件".to_string());
+        }
+        if metadata.len() > MAX_BYTES {
+            return Err(format!("图片过大（最大 {} MB）", MAX_BYTES / 1024 / 1024));
+        }
+        let bytes = std::fs::read(file).map_err(|error| format!("无法读取图片：{error}"))?;
+        Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 pub async fn island_read_document(
     window_id: String,
