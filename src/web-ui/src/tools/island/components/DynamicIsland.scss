@@ -1237,7 +1237,8 @@ html[data-theme-type='light'] {
   }
 }
 .island-material-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-body:has(.island-shell--capturing) .island-sidecar { visibility: hidden; }
+body:has(.island-shell--capturing) .island-sidecar,
+body:has(.island-shell--capturing) .island-chat__attachments { visibility: hidden; }
 .island-chat__state {
   display: flex;
   align-items: center;
