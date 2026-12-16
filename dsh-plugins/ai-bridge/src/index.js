@@ -15,6 +15,8 @@
  * StreamChunk ↔ OpenAI SSE chunks。业务智能全部在宿主（Rust）侧。
  */
 
+import { Buffer } from "node:buffer";
+
 const name = "ai00-x-ai-bridge";
 const inject = ["llm"];
 
@@ -48,57 +50,273 @@ const INTERNAL_MODELS = [
 ];
 
 // ---------------------------------------------------------------------------
+// 图片输入（LMM 路由）
+// ---------------------------------------------------------------------------
+
+/** 保留最近 N 张图片；更早的图片降级为占位文本，避免历史重放撑爆请求体。 */
+const MAX_REQUEST_IMAGES = 4;
+/** 请求图片目标字节上限：保持原始像素尺寸（CUA 截图坐标依赖原尺寸），过大时仅无损尺寸重编码。 */
+const REQUEST_IMAGE_MAX_BYTES = 256 * 1024;
+/** 单次请求里图片 base64 载荷的上限（服务端 ai_proxy 默认 max_body_size = 1MB）。 */
+const MAX_IMAGE_BASE64_BYTES = 720 * 1024;
+/** OpenAI 请求体目标上限（给服务端 1MB 限制留余量，计入工具 schema/提示词/文本历史）。 */
+const MAX_REQUEST_BODY_BYTES = 960 * 1024;
+/** 每张图片除 base64 外的 JSON 包装 / 标记文本开销估计。 */
+const IMAGE_JSON_OVERHEAD = 1024;
+/** 旧图被预算裁掉 / 引擎标记 offloaded 时的占位文案。 */
+const IMAGE_OMITTED_TEXT =
+  "[image omitted to fit request limits; rely on your earlier observations]";
+
+/** 远端具体模型 id 是否支持图片输入（网关目录不暴露 modality，按模型族判断）。 */
+function modelSupportsImages(modelId) {
+  if (typeof modelId !== "string" || modelId.length === 0) return false;
+  if (
+    modelId === "rwkv-local" ||
+    modelId.startsWith("local-model:") ||
+    modelId.startsWith("gguf-local:")
+  ) {
+    return false;
+  }
+  const sub = modelId.replace(/^ai00s:/i, "").toLowerCase();
+  if (/(?:^|[-_.:/])(?:vl|vision|lmm|omni|multimodal)(?:$|[-_.:/])/.test(sub)) return true;
+  return /qwen\s*4|qwen4|qwen3\.8|deepseek[-_. ]?v?4(?:\.1)?|gemini|gpt-4o|gpt-4\.1|claude|glm[-_. ]?4v/.test(
+    sub
+  );
+}
+
+/** 收集请求里所有未 offloaded 的图片块（消息顺序）。 */
+function collectLiveImages(messages) {
+  const refs = [];
+  const visit = (blocks) => {
+    for (const block of blocks ?? []) {
+      if (!block) continue;
+      if (block.type === "image") {
+        if (block.offloaded !== true) refs.push(block);
+      } else if (block.type === "tool-result") {
+        visit(block.content);
+      }
+    }
+  };
+  for (const message of messages ?? []) visit(message.content);
+  return refs;
+}
+
+/** 读取持久化附件并编码为 OpenAI image_url 可用的 data URL。 */
+async function imageDataUrl(adapter, ref, signal) {
+  const attachments = adapter.ctx?.get?.("attachments");
+  if (!attachments || typeof attachments.readImageRequest !== "function") {
+    throw new Error("no attachment store is mounted");
+  }
+  if (
+    !ref ||
+    !Number.isFinite(ref.width) ||
+    !Number.isFinite(ref.height) ||
+    ref.width <= 0 ||
+    ref.height <= 0
+  ) {
+    throw new Error("attachment reference has no valid dimensions");
+  }
+  const image = await attachments.readImageRequest(
+    ref,
+    {
+      width: Math.trunc(ref.width),
+      height: Math.trunc(ref.height),
+      maxBytes: REQUEST_IMAGE_MAX_BYTES,
+    },
+    signal
+  );
+  const base64 = Buffer.from(image.data).toString("base64");
+  return {
+    url: `data:${image.mediaType};base64,${base64}`,
+    base64Bytes: base64.length,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // GenerateOptions → OpenAI chat completions body
 // ---------------------------------------------------------------------------
 
-/** harness Message[]（含 system 独立槽）→ OpenAI messages。 */
-function toOpenAiMessages(options) {
+/**
+ * harness Message[]（含 system 独立槽）→ OpenAI messages。
+ *
+ * 兼容 rc.5 的 v4 消息（role: "tool" + toolCallId）与旧式 user 内嵌
+ * tool-result 块；图片块按 OpenAI 多模态 image_url part 传出，工具结果里的
+ * 截图放到紧随连续 tool 消息之后的 user 消息里（tool 消息只带文本）。
+ */
+async function toOpenAiMessages(options, adapter, imageBase64Budget = 0) {
+  const signal = options.signal;
   const messages = [];
   if (options.system) {
     messages.push({ role: "system", content: options.system });
   }
-  for (const message of options.messages) {
-    const texts = [];
-    const toolCalls = [];
-    const toolResults = [];
-    for (const block of message.content ?? []) {
-      if (block.type === "text") {
-        texts.push(block.text);
-      } else if (block.type === "reasoning") {
-        // RWKV/网关不回放 reasoning，跳过
-      } else if (block.type === "tool-call") {
-        toolCalls.push({
-          id: block.id,
-          type: "function",
-          function: { name: block.name, arguments: block.arguments },
-        });
-      } else if (block.type === "tool-result") {
-        const content = (block.content ?? [])
-          .filter((b) => b.type === "text")
-          .map((b) => b.text)
-          .join("");
-        toolResults.push({
-          role: "tool",
-          tool_call_id: block.toolCallId,
-          content: content || "(no output)",
-          isError: block.isError,
-        });
-      }
+
+  // 从最新图往旧图贪心装入预算（服务端 1MB 请求上限）：超预算 / offloaded / 读取失败都降级为文本占位。
+  const liveImages = collectLiveImages(options.messages);
+  const includedImages = new Map();
+  const imageErrors = new Map();
+  let remaining = Math.max(0, imageBase64Budget);
+  let included = 0;
+  for (let i = liveImages.length - 1; i >= 0 && included < MAX_REQUEST_IMAGES; i -= 1) {
+    const block = liveImages[i];
+    if (!block?.attachment) continue;
+    if (remaining <= 0) break;
+    try {
+      const { url, base64Bytes } = await imageDataUrl(adapter, block.attachment, signal);
+      if (base64Bytes > remaining) break;
+      includedImages.set(block, url);
+      remaining -= base64Bytes + IMAGE_JSON_OVERHEAD;
+      included += 1;
+    } catch (error) {
+      imageErrors.set(block, error?.message ?? String(error));
     }
-    if (message.role === "assistant") {
+  }
+
+  /** 工具结果里的截图暂存，等连续 tool 消息结束再作为一条 user 消息发出。 */
+  const pendingImages = [];
+
+  const flushPendingImages = () => {
+    if (pendingImages.length === 0) return;
+    messages.push({
+      role: "user",
+      content: [
+        { type: "text", text: "Screenshot(s) returned by the tool result(s) above:" },
+        ...pendingImages.splice(0),
+      ],
+    });
+  };
+
+  /** 单个图片块 → image_url part 或占位文本（offloaded / 超预算 / 读取失败都不阻断请求）。 */
+  const imagePart = (block) => {
+    const url = block.offloaded === true ? undefined : includedImages.get(block);
+    if (url) return { type: "image_url", image_url: { url } };
+    const error = block.offloaded === true ? undefined : imageErrors.get(block);
+    if (error) return { type: "text", text: `[image unavailable: ${error}]` };
+    return { type: "text", text: IMAGE_OMITTED_TEXT };
+  };
+
+  for (const message of options.messages ?? []) {
+    const role = message.role;
+
+    if (role !== "tool") flushPendingImages();
+
+    if (role === "assistant") {
+      const texts = [];
+      const toolCalls = [];
+      for (const block of message.content ?? []) {
+        if (block.type === "text") {
+          texts.push(block.text);
+        } else if (block.type === "reasoning") {
+          // RWKV/网关不回放 reasoning，跳过
+        } else if (block.type === "tool-call") {
+          toolCalls.push({
+            id: block.id,
+            type: "function",
+            function: { name: block.name, arguments: block.arguments },
+          });
+        }
+      }
       messages.push({
         role: "assistant",
         content: texts.join("") || null,
         ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
       });
-    } else {
-      // user：text + 展开的 tool results（网关侧按顺序处理）
-      if (texts.length > 0 || toolResults.length === 0) {
-        messages.push({ role: "user", content: texts.join("") });
+      continue;
+    }
+
+    if (role === "tool") {
+      const texts = [];
+      const images = [];
+      for (const block of message.content ?? []) {
+        if (block?.type === "text") texts.push(block.text);
+        else if (block?.type === "image") images.push(block);
       }
-      messages.push(...toolResults);
+      let content = texts.join("");
+      let attached = false;
+      for (const block of images) {
+        const url = block.offloaded === true ? undefined : includedImages.get(block);
+        if (url) {
+          pendingImages.push({ type: "image_url", image_url: { url } });
+          attached = true;
+          continue;
+        }
+        const error = block.offloaded === true ? undefined : imageErrors.get(block);
+        const note = error ? `[image unavailable: ${error}]` : IMAGE_OMITTED_TEXT;
+        content = content ? `${content}\n${note}` : note;
+      }
+      if (attached) {
+        const marker = "[screenshot attached in the next message]";
+        content = content ? `${content}\n${marker}` : marker;
+      }
+      messages.push({
+        role: "tool",
+        tool_call_id: message.toolCallId ?? message.source?.callId ?? "",
+        content: content || "(no output)",
+      });
+      continue;
+    }
+
+    // user / system / developer：text + 图片；旧式 tool-result 块展开成 role tool 消息
+    const texts = [];
+    const inlineImages = [];
+    const toolResults = [];
+    for (const block of message.content ?? []) {
+      if (!block) continue;
+      if (block.type === "text") {
+        texts.push(block.text);
+      } else if (block.type === "image") {
+        inlineImages.push(block);
+      } else if (block.type === "tool-result") {
+        toolResults.push(block);
+      }
+    }
+    if (texts.length > 0 || inlineImages.length > 0 || toolResults.length === 0) {
+      const parts = [];
+      const text = texts.join("");
+      if (text.length > 0) parts.push({ type: "text", text });
+      for (const block of inlineImages) {
+        parts.push(imagePart(block));
+      }
+      if (parts.length > 0) {
+        const hasImage = parts.some((part) => part.type === "image_url");
+        messages.push(
+          hasImage
+            ? { role: "user", content: parts }
+            : { role: "user", content: parts.map((part) => part.text ?? "").join("\n") }
+        );
+      }
+    }
+    for (const block of toolResults) {
+      const resultTexts = [];
+      const resultImages = [];
+      for (const inner of block.content ?? []) {
+        if (inner?.type === "text") resultTexts.push(inner.text);
+        else if (inner?.type === "image") resultImages.push(inner);
+      }
+      let content = resultTexts.join("");
+      let attached = false;
+      for (const inner of resultImages) {
+        const url = inner.offloaded === true ? undefined : includedImages.get(inner);
+        if (url) {
+          pendingImages.push({ type: "image_url", image_url: { url } });
+          attached = true;
+          continue;
+        }
+        const error = inner.offloaded === true ? undefined : imageErrors.get(inner);
+        const note = error ? `[image unavailable: ${error}]` : IMAGE_OMITTED_TEXT;
+        content = content ? `${content}\n${note}` : note;
+      }
+      if (attached) {
+        const marker = "[screenshot attached in the next message]";
+        content = content ? `${content}\n${marker}` : marker;
+      }
+      messages.push({
+        role: "tool",
+        tool_call_id: block.toolCallId ?? "",
+        content: content || "(no output)",
+      });
     }
   }
+  flushPendingImages();
   return messages;
 }
 
@@ -530,8 +748,9 @@ function* yieldTransportError(code, failure, hint, index = 0) {
 // ---------------------------------------------------------------------------
 
 class Ai00XAdapter {
-  constructor(options) {
+  constructor(options, ctx) {
     this.options = options;
+    this.ctx = ctx;
   }
 
   providerInfo(provider) {
@@ -585,7 +804,7 @@ class Ai00XAdapter {
               provider: PROVIDER,
               id: m.id,
               name: m.name || m.id,
-              inputModalities: ["text"],
+              inputModalities: modelSupportsImages(m.id) ? ["text", "image"] : ["text"],
               ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
             };
           });
@@ -616,7 +835,7 @@ class Ai00XAdapter {
       provider,
       id,
       name,
-      inputModalities: ["text"],
+      inputModalities: modelSupportsImages(id) ? ["text", "image"] : ["text"],
       ...(contextWindow ? { context: { contextWindow } } : {}),
     };
   }
@@ -631,19 +850,38 @@ class Ai00XAdapter {
 
   async *stream(options) {
     const { baseURL, token } = this.options;
-    const body = {
+    const tools = toOpenAiTools(options.tools);
+    const buildBody = (messages) => ({
       model: options.model,
-      messages: toOpenAiMessages(options),
+      messages,
       stream: true,
-      ...(toOpenAiTools(options.tools)
-        ? { tools: toOpenAiTools(options.tools) }
-        : {}),
+      ...(tools ? { tools } : {}),
       ...(options.temperature !== undefined
         ? { temperature: options.temperature }
         : {}),
       ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
       ...(options.stop && options.stop.length > 0 ? { stop: options.stop } : {}),
-    };
+    });
+
+    let body;
+    if (collectLiveImages(options.messages).length === 0) {
+      body = buildBody(await toOpenAiMessages(options, this, 0));
+    } else {
+      // 先以纯文本占位骨架估算固定开销（系统提示 + 工具 schema + 文本历史），
+      // 剩余额度才分给最新截图——上游 ai_proxy 默认 max_body_size = 1MB。
+      const skeleton = buildBody(await toOpenAiMessages(options, this, 0));
+      const overhead = Buffer.byteLength(JSON.stringify(skeleton), "utf8");
+      let budget = Math.max(
+        0,
+        Math.min(MAX_IMAGE_BASE64_BYTES, MAX_REQUEST_BODY_BYTES - overhead - 8192)
+      );
+      body = buildBody(await toOpenAiMessages(options, this, budget));
+      const bodyBytes = Buffer.byteLength(JSON.stringify(body), "utf8");
+      if (bodyBytes > MAX_REQUEST_BODY_BYTES && budget > 0) {
+        budget = Math.max(0, budget - (bodyBytes - MAX_REQUEST_BODY_BYTES) - 4096);
+        body = buildBody(await toOpenAiMessages(options, this, budget));
+      }
+    }
 
     let response;
     let attempt = 0;
@@ -738,7 +976,7 @@ function apply(ctx, config) {
     );
   }
 
-  const adapter = new Ai00XAdapter({ baseURL, token });
+  const adapter = new Ai00XAdapter({ baseURL, token }, ctx);
   ctx.llm.registerAdapter([PROVIDER], adapter);
   ctx.logger.info(`${name}: registered provider "${PROVIDER}" -> ${baseURL}`);
 }
