@@ -10,7 +10,7 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { Cpu, ChevronDown, ChevronRight, Check, Sparkles, Lock, Coins, Pencil, Trash2, Copy, SlidersHorizontal } from 'lucide-react';
+import { Cpu, ChevronDown, ChevronRight, Check, CheckCircle2, Sparkles, Lock, Coins, Pencil, Trash2, Copy, SlidersHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { configManager } from '@/infrastructure/config/services/ConfigManager';
@@ -30,6 +30,11 @@ import {
   type UserPlanInfo,
 } from '@/infrastructure/config/services/ai00sTier';
 import { getEffectiveReasoningMode, isReasoningVisiblyEnabled } from '@/infrastructure/config/utils/reasoning';
+import {
+  getStoredReasoningEffort,
+  reasoningEffortLabel,
+  setStoredReasoningEffort,
+} from '@/infrastructure/config/services/reasoningPreferences';
 import { globalEventBus } from '@/infrastructure/event-bus';
 import type { AIModelConfig } from '@/infrastructure/config/types';
 import { Tooltip, Popover, PopoverTrigger, PopoverAnchor, PopoverContent } from '@/component-library';
@@ -139,6 +144,12 @@ interface ModelSelectorProps {
    * composer 里档位由独立的「思考档位」控件表达，避免与引擎会话档位重复展示。
    */
   showEffortBadge?: boolean;
+  /**
+   * 受控的当前思考强度档位（会话当前档位）。不传时按 本地偏好 → 模型默认 → 首个档位 解析。
+   */
+  reasoningEffort?: string | null;
+  /** 当前选中模型在详情卡里切换思考强度档位时回调（参数：档位 id、复合引用 ai00s:<id>）。 */
+  onReasoningEffortChange?: (effort: string, modelRef: string) => void;
 }
 
 interface ModelInfo {
@@ -254,7 +265,9 @@ const ModelDetailCard: React.FC<{
   title: string;
   meta?: string;
   items: ModelDetailItem[];
-}> = ({ title, meta, items }) => (
+  /** 附加区块（可用功能 / 思考强度 等交互区）。 */
+  extra?: React.ReactNode;
+}> = ({ title, meta, items, extra }) => (
   <div className="ai00-x-model-selector__detail">
     <div className="ai00-x-model-selector__detail-title">{title}</div>
     {meta && <div className="ai00-x-model-selector__detail-meta">{meta}</div>}
@@ -268,8 +281,25 @@ const ModelDetailCard: React.FC<{
         ))}
       </div>
     )}
+    {extra}
   </div>
 );
+
+/// 解析某服务端模型的生效思考档位：会话档位（仅选中模型优先）→ 本地偏好 → 模型默认 → 首个档位。
+const resolveReasoningEffortChoice = (
+  model: Ai00sModelInfo | null | undefined,
+  selected: boolean,
+  sessionEffort: string | null,
+): string | undefined => {
+  const efforts = model?.reasoning?.efforts ?? [];
+  if (!model || efforts.length === 0) return undefined;
+  if (selected && sessionEffort && efforts.includes(sessionEffort)) return sessionEffort;
+  const stored = getStoredReasoningEffort(model.id);
+  if (stored && efforts.includes(stored)) return stored;
+  const fallback = model.reasoning?.default;
+  if (fallback && efforts.includes(fallback)) return fallback;
+  return efforts[0];
+};
 
 export const ModelSelector: React.FC<ModelSelectorProps> = ({
   // currentMode 参数随 per-mode 模型覆盖（ai.agent_models）移除不再使用（接口保留兼容既有调用方）
@@ -285,8 +315,12 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   displayLabel = null,
   allowedModelRefs = null,
   showEffortBadge = true,
+  reasoningEffort = null,
+  onReasoningEffortChange,
 }) => {
   const { t } = useTranslation('flow-chat');
+  // 思考档位偏好写 localStorage 后递增，触发当前模型/详情卡重渲染
+  const [reasoningTick, setReasoningTick] = useState(0);
   // 受控模式（策窗口复用）：选择只回调，不写全局配置
   const isControlled = !!onControlledSelect;
   const [profiles, setProfiles] = useState<AgentModelProfile[]>(() => listProfiles());
@@ -596,12 +630,15 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       const sub = ref.slice('ai00s:'.length);
       const m = ai00ApiModels.find(x => x.id === sub);
       if (!m) return null;
+      void reasoningTick;
+      const effort = resolveReasoningEffortChoice(m, true, reasoningEffort);
       return {
         id: ref,
         configName: m.displayName,
         modelName: m.displayName,
         providerName: 'Ai00-API',
         provider: 'ai00s',
+        reasoningEffort: effort ? reasoningEffortLabel(effort) : undefined,
       };
     }
     const model = allModels.find(m => m.id === ref);
@@ -664,7 +701,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       enableThinking: isReasoningVisiblyEnabled(getEffectiveReasoningMode(model)),
       reasoningEffort: model.reasoning_effort,
     };
-  }, [primaryModelId, allModels, ai00ApiModels, defaultApiModel, localCatalog, t, isControlled, displayLabel]);
+  }, [primaryModelId, allModels, ai00ApiModels, defaultApiModel, localCatalog, t, isControlled, displayLabel, reasoningEffort, reasoningTick]);
 
   const availableModels = useMemo((): ModelInfo[] => {
     return allModels
@@ -800,6 +837,19 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       m => m.locked === true || allowed.has(`ai00s:${m.id}`) || allowed.has(m.id),
     );
   }, [ai00ApiModels, allowedModelRefs, isControlled]);
+
+  /// 在详情卡选择思考强度档位：写本地偏好；选中模型同时回调父级（如 composer 会话档位）
+  const handleChooseReasoningEffort = useCallback(
+    (event: React.MouseEvent, apiModel: Ai00sModelInfo, effort: string, selected: boolean) => {
+      event.stopPropagation();
+      setStoredReasoningEffort(apiModel.id, effort);
+      setReasoningTick(v => v + 1);
+      if (selected) {
+        onReasoningEffortChange?.(effort, `ai00s:${apiModel.id}`);
+      }
+    },
+    [onReasoningEffortChange],
+  );
 
   /// 选择 Ai00-API 子模型
   /// - 优先检查额度（exhausted 时阻止选择）
@@ -1467,6 +1517,50 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                                 : '可用',
                         });
 
+                        // 可用功能 / 思考强度（服务端 reasoning 元数据下发）
+                        const efforts = apiModel.reasoning?.efforts ?? [];
+                        void reasoningTick;
+                        const activeEffort = resolveReasoningEffortChoice(apiModel, isSelected, reasoningEffort);
+                        const features: string[] = [];
+                        if ((apiModel.modality || '').toUpperCase() === 'LMM') features.push('图片理解');
+                        if (efforts.length > 0) features.push('推理模型');
+                        const detailExtra =
+                          features.length > 0 || efforts.length > 0 ? (
+                            <>
+                              {features.length > 0 && (
+                                <div className="ai00-x-model-selector__detail-section">
+                                  <div className="ai00-x-model-selector__detail-section-title">可用功能</div>
+                                  {features.map(feature => (
+                                    <div key={feature} className="ai00-x-model-selector__detail-feature">
+                                      <CheckCircle2 size={13} className="ai00-x-model-selector__detail-feature-icon" />
+                                      <span>{feature}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              {efforts.length > 0 && (
+                                <div className="ai00-x-model-selector__detail-section">
+                                  <div className="ai00-x-model-selector__detail-section-title">思考强度</div>
+                                  <div className="ai00-x-model-selector__effort-segment" role="radiogroup" aria-label="思考强度">
+                                    {efforts.map(effort => (
+                                      <button
+                                        key={effort}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={activeEffort === effort}
+                                        disabled={isLocked}
+                                        className={`ai00-x-model-selector__effort-segment-btn${activeEffort === effort ? ' is-active' : ''}`}
+                                        onClick={event => handleChooseReasoningEffort(event, apiModel, effort, isSelected)}
+                                      >
+                                        {reasoningEffortLabel(effort)}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          ) : null;
+
                         return (
                           <Popover key={apiModel.id} open={detailId === detailKey} modal={false}>
                             <PopoverAnchor asChild>
@@ -1534,6 +1628,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
                                 title={apiModel.displayName}
                                 meta={detailMeta}
                                 items={detailItems}
+                                extra={detailExtra}
                               />
                             </PopoverContent>
                           </Popover>

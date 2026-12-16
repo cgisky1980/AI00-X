@@ -755,6 +755,11 @@ export const AgentComposer: React.FC<AgentComposerProps> = ({
       displayLabel={currentLabel}
       allowedModelRefs={engineModelRefs}
       showEffortBadge={false}
+      reasoningEffort={effort}
+      onReasoningEffortChange={(next) => {
+        if (sessionId) handleSelectEffort(next);
+        else setEffort(next);
+      }}
     />
   ) : null;
 

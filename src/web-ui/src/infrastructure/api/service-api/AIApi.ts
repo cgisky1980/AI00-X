@@ -6,6 +6,7 @@ import type { SendMessageRequest } from './tauri-commands';
 import type { ConnectionTestMessageCode } from '@/shared/utils/aiConnectionTestMessages';
 import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getStoredReasoningEffort } from '@/infrastructure/config/services/reasoningPreferences';
 
 export interface CreateAISessionRequest {
   session_id?: string;
@@ -66,6 +67,28 @@ export interface AiCompleteOnceRequest {
    * 结构化小输出（分类/关键词/决策）必须给上限：实测 4B 无上限时会写到 2600+ tokens。
    */
   maxTokens?: number;
+  /**
+   * 思考强度档位（off/low/medium/high/max）。未传时自动取模型选择器详情里
+   * 保存的本地偏好（按子模型 id）；远端模型生效，服务端按模型能力归一化。
+   */
+  reasoningEffort?: string;
+}
+
+/// 请求未显式指定思考档位时，按模型 id 取模型选择器保存的本地偏好。
+function withStoredReasoningEffort(request: AiCompleteOnceRequest): AiCompleteOnceRequest {
+  if (request.reasoningEffort) return request;
+  const rawId = (request.modelId ?? '').trim();
+  if (!rawId || rawId === 'fast' || rawId === 'primary') return request;
+  if (
+    rawId.startsWith('rwkv-local') ||
+    rawId.startsWith('gguf-local:') ||
+    rawId.startsWith('local-model:')
+  ) {
+    return request;
+  }
+  const subId = rawId.startsWith('ai00s:') ? rawId.slice('ai00s:'.length) : rawId;
+  const effort = getStoredReasoningEffort(subId) ?? getStoredReasoningEffort(rawId);
+  return effort ? { ...request, reasoningEffort: effort } : request;
 }
 
 export interface AiCompleteOnceResponse {
@@ -274,8 +297,9 @@ export class AIApi {
    */
   async completeOnce(request: AiCompleteOnceRequest): Promise<AiCompleteOnceResponse> {
     try {
+      const payload = withStoredReasoningEffort(request);
       return await api.invoke<AiCompleteOnceResponse>('ai_complete_once', {
-        request
+        request: payload
       });
     } catch (error) {
       throw createTauriCommandError('ai_complete_once', error, request);

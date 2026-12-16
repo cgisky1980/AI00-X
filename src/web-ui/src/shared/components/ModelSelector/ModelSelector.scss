@@ -799,3 +799,73 @@
   text-align: right;
   word-break: break-all;
 }
+
+// ==================== 详情卡：可用功能 / 思考强度 ====================
+.ai00-x-model-selector__detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-1);
+  margin-top: var(--size-gap-1);
+  padding-top: var(--size-gap-2);
+  border-top: var(--style-stroke-width, 1px) solid var(--border-subtle);
+}
+
+.ai00-x-model-selector__detail-section-title {
+  font-size: var(--font-size-xxs);
+  font-weight: 600;
+  color: var(--color-text-muted);
+  line-height: 1.4;
+}
+
+.ai00-x-model-selector__detail-feature {
+  display: flex;
+  align-items: center;
+  gap: var(--size-gap-1);
+  font-size: var(--font-size-xxs);
+  color: var(--color-text-secondary);
+  line-height: 1.4;
+}
+
+.ai00-x-model-selector__detail-feature-icon {
+  flex-shrink: 0;
+  color: var(--color-success);
+}
+
+.ai00-x-model-selector__effort-segment {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--size-gap-0-25);
+  padding: var(--size-gap-0-25);
+  border-radius: var(--size-radius-sm);
+  background: var(--color-bg-secondary);
+  border: var(--style-stroke-width, 1px) solid var(--border-subtle);
+}
+
+.ai00-x-model-selector__effort-segment-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: var(--size-gap-0-5) var(--size-gap-2);
+  border-radius: var(--size-radius-sm);
+  font-size: var(--font-size-xxs);
+  color: var(--color-text-muted);
+  cursor: pointer;
+  line-height: 1.4;
+  transition: background var(--motion-fast, 0.15s) var(--easing-standard, ease), color var(--motion-fast, 0.15s) var(--easing-standard, ease);
+
+  &:hover:not(:disabled) {
+    color: var(--color-text-primary);
+  }
+
+  &.is-active {
+    background: var(--color-bg-primary);
+    color: var(--color-text-primary);
+    font-weight: 600;
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}

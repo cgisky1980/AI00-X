@@ -32,6 +32,14 @@ fn is_auth_failure(error: &str) -> bool {
     lower.contains("401") || lower.contains("unauthorized")
 }
 
+/// 单次调用可选参数（打包传参，避免超 clippy 参数上限）。
+struct CallOnceOptions<'a> {
+    state_mode: Option<&'a str>,
+    tools: Option<Vec<ToolDefinition>>,
+    sampling: (Option<f64>, Option<f64>, Option<u32>, Option<u32>),
+    reasoning_effort: Option<&'a str>,
+}
+
 /// 单次调用；返回 `(文本, 实际模型标识)`。
 ///
 /// `state_mode` 只对本地 RWKV（format = rwkv）生效：远端提供方没有分模式
@@ -41,10 +49,14 @@ async fn call_once(
     model_id: &str,
     messages: Vec<AIMessage>,
     timeout_secs: u64,
-    state_mode: Option<&str>,
-    tools: Option<Vec<ToolDefinition>>,
-    sampling: (Option<f64>, Option<f64>, Option<u32>, Option<u32>),
+    options: CallOnceOptions<'_>,
 ) -> Result<(String, String, Option<String>, Option<Vec<ToolCall>>), String> {
+    let CallOnceOptions {
+        state_mode,
+        tools,
+        sampling,
+        reasoning_effort,
+    } = options;
     let client = factory
         .get_client_resolved(model_id)
         .await
@@ -104,6 +116,21 @@ async fn call_once(
         Some(serde_json::Value::Object(map))
     } else {
         extra_body
+    };
+    // 思考强度：仅远端模型透传 reasoning_effort（服务端按模型能力归一化）
+    let extra_body = match reasoning_effort.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(effort) if !is_local && !model_id.starts_with("gguf-local:") => {
+            let mut map = match extra_body {
+                Some(serde_json::Value::Object(map)) => map,
+                _ => serde_json::Map::new(),
+            };
+            map.insert(
+                "reasoning_effort".to_string(),
+                serde_json::json!(effort.to_ascii_lowercase()),
+            );
+            Some(serde_json::Value::Object(map))
+        }
+        _ => extra_body,
     };
     let call = client.send_message_with_extra_body(messages, tools, extra_body);
     let response = tokio::time::timeout(Duration::from_secs(timeout_secs), call)
@@ -167,6 +194,10 @@ pub struct AiCompleteOnceRequest {
     /// 小分类、关键词、决策这类结构化输出必须给上限，避免 4B 长尾拖到几十秒。
     #[serde(default)]
     pub max_tokens: Option<u32>,
+    /// 思考强度档位（服务端模型目录 reasoning.efforts：off/low/medium/high/max）。
+    /// 远端 Ai00-API 模型生效；未传时由服务端应用模型默认档位。
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -237,9 +268,12 @@ pub async fn ai_complete_once(
         &model_id,
         messages.clone(),
         request.timeout_secs,
-        mode,
-        tools.clone(),
-        sampling,
+        CallOnceOptions {
+            state_mode: mode,
+            tools: tools.clone(),
+            sampling,
+            reasoning_effort: request.reasoning_effort.as_deref(),
+        },
     )
     .await
     {
@@ -261,9 +295,12 @@ pub async fn ai_complete_once(
                 &model_id,
                 messages,
                 request.timeout_secs,
-                mode,
-                tools,
-                sampling,
+                CallOnceOptions {
+                    state_mode: mode,
+                    tools,
+                    sampling,
+                    reasoning_effort: request.reasoning_effort.as_deref(),
+                },
             )
             .await?
         }
