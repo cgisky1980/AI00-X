@@ -1,245 +1,71 @@
-/* 内置默认动态背景「晴岚山谷」—— underlay 前景草地动画的远景（见 DefaultBackground.tsx 开销纪律） */
-
 .ai00-default-bg {
-  --ridge-base: clamp(92px, 8vh, 150px);
   overflow: hidden;
-  background:
-    radial-gradient(
-      42% 34% at 18% 14%,
-      var(--bg-sun-glow) 0%,
-      var(--bg-sun-soft) 42%,
-      transparent 72%
-    ),
-    radial-gradient(
-      72% 38% at 50% 88%,
-      var(--bg-horizon-warm) 0%,
-      transparent 74%
-    ),
-    linear-gradient(
-      180deg,
-      var(--bg-sky-0) 0%,
-      var(--bg-sky-1) 26%,
-      var(--bg-sky-2) 50%,
-      var(--bg-sky-3) 70%,
-      var(--bg-sky-4) 86%,
-      var(--bg-sky-5) 100%
-    );
-  isolation: isolate;
+  pointer-events: none;
   user-select: none;
 }
 
-.ai00-default-bg__sun-glow {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(
-      30% 24% at 16% 16%,
-      var(--bg-sun-glow) 0%,
-      transparent 70%
-    ),
-    radial-gradient(
-      46% 30% at 82% 24%,
-      rgba(255, 253, 236, 0.35) 0%,
-      transparent 72%
-    );
-  animation: ai00-default-sunglow 16s ease-in-out infinite alternate;
-}
-
-.ai00-default-bg__cloud {
-  position: absolute;
-  pointer-events: none;
-  will-change: transform;
-}
-
-.ai00-default-bg__cloud svg {
+.ai00-default-bg > svg {
   display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
 }
 
-.ai00-default-bg__cloud--a {
-  left: 3%;
-  top: 4%;
-  width: min(33vw, 600px);
-  animation: ai00-default-cloud-a 140s ease-in-out infinite alternate;
+.valley-clouds {
+  animation: valley-drift 68s ease-in-out infinite alternate;
 }
 
-.ai00-default-bg__cloud--b {
-  right: 1%;
-  top: 8%;
-  width: min(28vw, 520px);
-  opacity: 0.96;
-  animation: ai00-default-cloud-b 172s ease-in-out infinite alternate;
+.valley-jet {
+  animation: valley-fall linear infinite;
 }
 
-.ai00-default-bg__cloud--c {
-  left: 38%;
-  top: 11%;
-  width: min(18vw, 340px);
-  opacity: 0.82;
-  animation: ai00-default-cloud-c 194s ease-in-out infinite alternate;
+.valley-current {
+  animation: valley-stream 2.1s linear infinite;
 }
 
-.ai00-default-bg__scene {
-  position: absolute;
-  left: -2%;
-  width: 104%;
-  bottom: calc(var(--ridge-base) - 30px);
-  height: 68vh;
-  display: block;
-  pointer-events: none;
-}
-
-.ai00-default-bg__windmill-blades {
+.valley-mist,
+.valley-ring {
   transform-box: fill-box;
   transform-origin: center;
-  animation: ai00-default-windmill 46s linear infinite;
-  will-change: transform;
 }
 
-.ai00-default-bg__waterfall-glint {
-  animation: ai00-default-waterfall 3.2s ease-in-out infinite alternate;
+.valley-mist {
+  animation: valley-spray 1.65s ease-out infinite;
 }
 
-.ai00-default-bg__water-glint {
-  animation: ai00-default-glint 5.6s ease-in-out infinite alternate;
+.valley-ring {
+  animation: valley-ripple 2.4s ease-out infinite;
 }
 
-@keyframes ai00-default-sunglow {
-  from {
-    opacity: 0.75;
-  }
-  to {
-    opacity: 1;
-  }
+@keyframes valley-drift {
+  from { transform: translateX(-6%); }
+  to { transform: translateX(8%); }
 }
 
-@keyframes ai00-default-cloud-a {
-  from {
-    transform: translate3d(-2%, 0, 0);
-  }
-  to {
-    transform: translate3d(2.4%, 0, 0);
-  }
+@keyframes valley-fall {
+  to { stroke-dashoffset: -72; }
 }
 
-@keyframes ai00-default-cloud-b {
-  from {
-    transform: translate3d(2.2%, 0, 0);
-  }
-  to {
-    transform: translate3d(-2.2%, 0, 0);
-  }
+@keyframes valley-stream {
+  to { stroke-dashoffset: -96; }
 }
 
-@keyframes ai00-default-cloud-c {
-  from {
-    transform: translate3d(-3%, 0, 0);
-  }
-  to {
-    transform: translate3d(3%, 0, 0);
-  }
+@keyframes valley-spray {
+  from { opacity: 0; transform: translateY(50%) scale(.75); }
+  32% { opacity: 1; }
+  to { opacity: 0; transform: translateY(-44%) scale(1.18); }
 }
 
-@keyframes ai00-default-windmill {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
+@keyframes valley-ripple {
+  from { opacity: .9; transform: scale(.64); }
+  to { opacity: 0; transform: scale(1.6, 2); }
 }
 
-@keyframes ai00-default-waterfall {
-  from {
-    opacity: 0.55;
-  }
-  to {
-    opacity: 0.92;
-  }
-}
-
-@keyframes ai00-default-glint {
-  from {
-    opacity: 0.45;
-  }
-  to {
-    opacity: 0.85;
-  }
-}
-
-@media (max-aspect-ratio: 1/1) {
-  .ai00-default-bg {
-    --ridge-base: clamp(72px, 6vh, 110px);
-  }
-
-  .ai00-default-bg__scene {
-    left: -18%;
-    width: 136%;
-    height: 56vh;
-    bottom: calc(var(--ridge-base) - 16px);
-  }
-
-  .ai00-default-bg__cloud--a {
-    width: 54vw;
-  }
-
-  .ai00-default-bg__cloud--b {
-    width: 46vw;
-    top: 12%;
-  }
-
-  .ai00-default-bg__cloud--c {
-    width: 32vw;
-    left: 30%;
-    top: 18%;
-  }
-}
-
-@media (min-aspect-ratio: 21/9) {
-  .ai00-default-bg__scene {
-    left: -1%;
-    width: 102%;
-  }
-}
-
-/* 减少动态效果：放慢但不停 */
 @media (prefers-reduced-motion: reduce) {
-  .ai00-default-bg__sun-glow {
-    animation-duration: 28s;
-  }
-
-  .ai00-default-bg__cloud--a {
-    animation-duration: 220s;
-  }
-
-  .ai00-default-bg__cloud--b {
-    animation-duration: 260s;
-  }
-
-  .ai00-default-bg__cloud--c {
-    animation-duration: 300s;
-  }
-
-  .ai00-default-bg__windmill-blades {
-    animation-duration: 120s;
-  }
-
-  .ai00-default-bg__waterfall-glint {
-    animation-duration: 5s;
-  }
-
-  .ai00-default-bg__water-glint {
-    animation-duration: 9s;
+  .ai00-default-bg svg * {
+    animation-name: none;
   }
 }
 
-/* 不可见时暂停（被窗口完全覆盖/隐藏时零动画开销） */
-.ai00-default-bg.is-idle .ai00-default-bg__sun-glow,
-.ai00-default-bg.is-idle .ai00-default-bg__cloud,
-.ai00-default-bg.is-idle .ai00-default-bg__windmill-blades,
-.ai00-default-bg.is-idle .ai00-default-bg__waterfall-glint,
-.ai00-default-bg.is-idle .ai00-default-bg__water-glint {
+.ai00-default-bg.is-idle svg * {
   animation-play-state: paused;
 }
