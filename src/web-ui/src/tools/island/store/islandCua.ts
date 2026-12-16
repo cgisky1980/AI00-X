@@ -880,7 +880,7 @@ async function resolveIslandCuaModel(): Promise<string | undefined> {
   try {
     const { groups } = await dshSession.models('island-cua')
     const ids = groups.flatMap(group => group.models.map(model => model.id))
-    for (const preferred of ['ai00s:deepseek-v4.1-flash', 'ai00s:qwen3.8-flash', 'ai00s:qwen4-max']) {
+    for (const preferred of ['ai00s:deepseek-v4.1-flash', 'ai00s:qwen4-35b-a3b', 'ai00s:deepseek-v4.1-flash-1214']) {
       if (ids.includes(preferred)) return preferred
     }
     const remote = ids.find(id => id.startsWith('ai00s:') || id === 'ai00-api')

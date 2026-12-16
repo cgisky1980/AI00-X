@@ -162,7 +162,7 @@ async function prepareVisionImage(dataUrl: string, budget = 700_000): Promise<st
   }
 }
 
-/** 目录模型是否支持识图：modality=LMM，或已知支持识图的 Qwen 家族（qwen4-max 目录里标成 LLM）。 */
+/** 目录模型是否支持识图：modality=LMM，或已知支持识图的 Qwen 家族（qwen4-35b-a3b 目录里标成 LLM）。 */
 function isVisionCatalogModel(model: Ai00sModelInfo): boolean {
   if ((model.modality ?? '').toUpperCase() === 'LMM') return true
   const name = `${model.id} ${model.displayName ?? ''}`
@@ -173,7 +173,7 @@ function isVisionCatalogModel(model: Ai00sModelInfo): boolean {
  * 识图模型候选（按优先级，失败时依次兜底）：
  * 本地模型（RWKV / Spark GGUF）没有图片处理能力，图片一律走远端。
  * 顺序：用户显式配置的图片理解模型 → Ai00-API 目录里的识图模型（默认优先，再看倍率；
- * 目录把 qwen4-max 标成 LLM，但千问 3.8 / 千问 4 实测都支持识图，一并纳入）→ 用户自配多模态远端模型。
+ * 目录把 qwen4-35b-a3b 标成 LLM，但千问 4 实测支持识图，一并纳入）→ 用户自配多模态远端模型。
  */
 async function resolveVisionModels(): Promise<string[]> {
   const models: string[] = []

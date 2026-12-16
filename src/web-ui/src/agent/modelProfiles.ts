@@ -68,7 +68,7 @@ export const MODEL_AUTO = 'ai00-auto';
 
 /** 内置组合钉住的远端模型（AI00-API 目录里的公开模型 id）。 */
 export const REMOTE_DEEPSEEK = 'ai00s:deepseek-v4.1-flash';
-export const REMOTE_QWEN = 'ai00s:qwen3.8-flash';
+export const REMOTE_QWEN = 'ai00s:qwen4-35b-a3b';
 
 /**
  * 内置组合（2026-12-14 起）：两条「本地 Spark + 远程强模型」混合组合。
@@ -99,7 +99,7 @@ export const BUILTIN_PROFILES: AgentModelProfile[] = [
   },
   {
     id: PROFILE_LOCAL_QWEN,
-    name: '本地Spark+远程Qwen3.8 flash',
+    name: '本地Spark+远程Qwen4 35B',
     builtin: true,
     models: mixedModels(REMOTE_QWEN),
   },
