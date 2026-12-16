@@ -301,8 +301,12 @@ export async function createWorkbenchPresetSession(
   const creating = dshSession.create({ cwd, agentPreset });
   const { sessionId } = await (recoverCreate ? creating.catch(recoverCreate) : creating);
   if (modelOverride && modelOverride !== 'primary') {
-    await dshSession.selectModel(sessionId, 'ai00-x', modelOverride);
-    return sessionId;
+    try {
+      await dshSession.selectModel(sessionId, 'ai00-x', modelOverride);
+      return sessionId;
+    } catch {
+      // 选中的模型不在引擎目录（如旧别名 fast/ai00-salvo）：回落到应用主模型，不留无模型会话。
+    }
   }
   try {
     const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models');

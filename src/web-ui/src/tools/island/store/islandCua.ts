@@ -20,7 +20,7 @@ import { parseToolResult } from '@/shared/types/tool-result'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { transition, type Ticket } from './concierge'
 import { updateTicket, useConcierge } from './conciergeStore'
-import { takeDecisionLatency } from './islandDispatch'
+import { islandCuaModel, takeDecisionLatency } from './islandDispatch'
 import {
   TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, friendlyTool,
   parseArgs, requiresApproval, toolSummary,
@@ -1310,7 +1310,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       // createWorkbenchPresetSession 内部还会 await dshEngine.ensureReady()（同样无总
       // 超时），外层再压一道上限；超时按目录认领已建会话，不留孤儿也不丢进度。
       sessionId = await withDeadline(
-        createWorkbenchPresetSession(sessionDir, 'island-cua', islandModel(), recoverCreate),
+        createWorkbenchPresetSession(sessionDir, 'island-cua', islandCuaModel(), recoverCreate),
         240_000,
         'timeout: 创建界面代理会话超时。',
       )

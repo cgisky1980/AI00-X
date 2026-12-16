@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  allowChatSearch, clarificationSlot, navigationUrl, resolveJevDecision, windowAttachmentKind, type TextIntent,
+  allowChatSearch, clarificationSlot, islandEngineModel, navigationUrl, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -130,6 +130,17 @@ describe('版本化语义头', () => {
     expect(windowAttachmentKind('qa', true)).toBe('qa')
     expect(windowAttachmentKind('search', true)).toBe('search')
     expect(windowAttachmentKind('delegate', false)).toBe('delegate')
+  })
+
+  it('界面代理会话模型：网关别名跟随主模型，真实引擎引用原样保留', () => {
+    expect(islandEngineModel(null)).toBeUndefined()
+    expect(islandEngineModel('')).toBeUndefined()
+    for (const alias of ['fast', 'primary', 'auto', 'ai00-auto', 'ai00-salvo']) {
+      expect(islandEngineModel(alias)).toBeUndefined()
+    }
+    expect(islandEngineModel('ai00s:deepseek-v4.1-flash')).toBe('ai00s:deepseek-v4.1-flash')
+    expect(islandEngineModel('ai00-api')).toBe('ai00-api')
+    expect(islandEngineModel('rwkv-local')).toBe('rwkv-local')
   })
 
   it('自然语言原文不能触发工具，中文辅助头不参与外语回退', () => {

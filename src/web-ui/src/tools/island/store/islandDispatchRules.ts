@@ -202,6 +202,20 @@ export function windowAttachmentKind(kind: string, windowAttached: boolean): str
   return kind === 'delegate' || kind === 'desktop' ? 'desktop' : kind
 }
 
+/**
+ * 岛内界面代理 dsh 会话的模型引用。
+ *
+ * `islandModel()` 的默认值是 `fast`（AIApi 小调用用的网关别名），不是引擎
+ * `session/modelCatalog` 里的模型；直接传给 `session/selectModel` 会让会话停在
+ * 未选模型状态，prompt 报 `session/model-unavailable`。空白或网关别名返回
+ * undefined，让 createWorkbenchPresetSession 按应用主模型解析。
+ */
+export function islandEngineModel(raw: string | null | undefined): string | undefined {
+  const value = (raw ?? '').trim()
+  if (!value || ['fast', 'primary', 'auto', 'ai00-auto', 'ai00-salvo'].includes(value)) return undefined
+  return value
+}
+
 /** 导航 URL 规范化：仅接受 http(s) 与裸域名，不能按品牌推断地址。 */
 export function navigationUrl(raw: unknown, request: string): string | undefined {
   const input = typeof raw === 'string' ? raw.trim() : ''

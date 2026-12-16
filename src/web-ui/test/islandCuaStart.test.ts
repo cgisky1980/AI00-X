@@ -26,6 +26,7 @@ vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({ getWorkbenchById:
 vi.mock('@/infrastructure/plugins/workbenchSession', () => ({ createWorkbenchPresetSession: mocks.create }))
 vi.mock('../src/tools/island/store/islandDispatch', () => ({
   islandModel: () => 'primary',
+  islandCuaModel: () => undefined,
   takeDecisionLatency: () => undefined,
 }))
 vi.mock('../src/tools/island/store/islandTopicStore', () => ({ useIslandTopicStore: {} }))

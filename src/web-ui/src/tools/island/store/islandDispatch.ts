@@ -8,7 +8,7 @@ import type { IslandRoute } from './desktop'
 import type { IslandTaskSuggestion, IslandTopic } from './islandTopicStore'
 import { recordIslandIntent } from './islandDiagnostics'
 import { allowedKindsForState, dispatchStateModeForHint, readIslandStateExperiment, type IslandStateMode } from './islandStateExperiment'
-import { navigationUrl, type TextIntent } from './islandDispatchRules'
+import { islandEngineModel, navigationUrl, type TextIntent } from './islandDispatchRules'
 
 export const islandModelKey = 'ai00-x:island-model'
 /**
@@ -20,6 +20,11 @@ export const islandModelKey = 'ai00-x:island-model'
  */
 export function islandModel(): string {
   return localStorage.getItem(islandModelKey) || 'fast'
+}
+
+/** 岛内界面代理 dsh 会话用的引擎模型引用（空白/网关别名返回 undefined，跟随应用主模型）。 */
+export function islandCuaModel(): string | undefined {
+  return islandEngineModel(localStorage.getItem(islandModelKey))
 }
 
 /**
@@ -126,7 +131,7 @@ export interface SearchOutcome {
 
 /** 调度入口仅导出模型决策和参数校验。 */
 export {
-  navigationUrl, resolveJevDecision, allowChatSearch, clarificationSlot, windowAttachmentKind, type PendingAction,
+  navigationUrl, resolveJevDecision, allowChatSearch, clarificationSlot, windowAttachmentKind, islandEngineModel, type PendingAction,
 } from './islandDispatchRules'
 
 /**
