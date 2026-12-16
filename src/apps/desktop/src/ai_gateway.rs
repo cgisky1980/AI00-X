@@ -1939,14 +1939,34 @@ async fn remote_slot() -> &'static str {
 /// 取 80% 后再留余量）。低于此值保留完整工具历史，避免把文件内容压成 300 字符。
 const REMOTE_FOLD_TRIGGER_CHARS: usize = 320_000;
 
+/// 估算历史字符压力：图片 `image_url` data URL 不按 base64 长度计入
+/// （base64 体积不代表文本 token 压力；计入会误触发历史折叠，把多模态工具轮
+/// 压成 `[工具] …` 伪文本，模型随后照抄一行文本就结束回合）。
+fn history_pressure_chars(messages: &[Value]) -> usize {
+    fn weight(value: &Value) -> usize {
+        match value {
+            Value::String(s) => s.chars().count(),
+            Value::Array(items) => items.iter().map(weight).sum(),
+            Value::Object(map) => {
+                if map.get("type").and_then(|v| v.as_str()) == Some("image_url") {
+                    return 256;
+                }
+                map.values().map(weight).sum()
+            }
+            Value::Number(_) | Value::Bool(_) => 1,
+            Value::Null => 0,
+        }
+    }
+    messages.iter().map(weight).sum()
+}
+
 /// 远端历史是否需要兜底折叠：默认否（准确性优先），仅压力超阈值或
 /// `AI00X_REMOTE_FOLD=1` 强制时折叠。
 fn remote_fold_needed(messages: &[Value]) -> bool {
     if std::env::var("AI00X_REMOTE_FOLD").is_ok_and(|v| v == "1") {
         return true;
     }
-    let total: usize = messages.iter().map(|m| m.to_string().chars().count()).sum();
-    total > REMOTE_FOLD_TRIGGER_CHARS
+    history_pressure_chars(messages) > REMOTE_FOLD_TRIGGER_CHARS
 }
 
 /// 转发到指定模型引用（OpenAI 兼容 SSE 透传）：`ai00-api` → primary 槽；
@@ -5455,6 +5475,29 @@ mod tests {
         let big =
             vec![json!({"role": "tool", "content": "x".repeat(REMOTE_FOLD_TRIGGER_CHARS + 1)})];
         assert!(remote_fold_needed(&big), "oversized history must fold");
+    }
+
+    #[test]
+    fn image_data_urls_do_not_trigger_history_fold() {
+        // CUA 截图 base64 可达数百 KB/张：计入字符压力会误折叠多模态工具轮
+        let image_url = format!("data:image/jpeg;base64,{}", "A".repeat(400_000));
+        let messages = vec![
+            json!({"role": "user", "content": "在微信窗口找 silent 并发送消息"}),
+            json!({"role": "assistant", "tool_calls": [{"id": "c1", "function": {"name": "get_window_state", "arguments": "{}"}}]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "window tree"}),
+            json!({"role": "user", "content": [
+                {"type": "text", "text": "Screenshot(s) returned by the tool result(s) above:"},
+                {"type": "image_url", "image_url": {"url": image_url}},
+            ]}),
+        ];
+        assert!(
+            !remote_fold_needed(&messages),
+            "base64 images alone must not trigger history fold"
+        );
+        // 真实文本压力仍会触发折叠
+        let long_text =
+            vec![json!({"role": "user", "content": "字".repeat(REMOTE_FOLD_TRIGGER_CHARS + 1)})];
+        assert!(remote_fold_needed(&long_text));
     }
 
     #[test]

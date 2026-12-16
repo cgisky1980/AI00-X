@@ -1428,12 +1428,25 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     } : t.cua,
   }))
 
+  // CUA 的 get_window_state 截图按长边 1568 缩放（与窗口物理尺寸不同）。
+  // 不在任务书里写清截图坐标空间时，模型会拿上面的物理尺寸（如 1828×1700）换算，
+  // click x/y 系统性偏大 10%~16%，正好落到目标行的下方/右方。
+  const shotScale = Math.min(
+    1,
+    1568 / Math.max(1, context.rect.width, context.rect.height),
+  )
+  const shotWidth = Math.max(1, Math.round(context.rect.width * shotScale))
+  const shotHeight = Math.max(1, Math.round(context.rect.height * shotScale))
   const brief = [
     `用户指令：${text}`,
     ...(ticket.handoff ? ['本轮仅负责获取材料，最终交付由后续工作台处理。请在回复中完整给出读取的材料。'] : []),
     `本次操作的窗口「${context.title}」（进程 ${context.processName}，HWND ${context.windowId}，`
       + `${context.rect.width}×${context.rect.height} @ ${context.rect.left},${context.rect.top}）；`
       + `工作目录：${projectDir}${entry.projectId || entry.dirPicked ? '' : '（岛内工作区）'}。只能操作这个窗口、只能写这个目录。`,
+    `截图坐标空间：mcp__cua_driver__get_window_state 返回的截图会缩放到长边 1568 像素`
+      + `（本窗口约 ${shotWidth}×${shotHeight}，以实际返回图片为准）。`
+      + `click / double_click / right_click / drag / scroll 的 x/y 必须使用这张截图的像素坐标（左上角 0,0），`
+      + `不要用窗口物理尺寸 ${context.rect.width}×${context.rect.height} 或屏幕坐标换算。`,
     context.screenshotPath
       ? `目标窗口截图：${context.screenshotPath}`
       : '窗口截图：未采集到；请先调用 mcp__cua_driver__get_window_state 观察。',

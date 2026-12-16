@@ -165,6 +165,32 @@ fn is_tool_msg(msg: &Value) -> bool {
     msg.get("role").and_then(|r| r.as_str()) == Some("tool")
 }
 
+/// `ai-bridge` 在工具结果截图后追加的 user 多模态消息（文本标记 + image_url）。
+/// 它紧跟在 tool 消息之后，属于同一工具段；不识别会让进行中工具段被误判为已闭合。
+fn is_tool_screenshot_msg(msg: &Value) -> bool {
+    if msg.get("role").and_then(|r| r.as_str()) != Some("user") {
+        return false;
+    }
+    let Some(Value::Array(parts)) = msg.get("content") else {
+        return false;
+    };
+    let has_image = parts
+        .iter()
+        .any(|part| part.get("type").and_then(|t| t.as_str()) == Some("image_url"));
+    if !has_image {
+        return false;
+    }
+    parts.iter().any(|part| {
+        part.get("type").and_then(|t| t.as_str()) == Some("text")
+            && part
+                .get("text")
+                .and_then(|t| t.as_str())
+                .is_some_and(|text| {
+                    text.starts_with("Screenshot(s) returned by the tool result(s) above")
+                })
+    })
+}
+
 /// 字符安全截断（按 chars，不按字节）。
 fn truncate_chars(s: &str, max: usize) -> String {
     let mut chars = s.chars();
@@ -197,6 +223,9 @@ pub fn fold_tool_segments(messages: &[Value], fold_active: bool) -> Vec<Value> {
         }
         let mut j = i + 1;
         while j < messages.len() && is_tool_msg(&messages[j]) {
+            j += 1;
+        }
+        while j < messages.len() && is_tool_screenshot_msg(&messages[j]) {
             j += 1;
         }
         if j >= messages.len() && !fold_active {
@@ -330,6 +359,32 @@ mod tests {
             .and_then(|c| c.as_str())
             .unwrap()
             .contains("ai00_todo_read"));
+    }
+
+    #[test]
+    fn keeps_active_tail_with_trailing_screenshot_message() {
+        // ai-bridge 会把工具结果截图作为下一条 user 消息附加：进行中段仍须原样保留
+        let screenshot = json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Screenshot(s) returned by the tool result(s) above:"},
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+            ],
+        });
+        let msgs = vec![
+            user("查微信"),
+            assistant_tc("call_1", "mcp__cua_driver__get_window_state", "{}"),
+            tool_result("call_1", "window tree"),
+            screenshot.clone(),
+        ];
+        assert_eq!(fold_tool_segments(&msgs, false), msgs);
+        // 已闭合段折叠时仍能按 tool_call_id 配对到真正的工具结果，不把截图标签当结果
+        let mut closed = msgs.clone();
+        closed.push(assistant_text("下一步"));
+        let folded = fold_tool_segments(&closed, false);
+        assert_eq!(folded.len(), 3);
+        let note = folded[1].get("content").and_then(|c| c.as_str()).unwrap();
+        assert!(note.contains("window tree"), "{note}");
     }
 
     #[test]
