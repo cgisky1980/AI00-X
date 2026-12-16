@@ -20,13 +20,20 @@ vi.mock('@/infrastructure/api/service-api/DshAPI', () => ({
   },
   broadcastHostFrame: vi.fn(),
   dshEngine: { onPhase: vi.fn().mockResolvedValue(() => {}) },
-  dshSession: { prompt: mocks.prompt, list: mocks.list, cancel: vi.fn().mockResolvedValue(undefined) }, dshApproval: {},
+  dshSession: {
+    prompt: mocks.prompt, list: mocks.list, cancel: vi.fn().mockResolvedValue(undefined),
+    models: vi.fn().mockResolvedValue({ groups: [] }),
+  }, dshApproval: {},
 }))
 vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({ getWorkbenchById: vi.fn() }))
 vi.mock('@/infrastructure/plugins/workbenchSession', () => ({ createWorkbenchPresetSession: mocks.create }))
+vi.mock('@/infrastructure/config/services/ConfigManager', () => ({
+  configManager: { getConfig: vi.fn().mockRejectedValue(new Error('config unavailable')) },
+}))
 vi.mock('../src/tools/island/store/islandDispatch', () => ({
   islandModel: () => 'primary',
   islandCuaModel: () => undefined,
+  isLocalEngineModel: () => false,
   takeDecisionLatency: () => undefined,
 }))
 vi.mock('../src/tools/island/store/islandTopicStore', () => ({ useIslandTopicStore: {} }))

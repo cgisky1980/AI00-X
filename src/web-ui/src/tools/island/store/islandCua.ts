@@ -20,7 +20,8 @@ import { parseToolResult } from '@/shared/types/tool-result'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { transition, type Ticket } from './concierge'
 import { updateTicket, useConcierge } from './conciergeStore'
-import { islandCuaModel, takeDecisionLatency } from './islandDispatch'
+import { islandCuaModel, isLocalEngineModel, takeDecisionLatency } from './islandDispatch'
+import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import {
   TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, friendlyTool,
   parseArgs, requiresApproval, toolSummary,
@@ -861,6 +862,35 @@ function captureErrorReason(error: unknown): string {
   return typeof value?.reason === 'string' ? value.reason : String(error)
 }
 
+/**
+ * 岛内 CUA 操作员固定用远端模型（本地 Spark/RWKV 只有 32k 上下文且不适合操控桌面）：
+ * 显式岛内模型（非本地）→ 主模型（若非本地）→ 引擎目录首个云端模型 → ai00-api。
+ */
+async function resolveIslandCuaModel(): Promise<string | undefined> {
+  const explicit = islandCuaModel()
+  if (explicit && !isLocalEngineModel(explicit)) return explicit
+  try {
+    const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models')
+    const primary = (defaults?.primary ?? '').trim()
+    if (primary && !isLocalEngineModel(primary)
+      && !['fast', 'primary', 'auto', 'ai00-auto', 'ai00-salvo'].includes(primary)) return primary
+  } catch {
+    // 配置读取失败：继续按引擎目录挑云端模型
+  }
+  try {
+    const { groups } = await dshSession.models('island-cua')
+    const ids = groups.flatMap(group => group.models.map(model => model.id))
+    for (const preferred of ['ai00s:deepseek-v4.1-flash', 'ai00s:qwen3.8-flash', 'ai00s:qwen4-max']) {
+      if (ids.includes(preferred)) return preferred
+    }
+    const remote = ids.find(id => id.startsWith('ai00s:') || id === 'ai00-api')
+    if (remote) return remote
+  } catch {
+    // 模型目录暂不可用：回退远端网关入口
+  }
+  return 'ai00-api'
+}
+
 /** 有目标窗口和工作目录时直接执行。 */
 function stopped(ticketId: string) {
   return useConcierge.getState().desk.tickets.find(t => t.id === ticketId)?.phase === 'stopped'
@@ -1310,7 +1340,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       // createWorkbenchPresetSession 内部还会 await dshEngine.ensureReady()（同样无总
       // 超时），外层再压一道上限；超时按目录认领已建会话，不留孤儿也不丢进度。
       sessionId = await withDeadline(
-        createWorkbenchPresetSession(sessionDir, 'island-cua', islandCuaModel(), recoverCreate),
+        createWorkbenchPresetSession(sessionDir, 'island-cua', await resolveIslandCuaModel(), recoverCreate),
         240_000,
         'timeout: 创建界面代理会话超时。',
       )

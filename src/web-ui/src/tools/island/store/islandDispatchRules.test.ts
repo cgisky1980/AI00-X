@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  allowChatSearch, clarificationSlot, islandEngineModel, navigationUrl, resolveJevDecision, windowAttachmentKind, type TextIntent,
+  allowChatSearch, clarificationSlot, islandEngineModel, isLocalEngineModel, navigationUrl, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -141,6 +141,12 @@ describe('版本化语义头', () => {
     expect(islandEngineModel('ai00s:deepseek-v4.1-flash')).toBe('ai00s:deepseek-v4.1-flash')
     expect(islandEngineModel('ai00-api')).toBe('ai00-api')
     expect(islandEngineModel('rwkv-local')).toBe('rwkv-local')
+    for (const local of ['rwkv-local', 'local-model:spark-x2.6-4b-q8', 'gguf-local:C:/x.gguf']) {
+      expect(isLocalEngineModel(local)).toBe(true)
+    }
+    for (const remote of ['ai00s:deepseek-v4.1-flash', 'ai00-api', 'model_1796153133017_0', '']) {
+      expect(isLocalEngineModel(remote)).toBe(false)
+    }
   })
 
   it('自然语言原文不能触发工具，中文辅助头不参与外语回退', () => {
