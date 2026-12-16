@@ -142,6 +142,7 @@ use crate::asr::llama::{LlamaBatch, LlamaContext, LlamaModel, LlamaSampler};
 use crate::asr::mtmd::MtmdContext;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -793,17 +794,20 @@ impl TtsEngine {
 
         let mut predictor_batch = LlamaBatch::new(32, predictor_embd, 1, 1);
 
-        // 与官方实现一致：默认每次随机采样（未显式指定 seed 时用时间种子）。
-        // 固定 speaker embedding 哈希会让同一句话的偶发采样异常每次复现。
+        // 使用 speaker embedding 生成确定性种子，保证同一说话人音色一致。
+        // 官方默认随机种子；但客户端声学层循环检测依赖稳定输出，随机种子会引入偶发爆音。
         let seed = self.sampler_config.seed.unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or_else(|_| rand::random())
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            hasher.write_usize(prompt_data.spk_emb.len());
+            for &val in &prompt_data.spk_emb {
+                hasher.write(&val.to_le_bytes());
+            }
+            hasher.finish()
         });
 
-        // 小模型（声学层）采样器：与官方 subtalker 默认值一致
-        // （do_sample=True, temperature=0.9, top_k=50, top_p=1.0）
+        // 小模型（声学层）采样器：使用 sub_seed（如果设置了）或 seed。
+        // 温度保持 0.3：官方 subtalker 用 0.9，但实测 0.9 会打破声学码本重复帧检测，
+        // 模型陷入「啊啊啊」循环时无法触发 loop_noise，声音一直持续到 max_steps。
         let predictor_seed = self.sampler_config.sub_seed.unwrap_or(seed);
         println!(
             "[TTS] Talker seed: {}, Predictor seed: {}",
@@ -811,9 +815,9 @@ impl TtsEngine {
         );
         let predictor_sampler = LlamaSampler::new(
             self.predictor_model.n_vocab,
-            0.9, // 官方 subtalker_temperature
-            50,  // 官方 subtalker_top_k
-            1.0, // 官方 subtalker_top_p (1.0 表示禁用)
+            0.3, // 降低温度，提高声学层一致性（避免爆音/循环）
+            50,  // 原版固定值
+            1.0, // 原版固定值 (top_p=1.0 表示禁用)
             0.0, // min_p
             1.0, // repeat_penalty
             0.0, // frequency_penalty
@@ -919,6 +923,14 @@ impl TtsEngine {
         const MAX_REPEATED_FRAMES: usize = 5; // 连续5帧相同视为异常（降低阈值，更快检测）
         let mut previous_acoustic_codes: Option<Vec<i32>> = None;
         let mut consecutive_repeated_frames: usize = 0;
+
+        // 语义码本循环检测参数：连续相同语义码 / 滑动窗口内语义码几乎不变化
+        // （「啊啊啊」持续爆音时 talker 会卡在极少数 token 上）
+        const MAX_REPEATED_SEMANTIC_FRAMES: usize = 12; // 约 0.96s
+        const SEMANTIC_WINDOW_FRAMES: usize = 20; // 约 1.6s
+        const SEMANTIC_MIN_DISTINCT: usize = 3;
+        let mut previous_semantic_code: Option<i32> = None;
+        let mut consecutive_repeated_semantic_frames: usize = 0;
 
         // 辅助函数：保存码本到文件（用于调试）
         let save_codes_to_file =
@@ -1026,6 +1038,31 @@ impl TtsEngine {
 
             if code_0 == EOS as i32 || code_0 == 151673 {
                 println!("\n    EOS detected at step {} (code_0={})", step, code_0);
+                break;
+            }
+
+            // 语义码本循环检测：连续相同 token 过多，或近 1.6s 内语义码几乎不变化。
+            // 命中后立即结束，避免「啊啊啊」循环一直跑到 max_steps（约 41s）。
+            if previous_semantic_code == Some(code_0) {
+                consecutive_repeated_semantic_frames += 1;
+            } else {
+                previous_semantic_code = Some(code_0);
+                consecutive_repeated_semantic_frames = 1;
+            }
+            let semantic_window_stuck = talker_history.len() >= SEMANTIC_WINDOW_FRAMES && {
+                let start = talker_history.len() - SEMANTIC_WINDOW_FRAMES;
+                let distinct: std::collections::HashSet<i32> =
+                    talker_history[start..].iter().copied().collect();
+                distinct.len() < SEMANTIC_MIN_DISTINCT
+            };
+            if consecutive_repeated_semantic_frames >= MAX_REPEATED_SEMANTIC_FRAMES
+                || semantic_window_stuck
+            {
+                println!(
+                    "\n    [Debug] Semantic loop detected: repeated={} window_stuck={}",
+                    consecutive_repeated_semantic_frames, semantic_window_stuck
+                );
+                save_codes_to_file(&all_codes, "semantic_loop", &debug_info);
                 break;
             }
 
