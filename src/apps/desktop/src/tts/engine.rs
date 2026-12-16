@@ -142,7 +142,6 @@ use crate::asr::llama::{LlamaBatch, LlamaContext, LlamaModel, LlamaSampler};
 use crate::asr::mtmd::MtmdContext;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -794,20 +793,18 @@ impl TtsEngine {
 
         let mut predictor_batch = LlamaBatch::new(32, predictor_embd, 1, 1);
 
-        // 使用 speaker embedding 生成确定性种子，保证同一说话人音色一致。
-        // 官方默认随机种子；但客户端声学层循环检测依赖稳定输出，随机种子会引入偶发爆音。
+        // 与官方实现一致：默认每次随机采样（未显式指定 seed 时用时间种子）。
+        // 固定 speaker embedding 哈希会让同一句话的偶发采样异常每次复现。
         let seed = self.sampler_config.seed.unwrap_or_else(|| {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            hasher.write_usize(prompt_data.spk_emb.len());
-            for &val in &prompt_data.spk_emb {
-                hasher.write(&val.to_le_bytes());
-            }
-            hasher.finish()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or_else(|_| rand::random())
         });
 
         // 小模型（声学层）采样器：使用 sub_seed（如果设置了）或 seed。
-        // 温度保持 0.3：官方 subtalker 用 0.9，但实测 0.9 会打破声学码本重复帧检测，
-        // 模型陷入「啊啊啊」循环时无法触发 loop_noise，声音一直持续到 max_steps。
+        // 官方 subtalker 温度 0.9，这里取折中值 0.5：既保留声学层多样性，
+        // 又比 0.9 稳定（0.9 曾导致声学码每帧漂移、重复爆音检测失效）。
         let predictor_seed = self.sampler_config.sub_seed.unwrap_or(seed);
         println!(
             "[TTS] Talker seed: {}, Predictor seed: {}",
@@ -815,7 +812,7 @@ impl TtsEngine {
         );
         let predictor_sampler = LlamaSampler::new(
             self.predictor_model.n_vocab,
-            0.3, // 降低温度，提高声学层一致性（避免爆音/循环）
+            0.5, // 折中温度（官方 0.9 / 旧值 0.3）
             50,  // 原版固定值
             1.0, // 原版固定值 (top_p=1.0 表示禁用)
             0.0, // min_p
@@ -923,6 +920,13 @@ impl TtsEngine {
         const MAX_REPEATED_FRAMES: usize = 5; // 连续5帧相同视为异常（降低阈值，更快检测）
         let mut previous_acoustic_codes: Option<Vec<i32>> = None;
         let mut consecutive_repeated_frames: usize = 0;
+
+        // 声学码本「列冻结」检测：循环爆音时 15 个声学码本并非逐位相同，
+        // 但多数列会连续多帧冻结在同一个 token 上。
+        // 历史 debug_codes 统计：loop_noise 在 8 帧窗口内命中 8~13 列冻结，正常语音最高 3 列。
+        const ACOUSTIC_STUCK_WINDOW_FRAMES: usize = 8; // 约 0.64s
+        const ACOUSTIC_STUCK_COLUMNS_THRESHOLD: usize = 8; // 15 个声学码本中 ≥8 列冻结
+        let mut acoustic_history: Vec<Vec<i32>> = Vec::with_capacity(ACOUSTIC_STUCK_WINDOW_FRAMES);
 
         // 语义码本循环检测参数：连续相同语义码 / 滑动窗口内语义码几乎不变化
         // （「啊啊啊」持续爆音时 talker 会卡在极少数 token 上）
@@ -1142,6 +1146,25 @@ impl TtsEngine {
             // 连续重复帧过多，判定为异常
             let is_loop_noise = consecutive_repeated_frames >= MAX_REPEATED_FRAMES;
 
+            // 声学列冻结检测：对「逐位不完全相同」的循环爆音更鲁棒
+            acoustic_history.push(acoustic_codes.clone());
+            if acoustic_history.len() > ACOUSTIC_STUCK_WINDOW_FRAMES {
+                acoustic_history.remove(0);
+            }
+            let acoustic_stuck_columns = if acoustic_history.len() == ACOUSTIC_STUCK_WINDOW_FRAMES {
+                let first = &acoustic_history[0];
+                (0..acoustic_codes.len())
+                    .filter(|&col| {
+                        acoustic_history[1..]
+                            .iter()
+                            .all(|frame| frame.get(col) == first.get(col))
+                    })
+                    .count()
+            } else {
+                0
+            };
+            let is_acoustic_stuck = acoustic_stuck_columns >= ACOUSTIC_STUCK_COLUMNS_THRESHOLD;
+
             // 多层联合静音/噪音检测
             // 语义层静音：第0层是静音token
             let semantic_silent = code_0 < SEMANTIC_SILENT_THRESHOLD
@@ -1161,13 +1184,18 @@ impl TtsEngine {
             let is_silent_frame = semantic_silent && acoustic_silent;
             // 噪音判断：语义静音 但 声学活跃（有能量但无语义内容）
             let _is_noise_frame = semantic_silent && acoustic_active && !is_silent_frame;
-            // 循环噪音检测：连续重复帧过多
-            if is_loop_noise {
+            // 循环噪音检测：连续重复帧过多，或多数声学列在窗口内冻结
+            if is_loop_noise || is_acoustic_stuck {
                 println!(
-                    "\n    [Debug] Loop noise detected: {} consecutive repeated frames",
-                    consecutive_repeated_frames
+                    "\n    [Debug] Loop noise detected: consecutive={}, stuck_acoustic_columns={}",
+                    consecutive_repeated_frames, acoustic_stuck_columns
                 );
-                save_codes_to_file(&all_codes, "loop_noise", &debug_info);
+                let reason = if is_acoustic_stuck && !is_loop_noise {
+                    "acoustic_stuck"
+                } else {
+                    "loop_noise"
+                };
+                save_codes_to_file(&all_codes, reason, &debug_info);
                 break;
             }
 
