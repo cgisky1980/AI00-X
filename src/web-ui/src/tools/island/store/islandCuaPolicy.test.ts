@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout,
-  friendlyTool, parseArgs, requiresApproval, toolSummary,
+  friendlyTool, parseArgs, requiresApproval, toolNarration, toolSummary,
 } from './islandCuaPolicy'
 
 describe('P2.2 工作流总超时表', () => {
@@ -155,5 +155,22 @@ describe('工具名与参数解析', () => {
     expect(toolSummary('mcp__cua_driver__type_text', { text: 'x'.repeat(100) }).length).toBeLessThan(40)
     expect(toolSummary('mcp__cua_driver__get_desktop_state', {})).toBe('已截图')
     expect(toolSummary('mcp__cua_driver__run_steps', { steps: [{ tool: 'click' }, { tool: 'click' }] })).toBe('已执行 2 步操作')
+  })
+
+  it('语音口述用进行时说明每一步在做什么', () => {
+    expect(toolNarration('mcp__cua_driver__list_windows', {})).toBe('正在查找窗口')
+    expect(toolNarration('mcp__cua_driver__get_window_state', {})).toBe('正在查看窗口内容')
+    expect(toolNarration('mcp__cua_driver__click', { name: '发送' })).toBe('正在点击「发送」')
+    expect(toolNarration('mcp__cua_driver__type_text', { text: '你好' })).toBe('正在输入「你好」')
+    expect(toolNarration('mcp__cua_driver__hotkey', { keys: 'ctrl+a' })).toBe('正在按快捷键 ctrl+a')
+    expect(toolNarration('mcp__cua_driver__run_steps', {
+      steps: [{ tool: 'click', args: { name: '输入框' } }, { tool: 'type_text', args: { text: '你好' } }],
+    })).toBe('正在点击「输入框」，再输入「你好」')
+  })
+
+  it('敏感字段口述不泄露输入内容', () => {
+    const line = toolNarration('mcp__cua_driver__type_text', { fieldType: 'password', text: 'secret' })
+    expect(line).toBe('正在填写敏感信息')
+    expect(line).not.toContain('secret')
   })
 })

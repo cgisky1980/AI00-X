@@ -25,7 +25,7 @@ import { matchWindowsByMention } from './islandDispatchRules'
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import {
   TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, friendlyTool,
-  parseArgs, requiresApproval, toolSummary,
+  parseArgs, requiresApproval, toolNarration, toolSummary,
 } from './islandCuaPolicy'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -34,6 +34,32 @@ export { calculateWorkflowTimeout } from './islandCuaPolicy'
 const log = createLogger('IslandCua')
 /** 工具回执写进 waiting 的前缀；assistant 流式刷新不得覆盖它。 */
 const PROGRESS_PREFIX = '执行中：'
+
+/** 界面操作语音口述：每个动作/确认/停止都推一行给灵岛播报。 */
+export interface IslandCuaNarration {
+  text: string
+  /** 打断当前播报并清空队列（确认、停止、完成、失败）。 */
+  interrupt?: boolean
+}
+const narrationListeners = new Set<(line: IslandCuaNarration) => void>()
+
+export function subscribeIslandCuaNarration(listener: (line: IslandCuaNarration) => void): () => void {
+  narrationListeners.add(listener)
+  return () => { narrationListeners.delete(listener) }
+}
+
+/** 口述一行；失败不影响执行本身。 */
+function narrate(text: string, options?: { interrupt?: boolean }) {
+  const line = Array.from(text.replace(/\s+/g, ' ').trim()).slice(0, 120).join('')
+  if (!line) return
+  for (const listener of narrationListeners) {
+    try {
+      listener({ text: line, ...(options?.interrupt ? { interrupt: true } : {}) })
+    } catch {
+      // 播报链路异常不能打断界面操作。
+    }
+  }
+}
 
 export interface WindowContext {
   windowId: string
@@ -199,6 +225,7 @@ function monitor(sessionId: string, ticket: Ticket) {
     reportTelemetry(trace, 'timeout')
     updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
     publish(ticket, message)
+    narrate('操作超时，已停止。' + message, { interrupt: true })
   }, trace.timeoutMs)
 }
 
@@ -473,6 +500,7 @@ function onToolTimeout(sessionId: string, ticket: Ticket, callId: string) {
       waiting: `${label} 超时，正在中止该步并让执行器换一种方式…`,
       notes: [...t.notes, `⚠ ${label} 超时`].slice(-20),
     }))
+    narrate(`${label}超时，正在换一种方式`)
     // 宿主不能重放单个工具：改用 steer 插话，并明确禁止重复同一调用。
     void dshSession.prompt(
       sessionId,
@@ -490,6 +518,7 @@ function onToolTimeout(sessionId: string, ticket: Ticket, callId: string) {
     notes: [...t.notes, `✗ ${label} 超时`].slice(-20),
   }))
   publish(ticket, `${label} 超时，已跳过这一步。`)
+  narrate(`${label}超时，已跳过这一步`)
 }
 
 async function handleFrame(frame: DshMuxFrame, rpcId: string) {
@@ -543,6 +572,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           },
         } : t.cua,
       }, 'question'))
+      narrate(`需要你确认：${decision.reason ?? friendlyTool(frame.toolName)}。可以说允许或拒绝`, { interrupt: true })
     } else {
       // 只读与普通交互自动放行；改系统/危险点击/敏感输入由 requiresApproval 拦下。
       void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'allowed-once')
@@ -584,8 +614,12 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         timer: setTimeout(() => onToolTimeout(sessionId, ticket, callId), timeoutMs),
       })
     }
+    const narration = name ? toolNarration(name, args) : ''
+    if (narration) narrate(narration)
     updateTicket(ticket.id, t => ({
       ...t,
+      // 工具调用即刷新 waiting：界面上直接显示「执行中：点击「发送」…」。
+      ...(narration ? { waiting: PROGRESS_PREFIX + narration.replace(/^正在/, '') } : {}),
       notes: [...t.notes, `操作：${friendlyTool(name)}`].slice(-20),
     }))
     return
@@ -613,6 +647,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     const failed = envelope ? !envelope.success : engineFailed
     if (failed) {
       trace.error = friendlyTool(tool) + '：' + (envelope?.error?.message ?? value.trim().slice(0, 180) ?? '失败')
+      narrate('这一步没有成功')
     } else {
       monitor(sessionId, ticket)
       // 工具回执即时回显：waiting 写当前动作，progressSteps 留最近 8 步。
@@ -653,6 +688,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     }
     abortBrowserSession(sessionId)
     updateTicket(ticket.id, t => ({ ...t, waiting: '正在核对目标与界面结果…' }))
+    narrate('正在核对操作结果')
     const verifyStarted = performance.now()
     const evidence = !error && !trace?.calls.size && await verifyGoal(ticket, trace?.observations ?? []).catch(() => undefined)
     if (trace) {
@@ -692,6 +728,12 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       }, taskId ? 'queued' : 'done')
     })
     publish(ticket, blocked || handoffFailure ? '未能确认目标已完成：' + (blocked || handoffFailure) : taskId ? '材料已核验，已交给工作台。' : String(evidence))
+    narrate(
+      blocked || handoffFailure ? '未能完成操作：' + (blocked || handoffFailure)
+        : taskId ? '操作完成，材料已核验并已交给工作台'
+          : '操作完成。' + String(evidence),
+      { interrupt: true },
+    )
   }
 }
 
@@ -814,6 +856,8 @@ interface PreparedCua {
 const prepared = new Map<string, PreparedCua>()
 
 function abort(ticketId: string, waiting: string | undefined, note: string, phase: 'failed' | 'question') {
+  const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
+  if (current?.phase !== 'stopped') narrate(waiting ?? note, { interrupt: true })
   updateTicket(ticketId, t => t.phase === 'stopped' ? t : transition({
     ...t,
     waiting,
@@ -917,6 +961,7 @@ export async function startIslandCua(
   }
   if (stopped(ticketId)) return 'failed'
   updateTicket(ticketId, t => transition({ ...t, waiting: '正在分析指令与目标窗口…' }, 'working'))
+  narrate('正在分析指令和目标窗口')
 
   let context: WindowContext | undefined
   const captureStarted = performance.now()
@@ -1036,7 +1081,10 @@ export async function startIslandCua(
       } : undefined,
     },
   }, needsTarget ? 'question' : 'working'))
-  if (needsTarget) return 'confirm'
+  if (needsTarget) {
+    narrate(windowPending ? '要操作哪个窗口，请告诉我窗口名' : '要使用哪个项目目录，请选择或告诉我目录名', { interrupt: true })
+    return 'confirm'
+  }
   await runIslandCua(ticketId, entry)
   return useConcierge.getState().desk.tickets.find(t => t.id === ticketId)?.phase === 'failed' ? 'failed' : 'started'
 }
@@ -1282,6 +1330,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       scope: undefined,
     } : t.cua,
   }, 'working'))
+  narrate('正在启动界面代理')
 
   // 引擎就绪等待必须有时限：宿主 dsh_ensure_ready = 环境自检/安装 + spawn + 180s
   // 健康等待，三段都没有总超时。引擎起不来时票据会永远停在「正在启动界面代理…」，
@@ -1294,6 +1343,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       updateTicket(ticketId, t => (t.phase === 'working' && t.waiting === '正在启动界面代理…'
         ? { ...t, waiting: '正在准备界面代理引擎（首次启动较慢）…' }
         : t))
+      narrate('正在准备界面代理引擎，首次启动会比较慢')
     })
     .catch(() => undefined)
   let engineError: unknown
@@ -1379,6 +1429,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       waiting: undefined,
       notes: [...t.notes, `界面代理启动失败：${String(createError)}`].slice(-20),
     }, 'failed'))
+    narrate(`界面代理启动失败：${String(createError)}`, { interrupt: true })
     return
   }
 
@@ -1432,6 +1483,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       timeoutMs,
     } : t.cua,
   }))
+  narrate(`开始操作窗口「${context.title}」，正在观察界面`)
 
   // CUA 的 get_window_state 截图按长边 1568 缩放（与窗口物理尺寸不同）。
   // 不在任务书里写清截图坐标空间时，模型会拿上面的物理尺寸（如 1828×1700）换算，
@@ -1473,6 +1525,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     if (!watched.has(sessionId)) return
     if (/timeout|timed out/i.test(String(error))) {
       updateTicket(ticketId, t => ({ ...t, waiting: '已提交操作，正在等待执行器回执…' }))
+      narrate('已提交操作，正在等待执行器回执')
       return
     }
     watched.delete(sessionId)
@@ -1504,6 +1557,7 @@ export async function respondCuaApproval(ticketId: string, allow: boolean): Prom
     waiting: allow ? '已允许，界面代理继续…' : '已拒绝该操作。',
     cua: t.cua ? { ...t.cua, approval: undefined } : t.cua,
   }))
+  narrate(allow ? '已允许，继续执行' : '已拒绝这一步', { interrupt: true })
 }
 
 /** 停止岛内 CUA 会话；还在目标门禁时直接取消票据。 */
@@ -1513,6 +1567,7 @@ export async function stopIslandCua(ticketId: string): Promise<void> {
   prepared.delete(ticketId)
   if (ticket.agentSessionId) forgetSession(ticket.agentSessionId)
   updateTicket(ticketId, t => transition({ ...t, waiting: undefined }, 'stopped'))
+  narrate(ticket.agentSessionId ? '已停止界面操作' : '已取消界面操作', { interrupt: true })
   if (!ticket.agentSessionId) {
     updateTicket(ticketId, t => transition({
       ...t,

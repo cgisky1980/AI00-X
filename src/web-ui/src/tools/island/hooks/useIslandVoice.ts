@@ -34,6 +34,8 @@ export function useIslandVoice(
   const [mode, setMode] = useState<'idle' | 'listening' | 'processing' | 'speaking'>('idle')
   const [emotion, setEmotion] = useState<IslandEmotion>('neutral')
   const session = useRef<AbortController | null>(null)
+  const announceQueue = useRef<string[]>([])
+  const announcing = useRef(false)
   const request = useRef(0)
   const timeout = useRef<number | undefined>(undefined)
   const callback = useRef(onText)
@@ -47,6 +49,8 @@ export function useIslandVoice(
     window.clearTimeout(timeout.current)
     session.current?.abort()
     session.current = null
+    announceQueue.current = []
+    announcing.current = false
     setRecordingStatus('')
     setTranscript('')
     if (!keepLine) setSpokenLine('')
@@ -112,6 +116,43 @@ export function useIslandVoice(
     }
     catch (e) { if (!controller.signal.aborted) setError(String(e)) }
     finally { if (session.current === controller) cancel(!controller.signal.aborted) }
+  }
+  async function flushAnnouncements(controller: AbortController, speaker: string) {
+    try {
+      while (!controller.signal.aborted) {
+        const text = announceQueue.current.shift()
+        if (text === undefined) break
+        await playLine({ text, emotion: 'neutral' }, controller.signal, speaker)
+      }
+    } catch (e) {
+      announceQueue.current = []
+      if (!controller.signal.aborted) setError(String(e))
+    } finally {
+      if (session.current === controller) {
+        announcing.current = false
+        cancel(!controller.signal.aborted)
+      }
+    }
+  }
+  /**
+   * 口述一句界面操作进度：排队顺序播报，不打断上一条；
+   * `interrupt` 清空队列立即播报（确认、停止、完成、失败必须马上听到）。
+   */
+  function announce(text: string, options?: { interrupt?: boolean }) {
+    const persona = getIslandPersona()
+    if (!persona.speak || !isTauri()) return
+    const line = text.trim()
+    if (!line) return
+    if (options?.interrupt || !announcing.current) cancel()
+    announceQueue.current.push(line)
+    // 工具调用很快时只保留最新的几步，避免播报严重滞后于实际操作。
+    if (announceQueue.current.length > 8) announceQueue.current.splice(0, announceQueue.current.length - 8)
+    if (announcing.current && session.current) return
+    const controller = new AbortController()
+    session.current = controller
+    announcing.current = true
+    setMode('speaking')
+    void flushAnnouncements(controller, persona.speaker)
   }
   /**
    * 流式播报：生成与播报解耦。
@@ -278,5 +319,5 @@ export function useIslandVoice(
     // 生成还在跑就一起停，避免后台继续推理。
     if (streaming.current) void invoke('rwkv_chat_stream_cancel').catch(() => {})
   }
-  return { mode, level, emotion, error, recordingStatus, transcript, spokenLine, listen, release, cancel, stopSpeaking, speak, speakStream }
+  return { mode, level, emotion, error, recordingStatus, transcript, spokenLine, listen, release, cancel, stopSpeaking, speak, speakStream, announce }
 }

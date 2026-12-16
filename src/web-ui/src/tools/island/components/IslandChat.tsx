@@ -67,6 +67,7 @@ import {
   answerIslandCua,
   startIslandCua,
   stopIslandCua,
+  subscribeIslandCuaNarration,
 } from '../store/islandCua'
 
 
@@ -2343,6 +2344,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const voice = useIslandVoice(visible, async (text, intent, options) =>
     send(text, '语音', recordingRecipient.current, intent, options?.requestId))
   voiceRef.current = voice
+  // 界面操作的每一步（查找/点击/输入/确认/停止/完成）都口述播报。
+  useEffect(() => subscribeIslandCuaNarration(line => {
+    voiceRef.current?.announce(line.text, { interrupt: line.interrupt })
+  }), [])
   function startRecording() {
     recordingRecipient.current = openAskKey ? 'ask:' + openAskKey : undefined
     recordingTask.current = target

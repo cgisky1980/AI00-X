@@ -42,7 +42,7 @@ vi.mock('../src/tools/island/store/conciergeStore', () => ({
   useConcierge: { getState: () => ({ desk: { tickets: [mocks.ticket] } }) },
   updateTicket: (_id: string, change: (ticket: Ticket) => Ticket) => { mocks.ticket = change(mocks.ticket) },
 }))
-import { answerIslandCua, startIslandCua, stopIslandCua } from '../src/tools/island/store/islandCua'
+import { answerIslandCua, startIslandCua, stopIslandCua, subscribeIslandCuaNarration } from '../src/tools/island/store/islandCua'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -110,6 +110,21 @@ async function tool(name: string, callId: string, text: string) {
   await event('tool/call', { name, callId })
   await event('tool/result', { message: { source: { callId }, content: [{ type: 'text', text }] } })
 }
+
+it('每一步都有语音口述，停止时明确播报', async () => {
+  const lines: string[] = []
+  const unsubscribe = subscribeIslandCuaNarration(line => lines.push(line.text))
+  try {
+    await startIslandCua('t', '回复 BO 的留言')
+    await tool('mcp__cua_driver__click', 'click', 'ok')
+    await stopIslandCua('t')
+  } finally {
+    unsubscribe()
+  }
+  expect(lines.some(line => line.includes('开始操作窗口'))).toBe(true)
+  expect(lines).toContain('正在点击界面控件')
+  expect(lines).toContain('已停止界面操作')
+})
 
 it.each(['只有代理自述', '观察后又输入', '引用不匹配', '有已发送回执'])('回复 BO 的最终验收：%s', async scenario => {
   await startIslandCua('t', '回复 BO 的留言')

@@ -114,10 +114,86 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
   return `已完成 ${friendlyTool(name)}`
 }
 
+interface ParsedStep { tool: string; args: Record<string, unknown> }
+
+/** 解析 `run_steps` 的三种步进写法：{tool,args}、{tool,...参数}、{<tool>: 参数}。 */
+function parsedSteps(args: Record<string, unknown>): ParsedStep[] {
+  const steps = Array.isArray(args.steps) ? args.steps : []
+  const out: ParsedStep[] = []
+  for (const raw of steps) {
+    if (!raw || typeof raw !== 'object') continue
+    const step = raw as Record<string, unknown>
+    let nestedTool = typeof step.tool === 'string' ? step.tool : ''
+    let nestedArgs: Record<string, unknown> = step.args && typeof step.args === 'object' ? step.args as Record<string, unknown> : step
+    if (!nestedTool) {
+      const key = Object.keys(step).find(name => /^(?:click|double_click|right_click|set_value|type_text|press_key|hotkey|scroll|drag|move_cursor)$/i.test(name))
+      if (!key) continue
+      nestedTool = key
+      nestedArgs = step[key] && typeof step[key] === 'object' ? step[key] as Record<string, unknown> : {}
+    }
+    out.push({ tool: nestedTool, args: nestedArgs })
+  }
+  return out
+}
+
+function clickPhrase(verb: string, args: Record<string, unknown>): string {
+  const target = shorten(pickText(args, ['elementText', 'text', 'name', 'label', 'title', 'target']))
+  return target ? `${verb}「${target}」` : `${verb}界面控件`
+}
+
 const SAFE_TOOL = /(?:^|__)(?:get_window_state|verify_state|get_desktop_state|get_accessibility_tree|get_screen_size|get_cursor_position|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_apps|list_processes|get_title|get_url|wait_for)$/i
 const HIGH_RISK_TOOL = /(?:^|__)(?:powershell|pwsh|cmd|shell|run_command|run_script|file_delete|file_write|registry|browser_eval|eval)/i
 const DANGER_WORDS = ['delete', 'remove', 'uninstall', 'format', 'erase', '删除', '卸载', '格式化', '清空']
 const SENSITIVE_FIELD = /password|passwd|密码|credit|card|银行卡|身份证|secret|token/i
+
+/** 口述用的动作短语（不带「正在」），只取能朗读的关键参数。 */
+function actionPhrase(name: string, args: Record<string, unknown>): string {
+  const tool = name.split('__').at(-1) ?? name
+  if (/run_steps/i.test(tool)) {
+    const parts = parsedSteps(args).map(step => actionPhrase(step.tool, step.args)).filter(Boolean)
+    return parts.length ? parts.join('，再') : '执行操作步骤'
+  }
+  if (/screenshot|get_desktop_state/i.test(tool)) return '查看桌面'
+  if (/get_window_state|verify_state|snapshot|read_document/i.test(tool)) {
+    return /verify_state/i.test(tool) ? '核对操作结果' : '查看窗口内容'
+  }
+  if (/list_windows/i.test(tool)) return '查找窗口'
+  if (/list_apps/i.test(tool)) return '查找运行中的应用'
+  if (/list_processes/i.test(tool)) return '查找进程'
+  if (/double_click/i.test(tool)) return clickPhrase('双击', args)
+  if (/right_click/i.test(tool)) return clickPhrase('右键点击', args)
+  if (/click/i.test(tool)) return clickPhrase('点击', args)
+  if (/type|fill|set_value/i.test(tool)) {
+    const field = pickText(args, ['fieldType', 'name', 'label', 'placeholder', 'selector'])
+    if (SENSITIVE_FIELD.test(field)) return '填写敏感信息'
+    const text = shorten(pickText(args, ['text', 'value', 'input']), 30)
+    return text ? `输入「${text}」` : '输入文字'
+  }
+  if (/shortcut|hotkey/i.test(tool)) {
+    const keys = shorten(pickText(args, ['keys', 'key', 'shortcut', 'combo']))
+    return keys ? `按快捷键 ${keys}` : '按快捷键'
+  }
+  if (/press_key|key|press/i.test(tool)) {
+    const keys = shorten(pickText(args, ['key', 'keys', 'shortcut', 'combo']))
+    return keys ? `按 ${keys}` : '按键'
+  }
+  if (/scroll/i.test(tool)) return '滚动界面'
+  if (/drag/i.test(tool)) return '拖动界面内容'
+  if (/move/i.test(tool)) return '移动指针'
+  if (/wait/i.test(tool)) return '等待界面响应'
+  if (/navigate|goto|open|launch/i.test(tool)) {
+    const target = shorten(pickText(args, ['url', 'target', 'app', 'name']), 40)
+    return target ? `打开 ${target}` : '打开页面'
+  }
+  if (/powershell|pwsh|cmd|shell|run_command/i.test(tool)) return '执行命令'
+  if (/run_script/i.test(tool)) return '执行脚本'
+  return `执行 ${friendlyTool(name)}`
+}
+
+/** 语音口述：把一次工具调用翻成进行时的一句话（正在查找窗口、正在点击「发送」…）。 */
+export function toolNarration(name: string, args: Record<string, unknown>): string {
+  return `正在${actionPhrase(name, args)}`
+}
 
 /**
  * 审批分级：只读与普通交互自动放行；改系统、危险点击、敏感字段输入必须由人确认。
@@ -136,21 +212,8 @@ export function requiresApproval(
     return { required: true, reason: reason || `${friendlyTool(toolName)} 可能修改系统` }
   }
   if (/(?:^|__)run_steps$/i.test(toolName)) {
-    const steps = Array.isArray(args.steps) ? args.steps : []
-    for (const raw of steps) {
-      if (!raw || typeof raw !== 'object') continue
-      const step = raw as Record<string, unknown>
-      // 三种步进写法：{tool, args}、{tool, ...参数}、{<tool>: 参数}
-      let nestedTool = typeof step.tool === 'string' ? step.tool : ''
-      let nestedArgs: Record<string, unknown> =
-        step.args && typeof step.args === 'object' ? step.args as Record<string, unknown> : step
-      if (!nestedTool) {
-        const key = Object.keys(step).find(name => /^(?:click|double_click|right_click|set_value|type_text|press_key|hotkey|scroll|drag|move_cursor)$/i.test(name))
-        if (!key) continue
-        nestedTool = key
-        nestedArgs = step[key] && typeof step[key] === 'object' ? step[key] as Record<string, unknown> : {}
-      }
-      const decision = requiresApproval(nestedTool, nestedArgs)
+    for (const step of parsedSteps(args)) {
+      const decision = requiresApproval(step.tool, step.args)
       if (decision.required) {
         return {
           required: true,
