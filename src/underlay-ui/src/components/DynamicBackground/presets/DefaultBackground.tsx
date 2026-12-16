@@ -64,11 +64,13 @@ export function DefaultBackground({ style }: { style: CSSProperties }) {
       <svg viewBox="0 0 1600 900" preserveAspectRatio="none">
         <defs>
           {Object.entries({
-            sky: ['#50afe0', '#a5e3f6', '#fff9dc'],
-            water: ['#56baba', '#96e6dc', '#58b7bf'],
+            sky: ['#68c8c2', '#c9ebcf', '#fff7ce'],
+            water: ['#7ac6ac', '#b3ebcc', '#5db8aa'],
             fall: ['#9eeef9', '#47b9d9', '#dcffff'],
             stone: ['#e8cca1', '#9b9689', '#53616a', '#354657'],
             grass: ['#c8e784', '#88c975', '#549b72'],
+            ridge: ['#299885', '#8acba6', '#d7edbd'],
+            meadow: ['#d7e568', '#9ec953', '#57a566'],
             pine: ['#97c76a', '#318572', '#154554'],
           }).map(([name, colors]) => (
             <linearGradient key={name} id={id + '-' + name} x2="0" y2="1">
@@ -127,31 +129,37 @@ export function DefaultBackground({ style }: { style: CSSProperties }) {
           <path d="M1130 186L1237 170Q1278 149 1300 157Q1350 97 1418 159Q1456 152 1499 177L1650 186Z" />
         </g>
         {/* 中央留给桌面组件，山线在两侧抬高。 */}
-        <path fill="#b3dce8" d="M0 427L139 334L191 358L295 282L380 351L414 338L599 446L693 417L813 475L1003 376L1080 401L1266 294L1342 353L1374 336L1600 458V720H0Z" />
-        <path fill="#edf9f8" d="M234 327L295 282L361 336L312 313L303 327L282 305ZM1204 330L1266 294L1321 337L1269 312L1255 325L1243 317Z" />
-        <path fill="#8ac4d5" d="M0 350L100 407L156 396L311 489L504 377L563 432L599 419L752 504L850 422L959 477L1190 394L1225 409L1473 327L1600 404V720H0Z" />
-        <ellipse cx="780" cy="512" rx="1170" ry="131" fill={paint('mist')} />
-        <path fill="#80bfae" d="M0 483Q168 389 388 498T809 513T1253 484T1600 464V800H0Z" />
-        <path fill="#75b498" d="M0 506Q250 612 490 516T902 548T1318 531T1600 494V900H0Z" />
+        <path fill="#a0d6c7" d="M0 488L180 301L398 412L619 248L923 467L1290 272L1600 450V680H0Z" />
+        <path fill="#fff9ee" d="M475 355L619 248L763 352L663 304L691 341L634 295L627 327L615 289L560 339L584 300Z" />
+        <path fill={paint('ridge')} d="M0 377Q139 290 318 155Q542 373 855 515L1190 544H0Z" />
+        <path fill="#fffaf0" d="M102 306Q199 247 318 155Q411 245 521 325L408 264L467 329L366 248L406 329L331 239L321 290L310 236L236 330L271 252L184 309L223 266Z" />
+        <path fill="#e5e7de" d="M102 306Q199 247 318 155L310 236L277 263L296 216L184 309L223 266Z" />
+        <path fill="#68b798" d="M0 351Q149 246 214 312T404 394Q527 318 643 409T884 515L1309 351L1600 328V626H0Z" />
+        <path fill={paint('ridge')} d="M1600 231Q1493 258 1385 350T1175 370Q1080 327 943 445T713 529H1600Z" />
+        <ellipse cx="777" cy="518" rx="896" ry="128" fill={paint('mist')} />
+        <path fill="#27866f" d="M0 260C190 302 232 448 358 427S599 529 838 535H0ZM1600 284C1401 355 1443 438 1188 485L1367 583H1600Z" />
+        <path fill="#56aa76" d="M0 327Q151 329 277 422T701 535H0ZM1600 308Q1510 385 1350 466L1600 415Z" />
+        <path fill={paint('meadow')} d="M0 401Q205 369 432 481Q542 537 863 526L1600 451V900H0Z" />
+        <path fill="#328963" d="M0 437Q148 372 344 480Q461 541 635 540C284 559 234 454 0 484Z" />
+        <path fill="#81bb59" d="M0 464Q156 422 348 519L693 571H0Z" />
+        <path fill="#bde9cc" d="M788 526C711 534 866 537 772 545S658 563 780 569Q915 578 809 606L995 616Q888 596 934 580T811 555Q728 553 812 544T788 526" />
 
-        {/* 山谷收在右侧，溪流在前景草坡后隐去。 */}
-        <g transform="translate(1056 549) scale(.395)">
-          <path fill="#6cab87" d="M-545 67Q-273 -95 -102 -111Q64 -129 196 -80L514 97Z" />
+        {/* 山口、两级落差与潭面共用同一条水线。 */}
+        <g transform="translate(1090 490) scale(.72)">
+          <path fill="#6cab87" d="M-405 132Q-273 -95 -102 -111Q64 -129 196 -80L433 125V174H-405Z" />
           {scatter(32, 95).map(({ i, a, b }) =>
             stamp('fir', -325 + i * 21, -61 + Math.abs(i - 15) * 6 + a * 25, .38 + b * .58, i))}
           {scatter(11, 28).map(({ i, a }) =>
-            stamp('rock', -321 + i * 64, 78, 1.1 + a * .13 - Math.abs(i - 5) * .13, i))}
-          {stamp('house', 142, -64, .57)}
-          {stamp('house', 200, -43, .38)}
+            stamp('rock', -321 + i * 64, 78, 1.17 + a * .13 - Math.abs(i - 5) * .13, i))}
+          {stamp('house', 145, -75, .49)}
+          {stamp('house', 200, -57, .35)}
           {stamp('fir', -121, -68, 1.07)}
+          <path fill={paint('water')} d="M83 -128Q-37 -128 -27 -109H51Q21 -119 83 -128Z" />
           <Cascade id={id} x={12} y={-112} scale={.6} />
           <ellipse cy="0" rx="87" ry="7" fill="#b8f4f1" />
           {scatter(12, 32).map(({ i, a }) =>
             stamp('rock', i < 6 ? -110 - i * 55 : 110 + (i - 6) * 55, 182, 1.23 + a * .19 - (i % 6) * .14, i))}
-          <path fill={paint('water')} d="M-278 176Q0 147 267 180Q352 207 44 221T-23 313H-395Q-484 251 -90 212T-278 176" />
-          <Cascade id={id} x={0} y={-7} scale={1} />
-          <path className="valley-current" fill="none" stroke="#efffff" strokeWidth="3" strokeDasharray="38 12 6 40"
-            d="M46 187Q304 188 -59 221T-244 286" />
+          <path fill={paint('water')} d="M-268 189Q-94 147 124 163T274 205L-258 222Z" />
           {[-1, 1].map(side => (
             <g key={side} transform={`scale(${side} 1)`}>
               {stamp('fir', 220, 76, 1.18)}
@@ -161,17 +169,45 @@ export function DefaultBackground({ style }: { style: CSSProperties }) {
             </g>
           ))}
         </g>
-        <path fill={paint('grass')} d="M0 537Q192 441 477 564C677 650 752 481 944 627L975 648L839 710H0ZM1600 497Q1425 485 1235 585Q1190 580 1128 627L1140 651L1240 720H1600Z" />
-        <path fill="#83c77e" d="M0 611Q166 521 407 605T842 665T1216 681T1600 581V900H0Z" />
-        <path fill="#65af78" d="M0 648Q222 602 471 674T977 701T1600 649V900H0Z" />
-        {[44, 268, 336, 645, 1254, 1510].map((x, index) => (
-          <g key={x} opacity=".74">
-            {scatter(7, 674 + index).map(({ i, a, b }) =>
-              stamp('fir', x + a * 129, 658 + 72 * Math.sin(x / 490) + b * 10, .26 + a * b * .59, i))}
-          </g>
-        ))}
-        <path fill="#529d70" d="M0 640Q343 668 638 717T1198 710T1600 635V900H0Z" />
+        <path fill={paint('meadow')} d="M0 480Q181 413 438 531Q533 562 780 556Q947 582 968 620L1600 530V900H0Z" />
+        <path fill="#509f65" d="M0 519Q158 429 405 540Q274 510 212 540L0 593Z" />
+        <path fill="#c3dd69" d="M0 560Q204 477 377 542T713 599L0 691Z" />
+        <path fill={paint('grass')} d="M1600 418C1475 431 1406 581 1202 588L1206 677H1600Z" />
+        <path fill="#408f60" d="M1600 494Q1461 520 1411 571T1170 656H1600Z" />
 
+        {/* 远处细流与右岸瀑布在谷底汇合，再向近处舒展。 */}
+        <path fill={paint('water')} d="M790 551
+          C921 570 545 557 614 592C659 615 914 604 776 637
+          C666 663 333 635 -10 702V821H1454
+          C1245 745 701 713 911 683C1008 669 1302 677 1290 617
+          Q1196 578 1050 598C908 619 905 582 756 582
+          C683 582 888 565 811 551Z" />
+        <path fill="#e9fff1" opacity=".71" d="M807 554C880 567 627 580 702 586C964 609 1022 628 867 656C681 690 566 687 334 769L879 765C711 713 723 689 891 663C1077 634 951 602 722 585C683 580 895 566 807 554" />
+        <g fill="none" stroke="#efffff" strokeLinecap="round">
+          <path strokeWidth="2" opacity=".72" d="M623 592Q630 603 763 606M1235 650Q1170 664 958 670M717 654Q253 670 102 701" />
+          <path className="valley-current" strokeWidth="2" strokeDasharray="9 36 4 47"
+            d="M1090 626C1070 654 875 635 790 670S810 723 930 753" />
+          <path className="valley-current" strokeWidth="2" strokeDasharray="3 54 14 25"
+            d="M770 567Q507 591 744 600T734 662Q315 693 226 738" />
+        </g>
+        <g transform="translate(1090 490) scale(.72)">
+          <Cascade id={id} x={0} y={-7} scale={1} />
+        </g>
+        <g opacity=".19" transform="translate(0 984) scale(1 -.59)">
+          {stamp('leaves', 1212, 620, .42)}
+          {stamp('leaves', 978, 622, .34)}
+        </g>
+        {scatter(56, 561).map(({ i, a, b }) => (
+          <ellipse key={i} cx={991 + a * 241} cy={626 + b * 24} rx={2 + a * 12} ry="1.3" fill="#efffff" opacity=".72" />
+        ))}
+        <path fill={paint('meadow')} d="M0 586Q290 521 541 598Q591 615 721 618Q696 638 451 647Q211 652 0 714ZM1600 542Q1452 602 1330 622Q1310 663 994 680Q748 696 1288 752H1600Z" />
+        <path fill="#6aad55" d="M0 597Q265 528 482 621Q334 593 0 671ZM1600 584Q1360 681 999 689Q1240 663 1600 697Z" />
+        {scatter(28, 487).map(({ i, a, b }) =>
+          stamp('fir', i < 14 ? a * 307 : 1320 + a * 300, i < 14 ? 549 + a * 13 : 595 - a * 87, .26 + b * .61, i))}
+        {stamp('leaves', 1254, 602, .49)}
+        {stamp('leaves', 1293, 596, .34)}
+        <path fill={paint('grass')} d="M0 677Q194 722 387 732T798 728Q992 705 1238 720T1600 638V900H0Z" />
+        <path fill="#549e67" d="M0 722Q274 688 498 757T1080 761T1600 703V900H0Z" />
       </svg>
     </div>
   );
