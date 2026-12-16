@@ -698,15 +698,18 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       return
     }
     const narration = name ? toolNarration(name, args) : ''
-    const actionKey = narration && !observeTool.test(name) ? narration.replace(/^正在/, '') : undefined
+    const actionLabel = narration.replace(/^正在/, '')
+    // 重复判定要带上具体参数/坐标：不同按钮的点击都叫「点击界面控件」，
+    // 不能把点刘潇、点表情、点发送误算成同一操作。
+    const actionKey = actionLabel && !observeTool.test(name) ? `${actionLabel}|${JSON.stringify(args)}` : undefined
     if (trace && actionKey) {
       const count = (trace.actionRepeats.get(actionKey) ?? 0) + 1
       trace.actionRepeats.set(actionKey, count)
       if (count === 4 || count === 7) {
         const strong = count >= 7
         const nudge = strong
-          ? `「${actionKey}」已经重复 ${count} 次仍未完成。请立即停止重复尝试：不要再用相同或相近的操作/坐标；如果无法确认目标，直接停止并在回复中说明卡点。`
-          : `你已 ${count} 次执行相同操作「${actionKey}」。请先看最新截图确认结果；同一目标再试一次仍无可见变化就换方法（元素标识/前台输入/快捷键/滚动/关闭遮挡弹窗），三次仍无效就停止并说明卡点，不要继续重复。`
+          ? `「${actionLabel}」已经重复 ${count} 次仍未完成。请立即停止重复尝试：不要再用相同或相近的操作/坐标；如果无法确认目标，直接停止并在回复中说明卡点。`
+          : `你已 ${count} 次执行相同操作「${actionLabel}」。请先看最新截图确认结果；同一目标再试一次仍无可见变化就换方法（元素标识/前台输入/快捷键/滚动/关闭遮挡弹窗），三次仍无效就停止并说明卡点，不要继续重复。`
         void dshSession.prompt(sessionId, nudge, { mode: 'steer' }).catch(() => {})
         narrate(strong ? '同一操作反复无效，请换一种方式或停止' : '同一操作重复多次，正在换一种方式')
       }
@@ -1619,30 +1622,25 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
   }))
   narrate(`开始操作窗口「${context.title}」，正在观察界面`)
 
-  // CUA 的 get_window_state 截图按长边 1568 缩放（与窗口物理尺寸不同）。
+  // CUA 的 get_window_state 截图按长边约 1568 缩放（与窗口物理尺寸不同）。
   // 不在任务书里写清截图坐标空间时，模型会拿上面的物理尺寸（如 1828×1700）换算，
   // click x/y 系统性偏大 10%~16%，正好落到目标行的下方/右方。
-  const shotScale = Math.min(
-    1,
-    1568 / Math.max(1, context.rect.width, context.rect.height),
-  )
-  const shotWidth = Math.max(1, Math.round(context.rect.width * shotScale))
-  const shotHeight = Math.max(1, Math.round(context.rect.height * shotScale))
   const brief = [
     `用户指令：${text}`,
     ...(ticket.handoff ? ['本轮仅负责获取材料，最终交付由后续工作台处理。请在回复中完整给出读取的材料。'] : []),
     `本次操作的窗口「${context.title}」（进程 ${context.processName}，HWND ${context.windowId}，`
       + `${context.rect.width}×${context.rect.height} @ ${context.rect.left},${context.rect.top}）；`
       + `工作目录：${projectDir}${entry.projectId || entry.dirPicked ? '' : '（岛内工作区）'}。只能操作这个窗口、只能写这个目录。`,
-    `截图坐标空间：mcp__cua_driver__get_window_state 返回的截图会缩放到长边 1568 像素`
-      + `（本窗口约 ${shotWidth}×${shotHeight}，以实际返回图片为准）。`
-      + `click / double_click / right_click / drag / scroll 的 x/y 必须使用这张截图的像素坐标（左上角 0,0），`
-      + `不要用窗口物理尺寸 ${context.rect.width}×${context.rect.height} 或屏幕坐标换算。`,
+    `截图坐标空间：mcp__cua_driver__get_window_state 返回的截图长边约 1568 像素，精确宽高以工具回执里的「Screenshot size: WxH px」为准（微信等窗口常见 1568×1465）。`
+      + `click / double_click / right_click / drag / scroll 的 x/y 必须使用这张截图自身的像素坐标（左上角 0,0），`
+      + `不要用窗口物理尺寸 ${context.rect.width}×${context.rect.height} 或屏幕坐标换算。`
+      + `坐标要取目标控件渲染像素的中心：底部工具栏、发送按钮等贴底控件从图片底边反推（如 H=1465 时工具栏图标中心 y≈1415~1425），不要凭感觉往上偏；点偏后按实际落点修正差值，不要重复同一坐标。`,
     context.screenshotPath
       ? `目标窗口截图：${context.screenshotPath}`
       : '窗口截图：未采集到；请先调用 mcp__cua_driver__get_window_state 观察。',
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),
     '操作过程：先看最新截图/界面确认要找什么和位置；每步只做一个动作并立即复读新截图/状态核验。同一位置、同一动作或相近坐标连续两次没有可见变化，必须换方法（元素标识与截图坐标互换、前台输入、快捷键、滚动、等待、关闭遮挡弹窗）；三次仍找不到或操作无效就停止并说明卡点，不要反复尝试。UIA 树 elements=0 或超时的窗口（微信/QQ 等自绘界面）直接按截图操作，不要换 timeout_ms 反复重读树；两次无变化就换方式或停止。确认目标完成后立即结束，不要继续操作。',
+    '弹层与桌面坐标：若动作后主窗口截图无变化但可能打开了独立弹层（表情面板、右键菜单、下拉列表或系统对话框），不要继续重复点主窗口：调用 get_desktop_state 查看全屏弹层；点击弹层里的元素必须使用 scope:"desktop" 和全屏截图自身的像素坐标（宽高见回执 Screenshot size，如 1568×662 对应 5120×2160 屏幕），不能混用主窗口截图坐标；完成后复读主窗口确认。',
     // P1.7：静态操作规则已下沉到 island-cua preset 的 persona（编译期常量，每轮只发一次），
     // 这里只留本次的窗口定位参数与完成标准，减少每步重发的输入 token。
     `首选 mcp__cua_driver__get_window_state，以 pid=${context.processId}、window_id=${Number(context.windowId)} 直接读取指定窗口；超时后改用目标窗口截图。`,

@@ -97,6 +97,37 @@ function writeOut(message) {
   process.stdout.write(JSON.stringify(message) + '\n')
 }
 
+/** 从 PNG base64 头读出截图宽高；给模型一个明确的像素坐标参考。 */
+function pngSize(base64) {
+  try {
+    const head = Buffer.from(base64.slice(0, 64), 'base64')
+    if (head.length >= 24 && head.readUInt32BE(0) === 0x89504e47) {
+      return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) }
+    }
+  } catch {
+    // 非法 base64：跳过尺寸标注。
+  }
+  return undefined
+}
+
+/** 在带截图的工具回执里补一行精确尺寸，避免模型按估算尺寸或猜坐标点击。 */
+function annotateScreenshots(message) {
+  const content = message?.result?.content
+  if (!Array.isArray(content)) return message
+  for (let index = 0; index < content.length; index++) {
+    const item = content[index]
+    if (!item || item.type !== 'image' || typeof item.data !== 'string') continue
+    const size = pngSize(item.data)
+    if (!size) continue
+    content.splice(index, 0, {
+      type: 'text',
+      text: `Screenshot size: ${size.width}x${size.height} px (origin top-left; use these screenshot pixel coordinates for click x/y).`,
+    })
+    index += 1
+  }
+  return message
+}
+
 const child = spawn(driver, driverArgs, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
 let pendingToolsList = new Set()
 let inputBuffer = ''
@@ -155,6 +186,7 @@ child.stdout.on('data', chunk => {
         msg.result = { ...msg.result, tools: shapeTools(msg.result.tools) }
       }
     }
+    if (msg && msg.result) annotateScreenshots(msg)
     writeOut(msg)
   }
 })
