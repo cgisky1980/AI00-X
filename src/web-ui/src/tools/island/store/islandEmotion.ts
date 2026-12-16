@@ -27,6 +27,9 @@ export const emotionPrompt = [
   // 再让模型输出标签会漏进字幕并被 TTS 念出来。
   '不要输出情绪标签、方括号标记或动作描述，情绪由宿主判断。',
   '不要写括号注释、引号、书名号、斜杠、省略号、波浪号和 emoji；需要停顿时用逗号或句号，转述别人的话用「说」引出，不要加引号。',
+  // 实测「嗯，xxxx」这类「单字+标点」开头会让本地 TTS 从一开始就卡顿/读错；
+  // 生成侧直接规避，播报前 cleanSpeechText 还会再兜底清理一次。
+  '不要用单个字加标点开头或单独成句（例如「嗯，」「啊，」「哦，」），直接写完整的口语分句。',
   '网址、文件名、代码、公式这类读不出来的内容不要念，用自然语言说明即可。',
   '数字、金额、比例按能直接读的形式写（例如「百分之四十」「六十七点五元」），不要写百分比符号或纯符号缩写。',
 ].join('\n')
@@ -292,13 +295,33 @@ export function plainIslandText(text: string) {
  * 这里统一去掉；省略号换成逗号保留停顿感。
  */
 const TTS_STRIP = /["「」『』“”‘’《》〈〉【】［］\[\]（）(){}<>*#`~_|\\/^•·]/g
+// 「单字 + 标点」会让本地 TTS 一开始就卡顿/读错：
+// - 语气词分句（「嗯，」「啊，」）整段去掉；
+// - 开头其他单字（「好，走吧」）去掉后面的标点并与后文连读。
+const TTS_FILLER_CLAUSE = /(^|[，,。.!！?？；;：:、\s])(?:嗯|呃|啊|哦|唔|额|诶|哎|喔|噢|哼)\s*[，,、；;：:。.!！?？]+[ \t]*/g
+const LEADING_SINGLE_CHAR_PUNCT = /^(\s*[\u3400-\u9fff])[，,、；;：:。.!！?？]+\s*/
+
+function stripFillerClauses(text: string) {
+  let current = text
+  for (let i = 0; i < 8; i++) {
+    const next = current.replace(TTS_FILLER_CLAUSE, '$1')
+    if (next === current) break
+    current = next
+  }
+  return current
+}
+
 export function cleanSpeechText(text: string) {
-  return text
+  const cleaned = text
     .replace(/https?:\/\/\S+/gi, '')
     .replace(/\.{3,}|…+/g, '，')
     .replace(TTS_STRIP, '')
     .replace(/\p{Extended_Pictographic}/gu, '')
     .replace(/\s+/g, ' ')
+    .trim()
+  return stripFillerClauses(cleaned)
+    .trim()
+    .replace(LEADING_SINGLE_CHAR_PUNCT, '$1')
     .trim()
 }
 

@@ -30,6 +30,7 @@ export function hasCachedReply(text: string, speaker?: string, instruct?: string
 
 /** 后台预生成一句语音，供后续瞬时播放；失败不影响主流程。 */
 export async function prewarmReply(text: string, speaker?: string, instruct?: string): Promise<void> {
+  if (!text.trim()) return
   const key = cacheKey(text, speaker, instruct)
   if (replyCache.has(key)) return
   const id = Date.now() * 1024 + crypto.getRandomValues(new Uint16Array(1))[0] % 1024

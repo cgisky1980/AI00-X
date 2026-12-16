@@ -28,9 +28,21 @@ fn is_speak_punctuation(ch: char) -> bool {
     )
 }
 
+fn is_filler_interjection(ch: char) -> bool {
+    matches!(
+        ch,
+        '嗯' | '呃' | '啊' | '哦' | '唔' | '额' | '诶' | '哎' | '喔' | '噢' | '哼'
+    )
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(ch, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}')
+}
+
 /// 文本预处理：
 /// - 去掉零宽字符/控制字符，空白归一
 /// - 省略号（`...` / `……`）变逗号，连续相同标点折叠为一个
+/// - 去掉「嗯，xxxx」这类单字语气词分句 / 开头单字后的标点（避免本地 TTS 开头卡顿）
 /// - 限制重复字符次数，并处理单字+中文标点的情况
 fn normalize_text(text: &str) -> String {
     // 1. 清理不可见字符并合并空白
@@ -87,6 +99,45 @@ fn normalize_text(text: &str) -> String {
         punct_norm.push(ch);
         i += 1;
     }
+
+    // 2.5 单字+标点兜底：
+    // 「嗯，xxxx」这类单字语气词分句会让本地 TTS 从一开始就卡顿/读错：
+    // 边界处的单字语气词连同标点整段去掉；开头其他单字（如「好，走吧」）去掉标点与后文连读。
+    let punct_chars: Vec<char> = punct_norm.chars().collect();
+    let mut filtered: Vec<char> = Vec::with_capacity(punct_chars.len());
+    let mut idx = 0;
+    while idx < punct_chars.len() {
+        let ch = punct_chars[idx];
+        let at_boundary = idx == 0
+            || punct_chars[idx - 1].is_whitespace()
+            || is_speak_punctuation(punct_chars[idx - 1]);
+        if at_boundary && is_filler_interjection(ch) {
+            let mut j = idx + 1;
+            while j < punct_chars.len() && punct_chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < punct_chars.len() && is_speak_punctuation(punct_chars[j]) {
+                idx = j + 1;
+                while idx < punct_chars.len() && punct_chars[idx].is_whitespace() {
+                    idx += 1;
+                }
+                continue;
+            }
+        }
+        filtered.push(ch);
+        idx += 1;
+    }
+    if filtered.is_empty() {
+        // 整句只有「嗯。」之类：退化为去掉标点的单字，避免变成空文本
+        filtered = punct_chars
+            .iter()
+            .copied()
+            .filter(|c| !is_speak_punctuation(*c) && !c.is_whitespace())
+            .collect();
+    } else if filtered.len() >= 2 && is_cjk_char(filtered[0]) && is_speak_punctuation(filtered[1]) {
+        filtered.remove(1);
+    }
+    let punct_norm: String = filtered.into_iter().collect();
 
     // 3. 限制重复字符次数，并处理单字+标点
     let mut result = String::new();
