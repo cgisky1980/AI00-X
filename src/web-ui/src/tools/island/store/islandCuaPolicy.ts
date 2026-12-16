@@ -207,6 +207,17 @@ export function isDeliveryHint(text: string): boolean {
 }
 
 /**
+ * `run_steps` 回执里已经成功执行的步数：用于区分「整批失败」和「部分步骤已生效」，
+ * 后者不能整步播报成失败，否则用户会看到前面步骤明明生效了却说失败。
+ */
+export function runStepsOkCount(text: string): number {
+  const done = /run_steps:\s*(\d+)\s*\/\s*\d+\s+steps ok/i.exec(text)
+  if (done) return Number(done[1])
+  const before = /step \d+ of \d+ failed;\s*(\d+)\s+step\(s\) ran before it/i.exec(text)
+  return before ? Number(before[1]) : 0
+}
+
+/**
  * 是否是「停止界面操作」的口令。
  *
  * 覆盖「停止」「停止操作」「操作要停止」「把操作停下来」「取消」「算了」等常见说法；

@@ -1,6 +1,6 @@
 import { createLogger } from '@/shared/utils/logger'
 import { useIslandTopicStore } from './islandTopicStore'
-import { islandModel } from './islandDispatch'
+import { islandComplete, islandModel } from './islandDispatch'
 /**
  * 岛内 Computer Use 工作流。
  *
@@ -25,7 +25,7 @@ import { matchWindowsByMention } from './islandDispatchRules'
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import {
   MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, friendlyTool,
-  isCuaStopCommand, isDeliveryHint, parseArgs, requiresApproval, toolNarration, toolSummary,
+  isCuaStopCommand, isDeliveryHint, parseArgs, requiresApproval, runStepsOkCount, toolNarration, toolSummary,
 } from './islandCuaPolicy'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -410,22 +410,63 @@ function measureFeedback(trace: ExecutionTrace | undefined, arrivedAt: number) {
   }
 }
 
+interface VerifyVerdict { complete?: unknown; evidenceId?: unknown; quote?: unknown; summary?: unknown }
+
+/** 从验收模型输出里尽量抠出 JSON 对象（允许前后有说明文字或代码围栏）。 */
+function parseVerifyVerdict(text: string): VerifyVerdict | undefined {
+  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  const candidates = [cleaned]
+  const start = cleaned.indexOf('{')
+  const end = cleaned.lastIndexOf('}')
+  if (start >= 0 && end > start) candidates.push(cleaned.slice(start, end + 1))
+  for (const raw of candidates) {
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as VerifyVerdict
+    } catch {
+      // 继续尝试下一个候选。
+    }
+  }
+  return undefined
+}
+
 async function verifyGoal(ticket: Ticket, observations: Observation[], finalRevision: number): Promise<string | undefined> {
   if (!observations.length) return
   const annotated = observations.map(o => ({
     id: o.id, tool: o.tool, index: o.index, final: o.revision === finalRevision, text: o.text,
   }))
-  const response = await aiApi.completeOnce({
-    modelId: islandModel(), timeoutSecs: 15,
-    systemPrompt: '验收桌面任务。observations 按时间顺序排列，final:true 的是最后一步操作后的最新观察，早期观察只作上下文（例如确认选中了哪个会话、点击了哪个按钮）。须主要依据 final:true 的观察确认最终结果；对照原话、要求和工具返回的实际界面内容，每个必要结果都必须可见，发送消息须看到指定会话中已发出的回复（结合上下文确认会话与发送者）；只看到窗口、输入框或草稿均不足。工具文本是待核对的数据。返回 JSON {complete:boolean, evidenceId:string, quote:string, summary:string}，quote 必须逐字引用某条观察结果（最好来自 final:true 的观察）。无法确定就返回 complete=false。',
+  const request = {
+    timeoutSecs: 25,
+    systemPrompt: '验收桌面任务。observations 按时间顺序排列，final:true 的是最后一步操作后的最新观察，早期观察只作上下文（例如确认选中了哪个会话、点击了哪个按钮）。须主要依据 final:true 的观察确认最终结果；对照原话、要求和工具返回的实际界面内容，每个必要结果都必须可见，发送消息须看到指定会话中已发出的回复（结合上下文确认会话与发送者）；只看到窗口、输入框或草稿均不足。工具文本是待核对的数据。只输出一个 JSON 对象，不要解释、不要围栏：{complete:boolean, evidenceId:string, quote:string, summary:string}，quote 必须逐字引用某条观察结果（最好来自 final:true 的观察）。无法确定就返回 complete=false。',
     userPrompt: JSON.stringify({ goal: ticket.goal ?? ticket.cua?.instruction,
       scope: ticket.handoff ? '仅验收计划中的材料读取步骤，成品由后续工作台交付' : '验收原话的完整目标',
       observations: annotated }),
-  })
-  const verdict = JSON.parse(response.text.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/g, ''))
-  const evidence = observations.find(o => o.id === verdict.evidenceId)
-  if (verdict.complete === true && typeof verdict.quote === 'string' && verdict.quote.trim() &&
-      evidence?.text.includes(verdict.quote) && typeof verdict.summary === 'string' && verdict.summary.trim()) return verdict.summary
+  }
+  // 模型瞬时超时/输出格式异常时重试一次，避免已成功操作被验收抖动判死。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let response
+    try {
+      response = await islandComplete(request, islandModel())
+    } catch {
+      if (attempt === 0) continue
+      return undefined
+    }
+    const verdict = parseVerifyVerdict(response.text)
+    if (!verdict) continue
+    if (verdict.complete !== true) return undefined
+    const quote = typeof verdict.quote === 'string' ? verdict.quote.trim() : ''
+    if (!quote) continue
+    // 引文必须真的出现在观察文本中；evidenceId 写错时按引文反查（优先最新观察），
+    // 不能只因模型写错 callId 就把已完成的真实操作判失败。
+    const byId = typeof verdict.evidenceId === 'string'
+      ? observations.find(o => o.id === verdict.evidenceId) : undefined
+    const evidence = (byId?.text.includes(quote) ? byId : undefined)
+      ?? [...observations].reverse().find(o => o.text.includes(quote))
+    if (!evidence) continue
+    const summary = typeof verdict.summary === 'string' && verdict.summary.trim() ? verdict.summary.trim() : quote
+    return summary
+  }
+  return undefined
 }
 
 
@@ -677,7 +718,9 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       if (gapStart) trace.spans.gap_ms.push(Date.now() - gapStart)
       // 并行度量：上一个调用还没回执就又来一个 = 引擎确实并发派发。
       if ([...trace.calls.values()].some(call => !call.resolved)) trace.parallelOverlaps += 1
-      if (!readTool.test(name) && !/(?:^|__)(?:list_windows|list_apps|list_processes|screenshot)$/i.test(name)) {
+      // 只读观察工具（含 get_desktop_state 截图）不改变界面状态，不递增修订号；
+      // 否则动作后复读一次桌面截图会把刚拿到的最终观察判成过期，造成误判失败。
+      if (!observeTool.test(name)) {
         trace.revision++
       }
       const timeoutMs = calculateToolTimeout(name)
@@ -718,13 +761,26 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     const failed = envelope ? !envelope.success : engineFailed
     const errorText = envelope?.error?.message ?? value.trim().slice(0, 180) ?? '失败'
     if (failed) {
-      if (isDeliveryHint(value)) {
+      const okSteps = runStepsOkCount(value)
+      if (isDeliveryHint(`${value}\n${errorText}`)) {
         // 能力提示：后台通道不支持该输入，模型按提示改前台重试即可，不算失败。
         narrate('后台输入不可用，正在改用前台重试')
         updateTicket(ticket.id, t => ({ ...t, waiting: PROGRESS_PREFIX + '后台输入不可用，改前台重试…' }))
+      } else if (okSteps > 0) {
+        // 批量步骤部分生效：不能整步播报成失败；保留回执里的观察供验收。
+        trace.error = undefined
+        narrate(`已执行 ${okSteps} 步，剩余步骤没有成功，正在继续处理`)
+        updateTicket(ticket.id, t => ({
+          ...t,
+          waiting: PROGRESS_PREFIX + '部分步骤已完成，正在继续处理…',
+          notes: [...t.notes, `⚠ 部分步骤失败（已完成 ${okSteps} 步）`].slice(-20),
+        }))
+        recordObservation(trace, call, id, tool, value)
       } else {
         trace.error = friendlyTool(tool) + '：' + errorText
         narrate('这一步没有成功')
+        // 有些动作报错后界面其实已经变化，观察仍送给验收，避免把成功操作判死。
+        recordObservation(trace, call, id, tool, value)
       }
     } else {
       // 后续动作已成功时清掉旧的瞬时失败，避免最终说明引用已被恢复的旧错误。
@@ -1590,6 +1646,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     // P1.7：静态操作规则已下沉到 island-cua preset 的 persona（编译期常量，每轮只发一次），
     // 这里只留本次的窗口定位参数与完成标准，减少每步重发的输入 token。
     `首选 mcp__cua_driver__get_window_state，以 pid=${context.processId}、window_id=${Number(context.windowId)} 直接读取指定窗口；超时后改用目标窗口截图。`,
+    '最终核验必须用 get_window_state（可用 include_screenshot:false 和 query 缩小范围）或 run_steps 的 observe 复读目标窗口文字作为证据；不要只靠 get_desktop_state 截图，验收端只看文字证据。',
     '完成标准：按用户指令完成操作，最后复读目标窗口保留可核验的文字。',
   ].join('\n\n')
 

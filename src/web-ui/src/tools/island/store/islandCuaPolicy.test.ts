@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout,
-  friendlyTool, isCuaStopCommand, isDeliveryHint, parseArgs, requiresApproval, toolNarration, toolSummary,
+  friendlyTool, isCuaStopCommand, isDeliveryHint, parseArgs, requiresApproval, runStepsOkCount, toolNarration, toolSummary,
 } from './islandCuaPolicy'
 
 describe('P2.2 工作流总超时表', () => {
@@ -188,5 +188,12 @@ describe('工具名与参数解析', () => {
     expect(isDeliveryHint('Error: run_steps: step 1 of 1 failed\n1. type_text ERROR (action): Background delivery is not available for target window class \'Chrome_WidgetWin_1\' on this event kind (text_input). Retry this action with delivery_mode:"foreground"')).toBe(true)
     expect(isDeliveryHint('background_unavailable')).toBe(true)
     expect(isDeliveryHint('Error: window not found')).toBe(false)
+  })
+
+  it('批量步骤部分成功时能识别已执行步数', () => {
+    expect(runStepsOkCount('run_steps: 2/3 steps ok\n1. click ok\n2. type_text ok\n3. click ERROR')).toBe(2)
+    expect(runStepsOkCount('Error: run_steps: step 2 of 2 failed; 1 step(s) ran before it, 0 not run')).toBe(1)
+    expect(runStepsOkCount('Error: run_steps: step 1 of 1 failed; 0 step(s) ran before it, 0 not run')).toBe(0)
+    expect(runStepsOkCount('Error: window not found')).toBe(0)
   })
 })

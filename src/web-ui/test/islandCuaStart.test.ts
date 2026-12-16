@@ -32,6 +32,7 @@ vi.mock('@/infrastructure/config/services/ConfigManager', () => ({
 }))
 vi.mock('../src/tools/island/store/islandDispatch', () => ({
   islandModel: () => 'primary',
+  islandComplete: (request: unknown) => mocks.verify(request),
   islandCuaModel: () => undefined,
   isLocalEngineModel: () => false,
   takeDecisionLatency: () => undefined,
@@ -144,6 +145,26 @@ it('最后一步 run_steps observe 的观察可用于验收，不再误判失败
   expect(mocks.verify).toHaveBeenCalledWith(expect.objectContaining({
     userPrompt: expect.stringContaining('hello，大家好。'),
   }))
+  expect(mocks.ticket.phase).toBe('done')
+})
+
+it('验收 JSON 带围栏/evidenceId 写错/缺 summary 时仍按引文通过', async () => {
+  await startIslandCua('t', '发送 hello 到群聊')
+  mocks.verify.mockClear()
+  mocks.verify.mockResolvedValue({ text: '```json\n{"complete":true,"evidenceId":"wrong-id","quote":"hello，大家好。","summary":""}\n```' })
+  await tool('mcp__cua_driver__get_window_state', 'read', '顾真牛: hello，大家好。')
+  await event('turn/end', {})
+  expect(mocks.ticket.phase).toBe('done')
+  expect(mocks.ticket.result).toBe('hello，大家好。')
+})
+
+it('动作后补拍桌面截图不会让已有最终观察过期', async () => {
+  await startIslandCua('t', '发送 hello 到群聊')
+  mocks.verify.mockClear()
+  mocks.verify.mockResolvedValue({ text: '{"complete":true,"evidenceId":"read","quote":"hello，大家好。","summary":"已发送"}' })
+  await tool('mcp__cua_driver__get_window_state', 'read', '顾真牛: hello，大家好。')
+  await tool('mcp__cua_driver__get_desktop_state', 'shot', 'desktop screenshot')
+  await event('turn/end', {})
   expect(mocks.ticket.phase).toBe('done')
 })
 
