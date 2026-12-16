@@ -2090,6 +2090,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return
     }
     if (item.taskId) {
+      const linked = todoTasks.find(candidate => candidate.id === item.taskId)
+      const workbenchId = linked?.workbenchId ?? item.workbenchId
+      // 其他工作台的任务：点击标签直达所属工作台（岛内不承接它们的创建/操作）。
+      if (workbenchId && workbenchId !== 'tasks') {
+        openFocusedInWorkbench(item.taskId)
+        return
+      }
       if (focusTaskId === item.taskId) {
         // 再点当前正在关注的任务 = 取消关注，回到默认的岛内对话与历史。
         exitFocus()
@@ -2212,6 +2219,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   function startFocusTaskEdit() {
     const task = freshFocusedTask()
     if (!task || task.agentSessionId) return
+    // 其他工作台任务只向灵动岛通知，不在灵岛侧编辑/新建。
+    if (task.workbenchId && task.workbenchId !== 'tasks') return
     setFocusTaskDraft({ title: task.title, notes: task.notes ?? '' })
     setFocusPlanError('')
   }
@@ -2246,7 +2255,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   function saveFocusTaskEdit() {
     if (!focusTaskDraft) return
     const task = freshFocusedTask()
-    if (!task) return
+    if (!task || (task.workbenchId && task.workbenchId !== 'tasks')) return
     const title = focusTaskDraft.title.trim() || task.title
     useTodoStore.getState().updateTask(task.id, { title, notes: focusTaskDraft.notes })
     const ticketItem = useConcierge.getState().desk.tickets.find(item => item.taskId === task.id && !item.dismissed)
@@ -2277,6 +2286,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return title || t('islandTasks.kindWorkbench')
     }
     return t(kind === 'island' ? 'islandTasks.kindIsland' : 'islandTasks.kindTask')
+  }
+  function tabActionLabel(row: (typeof visibleTabs)[number]): string {
+    const workbenchId = row.task?.workbenchId ?? row.item.workbenchId
+    if (row.item.taskId && workbenchId && workbenchId !== 'tasks') {
+      return t('islandTasks.openWorkbenchNamed', { title: tabKindLabel('workbench', workbenchId) })
+    }
+    return t(row.item.taskId
+      ? (row.item.taskId === focusTaskId ? 'islandTasks.unfocus' : 'islandTasks.followTask')
+      : 'islandTasks.viewTask')
   }
   const taskTabs = <nav className="island-task-strip no-penetrate" aria-label={t('islandTasks.active', { count: tabs.length })}
     onPointerDown={event => event.stopPropagation()}>
@@ -2321,9 +2339,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             {' · '}
             {tabTipRow.item.waiting || labels[tabTipRow.item.phase]}
             {' · '}
-            {t(tabTipRow.item.taskId
-              ? (tabTipRow.item.taskId === focusTaskId ? 'islandTasks.unfocus' : 'islandTasks.followTask')
-              : 'islandTasks.viewTask')}
+            {tabActionLabel(tabTipRow)}
           </span>
         </div>
       )}
@@ -2575,6 +2591,23 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             </>
           )}
         </>
+      ) : focusedTask.executionMode === 'quick' && focusedTask.agentSessionId ? (
+        <>
+          <div className="island-task-panel__head">
+            <span className="island-task-panel__eyebrow">{t('islandTasks.quickTask')}</span>
+            <span className="island-task-panel__status">{focusStopped ? t('islandTasks.planStopped') : t('islandTasks.planRunning')}</span>
+          </div>
+          {focusedTask.notes && <p className="island-task-panel__notes">{focusedTask.notes}</p>}
+          {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
+          {focusStopped && (
+            <div className="island-task-panel__actions">
+              <button type="button" className="island-task-panel__btn" disabled={focusPlanBusy} onClick={() => void continueFocusRun()}>
+                <Play size={12} aria-hidden="true" />
+                {t('islandTasks.continueQuick')}
+              </button>
+            </div>
+          )}
+        </>
       ) : focusedTask.agentSessionId ? (
         <>
           <div className="island-task-panel__head">
@@ -2596,23 +2629,31 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       ) : (
         <>
           <div className="island-task-panel__head">
-            <span className="island-task-panel__eyebrow">{t('islandTasks.taskPreview')}</span>
+            <span className="island-task-panel__eyebrow">
+              {focusedTask.workbenchId && focusedTask.workbenchId !== 'tasks'
+                ? tabKindLabel('workbench', focusedTask.workbenchId)
+                : t('islandTasks.taskPreview')}
+            </span>
           </div>
           <p className="island-task-panel__preview-title">{focusedTask.title}</p>
           {focusedTask.notes && <p className="island-task-panel__notes">{focusedTask.notes}</p>}
           {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
-          <div className="island-task-panel__actions">
-            {canStartFocusedTask && (
+          {canStartFocusedTask && (
+            <div className="island-task-panel__actions">
               <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy} onClick={() => void startFocusTask()}>
                 <Play size={12} aria-hidden="true" />
-                {focusPlanBusy ? t('islandTasks.starting') : t('islandTasks.startTask')}
+                {focusPlanBusy
+                  ? t('islandTasks.starting')
+                  : focusedTask.executionMode === 'quick'
+                    ? t('islandTasks.startQuick')
+                    : t('islandTasks.startTask')}
               </button>
-            )}
-            <button type="button" className="island-task-panel__btn" onClick={startFocusTaskEdit}>
-              <Pencil size={12} aria-hidden="true" />
-              {t('islandTasks.editTask')}
-            </button>
-          </div>
+              <button type="button" className="island-task-panel__btn" onClick={startFocusTaskEdit}>
+                <Pencil size={12} aria-hidden="true" />
+                {t('islandTasks.editTask')}
+              </button>
+            </div>
+          )}
         </>
       )}
     </section>

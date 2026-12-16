@@ -149,6 +149,14 @@ const WorkbenchWindowApp: React.FC = () => {
         const store = useTodoStore.getState();
         if (!store.loaded) await store.load().catch(() => undefined);
         const task = useTodoStore.getState().data.tasks.find((item) => item.id === taskId);
+        // 插件工作台（小说/动态背景/办公文档等）的任务：直接切到它所属的工作台场景。
+        if (task?.workbenchId && task.workbenchId !== 'tasks') {
+          setExternalSession(null);
+          setTaskFocus(null);
+          setProjectFocus(null);
+          setActiveId(task.workbenchId);
+          return;
+        }
         if (task?.projectId) {
           setTaskFocus(null);
           setProjectFocus(taskId);
