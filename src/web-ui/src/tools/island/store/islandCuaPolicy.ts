@@ -8,6 +8,9 @@
 /** 单个调用占用工作流的上限（P2.1：任何工具都不得超过 30s）。 */
 export const TOOL_OCCUPANCY_CAP_MS = 30_000
 
+/** 单轮界面操作最多允许的工具调用次数：超过视为陷入重复操作，立即停止。 */
+export const MAX_CUA_TOOL_CALLS = 30
+
 /**
  * 工作流总超时：按窗口进程与指令复杂度估算，上限 5 分钟。
  *
@@ -193,6 +196,18 @@ function actionPhrase(name: string, args: Record<string, unknown>): string {
 /** 语音口述：把一次工具调用翻成进行时的一句话（正在查找窗口、正在点击「发送」…）。 */
 export function toolNarration(name: string, args: Record<string, unknown>): string {
   return `正在${actionPhrase(name, args)}`
+}
+
+/**
+ * 是否是「停止界面操作」的口令。
+ *
+ * 覆盖「停止」「停止操作」「操作要停止」「把操作停下来」「取消」「算了」等常见说法；
+ * 「停止播报」不算（那是停语音播报，不是停界面操作）。
+ */
+export function isCuaStopCommand(text: string): boolean {
+  const value = text.trim().replace(/[。！!？?]+$/, '').trim()
+  if (!value) return false
+  return /^(?:(?:先|请|帮我|麻烦|赶紧|马上|立刻|快)\s*)*(?:把)?(?:这个|当前的?|现在的?)?(?:界面)?(?:操作|任务)?(?:要|快|赶紧|马上|立即)?(?:停止|停下|停下来|停一下|停掉|停|取消掉|取消|算了|别操作了|不要操作了|别弄了|别动了|别点了|不要点了)(?:一下)?(?:这个|该)?(?:界面)?(?:操作)?(?:吧|啊|呀|了)?$/.test(value)
 }
 
 /**

@@ -35,6 +35,7 @@ export function useIslandVoice(
   const [emotion, setEmotion] = useState<IslandEmotion>('neutral')
   const session = useRef<AbortController | null>(null)
   const announceQueue = useRef<string[]>([])
+  const deferredAnnounce = useRef<string | null>(null)
   const announcing = useRef(false)
   const request = useRef(0)
   const timeout = useRef<number | undefined>(undefined)
@@ -50,6 +51,7 @@ export function useIslandVoice(
     session.current?.abort()
     session.current = null
     announceQueue.current = []
+    deferredAnnounce.current = null
     announcing.current = false
     setRecordingStatus('')
     setTranscript('')
@@ -143,6 +145,13 @@ export function useIslandVoice(
     if (!persona.speak || !isTauri()) return
     const line = text.trim()
     if (!line) return
+    // 用户正按住说话/等转写时绝不能 cancel（会把麦克风请求一起取消，导致「停止」说不出去）；
+    // 普通步骤播报让路，停止/确认/完成等关键句等这次语音输入结束再补播。
+    if (request.current) {
+      if (options?.interrupt) deferredAnnounce.current = line
+      return
+    }
+    deferredAnnounce.current = null
     if (options?.interrupt || !announcing.current) cancel()
     announceQueue.current.push(line)
     // 工具调用很快时只保留最新的几步，避免播报严重滞后于实际操作。
@@ -266,7 +275,12 @@ export function useIslandVoice(
         }
       } catch (e) {
         if (!controller.signal.aborted) setError(String(e))
-      } finally { if (session.current === controller) cancel(!controller.signal.aborted) }
+      } finally {
+        const pending = deferredAnnounce.current
+        deferredAnnounce.current = null
+        if (session.current === controller) cancel(!controller.signal.aborted)
+        if (pending) announce(pending, { interrupt: true })
+      }
     }
     const transcript = listenEvent<IslandVoiceTranscript>('island_voice_transcript', ({ payload }) => {
       if (closed || !request.current || payload.request !== request.current) return

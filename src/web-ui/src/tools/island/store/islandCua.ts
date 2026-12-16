@@ -24,12 +24,12 @@ import { islandCuaModel, isLocalEngineModel, takeDecisionLatency } from './islan
 import { matchWindowsByMention } from './islandDispatchRules'
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import {
-  TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, friendlyTool,
-  parseArgs, requiresApproval, toolNarration, toolSummary,
+  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, friendlyTool,
+  isCuaStopCommand, parseArgs, requiresApproval, toolNarration, toolSummary,
 } from './islandCuaPolicy'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
-export { calculateWorkflowTimeout } from './islandCuaPolicy'
+export { calculateWorkflowTimeout, isCuaStopCommand } from './islandCuaPolicy'
 
 const log = createLogger('IslandCua')
 /** 工具回执写进 waiting 的前缀；assistant 流式刷新不得覆盖它。 */
@@ -215,6 +215,9 @@ function monitor(sessionId: string, ticket: Ticket) {
   const trace = traces.get(sessionId)
   if (!trace) return
   clearTimeout(trace.timer)
+  // 总超时以本轮开始时刻为锚点：工具回执会反复调用 monitor，不能每步都把倒计时重置成满额，
+  // 否则模型陷入重复操作时工作流可以无限延长。
+  const remainingMs = Math.max(0, trace.startedAt + trace.timeoutMs - Date.now())
   trace.timer = setTimeout(() => {
     if (!watched.delete(sessionId)) return
     clearCallTimers(trace)
@@ -226,7 +229,26 @@ function monitor(sessionId: string, ticket: Ticket) {
     updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
     publish(ticket, message)
     narrate('操作超时，已停止。' + message, { interrupt: true })
-  }, trace.timeoutMs)
+  }, remainingMs)
+}
+
+/** 循环保护：步数超过上限时收掉会话并明确播报停止。 */
+function stopLoopingSession(sessionId: string, ticket: Ticket, trace: ExecutionTrace) {
+  if (!watched.delete(sessionId)) return
+  clearTimeout(trace.timer)
+  clearCallTimers(trace)
+  traces.delete(sessionId)
+  void dshSession.cancel(sessionId).catch(() => {})
+  abortBrowserSession(sessionId)
+  const message = `操作步骤超过 ${MAX_CUA_TOOL_CALLS} 步，疑似陷入重复操作，已停止。`
+  reportTelemetry(trace, 'loop-guard')
+  updateTicket(ticket.id, t => transition({
+    ...t,
+    waiting: undefined,
+    notes: [...t.notes, message].slice(-20),
+  }, 'failed'))
+  publish(ticket, message)
+  narrate(message, { interrupt: true })
 }
 
 /**
@@ -597,6 +619,10 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     const callId = (event.data as {callId?: string})?.callId
     const name = String((event.data as { name?: string } | undefined)?.name ?? '')
     const args = parseArgs((event.data as { arguments?: unknown } | undefined)?.arguments)
+    if (trace && trace.tools.length + trace.calls.size >= MAX_CUA_TOOL_CALLS) {
+      stopLoopingSession(sessionId, ticket, trace)
+      return
+    }
     if (trace && callId) {
       trace.lastCall = { name, args }
       // 模型 gap：上一次回执（或派发）到这次调用之间的等待。
@@ -1094,7 +1120,7 @@ export async function answerIslandCua(ticket: Ticket, text: string): Promise<str
   const cua = ticket.cua
   if (!cua) return
   const answer = text.trim().replace(/[。！!？?]+$/, '')
-  if (/^(?:停|停下|停止|取消|算了|别操作了|停止操作)$/.test(answer)) {
+  if (isCuaStopCommand(answer)) {
     await stopIslandCua(ticket.id)
     return '已请求停止这次操作。'
   }

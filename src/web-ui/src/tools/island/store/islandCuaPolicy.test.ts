@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout,
-  friendlyTool, parseArgs, requiresApproval, toolNarration, toolSummary,
+  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout,
+  friendlyTool, isCuaStopCommand, parseArgs, requiresApproval, toolNarration, toolSummary,
 } from './islandCuaPolicy'
 
 describe('P2.2 工作流总超时表', () => {
@@ -172,5 +172,15 @@ describe('工具名与参数解析', () => {
     const line = toolNarration('mcp__cua_driver__type_text', { fieldType: 'password', text: 'secret' })
     expect(line).toBe('正在填写敏感信息')
     expect(line).not.toContain('secret')
+  })
+
+  it('停止口令覆盖常见说法，不误伤「停止播报」', () => {
+    for (const text of ['停', '停止', '停止操作', '操作要停止', '把操作停下来', '取消界面操作', '算了', '别操作了', '停止吧']) {
+      expect(isCuaStopCommand(text), text).toBe(true)
+    }
+    for (const text of ['停止播报', '不要停止操作', '继续', '允许', '在微信查找 silent']) {
+      expect(isCuaStopCommand(text), text).toBe(false)
+    }
+    expect(MAX_CUA_TOOL_CALLS).toBe(30)
   })
 })

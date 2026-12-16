@@ -126,6 +126,12 @@ it('每一步都有语音口述，停止时明确播报', async () => {
   expect(lines).toContain('已停止界面操作')
 })
 
+it('口语「操作要停止」也能停止界面操作', async () => {
+  await startIslandCua('t', '查看当前窗口')
+  expect(await answerIslandCua(mocks.ticket, '操作要停止。')).toBe('已请求停止这次操作。')
+  expect(mocks.ticket.phase).toBe('stopped')
+})
+
 it.each(['只有代理自述', '观察后又输入', '引用不匹配', '有已发送回执'])('回复 BO 的最终验收：%s', async scenario => {
   await startIslandCua('t', '回复 BO 的留言')
   await mocks.frame({ type: 'session/assistant-stream', sessionId: 'session', live: { text: '已核验：已回复 BO' } } as DshMuxFrame, 'rpc')

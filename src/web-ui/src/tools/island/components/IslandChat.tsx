@@ -65,6 +65,7 @@ import { matchIslandAsk } from '../store/islandAskMatcher'
 import { getIslandAskQueue, type IslandAsk } from './IslandQuestion'
 import {
   answerIslandCua,
+  isCuaStopCommand,
   startIslandCua,
   stopIslandCua,
   subscribeIslandCuaNarration,
@@ -1610,6 +1611,21 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         }
       }
       return { text: '', speak: false, handled: true }
+    }
+    // 界面操作进行中：停止口令不等 facets/路由模型，立即停 CUA（也不能被「停止播报」抢走）。
+    const activeCua = useConcierge.getState().desk.tickets.find(item =>
+      item.cua && item.phase !== 'stopped' && item.phase !== 'failed' && item.phase !== 'done' && !item.dismissed)
+    if (activeCua && isCuaStopCommand(text)) {
+      return runIslandTurn(requestId, async () => {
+        const topicId = useIslandTopicStore.getState().timeline.id
+        appendTopic(topicId, { role: 'user', source, text, kind: 'chat' })
+        await stopIslandCua(activeCua.id)
+        const message = '已停止当前界面操作。'
+        appendButler(message, source)
+        appendTopic(topicId, { role: 'assistant', source, text: message, kind: 'clarify' })
+        queueSummary(topicId)
+        return { text: message, speak: false, handled: true }
+      })
     }
     // 非路由语义面一次模型判定：停播/批准/验收、进度询问、网页总结、长期偏好、选项指代。
     // 小调用本地优先（省钱且不受远端排队影响），本地模型引用在这里解析一次往下传。
