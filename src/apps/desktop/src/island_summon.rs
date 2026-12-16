@@ -154,7 +154,9 @@ mod native {
                     CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
                 },
                 Input::KeyboardAndMouse::{
-                    GetDoubleClickTime, VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
+                    GetDoubleClickTime, SendInput, INPUT, INPUT_0, INPUT_MOUSE,
+                    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+                    VK_CONTROL, VK_LCONTROL, VK_RCONTROL,
                 },
                 Shell::{IShellFolderViewDual, IShellWindows, IWebBrowser2, ShellWindows},
                 WindowsAndMessaging::*,
@@ -210,20 +212,56 @@ mod native {
 
     #[derive(Default)]
     struct Chord {
+        /// 已按下但尚未交付给目标应用的右键起点（候选召唤手势）。
         origin: Option<POINT>,
         first: Option<(POINT, u32)>,
         left_down: bool,
         ready: bool,
+        /// 右键拖动/长按已补发右键按下：后续移动与右键抬起正常放行。
+        right_forwarded: bool,
         drag: Option<POINT>,
         selection: Option<POINT>,
         ctrl: bool,
     }
 
+    /// 钩子线程派发给工作线程的事件。
+    enum HookEvent {
+        /// 召唤手势完成（右键按下位置用于取窗口，release 用于岛落点）。
+        Summon { origin: POINT, release: POINT },
+        /// Ctrl 松开时提交划词选区。
+        Selection { point: POINT },
+        /// 非召唤手势的普通右键：补发一次右键单击。
+        ReplayRightClick,
+        /// 右键拖动/长按：补发右键按下，后续事件交还目标应用。
+        ForwardRightDown,
+    }
+
     /// 手势状态与完成回调通道：鼠标/键盘钩子在同一线程本地共享。
-    type HookState = Option<(Chord, mpsc::Sender<(POINT, POINT, bool)>)>;
+    type HookState = Option<(Chord, mpsc::Sender<HookEvent>)>;
 
     thread_local! {
         static HOOK_STATE: RefCell<HookState> = const { RefCell::new(None) };
+    }
+
+    /// 补发鼠标按键（带 LLMHF_INJECTED 标记，本钩子会忽略，不会再次进入手势状态机）。
+    unsafe fn inject_mouse(flags: &[MOUSE_EVENT_FLAGS]) {
+        let inputs: Vec<INPUT> = flags
+            .iter()
+            .map(|flag| INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: 0,
+                        dy: 0,
+                        mouseData: 0,
+                        dwFlags: *flag,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            })
+            .collect();
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }
 
     unsafe extern "system" fn mouse(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -236,12 +274,68 @@ mod native {
                         return false;
                     };
                     match w.0 as u32 {
+                        // 右键按住后先移动鼠标（且还没按左键）：按右键拖动/长按处理，
+                        // 补发右键按下并把后续事件交还应用，避免影响游戏/拖拽。
+                        WM_MOUSEMOVE => {
+                            if let Some(origin) = chord.origin {
+                                if !chord.right_forwarded
+                                    && !chord.left_down
+                                    && chord.first.is_none()
+                                    && origin
+                                        .x
+                                        .abs_diff(event.pt.x)
+                                        .max(origin.y.abs_diff(event.pt.y))
+                                        >= 16
+                                {
+                                    chord.right_forwarded = true;
+                                    let _ = sender.send(HookEvent::ForwardRightDown);
+                                }
+                            }
+                        }
+                        // 右键先扣住不交给目标应用：手势成功时应用完全收不到右键，
+                        // 不会出现「右键按下一直没抬起」；普通右键在抬起时补发一次完整点击。
                         WM_RBUTTONDOWN => {
+                            if chord.right_forwarded {
+                                chord.origin = None;
+                                chord.first = None;
+                                chord.ready = false;
+                                chord.left_down = false;
+                                chord.right_forwarded = false;
+                                return false;
+                            }
                             chord.origin = Some(event.pt);
                             chord.first = None;
                             chord.ready = false;
+                            chord.left_down = false;
+                            return true;
                         }
-                        WM_LBUTTONDOWN if chord.origin.is_some() => {
+                        WM_RBUTTONUP => {
+                            if chord.right_forwarded {
+                                chord.origin = None;
+                                chord.first = None;
+                                chord.ready = false;
+                                chord.left_down = false;
+                                chord.right_forwarded = false;
+                                return false;
+                            }
+                            let Some(origin) = chord.origin.take() else {
+                                return false;
+                            };
+                            let summon = chord.ready && !chord.left_down;
+                            chord.first = None;
+                            chord.ready = false;
+                            chord.left_down = false;
+                            if summon {
+                                let _ = sender.send(HookEvent::Summon {
+                                    origin,
+                                    release: event.pt,
+                                });
+                            } else {
+                                let _ = sender.send(HookEvent::ReplayRightClick);
+                            }
+                            return true;
+                        }
+                        WM_LBUTTONDOWN if chord.origin.is_some() && !chord.right_forwarded => {
                             if !chord.left_down && !chord.ready {
                                 let second = chord.first.is_some_and(|(first, time)| unsafe {
                                     event.time.wrapping_sub(time) <= GetDoubleClickTime()
@@ -256,7 +350,11 @@ mod native {
                             chord.left_down = true;
                             return true;
                         }
-                        WM_LBUTTONUP if chord.left_down => {
+                        WM_LBUTTONUP
+                            if chord.left_down
+                                && chord.origin.is_some()
+                                && !chord.right_forwarded =>
+                        {
                             chord.left_down = false;
                             return true;
                         }
@@ -274,14 +372,6 @@ mod native {
                                 {
                                     chord.selection = Some(event.pt);
                                 }
-                            }
-                        }
-                        WM_RBUTTONUP => {
-                            let origin = chord.origin.take();
-                            if let Some(origin) = origin.filter(|_| chord.ready && !chord.left_down)
-                            {
-                                let _ = sender.send((origin, event.pt, false));
-                                return true;
                             }
                         }
                         _ => {}
@@ -316,7 +406,7 @@ mod native {
                         WM_KEYUP | WM_SYSKEYUP if ctrl && chord.ctrl => {
                             chord.ctrl = false;
                             if let Some(point) = chord.selection.take() {
-                                let _ = sender.send((point, point, true));
+                                let _ = sender.send(HookEvent::Selection { point });
                             }
                         }
                         _ => {}
@@ -409,12 +499,24 @@ mod native {
     }
 
     pub fn start(app: tauri::AppHandle) {
-        let (sender, receiver) = mpsc::channel::<(POINT, POINT, bool)>();
+        let (sender, receiver) = mpsc::channel::<HookEvent>();
         std::thread::spawn(move || unsafe {
             if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
                 return;
             }
-            while let Ok((origin, release, selection_only)) = receiver.recv() {
+            while let Ok(event) = receiver.recv() {
+                let (origin, release, selection_only) = match event {
+                    HookEvent::ReplayRightClick => {
+                        inject_mouse(&[MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP]);
+                        continue;
+                    }
+                    HookEvent::ForwardRightDown => {
+                        inject_mouse(&[MOUSEEVENTF_RIGHTDOWN]);
+                        continue;
+                    }
+                    HookEvent::Summon { origin, release } => (origin, release, false),
+                    HookEvent::Selection { point } => (point, point, true),
+                };
                 let window = crate::island_cua::reference_at(origin.x, origin.y);
                 let (mut files, mut folder, mut selection) = (Vec::new(), None, None);
                 if let Some(target) = &window {
