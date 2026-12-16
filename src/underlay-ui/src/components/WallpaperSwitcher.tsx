@@ -16,7 +16,8 @@ const LABELS = {
     trigger: '切换壁纸',
     title: '切换壁纸',
     close: '关闭',
-    defaultBackground: 'Ai00-X 默认背景',
+    defaultBackground: '晴岚河谷',
+    cliffBackground: '云崖飞瀑',
     defaultHint: '内置 · 不可编辑',
     projects: '动态背景工程',
     loading: '正在读取壁纸列表…',
@@ -30,7 +31,8 @@ const LABELS = {
     trigger: 'Wallpaper',
     title: 'Switch wallpaper',
     close: 'Close',
-    defaultBackground: 'Ai00-X default',
+    defaultBackground: 'Sunlit Valley',
+    cliffBackground: 'Misty Falls',
     defaultHint: 'Built-in · not editable',
     projects: 'Wallpaper projects',
     loading: 'Loading wallpapers…',
@@ -50,7 +52,7 @@ function errorMessage(error: unknown): string {
 }
 
 export function WallpaperSwitcher() {
-  const { config } = useBackground();
+  const { config, cliff, selectCliff } = useBackground();
   const rootRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<WallpaperProjectItem[]>([]);
@@ -124,20 +126,21 @@ export function WallpaperSwitcher() {
     };
   }, [open]);
 
-  const switchToDefault = useCallback(async () => {
+  const switchToDefault = useCallback(async (useCliff: boolean) => {
     if (busyId) return;
     setBusyId(DEFAULT_ID);
     setError('');
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       await invoke('clear_workspace_wallpaper_from_desktop');
+      selectCliff(useCliff);
       setOpen(false);
     } catch (err) {
       setError(`${t.applyFailed}: ${errorMessage(err)}`);
     } finally {
       setBusyId(null);
     }
-  }, [busyId, t.applyFailed]);
+  }, [busyId, t.applyFailed, selectCliff]);
 
   const switchToProject = useCallback(
     async (project: WallpaperProjectItem) => {
@@ -202,20 +205,26 @@ export function WallpaperSwitcher() {
           </div>
 
           <div className="wallpaper-switch-panel__list" role="listbox" aria-label={t.projects}>
-            <button
-              type="button"
-              className={`wallpaper-switch-panel__item${isDefaultActive ? ' is-active' : ''}`}
-              onClick={() => { void switchToDefault(); }}
-              disabled={busyId !== null}
-              role="option"
-              aria-selected={isDefaultActive}
-            >
-              <span className="wallpaper-switch-panel__item-main">
-                <span className="wallpaper-switch-panel__item-name">{t.defaultBackground}</span>
-                <span className="wallpaper-switch-panel__item-hint">{t.defaultHint}</span>
-              </span>
-              {isDefaultActive && <Check className="wallpaper-switch-panel__check" aria-hidden="true" strokeWidth={1.75} />}
-            </button>
+            {[false, true].map(useCliff => {
+              const active = isDefaultActive && cliff === useCliff;
+              return (
+                <button
+                  key={useCliff ? 'cliff' : 'river'}
+                  type="button"
+                  className={`wallpaper-switch-panel__item${active ? ' is-active' : ''}`}
+                  onClick={() => { void switchToDefault(useCliff); }}
+                  disabled={busyId !== null}
+                  role="option"
+                  aria-selected={active}
+                >
+                  <span className="wallpaper-switch-panel__item-main">
+                    <span className="wallpaper-switch-panel__item-name">{useCliff ? t.cliffBackground : t.defaultBackground}</span>
+                    <span className="wallpaper-switch-panel__item-hint">{t.defaultHint}</span>
+                  </span>
+                  {active && <Check className="wallpaper-switch-panel__check" aria-hidden="true" strokeWidth={1.75} />}
+                </button>
+              );
+            })}
 
             {loading && <p className="wallpaper-switch-panel__note">{t.loading}</p>}
             {!loading && projects.length === 0 && !error && (

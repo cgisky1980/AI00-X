@@ -29,14 +29,14 @@ function slotStyle(bounds?: { x: number; y: number; w: number; h: number }): Rea
       };
 }
 
-function renderSlot(slot: BackgroundSlot, key: string, bounds?: { x: number; y: number; w: number; h: number }) {
+function renderSlot(slot: BackgroundSlot, key: string, cliff: boolean, bounds?: { x: number; y: number; w: number; h: number }) {
   const style = slotStyle(bounds);
 
   if (slot.type === 'web') {
     const src = slot.config?.src;
     // 空/非法 src 绝不渲染空白 iframe：回落到内置默认背景
     if (typeof src !== 'string' || !src.trim()) {
-      return <DefaultBackground key={key} style={style} />;
+      return <DefaultBackground key={key} style={style} cliff={cliff} />;
     }
     return <WebContentBackground key={key} config={slot.config} style={style} />;
   }
@@ -50,12 +50,12 @@ function renderSlot(slot: BackgroundSlot, key: string, bounds?: { x: number; y: 
       return <ImageBackground key={key} config={slot.config} style={style} />;
     case 'default':
     default:
-      return <DefaultBackground key={key} style={style} />;
+      return <DefaultBackground key={key} style={style} cliff={cliff} />;
   }
 }
 
 export function DynamicBackground() {
-  const { config, monitors } = useBackground();
+  const { config, monitors, cliff } = useBackground();
 
   if (config.mode === 'per-monitor' && monitors.length > 0 && config.monitors) {
     const dpr = window.devicePixelRatio || 1;
@@ -63,7 +63,7 @@ export function DynamicBackground() {
       <>
         {monitors.map((m) => {
           const slot = config.monitors?.[m.id] ?? config.default;
-          return renderSlot(slot, `bg-${m.id}`, {
+          return renderSlot(slot, `bg-${m.id}`, cliff, {
             x: m.x / dpr,
             y: m.y / dpr,
             w: m.width / dpr,
@@ -75,5 +75,5 @@ export function DynamicBackground() {
   }
 
   // single mode: one background covering entire window
-  return renderSlot(config.default, 'bg-single');
+  return renderSlot(config.default, 'bg-single', cliff);
 }

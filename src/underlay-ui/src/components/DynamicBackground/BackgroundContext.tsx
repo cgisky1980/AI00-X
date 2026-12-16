@@ -3,6 +3,8 @@ import type { BackgroundConfig, BackgroundSlot, BackgroundType, MonitorInfo } fr
 import { DEFAULT_BACKGROUND_CONFIG } from './types';
 
 interface BackgroundContextType {
+  cliff: boolean;
+  selectCliff: (enabled: boolean) => void;
   config: BackgroundConfig;
   monitors: MonitorInfo[];
   setConfig: (config: BackgroundConfig) => void;
@@ -107,6 +109,11 @@ async function loadMonitors(): Promise<MonitorInfo[]> {
 }
 
 export function BackgroundProvider({ children }: { children: React.ReactNode }) {
+  const [cliff, setCliff] = useState(() => localStorage.getItem('ai00-x:valley') === 'cliff');
+  const selectCliff = useCallback((enabled: boolean) => {
+    localStorage.setItem('ai00-x:valley', enabled ? 'cliff' : 'river');
+    setCliff(enabled);
+  }, []);
   // 首帧就用内置默认背景（本地组件，无网络/文件依赖），避免先加载外部页面或白屏。
   const [config, setConfigState] = useState<BackgroundConfig>(DEFAULT_BACKGROUND_CONFIG);
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
@@ -153,8 +160,8 @@ export function BackgroundProvider({ children }: { children: React.ReactNode }) 
   }, []);
 
   const value = useMemo<BackgroundContextType>(
-    () => ({ config, monitors, setConfig }),
-    [config, monitors, setConfig],
+    () => ({ config, monitors, setConfig, cliff, selectCliff }),
+    [config, monitors, setConfig, cliff, selectCliff],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

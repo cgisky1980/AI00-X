@@ -14,6 +14,10 @@
   animation: valley-drift 68s ease-in-out infinite alternate;
 }
 
+.valley-fog {
+  animation: valley-drift 17s ease-in-out infinite alternate;
+}
+
 .valley-jet {
   animation: valley-fall linear infinite;
 }
