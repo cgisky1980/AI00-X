@@ -398,6 +398,9 @@ pub struct UnderlayConfig {
     pub grid_columns: u32,
     /// Grid rows for desktop icon layout.
     pub grid_rows: u32,
+    /// Dynamic desktop background config (shape matches underlay-ui `BackgroundConfig`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<serde_json::Value>,
 }
 
 impl Default for UnderlayConfig {
@@ -407,6 +410,7 @@ impl Default for UnderlayConfig {
             mode: "default".to_string(),
             grid_columns: 6,
             grid_rows: 4,
+            background: None,
         }
     }
 }

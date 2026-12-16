@@ -10,11 +10,11 @@ export interface MonitorInfo {
 
 /** Supported background preset types */
 export type BackgroundType =
+  | 'default'
   | 'transparent'
   | 'video'
   | 'shader'
   | 'image'
-  | 'gradient'
   | 'web';
 
 /** Config for a single background slot */
@@ -30,13 +30,11 @@ export interface BackgroundConfig {
   monitors?: Record<number, BackgroundSlot>;
 }
 
-/** Default background config — dark animated gradient */
+/** Default background config — built-in "墨汐" animated ink wallpaper (local, first-frame ready) */
 export const DEFAULT_BACKGROUND_CONFIG: BackgroundConfig = {
   mode: 'single',
   default: {
-    type: 'web',
-    config: {
-      src: 'https://rwkv.cn',
-    },
+    type: 'default',
+    config: {},
   },
 };

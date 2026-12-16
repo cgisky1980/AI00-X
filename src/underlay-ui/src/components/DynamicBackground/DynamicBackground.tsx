@@ -2,13 +2,13 @@ import React from 'react';
 import { useBackground } from './BackgroundContext';
 import type { BackgroundSlot } from './types';
 import { TransparentBackground } from './presets/TransparentBackground';
-import { GradientBackground } from './presets/GradientBackground';
 import { VideoBackground } from './presets/VideoBackground';
 import { ImageBackground } from './presets/ImageBackground';
 import { WebContentBackground } from './presets/WebContentBackground';
+import { DefaultBackground } from './presets/DefaultBackground';
 
-function renderSlot(slot: BackgroundSlot, key: string, bounds?: { x: number; y: number; w: number; h: number }) {
-  const style: React.CSSProperties = bounds
+function slotStyle(bounds?: { x: number; y: number; w: number; h: number }): React.CSSProperties {
+  return bounds
     ? {
         position: 'fixed',
         top: bounds.y,
@@ -27,19 +27,30 @@ function renderSlot(slot: BackgroundSlot, key: string, bounds?: { x: number; y: 
         overflow: 'hidden',
         zIndex: 0,
       };
+}
+
+function renderSlot(slot: BackgroundSlot, key: string, bounds?: { x: number; y: number; w: number; h: number }) {
+  const style = slotStyle(bounds);
+
+  if (slot.type === 'web') {
+    const src = slot.config?.src;
+    // 空/非法 src 绝不渲染空白 iframe：回落到内置默认背景
+    if (typeof src !== 'string' || !src.trim()) {
+      return <DefaultBackground key={key} style={style} />;
+    }
+    return <WebContentBackground key={key} config={slot.config} style={style} />;
+  }
 
   switch (slot.type) {
-    case 'gradient':
-      return <GradientBackground key={key} config={slot.config} style={style} />;
+    case 'transparent':
+      return <TransparentBackground key={key} style={style} />;
     case 'video':
       return <VideoBackground key={key} config={slot.config} style={style} />;
     case 'image':
       return <ImageBackground key={key} config={slot.config} style={style} />;
-    case 'web':
-      return <WebContentBackground key={key} config={slot.config} style={style} />;
-    case 'transparent':
+    case 'default':
     default:
-      return <TransparentBackground key={key} style={style} />;
+      return <DefaultBackground key={key} style={style} />;
   }
 }
 

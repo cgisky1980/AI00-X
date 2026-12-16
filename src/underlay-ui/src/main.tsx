@@ -9,6 +9,7 @@ import "gridstack/dist/gridstack.min.css";
 import { MicroGardenLayer } from "@underlay/components/MicroGardenLayer";
 import { listen } from "@tauri-apps/api/event";
 import { BackgroundProvider, DynamicBackground } from "@underlay/components/DynamicBackground";
+import { WallpaperSwitcher } from "@underlay/components/WallpaperSwitcher";
 import { useTodoGardenBridge } from "@underlay/lib/bridges/todoGardenBridge";
 import { useTheaterGardenBridge } from '@underlay/lib/bridges/theaterGardenBridge';
 import { AppSpiritGrid } from '@underlay/components/AppSpiritGrid';
@@ -168,6 +169,7 @@ function UnderlayApp() {
   return (
     <BackgroundProvider>
       <DynamicBackground />
+      <WallpaperSwitcher />
       <UnderlayDesktopProvider>
         <MicroGardenLayer>
           {/* 应用精灵：按桌面格子坐标渲染图标头小人（共用 PIXI canvas） */}

@@ -188,6 +188,7 @@
     "background": {
       "title": "Dynamic Background",
       "description": "Choose the background type for the smart desktop",
+      "defaultBackground": "Default Background",
       "type": "Background Type",
       "typeHint": "Switch between different background effects",
       "transparent": "Solid Color",

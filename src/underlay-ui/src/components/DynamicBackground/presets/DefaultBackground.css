@@ -1,0 +1,368 @@
+/* 内置默认动态背景「墨汐」——纯 CSS 合成层动画（见 DefaultBackground.tsx 开销纪律） */
+
+.ai00-default-bg {
+  overflow: hidden;
+  background:
+    radial-gradient(
+      120% 92% at 50% 8%,
+      rgba(var(--bg-qing-rgb), 0.1) 0%,
+      transparent 46%
+    ),
+    radial-gradient(
+      130% 100% at 50% 20%,
+      var(--bg-ink2) 0%,
+      var(--bg-ink1) 46%,
+      var(--bg-ink0) 100%
+    );
+  color: var(--bg-paper-strong);
+  isolation: isolate;
+  user-select: none;
+}
+
+.ai00-default-bg__glow {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.ai00-default-bg__glow--qing {
+  width: 84vmax;
+  height: 84vmax;
+  left: -28vmax;
+  top: -36vmax;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(var(--bg-qing-rgb), 0.3) 0%,
+    rgba(var(--bg-qing-rgb), 0.1) 44%,
+    rgba(var(--bg-qing-rgb), 0) 70%
+  );
+  animation: ai00-default-drift-qing 48s ease-in-out infinite alternate;
+}
+
+.ai00-default-bg__glow--deep {
+  width: 66vmax;
+  height: 66vmax;
+  right: -24vmax;
+  top: 6vh;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(var(--bg-qing-rgb), 0.18) 0%,
+    rgba(var(--bg-qing-rgb), 0.05) 48%,
+    rgba(var(--bg-qing-rgb), 0) 72%
+  );
+  animation: ai00-default-drift-deep 64s ease-in-out infinite alternate;
+}
+
+.ai00-default-bg__glow--ember {
+  width: 54vmax;
+  height: 54vmax;
+  right: -18vmax;
+  bottom: -26vmax;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(var(--bg-shu-rgb), 0.14) 0%,
+    rgba(var(--bg-shu-rgb), 0.04) 46%,
+    rgba(var(--bg-shu-rgb), 0) 70%
+  );
+  animation: ai00-default-ember 22s ease-in-out infinite alternate;
+}
+
+/* 右上「月轮」：静态光环 + 极慢转动的虚线弧 */
+.ai00-default-bg__halo {
+  position: absolute;
+  right: 12vw;
+  top: 14vh;
+  width: clamp(200px, 27vmin, 440px);
+  aspect-ratio: 1;
+  pointer-events: none;
+  animation: ai00-default-halo-breathe 11s ease-in-out infinite alternate;
+}
+
+.ai00-default-bg__halo-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(var(--bg-qing-rgb), 0.14) 0%,
+    rgba(var(--bg-qing-rgb), 0.05) 42%,
+    rgba(var(--bg-qing-rgb), 0) 68%
+  );
+}
+
+.ai00-default-bg__halo-ring {
+  position: absolute;
+  inset: 8%;
+  border: 1px solid var(--bg-qing-line);
+  border-radius: 50%;
+}
+
+.ai00-default-bg__halo-arc {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--bg-qing-arc);
+  transform-origin: 50% 50%;
+  animation: ai00-default-halo-spin 120s linear infinite;
+}
+
+.ai00-default-bg__ridge {
+  position: absolute;
+  left: -3%;
+  bottom: 0;
+  width: 106%;
+  height: 52vh;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.ai00-default-bg__ridge svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ai00-default-bg__ridge--far {
+  opacity: 0.9;
+  animation: ai00-default-ridge-far 84s ease-in-out infinite alternate;
+}
+
+.ai00-default-bg__ridge--near {
+  height: 42vh;
+  animation: ai00-default-ridge-near 106s ease-in-out infinite alternate;
+}
+
+/* 稀疏星尘：静态一次栅格化，不参与动画 */
+.ai00-default-bg__dust {
+  position: absolute;
+  inset: 0 0 28vh 0;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-image:
+    radial-gradient(1px 1px at 12% 22%, rgba(var(--bg-paper-rgb), 0.28) 50%, transparent 51%),
+    radial-gradient(1px 1px at 27% 44%, rgba(var(--bg-qing-rgb), 0.4) 50%, transparent 51%),
+    radial-gradient(1px 1px at 39% 14%, rgba(var(--bg-paper-rgb), 0.2) 50%, transparent 51%),
+    radial-gradient(1px 1px at 52% 36%, rgba(var(--bg-qing-rgb), 0.34) 50%, transparent 51%),
+    radial-gradient(1px 1px at 64% 18%, rgba(var(--bg-paper-rgb), 0.26) 50%, transparent 51%),
+    radial-gradient(1px 1px at 76% 50%, rgba(var(--bg-qing-rgb), 0.32) 50%, transparent 51%),
+    radial-gradient(1px 1px at 86% 26%, rgba(var(--bg-paper-rgb), 0.24) 50%, transparent 51%),
+    radial-gradient(1px 1px at 94% 42%, rgba(var(--bg-qing-rgb), 0.36) 50%, transparent 51%),
+    radial-gradient(1px 1px at 7% 58%, rgba(var(--bg-paper-rgb), 0.18) 50%, transparent 51%),
+    radial-gradient(1px 1px at 44% 62%, rgba(var(--bg-paper-rgb), 0.16) 50%, transparent 51%);
+}
+
+.ai00-default-bg__topbar {
+  position: absolute;
+  top: clamp(20px, 4.6vh, 56px);
+  left: clamp(22px, 4.2vw, 72px);
+  right: clamp(22px, 4.2vw, 72px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: clamp(16px, 3vw, 48px);
+  pointer-events: none;
+}
+
+.ai00-default-bg__brand {
+  display: flex;
+  align-items: center;
+  gap: clamp(10px, 1.2vmin, 18px);
+  min-width: 0;
+}
+
+.ai00-default-bg__seal {
+  flex: 0 0 auto;
+  width: clamp(40px, 5.6vmin, 76px);
+  height: clamp(40px, 5.6vmin, 76px);
+  color: var(--bg-shu-soft);
+}
+
+.ai00-default-bg__seal svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ai00-default-bg__brand-text {
+  min-width: 0;
+}
+
+.ai00-default-bg__name {
+  font-family: var(--font-family-serif);
+  font-size: clamp(18px, 2vmin, 30px);
+  line-height: 1.2;
+  letter-spacing: 0.18em;
+  color: var(--bg-paper-strong);
+  white-space: nowrap;
+}
+
+.ai00-default-bg__tag {
+  margin-top: clamp(4px, 0.6vmin, 10px);
+  font-family: var(--font-family-mono);
+  font-size: clamp(9px, 0.95vmin, 12px);
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--bg-paper-mute);
+  white-space: nowrap;
+}
+
+.ai00-default-bg__clock {
+  flex: 0 0 auto;
+  text-align: right;
+  font-family: var(--font-family-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--bg-paper-soft);
+}
+
+.ai00-default-bg__time {
+  font-size: clamp(18px, 2.2vmin, 32px);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: var(--bg-paper-strong);
+}
+
+.ai00-default-bg__date {
+  margin-top: clamp(4px, 0.6vmin, 8px);
+  font-size: clamp(9px, 0.95vmin, 12px);
+  letter-spacing: 0.18em;
+  white-space: nowrap;
+}
+
+@keyframes ai00-default-drift-qing {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(7vmax, 5vmax, 0) scale(1.12);
+  }
+}
+
+@keyframes ai00-default-drift-deep {
+  from {
+    transform: translate3d(0, 0, 0) scale(1.06);
+  }
+  to {
+    transform: translate3d(-6vmax, -4vmax, 0) scale(1);
+  }
+}
+
+@keyframes ai00-default-ember {
+  from {
+    transform: scale(0.96);
+    opacity: 0.55;
+  }
+  to {
+    transform: scale(1.08);
+    opacity: 0.9;
+  }
+}
+
+@keyframes ai00-default-halo-breathe {
+  from {
+    transform: scale(0.97);
+    opacity: 0.6;
+  }
+  to {
+    transform: scale(1.04);
+    opacity: 0.92;
+  }
+}
+
+@keyframes ai00-default-halo-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ai00-default-ridge-far {
+  from {
+    transform: translate3d(-1.1%, 0, 0);
+  }
+  to {
+    transform: translate3d(1.1%, 0, 0);
+  }
+}
+
+@keyframes ai00-default-ridge-near {
+  from {
+    transform: translate3d(1.3%, 0, 0);
+  }
+  to {
+    transform: translate3d(-1.3%, 0, 0);
+  }
+}
+
+/* 竖屏 / 方屏：顶部信息带改为纵向 */
+@media (max-aspect-ratio: 1/1) {
+  .ai00-default-bg__topbar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .ai00-default-bg__clock {
+    text-align: left;
+    margin-top: clamp(8px, 2vh, 20px);
+  }
+
+  .ai00-default-bg__halo {
+    width: clamp(180px, 40vmin, 360px);
+    right: -6vw;
+  }
+}
+
+@media (min-aspect-ratio: 21/9) {
+  .ai00-default-bg__topbar {
+    left: clamp(24px, 3vw, 96px);
+    right: clamp(24px, 3vw, 96px);
+  }
+}
+
+@media (max-height: 720px) {
+  .ai00-default-bg__tag {
+    display: none;
+  }
+}
+
+/* 减少动态效果：放慢但不停 */
+@media (prefers-reduced-motion: reduce) {
+  .ai00-default-bg__glow--qing {
+    animation-duration: 78s;
+  }
+
+  .ai00-default-bg__glow--deep {
+    animation-duration: 104s;
+  }
+
+  .ai00-default-bg__glow--ember {
+    animation-duration: 36s;
+  }
+
+  .ai00-default-bg__halo {
+    animation-duration: 18s;
+  }
+
+  .ai00-default-bg__halo-arc {
+    animation-duration: 200s;
+  }
+
+  .ai00-default-bg__ridge--far {
+    animation-duration: 140s;
+  }
+
+  .ai00-default-bg__ridge--near {
+    animation-duration: 176s;
+  }
+}
+
+/* 不可见时暂停（被窗口完全覆盖/隐藏时零动画开销） */
+.ai00-default-bg.is-idle .ai00-default-bg__glow,
+.ai00-default-bg.is-idle .ai00-default-bg__halo,
+.ai00-default-bg.is-idle .ai00-default-bg__halo-arc,
+.ai00-default-bg.is-idle .ai00-default-bg__ridge {
+  animation-play-state: paused;
+}

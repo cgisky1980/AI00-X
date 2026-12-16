@@ -1,7 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import type { BackgroundConfig, MonitorInfo } from './types';
+import type { BackgroundConfig, BackgroundSlot, BackgroundType, MonitorInfo } from './types';
 import { DEFAULT_BACKGROUND_CONFIG } from './types';
-import { storage } from '../../lib/storage';
 
 interface BackgroundContextType {
   config: BackgroundConfig;
@@ -11,27 +10,86 @@ interface BackgroundContextType {
 
 const Ctx = createContext<BackgroundContextType | null>(null);
 
-const STORAGE_KEY = 'ai00.underlay.background';
+const VALID_TYPES = new Set<string>(['default', 'transparent', 'video', 'shader', 'image', 'web']);
 
-async function loadConfig(): Promise<BackgroundConfig> {
+function isLegacyRwkvHome(src: string): boolean {
   try {
-    const raw = await storage.get(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed?.default?.type) {
-        return parsed as BackgroundConfig;
-      }
-    }
+    const host = new URL(src).hostname.toLowerCase();
+    return host === 'rwkv.cn' || host.endsWith('.rwkv.cn');
   } catch {
-    // fall through
+    return false;
   }
-  return DEFAULT_BACKGROUND_CONFIG;
 }
 
-function saveConfig(config: BackgroundConfig): void {
-  storage.setJson(STORAGE_KEY, config).catch(() => {
-    // ignore
-  });
+/** Normalize a persisted slot; invalid slots return null so callers fall back to the built-in default. */
+function normalizeSlot(input: unknown): BackgroundSlot | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const raw = input as Record<string, unknown>;
+  const type = typeof raw.type === 'string' ? raw.type : '';
+  const config =
+    raw.config && typeof raw.config === 'object' && !Array.isArray(raw.config)
+      ? (raw.config as Record<string, unknown>)
+      : {};
+
+  // Legacy defaults (gradient / rwkv.cn homepage) are retired -> built-in default background.
+  if (type === 'gradient' || type === 'default') {
+    return { type: 'default', config: {} };
+  }
+  if (!VALID_TYPES.has(type)) return null;
+  if (type === 'web') {
+    const src = typeof config.src === 'string' ? config.src.trim() : '';
+    if (!src) return null;
+    if (isLegacyRwkvHome(src)) return { type: 'default', config: {} };
+    return { type: 'web', config: { ...config, src } };
+  }
+  return { type: type as BackgroundType, config };
+}
+
+function normalizeConfig(input: unknown): BackgroundConfig | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const raw = input as Record<string, unknown>;
+  const def = normalizeSlot(raw.default);
+  if (!def) return null;
+
+  const mode = raw.mode === 'per-monitor' ? 'per-monitor' : 'single';
+  let monitors: Record<number, BackgroundSlot> | undefined;
+  if (raw.monitors && typeof raw.monitors === 'object' && !Array.isArray(raw.monitors)) {
+    for (const [idStr, slot] of Object.entries(raw.monitors as Record<string, unknown>)) {
+      const normalized = normalizeSlot(slot);
+      if (normalized) {
+        monitors ??= {};
+        monitors[Number(idStr)] = normalized;
+      }
+    }
+  }
+  return {
+    mode,
+    default: def,
+    ...(monitors ? { monitors } : {}),
+  };
+}
+
+/** Accept either a raw background config or a host config wrapper containing `background`. */
+function extractBackground(payload: unknown): BackgroundConfig | null {
+  const direct = normalizeConfig(payload);
+  if (direct) return direct;
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    return normalizeConfig((payload as Record<string, unknown>).background);
+  }
+  return null;
+}
+
+async function loadSavedConfig(): Promise<BackgroundConfig | null> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const raw = await invoke<Record<string, unknown>>('get_config', {
+      request: { path: 'underlay' },
+    });
+    return extractBackground(raw);
+  } catch {
+    // No background persisted yet (fresh install / first launch) -> built-in default.
+    return null;
+  }
 }
 
 async function loadMonitors(): Promise<MonitorInfo[]> {
@@ -49,12 +107,18 @@ async function loadMonitors(): Promise<MonitorInfo[]> {
 }
 
 export function BackgroundProvider({ children }: { children: React.ReactNode }) {
+  // 首帧就用内置默认背景（本地组件，无网络/文件依赖），避免先加载外部页面或白屏。
   const [config, setConfigState] = useState<BackgroundConfig>(DEFAULT_BACKGROUND_CONFIG);
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
 
-  // 初始化：从 storage 异步加载配置（替代 localStorage 同步读取）
   useEffect(() => {
-    loadConfig().then(setConfigState);
+    let cancelled = false;
+    loadSavedConfig().then((saved) => {
+      if (!cancelled && saved) setConfigState(saved);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -62,44 +126,30 @@ export function BackgroundProvider({ children }: { children: React.ReactNode }) 
   }, []);
 
   const setConfig = useCallback((newConfig: BackgroundConfig) => {
-    setConfigState(newConfig);
-    saveConfig(newConfig);
+    const normalized = extractBackground(newConfig);
+    if (normalized) setConfigState(normalized);
   }, []);
 
-  // Listen for Tauri event from settings page
+  // Listen for background changes emitted by host commands / settings page.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
+    let cancelled = false;
     import('@tauri-apps/api/event').then(({ listen }) => {
       listen<BackgroundConfig>('underlay_background_change', (event) => {
-        const cfg = event.payload;
-        if (cfg && cfg.default && typeof cfg.default.type === 'string') {
-          setConfigState(cfg);
-          saveConfig(cfg);
-        }
+        // 空/非法配置（例如 web src 为空）直接忽略，保持当前背景，绝不落入白屏。
+        const normalized = extractBackground(event.payload);
+        if (normalized) setConfigState(normalized);
       }).then((fn) => {
-        unlisten = fn;
+        if (cancelled) fn();
+        else unlisten = fn;
       });
     }).catch(() => {
       // not in Tauri context
     });
-    return () => { unlisten?.(); };
-  }, []);
-
-  // Listen for KV storage changes (cross-webview sync, replaces 'storage' event)
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    storage.onChanged((e) => {
-      if (e.key === STORAGE_KEY && e.value) {
-        try {
-          setConfigState(JSON.parse(e.value));
-        } catch {
-          // ignore
-        }
-      }
-    }).then((fn) => {
-      unlisten = fn;
-    });
-    return () => { unlisten?.(); };
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, []);
 
   const value = useMemo<BackgroundContextType>(

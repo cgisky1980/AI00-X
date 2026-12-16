@@ -7,6 +7,7 @@ use tauri::{Emitter, State};
 
 use crate::api::app_state::AppState;
 use ai00_x_core::service::config::server_endpoints::{LOCAL_EMBEDDED_SERVER_PORT, LOCAL_HOST};
+use ai00_x_core::service::config::types::UnderlayConfig;
 use ai00_x_core::wallpaper::service;
 use ai00_x_core::wallpaper::types::{CreateProjectResult, WallpaperProject};
 
@@ -295,7 +296,7 @@ pub struct ApplyToDesktopRequest {
     pub monitor_id: Option<u32>,
 }
 
-/// 恢复桌面默认背景（内置渐变，离线可用）。
+/// 恢复桌面默认背景（内置「墨汐」动态背景，本地首帧可用）。
 ///
 /// 与 apply 对称：只改 underlay 背景并广播，不动工程目录。工作台删除
 /// 「已应用」工程前必须先调用它——否则桌面会继续加载一个已被删除的页面。
@@ -304,33 +305,29 @@ pub async fn clear_workspace_wallpaper_from_desktop(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let current_config: serde_json::Value = state
+    let mut underlay = state
         .config_service
-        .get_config(Some("app.underlay"))
+        .get_config::<UnderlayConfig>(Some("underlay"))
         .await
-        .unwrap_or(serde_json::json!({}));
-    let is_enabled = current_config
-        .get("enabled")
-        .and_then(|e| e.as_bool())
-        .unwrap_or(true);
+        .unwrap_or_else(|_| UnderlayConfig {
+            enabled: true,
+            ..Default::default()
+        });
 
     let background = serde_json::json!({
         "mode": "single",
-        "default": { "type": "gradient", "config": {} }
+        "default": { "type": "default", "config": {} }
     });
-    let full_config = serde_json::json!({
-        "enabled": is_enabled,
-        "background": &background
-    });
+    underlay.background = Some(background.clone());
 
     state
         .config_service
-        .set_config("app.underlay", full_config.clone())
+        .set_config("underlay", &underlay)
         .await
         .map_err(|e| format!("persist underlay config failed: {e}"))?;
 
     let _ = app.emit("underlay_background_change", &background);
-    info!("Restored default desktop background (gradient)");
+    info!("Restored built-in default desktop background");
     Ok(())
 }
 
@@ -364,19 +361,21 @@ pub async fn apply_wallpaper_to_desktop(
     );
 
     // Read current underlay config to preserve mode and per-monitor settings
-    let current_config: serde_json::Value = state
+    let mut underlay = state
         .config_service
-        .get_config(Some("app.underlay"))
+        .get_config::<UnderlayConfig>(Some("underlay"))
         .await
-        .unwrap_or(serde_json::json!({}));
+        .unwrap_or_else(|_| UnderlayConfig {
+            enabled: true,
+            ..Default::default()
+        });
 
-    let current_bg = current_config
-        .get("background")
-        .cloned()
-        .unwrap_or(serde_json::json!({
+    let current_bg = underlay.background.clone().unwrap_or_else(|| {
+        serde_json::json!({
             "mode": "single",
-            "default": { "type": "web", "config": { "src": "" } }
-        }));
+            "default": { "type": "default", "config": {} }
+        })
+    });
 
     // Determine the mode: use provided mode, or fall back to current config mode
     let mode = request.mode.as_deref().unwrap_or_else(|| {
@@ -448,23 +447,9 @@ pub async fn apply_wallpaper_to_desktop(
         });
     }
 
-    // Build the full underlay config
-    let is_enabled = current_config
-        .get("enabled")
-        .and_then(|e| e.as_bool())
-        .unwrap_or(true);
-
-    let full_config = serde_json::json!({
-        "enabled": is_enabled,
-        "background": &new_bg
-    });
-
-    // Persist the config
-    if let Err(e) = state
-        .config_service
-        .set_config("app.underlay", full_config.clone())
-        .await
-    {
+    // Persist the background into the canonical underlay config (`underlay.background`).
+    underlay.background = Some(new_bg.clone());
+    if let Err(e) = state.config_service.set_config("underlay", &underlay).await {
         error!("Failed to persist underlay config after apply: {}", e);
     }
 

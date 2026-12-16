@@ -188,6 +188,7 @@
     "background": {
       "title": "动态背景",
       "description": "选择智能桌面的背景类型",
+      "defaultBackground": "默认背景",
       "type": "背景类型",
       "typeHint": "切换不同的背景效果",
       "transparent": "透明（默认）",

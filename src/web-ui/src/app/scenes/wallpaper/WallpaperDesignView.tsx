@@ -153,7 +153,7 @@ ${prompt}`;
       if (!projectPath) return;
       let mode: string | undefined;
       try {
-        const raw = await configAPI.getConfig('app.underlay');
+        const raw = await configAPI.getConfig('underlay');
         if (raw) {
           const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
           mode = parsed?.background?.mode;

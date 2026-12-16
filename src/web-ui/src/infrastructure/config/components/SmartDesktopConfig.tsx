@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ConfigPageContent,
@@ -16,10 +16,9 @@ import { Paintbrush } from 'lucide-react';
 import { EMBEDDED_SERVER_PORT, LOCAL_HOST } from '@/infrastructure/config/constants';
 import './SmartDesktopConfig.scss';
 
-interface BgSlot {
-  type: 'web';
-  config: { src: string };
-}
+type BgSlot =
+  | { type: 'default'; config: Record<string, unknown> }
+  | { type: 'web'; config: { src: string } };
 
 interface BackgroundConfig {
   mode: 'single' | 'per-monitor';
@@ -33,13 +32,14 @@ interface MonitorEditState {
   expanded: boolean;
 }
 
+/** Empty src means the built-in default background (never persist an empty web iframe). */
 function slotFromState(state: Partial<MonitorEditState>): BgSlot {
-  return { type: 'web', config: { src: state.webSrc ?? '' } };
+  const src = (state.webSrc ?? '').trim();
+  return src ? { type: 'web', config: { src } } : { type: 'default', config: {} };
 }
 
-function stateFromSlot(slot: BgSlot | { type: string; config: Record<string, unknown> }): Partial<MonitorEditState> {
-  // Backward-compatible: read webSrc from any slot type that has a src config
-  const src = String(slot.config?.src ?? '');
+function stateFromSlot(slot: { type?: string; config?: Record<string, unknown> }): Partial<MonitorEditState> {
+  const src = slot?.type === 'web' ? String(slot.config?.src ?? '') : '';
   return { webSrc: src };
 }
 
@@ -48,6 +48,8 @@ const SmartDesktopConfig: React.FC = () => {
   const [underlayEnabled, setUnderlayEnabled] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [publishedWallpapers, setPublishedWallpapers] = useState<WallpaperProject[]>([]);
+  /** Keep unrelated underlay fields (mode/grid_columns/grid_rows/...) when saving. */
+  const underlayBaseRef = useRef<Record<string, unknown>>({});
 
   // Single / default background state
   const [bgMode, setBgMode] = useState<'single' | 'per-monitor'>('single');
@@ -74,17 +76,19 @@ const SmartDesktopConfig: React.FC = () => {
 
   const loadConfig = useCallback(async () => {
     try {
-      const raw = await configAPI.getConfig('app.underlay');
+      const raw = await configAPI.getConfig('underlay');
       if (raw) {
         const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (parsed && typeof parsed === 'object') {
+          underlayBaseRef.current = parsed as Record<string, unknown>;
+        }
         setUnderlayEnabled(parsed?.enabled ?? false);
 
         const bg = parsed?.background as BackgroundConfig | undefined;
         if (bg) {
           const isPerMonitor = bg.mode === 'per-monitor';
           setBgMode(isPerMonitor ? 'per-monitor' : 'single');
-          // Load default slot — always web type now
-          const defState = stateFromSlot(bg.default || { type: 'web', config: { src: '' } });
+          const defState = stateFromSlot((bg.default ?? { type: 'default', config: {} }) as { type?: string; config?: Record<string, unknown> });
           setWebSrc(defState.webSrc ?? '');
 
           // Load per-monitor state
@@ -156,7 +160,9 @@ const SmartDesktopConfig: React.FC = () => {
 
   const syncBackground = useCallback(async (enabled: boolean, cfg: BackgroundConfig) => {
     try {
-      await configAPI.setConfig('app.underlay', { enabled, background: cfg });
+      const nextUnderlay = { ...underlayBaseRef.current, enabled, background: cfg };
+      await configAPI.setConfig('underlay', nextUnderlay);
+      underlayBaseRef.current = nextUnderlay;
       try {
         await emit('underlay_background_change', cfg);
       } catch {
@@ -175,7 +181,7 @@ const SmartDesktopConfig: React.FC = () => {
   const doSyncWithValue = useCallback(async (newSrc: string) => {
     const cfg: BackgroundConfig = {
       mode: bgMode,
-      default: { type: 'web', config: { src: newSrc } },
+      default: slotFromState({ webSrc: newSrc }),
     };
     if (bgMode === 'per-monitor') {
       cfg.monitors = {};
@@ -236,55 +242,60 @@ const SmartDesktopConfig: React.FC = () => {
     padding: '4px 8px', borderRadius: '4px', background: 'var(--background)', color: 'var(--foreground)',
   };
 
-  /** Render the wallpaper source selector: published packages dropdown + custom URL input */
+  /** Render the wallpaper source selector: default background + published packages + custom URL */
   const renderWallpaperSource = (
     currentSrc: string,
     onChange: (value: string) => void,
     onBlur: () => void,
     /** Direct sync with explicit value — avoids stale React state. */
     onSyncValue: (newSrc: string) => void,
-  ) => (
-    <>
-      {/* Published wallpaper packages */}
-      <ConfigPageRow label={t('smartDesktop.background.selectWallpaper', { defaultValue: 'Wallpaper Package' })} align="center">
-        <select
-          value={publishedWallpapers.some(wp => `http://${LOCAL_HOST}:${EMBEDDED_SERVER_PORT}/wallpapers/projects/${wp.id}/index.html` === currentSrc) ? currentSrc : ''}
-          onChange={e => {
-            if (e.target.value) {
-              onChange(e.target.value);
-              onSyncValue(e.target.value);
-            }
-          }}
-          disabled={isLoading}
-          style={{ ...selectStyle, width: '100%' }}
-        >
-          <option value="">
-            {publishedWallpapers.length > 0
-              ? t('smartDesktop.background.selectWallpaperHint', { defaultValue: '-- Select a wallpaper --' })
-              : t('smartDesktop.background.noWallpapers', { defaultValue: 'No published wallpapers' })}
-          </option>
-          {publishedWallpapers.map(wp => (
-            <option key={wp.id} value={`http://${LOCAL_HOST}:${EMBEDDED_SERVER_PORT}/wallpapers/projects/${wp.id}/index.html`}>
-              {wp.name}
-            </option>
-          ))}
-        </select>
-      </ConfigPageRow>
+  ) => {
+    const publishedUrl = (id: string) => `http://${LOCAL_HOST}:${EMBEDDED_SERVER_PORT}/wallpapers/projects/${id}/index.html`;
+    const isPublished = publishedWallpapers.some(wp => publishedUrl(wp.id) === currentSrc);
+    const selectValue = currentSrc && !isPublished ? '__custom__' : currentSrc;
 
-      {/* Custom URL */}
-      <ConfigPageRow label={t('smartDesktop.background.customUrl', { defaultValue: 'Custom URL' })}>
-        <input
-          type="text"
-          value={currentSrc}
-          onChange={e => onChange(e.target.value)}
-          onBlur={onBlur}
-          disabled={isLoading}
-          placeholder="https://example.com/wallpaper.html"
-          style={inputStyle}
-        />
-      </ConfigPageRow>
-    </>
-  );
+    return (
+      <>
+        {/* Published wallpaper packages */}
+        <ConfigPageRow label={t('smartDesktop.background.selectWallpaper', { defaultValue: 'Wallpaper Package' })} align="center">
+          <select
+            value={selectValue}
+            onChange={e => {
+              const value = e.target.value;
+              if (value === '__custom__') return;
+              onChange(value);
+              onSyncValue(value);
+            }}
+            disabled={isLoading}
+            style={{ ...selectStyle, width: '100%' }}
+          >
+            <option value="">{t('smartDesktop.background.defaultBackground', { defaultValue: 'Default Background' })}</option>
+            {publishedWallpapers.map(wp => (
+              <option key={wp.id} value={publishedUrl(wp.id)}>
+                {wp.name}
+              </option>
+            ))}
+            {currentSrc && !isPublished && (
+              <option value="__custom__">{t('smartDesktop.background.customUrl', { defaultValue: 'Custom URL' })}</option>
+            )}
+          </select>
+        </ConfigPageRow>
+
+        {/* Custom URL */}
+        <ConfigPageRow label={t('smartDesktop.background.customUrl', { defaultValue: 'Custom URL' })}>
+          <input
+            type="text"
+            value={currentSrc}
+            onChange={e => onChange(e.target.value)}
+            onBlur={onBlur}
+            disabled={isLoading}
+            placeholder="https://example.com/wallpaper.html"
+            style={inputStyle}
+          />
+        </ConfigPageRow>
+      </>
+    );
+  };
 
   return (
     <ConfigPageLayout className="ai00-x-smart-desktop-config">
