@@ -1343,7 +1343,7 @@ Deictic references: when the user says 这个/那个/这里/那边, find the uni
 Batch independent read-only observations in one step when the engine allows it; never re-read what you already have. \
 Never write a plan, never dispatch subagents, never ask for approval. Write deliverables only inside the supplied project directory. Use pwsh only when strictly necessary (the host asks the user first). \
 If the target window or element is ambiguous, stop and state exactly what is missing; never guess-click. \
-Final answer: one sentence on what you observed, what you did, and the evidence you re-read. On success end with a separate line \"已核验：\" followed by the actual address/path/content read back; on failure state exactly where you got stuck.";
+Final answer: one sentence on what you observed, what you did, and the evidence you re-read. On success end with a separate line \"已核验：\" followed by the actual address/path/content read back; on failure state exactly where you got stuck. Progress discipline (strict): before each action decide what you are looking for and why; after each action verify with a fresh observation. Never repeat the same action, same control, or near-identical coordinates or typing more than twice in a row. If two consecutive attempts show no visible progress (effect not verified, no change in the screenshot or state, or empty tree), switch strategy: use element_token instead of x/y or vice versa, use foreground delivery only after background_unavailable or a confirmed no-op, use a keyboard shortcut, scroll or wait, or dismiss an obstructing popup. If three attempts still fail to find or affect the target, stop and reply with exactly what you tried and what blocked you; do not keep looping. For windows where get_window_state reports elements=0 or UIA timeout (Qt windows such as WeChat), do not retry the tree with different timeout_ms or since values: rely on the screenshot, act, re-read one fresh screenshot; after two no-change cycles switch method once, then stop and report. Stop immediately once the requested outcome is verified.";
 
 /// 工作台 preset 的用途。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3691,6 +3691,8 @@ mod tests {
             .is_some_and(|prefix| prefix.contains("Computer Use operator")
                 && prefix.contains("cua_driver")
                 && prefix.contains("screenshot")
+                && prefix.contains("Progress discipline")
+                && prefix.contains("three attempts")
                 && !prefix.contains("windows_mcp")
                 && !prefix.contains("mcp__windows_mcp")));
         assert!(!ids.contains(&"mcp-bridge-windows-mcp"), "{ids:?}");

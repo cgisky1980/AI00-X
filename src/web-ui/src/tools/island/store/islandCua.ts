@@ -117,6 +117,8 @@ interface ExecutionTrace {
   timeouts: string[]
   /** 引擎并发派发证据：新调用到达时仍有未回执调用（并行执行度量）。 */
   parallelOverlaps: number
+  /** 同一写操作口述累计次数：多次无进展时 steer 模型换方式或停止。 */
+  actionRepeats: Map<string, number>
   /** 最近一次工具调用的名字与参数：审批帧先于 tool/call 到达时兜底分级。 */
   lastCall?: { name: string; args: Record<string, unknown> }
   muxWaitMs?: number
@@ -168,6 +170,8 @@ function clipObservation(text: string): string {
 }
 
 const readTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document)$/i
+/** 只读观察类工具：不计入重复写操作统计。 */
+const observeTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|get_desktop_state|screenshot|list_windows|list_apps|list_processes)$/i
 /** 只读/幂等工具：超时后可以放心让执行器换方式重试。 */
 const idempotentTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_apps|list_processes)$/i
 
@@ -623,6 +627,20 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       stopLoopingSession(sessionId, ticket, trace)
       return
     }
+    const narration = name ? toolNarration(name, args) : ''
+    const actionKey = narration && !observeTool.test(name) ? narration.replace(/^正在/, '') : undefined
+    if (trace && actionKey) {
+      const count = (trace.actionRepeats.get(actionKey) ?? 0) + 1
+      trace.actionRepeats.set(actionKey, count)
+      if (count === 4 || count === 7) {
+        const strong = count >= 7
+        const nudge = strong
+          ? `「${actionKey}」已经重复 ${count} 次仍未完成。请立即停止重复尝试：不要再用相同或相近的操作/坐标；如果无法确认目标，直接停止并在回复中说明卡点。`
+          : `你已 ${count} 次执行相同操作「${actionKey}」。请先看最新截图确认结果；同一目标再试一次仍无可见变化就换方法（元素标识/前台输入/快捷键/滚动/关闭遮挡弹窗），三次仍无效就停止并说明卡点，不要继续重复。`
+        void dshSession.prompt(sessionId, nudge, { mode: 'steer' }).catch(() => {})
+        narrate(strong ? '同一操作反复无效，请换一种方式或停止' : '同一操作重复多次，正在换一种方式')
+      }
+    }
     if (trace && callId) {
       trace.lastCall = { name, args }
       // 模型 gap：上一次回执（或派发）到这次调用之间的等待。
@@ -640,7 +658,6 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         timer: setTimeout(() => onToolTimeout(sessionId, ticket, callId), timeoutMs),
       })
     }
-    const narration = name ? toolNarration(name, args) : ''
     if (narration) narrate(narration)
     updateTicket(ticket.id, t => ({
       ...t,
@@ -1469,6 +1486,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
   const trace: ExecutionTrace = {
     calls: new Map(), observations: [], revision: 0,
     timeoutMs, startedAt: Date.now(), tools: [], timeouts: [], parallelOverlaps: 0,
+    actionRepeats: new Map(),
     ticketId,
     firstResponseSeen: false,
     envelopeHits: 0,
@@ -1534,6 +1552,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       ? `目标窗口截图：${context.screenshotPath}`
       : '窗口截图：未采集到；请先调用 mcp__cua_driver__get_window_state 观察。',
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),
+    '操作过程：先看最新截图/界面确认要找什么和位置；每步只做一个动作并立即复读新截图/状态核验。同一位置、同一动作或相近坐标连续两次没有可见变化，必须换方法（元素标识与截图坐标互换、前台输入、快捷键、滚动、等待、关闭遮挡弹窗）；三次仍找不到或操作无效就停止并说明卡点，不要反复尝试。UIA 树 elements=0 或超时的窗口（微信/QQ 等自绘界面）直接按截图操作，不要换 timeout_ms 反复重读树；两次无变化就换方式或停止。确认目标完成后立即结束，不要继续操作。',
     // P1.7：静态操作规则已下沉到 island-cua preset 的 persona（编译期常量，每轮只发一次），
     // 这里只留本次的窗口定位参数与完成标准，减少每步重发的输入 token。
     `首选 mcp__cua_driver__get_window_state，以 pid=${context.processId}、window_id=${Number(context.windowId)} 直接读取指定窗口；超时后改用目标窗口截图。`,
