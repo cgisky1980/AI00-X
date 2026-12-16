@@ -21,6 +21,7 @@ import { useTodoStore } from '../../todo/store/todoStore'
 import { transition, type Ticket } from './concierge'
 import { updateTicket, useConcierge } from './conciergeStore'
 import { islandCuaModel, isLocalEngineModel, takeDecisionLatency } from './islandDispatch'
+import { matchWindowsByMention } from './islandDispatchRules'
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import {
   TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, friendlyTool,
@@ -919,10 +920,20 @@ export async function startIslandCua(
 
   let context: WindowContext | undefined
   const captureStarted = performance.now()
+  // 未附窗口：先按口令里的应用/窗口名匹配（支持语音拆字 Q Q / We Chat、中文名对进程名）；
+  // 明确点名应用但窗口不存在时不退回前台窗口，避免误操作当前前台。
+  const windows = windowId ? undefined : ((await listIslandWindows().catch(() => [])) || [])
+  const mention = !windowId && windows ? matchWindowsByMention(windows, text) : undefined
+  const namedWindowId = !windowId && mention?.matches.length === 1 ? mention.matches[0].windowId : undefined
+  const captureTarget = windowId ?? namedWindowId
   try {
-    context = windowId
-      ? await invoke<WindowContext>('island_capture_window', { windowId })
-      : await invoke<WindowContext>('island_capture_context')
+    if (captureTarget) {
+      context = await invoke<WindowContext>('island_capture_window', { windowId: captureTarget })
+    } else if (mention && (mention.matches.length > 1 || mention.explicit)) {
+      context = undefined
+    } else {
+      context = await invoke<WindowContext>('island_capture_context')
+    }
   } catch (error) {
     const captureMs = Math.round(performance.now() - captureStarted)
     // P2.4：截图硬失败（宿主已重试 3 次）→ 建会话前中止并让用户处理，绝不盲跑。
@@ -936,7 +947,7 @@ export async function startIslandCua(
       abort(ticketId, '指定的窗口不可用，请重新选择。', `界面操作未启动：${captureErrorReason(error)}`, 'question')
       return 'failed'
     }
-    // 前台没有可操作窗口：仍进门禁，让用户先选窗口。
+    // 没有可操作窗口：仍进门禁，让用户先选窗口。
     context = undefined
   }
   const captureMs = Math.round(performance.now() - captureStarted)
@@ -958,6 +969,11 @@ export async function startIslandCua(
   }
 
   const scopeStarted = performance.now()
+  const localRefs = detectScopeRefs(text)
+  const namedWindowResolved = !windowId && Boolean(namedWindowId) && Boolean(context)
+  // 已按口令锁定窗口且本地规则无任何待确认指代：不再花 ~6s 调模型做范围分析。
+  const skipScopeModel = namedWindowResolved && localRefs.windowRef === 'none'
+    && !localRefs.projectRef && !localRefs.fileRef && localRefs.reasons.length === 0
   const refs: ScopeRefs = windowId
     // 已带窗口附件/已明确点选窗口：窗口已锁定，不再花 ~6s 调模型做范围分析；
     // 只保留本地规则的「当前项目/这个文件」检查（必要时再进入目标门禁确认）。
@@ -969,21 +985,10 @@ export async function startIslandCua(
             fileRef: ticket.cua.scope.fileRef,
             missing: ticket.cua.scope.missing,
           }
-        : { ...detectScopeRefs(text), windowRef: 'current' })
-    : await analyzeCuaScope(text)
+        : { ...localRefs, windowRef: 'current' })
+    : skipScopeModel ? localRefs : await analyzeCuaScope(text)
   const scopeMs = Math.round(performance.now() - scopeStarted)
-  let resolvedWindow = Boolean(windowId)
-  if (!resolvedWindow) {
-    const windows = (await listIslandWindows().catch(() => [])) || []
-    const matches = windows.filter(w => (w.title && text.includes(w.title)) ||
-      (w.processName && text.toLowerCase().includes(w.processName.replace(/\.exe$/i, '').toLowerCase())))
-    if (matches.length > 1) context = undefined
-    if (matches.length === 1) {
-      const matched = await invoke<WindowContext>('island_capture_window', { windowId: matches[0].windowId }).catch(() => undefined)
-      context = matched
-      resolvedWindow = Boolean(matched)
-    }
-  }
+  const resolvedWindow = Boolean(windowId) || namedWindowResolved
   const windowPending = !context || (refs.windowRef === 'other' && !resolvedWindow)
   const projectBlocked = refs.projectRef && !project && !ticket.cua?.dirPicked
   const entry: PreparedCua = {

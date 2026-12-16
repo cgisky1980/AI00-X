@@ -214,7 +214,7 @@ fn clause_split_re() -> &'static Regex {
 fn ui_task_re() -> &'static Regex {
     regex_of(
         &UI_TASK_RE,
-        r"(?:点击|点一下|点开|点(?:当前|这个|那个|这页|页面|网页|窗口|左边|右边|上面|下面)|滚动|拖动|拖拽|填写|填入|输入到|勾选|截图|截屏|打字|键入|粘贴|读取(?:当前|这个|这页|页面|网页|窗口|表格)|(?:发送|发)(?:消息|信息|文本|文字|一句|一条|这条|这个|给)|回复(?:一下|消息|这条|这个|他|她|它)|(?:当前|这个|这页|页面|网页|窗口)[^，,。；;]{0,14}(?:点击|点一下|滚动|拖动|填写|输入|勾选|选中|截图)|(?:当前|这个|这页|页面|网页|窗口)[^。；;]{0,30}(?:发送|回复|打字|键入|粘贴)|(?:字号|缩放)[^，,。；;]{0,8}(?:调大|调小|放大|缩小|一档)|(?:这页|当前页面|当前窗口|这个窗口)[^，,。；;]{0,10}(?:表格|内容|文字)[^，,。；;]{0,10}(?:整理|提取|读取|导出)|(?:打开|点开|进入|查看)[^，,。；;]{0,12}(?:当前|这个|这页|页面|网页|窗口)[^，,。；;]{0,10}(?:第[一二三四五六七八九十0-9]+(?:篇|条|个|项)|[上下]一(?:篇|条|个|项)|文章|链接|结果|表格))",
+        r"(?:点击|点一下|点开|点(?:当前|这个|那个|这页|页面|网页|窗口|左边|右边|上面|下面)|滚动|拖动|拖拽|填写|填入|输入到|勾选|截图|截屏|打字|键入|粘贴|读取(?:当前|这个|这页|页面|网页|窗口|表格)|(?:发送|发)(?:消息|信息|文本|文字|一句|一条|这条|这个|给)|回复(?:一下|消息|这条|这个|他|她|它)|(?:当前|这个|这页|页面|网页|窗口)[^，,。；;]{0,14}(?:点击|点一下|滚动|拖动|填写|输入|勾选|选中|截图)|(?:当前|这个|这页|页面|网页|窗口)[^。；;]{0,30}(?:发送|回复|打字|键入|粘贴)|(?:字号|缩放)[^，,。；;]{0,8}(?:调大|调小|放大|缩小|一档)|(?:这页|当前页面|当前窗口|这个窗口)[^，,。；;]{0,10}(?:表格|内容|文字)[^，,。；;]{0,10}(?:整理|提取|读取|导出)|(?:打开|点开|进入|查看)[^，,。；;]{0,12}(?:当前|这个|这页|页面|网页|窗口)[^，,。；;]{0,10}(?:第[一二三四五六七八九十0-9]+(?:篇|条|个|项)|[上下]一(?:篇|条|个|项)|文章|链接|结果|表格)|(?:到|去|在|进|从)\s*(?i:(?:q\s*q|微信|weixin|we\s*chat|vx|钉钉|飞书|lark|记事本|计算器|终端|powershell|vscode|vs\s*code|word|excel|wps))\s*(?:里面|里头|里|中|上|窗口|界面|页面)?[^。；;\n]{0,40}(?:找|查|看|搜|翻|点|发|回复|打字|输入|粘贴|发送|操作)|(?:找|查找|寻找|搜)\s*(?:一下|下|找)?\s*(?i:(?:q\s*q|微信|weixin|we\s*chat|vx|钉钉|飞书|lark|记事本|计算器|终端|powershell|vscode|vs\s*code|word|excel|wps))(?:\s*(?:窗口|界面|里|里面|里头|中))?|(?i:(?:q\s*q|微信|weixin|we\s*chat|vx|钉钉|飞书|lark))[^，,。；;\n]{0,12}(?:里面|里头|里|中|窗口|界面|页面)[^。；;\n]{0,40}(?:找|查|看|搜|翻|点|发|回复|打字|输入|粘贴|发送))",
     )
 }
 
@@ -239,6 +239,31 @@ fn first_launch_query(text: &str) -> Option<String> {
     None
 }
 
+/// 文本是否点名了支持按口令查找的桌面应用（QQ/微信等）。
+fn mentions_ui_app(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "qq",
+        "q q",
+        "微信",
+        "weixin",
+        "wechat",
+        "钉钉",
+        "飞书",
+        "lark",
+        "记事本",
+        "计算器",
+        "终端",
+        "powershell",
+        "vscode",
+        "word",
+        "excel",
+        "wps",
+    ]
+    .iter()
+    .any(|name| lower.contains(name))
+}
+
 /// 识别「操作当前界面」与「停止界面操作」。
 ///
 /// 问句、引用不执行；否定点击按停止处理（不会去点）。返回 `None` 时
@@ -246,16 +271,22 @@ fn first_launch_query(text: &str) -> Option<String> {
 fn parse_ui_action(text: &str) -> Option<ActionDecision> {
     let trimmed = text.trim();
     let bare = trimmed.trim_end_matches(['。', '！', '!', ' ']);
+    let starts_with_question = question_re()
+        .find(trimmed)
+        .is_some_and(|matched| matched.start() == 0);
     if bare.ends_with('？')
         || bare.ends_with('?')
         || bare.ends_with('吗')
         || bare.ends_with('呢')
-        || question_re().is_match(trimmed)
+        || starts_with_question
         || quoted_mention_re().is_match(trimmed)
     {
         return None;
     }
-    if ui_stop_re().is_match(trimmed) {
+    let app_directive = mentions_ui_app(trimmed) && ui_task_re().is_match(trimmed);
+    // 「到QQ里找一下X，不要点击别的」里的“不要点击”是约束而非停止指令：
+    // 点名应用的界面任务优先于停止词。
+    if !app_directive && ui_stop_re().is_match(trimmed) {
         return Some(ActionDecision::UiStop);
     }
     if ui_task_re().is_match(trimmed) {
@@ -865,6 +896,44 @@ mod tests {
         assert_eq!(
             classify_action("在这个窗口里回复他一下", None),
             ActionDecision::UiTask { launch_query: None }
+        );
+        // 未附窗口时在指令里点名应用/窗口：也应交给 CUA 自动找窗口。
+        assert_eq!(
+            classify_action("到QQ里面找一下", None),
+            ActionDecision::UiTask { launch_query: None }
+        );
+        assert_eq!(
+            classify_action("找下微信", None),
+            ActionDecision::UiTask { launch_query: None }
+        );
+        match classify_action(
+            "那个你找一下R W K V，Q Q里面的R W K V技术研发群发一个。哎呀天冷了！",
+            None,
+        ) {
+            ActionDecision::UiTask { .. } => {}
+            other => panic!("expected ui task, got {other:?}"),
+        }
+        // 命令句里的从句疑问词/「不要点击」约束不能把界面任务当成提问或停止。
+        assert_eq!(
+            classify_action(
+                "到QQ里面找一下RWKV应用内测群，只告诉我能否看到它，不要点击、不要输入、不要发送任何消息。",
+                None
+            ),
+            ActionDecision::UiTask { launch_query: None }
+        );
+        // 以疑问词开头仍是提问，不执行。
+        assert_eq!(
+            classify_action("怎么在QQ里面找一下群", None),
+            ActionDecision::None
+        );
+        // 非应用场景的「找一下」仍不是界面操作。
+        assert_eq!(
+            classify_action("在家里找一下钥匙", None),
+            ActionDecision::None
+        );
+        assert_eq!(
+            classify_action("找一下我的文件", None),
+            ActionDecision::None
         );
     }
 

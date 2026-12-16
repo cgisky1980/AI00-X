@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  allowChatSearch, clarificationSlot, islandEngineModel, isLocalEngineModel, navigationUrl, resolveJevDecision, windowAttachmentKind, type TextIntent,
+  allowChatSearch, clarificationSlot, islandEngineModel, isLocalEngineModel, matchWindowsByMention, navigationUrl, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -182,6 +182,32 @@ describe('版本化语义头', () => {
     const actionCancel = { ...cancel, label: 'workbench' }
     expect(resolveJevDecision({ ...base, guess: actionCancel })).toMatchObject({ hint: 'clarify', reason: 'incomplete-action' })
     expect(resolveJevDecision({ ...base, guess: actionCancel, pending: 'navigate' }).hint).toBe('cancel')
+  })
+})
+
+describe('matchWindowsByMention 未附窗口时按口令找窗口', () => {
+  const windows = [
+    { windowId: 'qq-1', title: 'QQ', processName: 'QQ.exe' },
+    { windowId: 'wx-1', title: '微信', processName: 'Weixin.exe' },
+    { windowId: 'cfg', title: '设置', processName: 'SystemSettings.exe' },
+  ]
+
+  it('支持语音拆字、中文名对进程名与大小写差异', () => {
+    expect(matchWindowsByMention(windows, '那个你找一下R W K V，Q Q里面的群发一个')).toMatchObject({
+      explicit: true,
+      matches: [{ windowId: 'qq-1' }],
+    })
+    expect(matchWindowsByMention(windows, '到qq里面找一下').matches.map(w => w.windowId)).toEqual(['qq-1'])
+    expect(matchWindowsByMention(windows, '嗯，在微信里找一下算法交流群').matches.map(w => w.windowId)).toEqual(['wx-1'])
+    expect(matchWindowsByMention(windows, '去we chat发个消息').matches.map(w => w.windowId)).toEqual(['wx-1'])
+  })
+
+  it('点名了应用但窗口不存在时标记 explicit，避免误操作前台窗口', () => {
+    const noQQ = windows.filter(w => w.windowId !== 'qq-1')
+    expect(matchWindowsByMention(noQQ, '到QQ里面找一下')).toMatchObject({ matches: [], explicit: true })
+    expect(matchWindowsByMention(noQQ, '找下飞书')).toMatchObject({ matches: [], explicit: true })
+    // 没说任何应用/窗口名：不算显式指定，保留前台采集兜底。
+    expect(matchWindowsByMention(windows, '点一下发送')).toMatchObject({ matches: [], explicit: false })
   })
 })
 

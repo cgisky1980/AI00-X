@@ -222,6 +222,62 @@ export function isLocalEngineModel(ref: string | null | undefined): boolean {
   return value === 'rwkv-local' || value.startsWith('local-model:') || value.startsWith('gguf-local:')
 }
 
+export interface WindowMentionCandidate {
+  windowId: string
+  title: string
+  processName: string
+}
+
+/** 语音识别常把英文应用名拆开（Q Q / We Chat）：去掉空白后比较。 */
+function compactName(value: string): string {
+  return value.toLowerCase().replace(/\s+/gu, '')
+}
+
+/** 应用别名 → 窗口标题/进程名里的匹配关键词（未附窗口时按口令自动找窗口）。 */
+const WINDOW_MENTION_ALIASES: ReadonlyArray<{ mentions: readonly string[]; targets: readonly string[] }> = [
+  { mentions: ['qq'], targets: ['qq', 'qqnt', 'tim'] },
+  { mentions: ['微信', 'weixin', 'wechat', 'vx'], targets: ['weixin', 'wechat', '微信'] },
+  { mentions: ['钉钉', 'dingtalk'], targets: ['dingtalk', '钉钉'] },
+  { mentions: ['飞书', 'lark', 'feishu'], targets: ['lark', 'feishu', '飞书'] },
+  { mentions: ['记事本', 'notepad'], targets: ['notepad', '记事本'] },
+  { mentions: ['计算器', 'calculator'], targets: ['calculator', 'calc', '计算器'] },
+  { mentions: ['终端', 'terminal', 'powershell'], targets: ['terminal', 'powershell', 'windowsterminal', 'cmd', '终端'] },
+  { mentions: ['vscode', 'vs code'], targets: ['visualstudiocode', 'vscode', 'code'] },
+]
+
+export interface WindowMentionMatch<T extends WindowMentionCandidate> {
+  matches: T[]
+  /** 口令是否点名了应用/窗口（即使对应窗口当前未打开）。 */
+  explicit: boolean
+}
+
+/**
+ * 未附窗口时按口令里的应用/窗口名匹配可见窗口。
+ * 覆盖语音拆字（Q Q / We Chat）、中文名对进程名（微信 → Weixin.exe）与大小写/空白差异。
+ */
+export function matchWindowsByMention<T extends WindowMentionCandidate>(
+  windows: readonly T[],
+  text: string,
+): WindowMentionMatch<T> {
+  const compactText = compactName(text)
+  const mentionedAliases = WINDOW_MENTION_ALIASES.filter(alias =>
+    alias.mentions.some(mention => compactText.includes(compactName(mention))))
+  const windowIds = (window: T) =>
+    [window.title, window.processName.replace(/\.exe$/i, '')]
+      .map(compactName)
+      .filter(id => id.length >= 2)
+  const matches = windows.filter(window => {
+    const ids = windowIds(window)
+    if (ids.some(id => compactText.includes(id))) return true
+    return mentionedAliases.some(alias =>
+      alias.targets.some(target => {
+        const wanted = compactName(target)
+        return ids.some(id => id.includes(wanted) || wanted.includes(id))
+      }))
+  })
+  return { matches, explicit: matches.length > 0 || mentionedAliases.length > 0 }
+}
+
 /** 导航 URL 规范化：仅接受 http(s) 与裸域名，不能按品牌推断地址。 */
 export function navigationUrl(raw: unknown, request: string): string | undefined {
   const input = typeof raw === 'string' ? raw.trim() : ''
