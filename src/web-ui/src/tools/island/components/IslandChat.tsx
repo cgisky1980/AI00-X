@@ -51,6 +51,7 @@ import { useWorkbenchTaskStore } from '@/app/scenes/tasks/workbenchTaskStore'
 import { TrunkBranchError } from '@/app/scenes/projects/projectGit'
 import { parsePlanGoal, parsePlanSteps } from '@/tools/todo/utils/planStructure'
 import { diffPlanSteps, type PlanStepDiff } from '@/tools/todo/utils/planEdit'
+import { hasFailedVerify, parseAcceptance, parseVerifyRecord } from '@/tools/todo/utils/planAcceptance'
 import { continueTaskRun } from '@/tools/todo/utils/continueRun'
 import { launchLocalTarget, localIntent, routeIslandInput, type LaunchTarget } from '../store/desktop'
 import { useIslandVoice } from '../hooks/useIslandVoice'
@@ -164,6 +165,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const [focusTaskDraft, setFocusTaskDraft] = useState<{ title: string; notes: string } | null>(null)
   const [focusPlanBusy, setFocusPlanBusy] = useState(false)
   const [focusPlanError, setFocusPlanError] = useState('')
+  /** 上次集成验证未通过时，验收按钮需二次点击确认（与工作台确认框同义）。 */
+  const [focusAcceptConfirm, setFocusAcceptConfirm] = useState(false)
   /** 会话 state 快照的 running（3 秒轮询，用于区分「执行中」与「已批准停住」）。 */
   const [focusProbeRunning, setFocusProbeRunning] = useState<boolean | undefined>(undefined)
   /** 左侧历史里已建成任务的消息（messageId → taskId），按钮据此变成已建状态。 */
@@ -234,6 +237,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (!focusPlanShown || focusSteps.length || legacyFocusSteps.length) return ''
     return focusPlanShown.split('\n').map(line => line.trim()).filter(line => line && !/^#{1,2}\s/.test(line)).slice(0, 4).join('\n')
   }, [focusPlanShown, focusSteps.length, legacyFocusSteps.length])
+  const focusAcceptance = useMemo(() => parseAcceptance(focusPlanShown), [focusPlanShown])
+  const focusAcceptedCount = focusAcceptance.filter(item => item.done).length
+  const focusAcceptBlocked = focusAcceptance.length > 0 && focusAcceptedCount < focusAcceptance.length
+  const focusVerifyFailed = useMemo(() => hasFailedVerify(parseVerifyRecord(focusPlanShown)), [focusPlanShown])
   // 任务关注态的历史面板展示该任务的对话记录：有会话读工作台会话历史，没会话显示任务说明。
   useEffect(() => {
     if (!focusTaskId) {
@@ -344,6 +351,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   useEffect(() => {
     setFocusPlanDraft(null)
     setFocusPlanError('')
+    setFocusAcceptConfirm(false)
   }, [focusTaskId])
   useEffect(() => {
     if (focusSessionId) setFocusTaskDraft(null)
@@ -372,6 +380,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     setFocusPlanDraft(null)
     setFocusTaskDraft(null)
     setFocusPlanError('')
+    setFocusAcceptConfirm(false)
     setFocusProbeRunning(undefined)
     const topicId = useIslandTopicStore.getState().timeline.id
     if (topicId) useIslandTopicStore.getState().linkTask(topicId, taskId)
@@ -388,6 +397,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     setFocusPlanDraft(null)
     setFocusTaskDraft(null)
     setFocusPlanError('')
+    setFocusAcceptConfirm(false)
     setFocusProbeRunning(undefined)
   }
   const pendingMaterial = useIslandMaterials(s => s.pending)
@@ -2221,6 +2231,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       setFocusPlanBusy(false)
     }
   }
+  /** 验收通过（与工作台计划卡同口径）：验收项须全勾、运行中不可验收；上次验证未通过需二次确认。 */
+  function acceptFocusTask() {
+    const task = freshFocusedTask()
+    if (!task || !task.agentCompletedAt || task.completedAt || focusPlanBusy) return
+    if (focusAcceptBlocked || focusRunning) return
+    if (focusVerifyFailed && !focusAcceptConfirm) {
+      setFocusAcceptConfirm(true)
+      return
+    }
+    setFocusAcceptConfirm(false)
+    useTodoStore.getState().completeTask(task.id, true)
+  }
   function saveFocusTaskEdit() {
     if (!focusTaskDraft) return
     const task = freshFocusedTask()
@@ -2530,6 +2552,27 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           )}
           {!focusedTask.planApprovedAt && !focusedTask.agentCompletedAt && (
             <p className="island-task-panel__hint">{t('islandTasks.planApproveHint')}</p>
+          )}
+          {focusedTask.agentCompletedAt && !focusedTask.completedAt && (
+            <>
+              <div className="island-task-panel__actions">
+                <button type="button" className="island-task-panel__btn is-primary"
+                  disabled={focusPlanBusy || focusAcceptBlocked || focusRunning}
+                  onClick={acceptFocusTask}>
+                  <Check size={12} aria-hidden="true" />
+                  {focusVerifyFailed && focusAcceptConfirm ? t('islandTasks.acceptConfirmFailed') : t('islandTasks.acceptTask')}
+                </button>
+              </div>
+              {(focusAcceptBlocked || focusRunning || focusAcceptance.length > 0) && (
+                <p className="island-task-panel__hint">
+                  {focusAcceptBlocked
+                    ? t('islandTasks.acceptBlocked', { count: focusAcceptance.length - focusAcceptedCount })
+                    : focusRunning
+                      ? t('islandTasks.acceptRunning')
+                      : t('islandTasks.acceptHint', { done: focusAcceptedCount, total: focusAcceptance.length })}
+                </p>
+              )}
+            </>
           )}
         </>
       ) : focusedTask.agentSessionId ? (
