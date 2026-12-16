@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Bell, Briefcase, Check, Lightbulb, LightbulbOff, CalendarPlus, Clipboard, Crop, ExternalLink, FilePlus, FileText, Keyboard, Link2, Mic, Monitor, Paperclip, Pencil, Play, Trash2, X } from 'lucide-react'
+import { Bell, Briefcase, Check, Lightbulb, LightbulbOff, CalendarPlus, Clipboard, Crop, ExternalLink, FilePlus, FileText, Keyboard, Link2, Mic, Monitor, Paperclip, Pencil, Play, Square, Trash2, X } from 'lucide-react'
 import { IslandCaption, IslandSidecar } from './IslandSidecar'
 import { emotionPrompt, plainIslandText, speechLines, stripIslandToolCalls, type IslandEmotion } from '../store/islandEmotion'
 import { invoke, isTauri } from '@tauri-apps/api/core'
@@ -358,6 +358,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   /** 本轮窗口附件预读结果（决策前读好，finish 复用，避免重复读/截屏）。 */
   const windowReadRef = useRef<{ topicId: string; read: WindowAttachmentRead } | undefined>(undefined)
   const ticket = tasks.find(item => item.id === target)
+  /** 进行中的界面操作（工作/排队/待确认）：用于显示紧急停止按钮与「按说话即停」。 */
+  const activeCuaTicket = desk.tickets.find(item =>
+    item.cua && !item.dismissed && !['done', 'failed', 'stopped', 'stopping'].includes(item.phase))
+  const cuaRunning = Boolean(activeCuaTicket && (activeCuaTicket.phase === 'working' || activeCuaTicket.phase === 'queued'))
   // finish() 在 hook 之前定义，流式播报通过这个 ref 取到最新的 voice。
   const voiceRef = useRef<ReturnType<typeof useIslandVoice> | null>(null)
   const [tabPage, setTabPage] = useState(0)
@@ -2364,9 +2368,26 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   useEffect(() => subscribeIslandCuaNarration(line => {
     voiceRef.current?.announce(line.text, { interrupt: line.interrupt })
   }), [])
+  /** 立即停止进行中的界面操作（不等语音识别，随时打断错误操作）。 */
+  function stopActiveCua(ticketId: string) {
+    const active = useConcierge.getState().desk.tickets.find(item => item.id === ticketId)
+    const topicId = active?.goal?.topicId ?? useIslandTopicStore.getState().timeline.id
+    void stopIslandCua(ticketId)
+    appendTopic(topicId, { role: 'assistant', source: '系统', kind: 'action', text: '已停止当前界面操作。' })
+    queueSummary(topicId)
+  }
+  const pointerHeld = useRef(false)
   function startRecording() {
     recordingRecipient.current = openAskKey ? 'ask:' + openAskKey : undefined
     recordingTask.current = target
+    // 界面代理正在工作时，按说话/停止键立刻停掉它，不再等录音与转写；
+    // 待确认（question）阶段仍正常录音，方便说「允许」「拒绝」或补充窗口。
+    const running = useConcierge.getState().desk.tickets.find(item =>
+      item.cua && (item.phase === 'working' || item.phase === 'queued') && !item.dismissed)
+    if (running) {
+      stopActiveCua(running.id)
+      return
+    }
     void voice.listen()
   }
   const speak = useRef(voice.speak)
@@ -2802,7 +2823,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       : recipientTask
         ? t('islandTasks.to', { title: recipientTask.title })
         : t('islandTasks.chat')
-  const talkLabel = listening ? '松开发送' : '按住说话'
+  const talkLabel = cuaRunning ? '停止界面操作' : listening ? '松开发送' : '按住说话'
 
   function openKeyboard() {
     setKeyboard(true)
@@ -3388,12 +3409,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (!e.repeat) startRecording() } }}
         onKeyUp={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); voice.release() } }}
         onContextMenu={e => e.preventDefault()}
-        onPointerDown={e => { if (e.isPrimary && e.button === 0) { e.currentTarget.setPointerCapture(e.pointerId); startRecording() } }}
-        onPointerUp={e => { if (e.isPrimary) voice.release() }} onPointerCancel={() => voice.cancel()}
-        onBlur={() => { if (voice.mode === 'listening') voice.cancel() }}>
+        onPointerDown={e => { if (e.isPrimary && e.button === 0) { pointerHeld.current = true; e.currentTarget.setPointerCapture(e.pointerId); startRecording() } }}
+        onPointerUp={e => { if (e.isPrimary) { pointerHeld.current = false; voice.release() } }} onPointerCancel={() => { pointerHeld.current = false; voice.cancel() }}
+        onBlur={() => { if (voice.mode === 'listening' && !pointerHeld.current) voice.cancel() }}>
         <span className="island-chat__halo" aria-hidden="true" style={{ transform: `scale(${1 + (listening ? voice.level * .48 : 0)})` }} />
         <Mic aria-hidden="true" />
       </button></Tooltip>}
+      {activeCuaTicket && <Tooltip content="停止界面操作" placement="top">
+        <button type="button" className="island-chat__stop" aria-label="停止界面操作" title="停止界面操作"
+          onPointerDown={e => e.stopPropagation()} onClick={() => stopActiveCua(activeCuaTicket.id)}>
+          <Square size={16} aria-hidden="true" />
+        </button>
+      </Tooltip>}
       <button type="button" className="island-chat__keyboard" aria-pressed={keyboard}
         title={keyboard ? '返回按住说话' : '键盘输入'} aria-label={keyboard ? '返回按住说话' : '键盘输入'}
         onClick={() => keyboard ? setKeyboard(false) : openKeyboard()}>

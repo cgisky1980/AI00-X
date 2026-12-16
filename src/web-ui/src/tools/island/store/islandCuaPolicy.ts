@@ -386,13 +386,20 @@ export function runStepsOkCount(text: string): number {
 /**
  * 是否是「停止界面操作」的口令。
  *
- * 覆盖「停止」「停止操作」「操作要停止」「把操作停下来」「取消」「算了」等常见说法；
+ * 覆盖「停止」「停止操作」「操作要停止」「把操作停下来」「取消」「算了」以及
+ * 语音里常见的重复强调（「停停停」「停下停下」「别弄了别弄了」「快停下」）；
  * 「停止播报」不算（那是停语音播报，不是停界面操作）。
  */
+const CUA_STOP_POLITE = '(?:你|您|请|先|快|赶快|赶紧|马上|立刻|立即|快点|给我|帮我|麻烦|把|将|可以|能不能|能)*'
+const CUA_STOP_OBJECT = '(?:这个|当前的?|现在的?|界面的?)?(?:界面)?(?:操作|任务)?'
+const CUA_STOP_VERB = '(?:停止|停下来|停下|停一下|停掉|暂停|住手|取消掉|取消|算了|别操作了|不要操作了|别弄了|不要弄了|别动了|不要动了|别点了|不要点了|别弄|别点|别动|停)'
+const CUA_STOP_UNIT = `${CUA_STOP_POLITE}${CUA_STOP_OBJECT}(?:要|快|赶紧|马上|立即)?${CUA_STOP_VERB}(?:一下|这个|该|界面|操作|任务)*`
+const CUA_STOP_RE = new RegExp(`^(?:${CUA_STOP_UNIT})+(?:吧|啊|呀|了|嘛|吗|好吗|行吗|好不好)*$`)
+
 export function isCuaStopCommand(text: string): boolean {
-  const value = text.trim().replace(/[。！!？?]+$/, '').trim()
-  if (!value) return false
-  return /^(?:(?:先|请|帮我|麻烦|赶紧|马上|立刻|快)\s*)*(?:把)?(?:这个|当前的?|现在的?)?(?:界面)?(?:操作|任务)?(?:要|快|赶紧|马上|立即)?(?:停止|停下|停下来|停一下|停掉|停|取消掉|取消|算了|别操作了|不要操作了|别弄了|别动了|别点了|不要点了)(?:一下)?(?:这个|该)?(?:界面)?(?:操作)?(?:吧|啊|呀|了)?$/.test(value)
+  const normalized = text.trim().replace(/[\s]+/g, '').replace(/[，,。.!！？?、;；:：~～…]+/g, '')
+  if (!normalized || /播报/.test(normalized)) return false
+  return CUA_STOP_RE.test(normalized)
 }
 
 /**

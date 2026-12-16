@@ -1536,6 +1536,19 @@ body:has(.island-shell--capturing) .island-chat__attachments { visibility: hidde
   background: color-mix(in oklab, var(--color-text-primary) 10%, transparent);
   font-size: var(--font-size-sm);
 }
+.island-chat .island-chat__actions button.island-chat__stop {
+  display: grid;
+  place-items: center;
+  width: var(--size-gap-12);
+  height: var(--size-gap-12);
+  flex: none;
+  padding: var(--size-gap-2) var(--size-gap-3);
+  border-radius: var(--size-radius-full);
+  color: var(--color-error);
+  background: color-mix(in srgb, var(--color-error) 14%, transparent);
+  border: var(--style-stroke-width) solid color-mix(in srgb, var(--color-error) 48%, transparent);
+  svg { width: var(--size-gap-5); height: var(--size-gap-5); }
+}
 .island-chat__more {
   flex: none;
   display: flex;
