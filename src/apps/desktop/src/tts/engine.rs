@@ -3,10 +3,92 @@ const DEBUG_SAVE_CODES: bool = true; // 调试码本保存开关
 
 /// 限制重复字符的最大次数
 const MAX_CHAR_REPEAT: usize = 3;
+/// 与官方 generate 的 min_new_tokens=2 对齐：至少生成 2 帧后才允许 EOS
+const MIN_NEW_TOKENS: usize = 2;
 
-/// 文本预处理：限制重复字符次数，并处理单字+标点的情况
-fn normalize_repeated_chars(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
+fn is_speak_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        ',' | '.'
+            | '!'
+            | '?'
+            | ';'
+            | ':'
+            | '~'
+            | '-'
+            | '，'
+            | '。'
+            | '！'
+            | '？'
+            | '、'
+            | '；'
+            | '：'
+            | '…'
+            | '～'
+    )
+}
+
+/// 文本预处理：
+/// - 去掉零宽字符/控制字符，空白归一
+/// - 省略号（`...` / `……`）变逗号，连续相同标点折叠为一个
+/// - 限制重复字符次数，并处理单字+中文标点的情况
+fn normalize_text(text: &str) -> String {
+    // 1. 清理不可见字符并合并空白
+    let mut cleaned = String::with_capacity(text.len());
+    let mut last_space = false;
+    for ch in text.chars() {
+        if matches!(
+            ch,
+            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}' | '\u{FEFF}'
+        ) {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !last_space {
+                cleaned.push(' ');
+            }
+            last_space = true;
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        last_space = false;
+        cleaned.push(ch);
+    }
+    let cleaned = cleaned.trim();
+
+    // 2. 标点归一：省略号转停顿，连续相同标点折叠
+    let chars: Vec<char> = cleaned.chars().collect();
+    let mut punct_norm = String::with_capacity(cleaned.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '.' || ch == '…' {
+            let mut j = i;
+            while j < chars.len() && (chars[j] == '.' || chars[j] == '…') {
+                j += 1;
+            }
+            if j - i >= 2 {
+                punct_norm.push('，');
+                i = j;
+                continue;
+            }
+        }
+        if is_speak_punctuation(ch) {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] == ch {
+                j += 1;
+            }
+            punct_norm.push(ch);
+            i = j;
+            continue;
+        }
+        punct_norm.push(ch);
+        i += 1;
+    }
+
+    // 3. 限制重复字符次数，并处理单字+标点
     let mut result = String::new();
     let mut prev_char: Option<char> = None;
     let mut repeat_count: usize = 0;
@@ -14,7 +96,7 @@ fn normalize_repeated_chars(text: &str) -> String {
     // 中文标点符号
     let punctuation_chars: Vec<char> = vec!['，', '。', '！', '？', '、', '；', '：', '…', '～'];
 
-    for ch in chars {
+    for ch in punct_norm.chars() {
         if Some(ch) == prev_char {
             repeat_count += 1;
             if repeat_count <= MAX_CHAR_REPEAT {
@@ -41,7 +123,7 @@ fn normalize_repeated_chars(text: &str) -> String {
             result.push(ch);
         }
     }
-    result
+    result.trim().to_string()
 }
 
 macro_rules! debug_print {
@@ -53,14 +135,13 @@ macro_rules! debug_print {
 }
 
 use super::assets::Assets;
-use super::prompt::PromptBuilder;
+use super::prompt::{PromptBuilder, EOS};
 use super::tokenizer::Tokenizer;
 use super::voice_file::VoiceFile;
 use crate::asr::llama::{LlamaBatch, LlamaContext, LlamaModel, LlamaSampler};
 use crate::asr::mtmd::MtmdContext;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -636,11 +717,16 @@ impl TtsEngine {
         instruct: Option<&str>,
         stream_tx: Option<std::sync::mpsc::Sender<Vec<f32>>>,
     ) -> Result<AudioSample, String> {
-        // 文本预处理：限制重复字符次数
-        let normalized_text = normalize_repeated_chars(text);
-        // if normalized_text != text {
-        //     println!("[TTS] Text normalized: '{}' -> '{}'", text, normalized_text);
-        // }
+        // 文本预处理：空白/标点归一，限制重复字符次数
+        let normalized_text = normalize_text(text);
+        // 纯符号/空文本直接拒绝：clone prompt 没有 build_core 的纯标点校验，
+        // 送进模型只会生成异常音频或长时间卡顿。
+        if normalized_text.is_empty() || !normalized_text.chars().any(|c| c.is_alphanumeric()) {
+            return Err("Text is empty or contains only punctuation".to_string());
+        }
+        if self.tokenizer.encode(&normalized_text).is_empty() {
+            return Err("Text is empty or contains only unsupported characters".to_string());
+        }
 
         let prompt_data = if voice.audio_codes.is_empty() {
             PromptBuilder::build_core(
@@ -707,25 +793,17 @@ impl TtsEngine {
 
         let mut predictor_batch = LlamaBatch::new(32, predictor_embd, 1, 1);
 
-        // 使用 speaker embedding 生成确定性种子，保证同一说话人音色一致
+        // 与官方实现一致：默认每次随机采样（未显式指定 seed 时用时间种子）。
+        // 固定 speaker embedding 哈希会让同一句话的偶发采样异常每次复现。
         let seed = self.sampler_config.seed.unwrap_or_else(|| {
-            // 基于 speaker embedding 计算确定性种子
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            hasher.write_usize(prompt_data.spk_emb.len());
-            for &val in &prompt_data.spk_emb {
-                hasher.write(&val.to_le_bytes());
-            }
-            let computed_seed = hasher.finish();
-            println!(
-                "[TTS] Computed seed from speaker embedding: {} (spk_emb len: {}, first 5 values: {:?})",
-                computed_seed,
-                prompt_data.spk_emb.len(),
-                &prompt_data.spk_emb[..5.min(prompt_data.spk_emb.len())]
-            );
-            computed_seed
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or_else(|_| rand::random())
         });
 
-        // 小模型（声学层）采样器：使用 sub_seed（如果设置了）或 seed
+        // 小模型（声学层）采样器：与官方 subtalker 默认值一致
+        // （do_sample=True, temperature=0.9, top_k=50, top_p=1.0）
         let predictor_seed = self.sampler_config.sub_seed.unwrap_or(seed);
         println!(
             "[TTS] Talker seed: {}, Predictor seed: {}",
@@ -733,9 +811,9 @@ impl TtsEngine {
         );
         let predictor_sampler = LlamaSampler::new(
             self.predictor_model.n_vocab,
-            0.3, // 降低温度，提高声学层一致性
-            50,  // 原版固定值
-            1.0, // 原版固定值 (top_p=1.0 表示禁用)
+            0.9, // 官方 subtalker_temperature
+            50,  // 官方 subtalker_top_k
+            1.0, // 官方 subtalker_top_p (1.0 表示禁用)
             0.0, // min_p
             1.0, // repeat_penalty
             0.0, // frequency_penalty
@@ -823,12 +901,6 @@ impl TtsEngine {
         // 第0层是语义码本，token 0-99 和 617 是静音相关特征
         const SEMANTIC_SILENT_THRESHOLD: i32 = 100;
         const EXTRA_SEMANTIC_SILENT_TOKENS: [i32; 1] = [617];
-        // 连续静音处理（移植自 qwen3-tts-rust）：先逐步惩罚静音 token，再强制提前结束
-        const SILENT_PENALTY_THRESHOLD: usize = 4; // 连续 4 帧后开始惩罚
-        const SILENT_PENALTY_MAX_FRAMES: usize = 8; // 连续 8 帧后极大惩罚
-        const SILENT_PENALTY_VALUE: f32 = 2.0;
-        const MAX_SILENT_FRAMES: usize = 15; // 连续 15 帧（约 1.2 秒）强制停止
-        let mut consecutive_silent_frames: usize = 0;
         // 第1-15层是声学码本，低索引token代表低能量/静音
         const ACOUSTIC_SILENT_THRESHOLD: i32 = 50;
         // 声学层静音比例阈值：超过这个比例的声学层是静音才判定为声学静音
@@ -920,33 +992,30 @@ impl TtsEngine {
         debug_print!("[TTS] Starting loop: max_steps={}", self.max_steps);
         for step in 0..self.max_steps {
             debug_print!("[TTS] Step {}/{}: sampling talker...", step, self.max_steps);
-            let allow_tokens: Vec<i32> = vec![2150, 2148, 2149];
+            // 官方 generate：suppress_tokens 抑制词表尾 1024 个 token（2048..3072），
+            // 只保留 EOS。这里基础候选范围就是 0..2048，因此只需把 EOS 放进 allow；
+            // PAD/BOS（2148/2149）一旦被采到会得到全零 embedding，造成卡顿/杂音。
+            // min_new_tokens=2：至少生成 2 帧后才允许 EOS，避免极短句空音频。
+            let allow_tokens: Vec<i32> = if step >= MIN_NEW_TOKENS {
+                vec![EOS as i32]
+            } else {
+                Vec::new()
+            };
             let sample_idx = if cur_pos == n_tokens_prompt {
                 (n_tokens_prompt - 1) as i32
             } else {
                 0
             };
 
-            // 静音 token 惩罚：连续静音过多时逐步加大，避免模型陷入静音/重复循环
-            let silent_penalty = if consecutive_silent_frames >= SILENT_PENALTY_THRESHOLD {
-                if consecutive_silent_frames >= SILENT_PENALTY_MAX_FRAMES {
-                    100.0
-                } else {
-                    SILENT_PENALTY_VALUE
-                        * (1.0
-                            + (consecutive_silent_frames - SILENT_PENALTY_THRESHOLD) as f32 * 0.5)
-                }
-            } else {
-                0.0
-            };
-
+            // 官方实现不做静音惩罚/连续静音早停（惩罚会把正常停顿推向异常 token）。
+            // 异常保护只保留声学码本连续重复帧检测。
             let code_0 = talker_sampler.sample_with_silent_penalty(
                 &self.talker_ctx,
                 sample_idx,
                 Some(0),
                 Some(2048),
                 Some(&allow_tokens),
-                silent_penalty,
+                0.0,
                 SEMANTIC_SILENT_THRESHOLD as usize,
                 Some(&EXTRA_SEMANTIC_SILENT_TOKENS),
                 Some(&talker_history),
@@ -955,24 +1024,9 @@ impl TtsEngine {
             debug_print!("[TTS] Sampled talker token: {}", code_0);
             talker_history.push(code_0);
 
-            if code_0 == 2150 || code_0 == 151673 {
+            if code_0 == EOS as i32 || code_0 == 151673 {
                 println!("\n    EOS detected at step {} (code_0={})", step, code_0);
                 break;
-            }
-
-            let is_semantic_silent = code_0 < SEMANTIC_SILENT_THRESHOLD
-                || EXTRA_SEMANTIC_SILENT_TOKENS.contains(&code_0);
-            if is_semantic_silent {
-                consecutive_silent_frames += 1;
-                if consecutive_silent_frames >= MAX_SILENT_FRAMES {
-                    println!(
-                        "\n    Early stop: {} consecutive silent frames detected",
-                        consecutive_silent_frames
-                    );
-                    break;
-                }
-            } else {
-                consecutive_silent_frames = 0;
             }
 
             all_codes.push(code_0);
@@ -1053,7 +1107,8 @@ impl TtsEngine {
 
             // 多层联合静音/噪音检测
             // 语义层静音：第0层是静音token
-            let semantic_silent = is_semantic_silent;
+            let semantic_silent = code_0 < SEMANTIC_SILENT_THRESHOLD
+                || EXTRA_SEMANTIC_SILENT_TOKENS.contains(&code_0);
             // 声学层静音：统计第1-15层中静音token的比例
             let acoustic_silent_count = acoustic_codes
                 .iter()
