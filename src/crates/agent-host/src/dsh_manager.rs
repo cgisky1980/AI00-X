@@ -524,10 +524,6 @@ pub async fn ensure_environment() -> Result<(), String> {
         install_dsh().await?;
     }
 
-    // 2.5 能力包（P2 能力吸纳：computer-use 等，best-effort——失败仅告警，
-    // 引擎照常启动，只是对应能力缺席）
-    install_capability_packages().await?;
-
     // 3. profile ai00x + 预装 ai-bridge 插件
     mgr.set_phase(DshPhase::Installing {
         stage: "preparing profile".into(),
@@ -705,43 +701,25 @@ const NPM_REGISTRY_FALLBACKS: &[&str] = &[
     "https://registry.npmjs.org",
 ];
 
-/// 官方可选能力包（随引擎版本钉死；由版本限定 patch 资产 capability-rows
-/// 挂进编排组合）。不在 @deepseek-ai/dsh 主包依赖里，需全局安装才能被解析。
-const DSH_CAPABILITY_PACKAGES: &[&str] = &[
-    "@deepseek-ai/dsh-computer-use",
-    "@deepseek-ai/dsh-experimental-computer-use-cua-driver-native",
-];
-
 /// 由编排 patch 行挂载、但已不在引擎主包依赖里的插件包（插件本体, peer 清单）。
 ///
 /// 引擎按 **profile 目录**解析 patch 行里的插件名，全局安装（node_dir）对它不可见，
 /// 必须 `dsh plugin add` 装进 profile。0.2.2 起 `dsh-hooks-claude-code` 被移出主包
 /// 依赖，故在此显式补装；pnpm 侧 `autoInstallPeers: false` 不会代装 peer，一并显式列出
 /// （版本与引擎同钉，cordis 取引擎声明的主版本范围）。
-const PROFILE_PLUGIN_PACKAGES: &[(&str, &[&str])] = &[
-    (
-        "@deepseek-ai/dsh-hooks-claude-code",
-        &[
-            "@deepseek-ai/dsh-hook-protocol",
-            "@deepseek-ai/dsh-llm",
-            "@deepseek-ai/dsh-agent",
-            "@deepseek-ai/dsh-tools",
-            "@deepseek-ai/dsh-session",
-            "@deepseek-ai/dsh-subagent",
-            "@deepseek-ai/dsh-working-directory",
-            "@deepseek-ai/cordis",
-        ],
-    ),
-    // 能力包同样必须装进 profile：引擎按 **profile 目录** 解析 patch 行里的插件名，
-    // 只管全局 node_dir 时 rc.5 会报 ERR_MODULE_NOT_FOUND → “required plugins did
-    // not activate” → DSH 启动失败（工作台历史任务/会话列表全不可用，
-    // 2026-11-23 实机定位）。全局安装保留（其它消费方按 node_dir 解析）。
-    ("@deepseek-ai/dsh-computer-use", &[]),
-    (
-        "@deepseek-ai/dsh-experimental-computer-use-cua-driver-native",
-        &[],
-    ),
-];
+const PROFILE_PLUGIN_PACKAGES: &[(&str, &[&str])] = &[(
+    "@deepseek-ai/dsh-hooks-claude-code",
+    &[
+        "@deepseek-ai/dsh-hook-protocol",
+        "@deepseek-ai/dsh-llm",
+        "@deepseek-ai/dsh-agent",
+        "@deepseek-ai/dsh-tools",
+        "@deepseek-ai/dsh-session",
+        "@deepseek-ai/dsh-subagent",
+        "@deepseek-ai/dsh-working-directory",
+        "@deepseek-ai/cordis",
+    ],
+)];
 
 /// 引擎声明的 cordis 版本范围（peer 安装用；读不到时回退 `~4.1.0`）。
 fn engine_cordis_spec() -> String {
@@ -760,27 +738,6 @@ fn engine_cordis_spec() -> String {
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "~4.1.0".to_string())
-}
-
-/// 全局安装能力包（best-effort）：已存在跳过；失败告警继续——引擎 boot 对
-/// 不可解析的 bundle 只 warn+skip，能力缺席但无碍运行。
-async fn install_capability_packages() -> Result<(), String> {
-    let version = dsh_version()?;
-    let npm = npm_cmd();
-    for pkg in DSH_CAPABILITY_PACKAGES {
-        let mut dir = node_dir().join("node_modules");
-        for part in pkg.split('/') {
-            dir.push(part);
-        }
-        if dir.exists() {
-            continue;
-        }
-        let spec = format!("{pkg}@{version}");
-        mgr_install_global(&npm, &spec).await.unwrap_or_else(|e| {
-            log::warn!("[DshManager] capability package install failed ({spec}): {e}");
-        });
-    }
-    Ok(())
 }
 
 /// 把 patch 行挂载的第三方插件装进 profile（best-effort）：已声明跳过；失败告警
@@ -830,33 +787,6 @@ async fn ensure_profile_plugin_packages() -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// 单包全局安装（复用 registry 降级链）。
-async fn mgr_install_global(npm: &PathBuf, spec: &str) -> Result<(), String> {
-    let mut errors: Vec<String> = Vec::new();
-    for registry in NPM_REGISTRY_FALLBACKS {
-        let mut cmd = process_manager::create_tokio_command(npm);
-        cmd.args(["install", "-g", spec, &format!("--registry={registry}")])
-            .current_dir(node_dir());
-        match output_within(&mut cmd, &format!("install {spec}")).await {
-            Ok(output) if output.status.success() => {
-                log::info!("[DshManager] installed {spec} (registry: {registry})");
-                return Ok(());
-            }
-            Ok(output) => {
-                errors.push(format!(
-                    "{registry}: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                ));
-            }
-            Err(e) => errors.push(format!("{registry}: {e}")),
-        }
-    }
-    Err(format!(
-        "install {spec} failed on all registries: {}",
-        errors.join(" | ")
-    ))
 }
 
 /// 托管 npm 全局安装 dsh（锁版本 + registry 降级链）。
@@ -1389,10 +1319,9 @@ const WORKBENCH_QUICK_DROPPED_PLUGIN_IDS: &[&str] = &[
     "delegation",
 ];
 
-/// 岛内 Computer Use：保留文件工具（把产物写进项目目录），其余规划/委派/待办/
-/// 搜索/提问全部不挂；PowerShell 由 Windows-MCP 提供，DSH 自带的 pwsh 不重复挂。
+/// 岛内 Computer Use：保留文件工具（把产物写进项目目录）和 DSH 自带 pwsh
+/// （仅在必要时由宿主审批确认后执行），其余规划/委派/待办/搜索/技能/提问全部不挂。
 const ISLAND_CUA_DROPPED_PLUGIN_IDS: &[&str] = &[
-    "tool-pwsh",
     "tool-goal",
     "tool-fs-search",
     "tool-skill",
@@ -1407,12 +1336,12 @@ const ISLAND_CUA_DROPPED_PLUGIN_IDS: &[&str] = &[
 ///
 /// P1.7：静态规则全部下沉到这里（编译期常量，每轮只发一次），用户消息里的任务书
 /// 只留本次的窗口/目录/指令，减少每步重发的输入 token。
-const ISLAND_CUA_PERSONA: &str = "You are Ai00-X's Computer Use operator. Work directly on the user's desktop. \
-Observe → act → re-read: start by observing the supplied foreground window (title/process/HWND) with Windows-MCP Snapshot (use_dom=True when it is a web page) or Screenshot; locate the target control by its element id; perform ONE action with Click/Type/Scroll/Shortcut/Move; then verify with a fresh Snapshot or WaitFor. \
+const ISLAND_CUA_PERSONA: &str = "You are Ai00-X's Computer Use operator. Work directly on the user's desktop with the Cua Driver tools (server `cua_driver`, names like `mcp__cua_driver__get_window_state`). \
+Observe → act → re-read: start with get_window_state using the supplied pid + window_id (or a `target` object, never both) — it returns the UIA tree and a screenshot together; read the tree and cross-check the pixels. Address controls by element_token (<snapshot_id>:N) from that snapshot, or by screenshot pixel x/y only for canvas/custom surfaces. Act with ONE action tool (click, double_click, set_value, type_text, press_key, hotkey, scroll, drag) or run_steps (several actions + `observe` in one call). Background delivery is the mandatory first attempt: never pass delivery_mode:\"foreground\" preemptively. A new get_window_state of the same window invalidates its earlier element tokens; re-read before the next element action, and pass since:\"latest\" for a cheap diff. After acting, verify the requested outcome with fresh state (get_window_state or verify_state); a delivered click alone does not prove the outcome. Only when an action returns background_unavailable or is verified as a no-op may you retry that same action once with delivery_mode:\"foreground\"; never retry foreground after any other refusal. If cancelled or unsure, read current state before retrying. \
 Controlled browser: for navigation or forms use browser_navigate / browser_snapshot / browser_click / browser_fill / browser_screenshot / browser_eval (host-direct CDP, no CLI). Snapshot refs (@eN) are valid only for the page they came from — re-snapshot after any page change. Pass scope= to narrow a snapshot and since_revision= to get a cheap unchanged answer instead of a full re-read. \
-Deictic references: when the user says 这个/那个/这里/那边, find the unique match with a Snapshot first and write \"我理解为 ××（文本/位置）\" before acting; if several candidates match, stop and ask. \
+Deictic references: when the user says 这个/那个/这里/那边, find the unique match in a get_window_state snapshot first and write \"我理解为 ××（文本/位置）\" before acting; if several candidates match, stop and ask. \
 Batch independent read-only observations in one step when the engine allows it; never re-read what you already have. \
-Never write a plan, never dispatch subagents, never ask for approval. Write deliverables only inside the supplied project directory. PowerShell only when strictly necessary (the host asks the user first). \
+Never write a plan, never dispatch subagents, never ask for approval. Write deliverables only inside the supplied project directory. Use pwsh only when strictly necessary (the host asks the user first). \
 If the target window or element is ambiguous, stop and state exactly what is missing; never guess-click. \
 Final answer: one sentence on what you observed, what you did, and the evidence you re-read. On success end with a separate line \"已核验：\" followed by the actual address/path/content read back; on failure state exactly where you got stuck.";
 
@@ -1425,7 +1354,7 @@ enum WorkbenchFlavor {
     Task,
     /// 任务场景「快速问答」：只有检索 + 通知 + 提问，不派子代理。
     Quick,
-    /// 岛内 Computer Use：Windows-MCP + Playwright MCP，直接操作界面。
+    /// 岛内 Computer Use：Cua Driver MCP + 受控浏览器，直接操作界面。
     IslandCua,
 }
 
@@ -1626,25 +1555,17 @@ fn build_workbench_preset_row_from_standard(
         }
     }
     if spec.flavor == WorkbenchFlavor::IslandCua {
-        // 只挂到岛内 CUA 会话：Windows-MCP 负责用户当前窗口/原生应用，
-        // 受控浏览器负责需要导航/表单的网页任务。
-        if let Some(command) = resolve_command("uvx") {
-            let tools = "Screenshot,Snapshot,Click,Type,Scroll,Move,Shortcut,Wait,WaitFor,App,ControlStatus,DisplayInventory,Clipboard,MultiSelect,MultiEdit,Scrape,PowerShell";
+        // 只挂到岛内 CUA 会话：Cua Driver（独立 Rust 驱动，stdio MCP）负责用户
+        // 当前窗口/原生应用，受控浏览器负责需要导航/表单的网页任务。
+        if let Some(command) = resolve_cua_driver() {
             plugins.push(mcp_preset_row(
-                "mcp-bridge-windows-mcp",
-                "windows_mcp",
+                "mcp-bridge-cua-driver",
+                "cua_driver",
                 &command,
-                &[
-                    "windows-mcp".to_string(),
-                    "serve".to_string(),
-                    "--transport".to_string(),
-                    "stdio".to_string(),
-                    "--tools".to_string(),
-                    tools.to_string(),
-                ],
+                &["mcp".to_string()],
             ));
         } else {
-            log::warn!("[DshManager] uvx not found; island CUA Windows-MCP disabled");
+            log::warn!("[DshManager] cua-driver not found; island CUA desktop driver disabled");
         }
         // 受控浏览器：默认走宿主直接 CDP（@ai00-x/dsh-browser），没有
         // npx → node → CLI → CDP 的多跳，也不需要用户装 npm 包；
@@ -1760,6 +1681,37 @@ fn resolve_command(name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Cua Driver 可执行文件：`AI00X_CUA_DRIVER` 显式覆盖 → PATH 里的 `cua-driver`
+/// → 官方安装器标准路径（Windows `%LOCALAPPDATA%\Programs\Cua\cua-driver\bin\cua-driver.exe`）。
+fn resolve_cua_driver() -> Option<String> {
+    if let Ok(path) = std::env::var("AI00X_CUA_DRIVER") {
+        let path = path.trim();
+        if !path.is_empty() && Path::new(path).is_file() {
+            return Some(path.to_string());
+        }
+    }
+    if let Some(command) = resolve_command("cua-driver") {
+        return Some(command);
+    }
+    let mut candidates = Vec::new();
+    if cfg!(windows) {
+        if let Some(local) = dirs::data_local_dir() {
+            candidates.push(
+                local
+                    .join("Programs")
+                    .join("Cua")
+                    .join("cua-driver")
+                    .join("bin")
+                    .join("cua-driver.exe"),
+            );
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| candidate.to_string_lossy().to_string())
 }
 
 async fn ensure_orchestration_patch() -> Result<(), String> {
@@ -3665,6 +3617,9 @@ mod tests {
             config: {}
           - id: tool-fs
             config: {}
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            config: {}
           - id: tool-todo
             config: {}
 "#;
@@ -3691,6 +3646,7 @@ mod tests {
             .filter_map(|plugin| plugin["id"].as_str())
             .collect();
         assert!(ids.contains(&"tool-fs"), "{ids:?}");
+        assert!(ids.contains(&"tool-pwsh"), "{ids:?}");
         assert!(!ids.contains(&"tool-todo"), "{ids:?}");
         assert!(!ids.contains(&"delegation"), "{ids:?}");
         let persona = plugins
@@ -3699,9 +3655,24 @@ mod tests {
             .expect("persona plugin must exist");
         assert!(persona["config"]["prefix"]
             .as_str()
-            .is_some_and(|prefix| prefix.contains("Computer Use operator")));
-        if resolve_command("uvx").is_some() {
-            assert!(ids.contains(&"mcp-bridge-windows-mcp"), "{ids:?}");
+            .is_some_and(|prefix| prefix.contains("Computer Use operator")
+                && prefix.contains("cua_driver")
+                && !prefix.contains("windows_mcp")
+                && !prefix.contains("mcp__windows_mcp")));
+        assert!(!ids.contains(&"mcp-bridge-windows-mcp"), "{ids:?}");
+        if let Some(command) = resolve_cua_driver() {
+            assert!(ids.contains(&"mcp-bridge-cua-driver"), "{ids:?}");
+            let cua = plugins
+                .iter()
+                .find(|plugin| plugin["id"].as_str() == Some("mcp-bridge-cua-driver"))
+                .expect("cua driver row must exist");
+            assert_eq!(cua["config"]["serverName"].as_str(), Some("cua_driver"));
+            assert_eq!(cua["config"]["command"].as_str(), Some(command.as_str()));
+            assert_eq!(
+                cua["config"]["args"].as_sequence().map(|args| args.len()),
+                Some(1)
+            );
+            assert_eq!(cua["config"]["args"][0].as_str(), Some("mcp"));
         }
         // 受控浏览器默认走宿主直接 CDP；关掉开关才回退 Playwright MCP。
         if cdp_browser_enabled() {

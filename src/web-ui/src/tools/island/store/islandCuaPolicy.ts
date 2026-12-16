@@ -37,9 +37,10 @@ export function calculateWorkflowTimeout(instruction: string, processName: strin
 
 /** 单个工具的超时预算：观察类 15s、交互类 10s、命令类 30s、导航类 20s。 */
 export function calculateToolTimeout(name: string): number {
-  if (/get_window_state|snapshot|screenshot|read_document/i.test(name)) return 15_000
-  if (/click|type|fill|scroll|move|shortcut/i.test(name)) return 10_000
-  if (/powershell|cmd|shell|run_command/i.test(name)) return 30_000
+  if (/get_window_state|verify_state|get_desktop_state|snapshot|screenshot|read_document/i.test(name)) return 15_000
+  if (/click|type|fill|scroll|move|shortcut|hotkey|press_key|drag|set_value/i.test(name)) return 10_000
+  if (/run_steps/i.test(name)) return 20_000
+  if (/powershell|pwsh|cmd|shell|run_command/i.test(name)) return 30_000
   if (/navigate|open|goto|launch/i.test(name)) return 20_000
   return 15_000
 }
@@ -79,35 +80,42 @@ function shorten(text: string, max = 24): string {
 /** 把一次工具调用翻成岛上一句话（只取关键参数，不回显长文本）。 */
 export function toolSummary(name: string, args: Record<string, unknown>): string {
   const tool = name.split('__').at(-1) ?? name
-  if (/screenshot/i.test(tool)) return '已截图'
-  if (/get_window_state|snapshot|read_document/i.test(tool)) return '已读取界面内容'
+  if (/screenshot|get_desktop_state/i.test(tool)) return '已截图'
+  if (/get_window_state|verify_state|snapshot|read_document/i.test(tool)) return '已读取界面内容'
   if (/list_windows/i.test(tool)) return '已列出窗口'
+  if (/list_apps/i.test(tool)) return '已列出应用'
   if (/list_processes/i.test(tool)) return '已列出进程'
+  if (/run_steps/i.test(tool)) {
+    const steps = Array.isArray(args.steps) ? args.steps.length : 0
+    return steps ? `已执行 ${steps} 步操作` : '已执行操作步骤'
+  }
   if (/click/i.test(tool)) {
     const target = shorten(pickText(args, ['elementText', 'text', 'name', 'label', 'title', 'target']))
     return target ? `已点击「${target}」` : '已点击'
   }
-  if (/type|fill/i.test(tool)) {
+  if (/type|fill|set_value/i.test(tool)) {
     const text = shorten(pickText(args, ['text', 'value', 'input']))
     return text ? `已输入「${text}」` : '已输入文字'
   }
-  if (/shortcut|key|press/i.test(tool)) {
-    const keys = shorten(pickText(args, ['keys', 'key', 'shortcut']))
+  if (/shortcut|hotkey|key|press/i.test(tool)) {
+    const keys = shorten(pickText(args, ['keys', 'key', 'shortcut', 'combo']))
     return keys ? `已按 ${keys}` : '已按快捷键'
   }
   if (/scroll/i.test(tool)) return '已滚动'
+  if (/drag/i.test(tool)) return '已拖动'
   if (/move/i.test(tool)) return '已移动指针'
   if (/wait/i.test(tool)) return '已等待界面响应'
   if (/navigate|goto|open|launch/i.test(tool)) {
-    const url = shorten(pickText(args, ['url', 'target']), 40)
+    const url = shorten(pickText(args, ['url', 'target', 'app', 'name']), 40)
     return url ? `已打开 ${url}` : '已打开页面'
   }
-  if (/powershell|cmd|shell|run_command/i.test(tool)) return '已执行命令'
+  if (/powershell|pwsh|cmd|shell|run_command/i.test(tool)) return '已执行命令'
+  if (/run_script/i.test(tool)) return '已执行脚本'
   return `已完成 ${friendlyTool(name)}`
 }
 
-const SAFE_TOOL = /(?:^|__)(?:get_window_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_processes|get_title|get_url|wait_for)$/i
-const HIGH_RISK_TOOL = /(?:^|__)(?:powershell|cmd|shell|run_command|file_delete|file_write|registry|browser_eval|eval)/i
+const SAFE_TOOL = /(?:^|__)(?:get_window_state|verify_state|get_desktop_state|get_accessibility_tree|get_screen_size|get_cursor_position|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_apps|list_processes|get_title|get_url|wait_for)$/i
+const HIGH_RISK_TOOL = /(?:^|__)(?:powershell|pwsh|cmd|shell|run_command|run_script|file_delete|file_write|registry|browser_eval|eval)/i
 const DANGER_WORDS = ['delete', 'remove', 'uninstall', 'format', 'erase', '删除', '卸载', '格式化', '清空']
 const SENSITIVE_FIELD = /password|passwd|密码|credit|card|银行卡|身份证|secret|token/i
 
@@ -116,6 +124,7 @@ const SENSITIVE_FIELD = /password|passwd|密码|credit|card|银行卡|身份证|
  *
  * 宿主无法重放单个工具，所以「自动放行」只针对可逆动作；
  * 删除类点击与敏感输入即使工具本身是 click/type 也要拦下。
+ * `run_steps` 是 Cua Driver 的批量动作入口，按其中每个子步骤逐个套用同一套分级。
  */
 export function requiresApproval(
   toolName: string,
@@ -126,13 +135,38 @@ export function requiresApproval(
   if (HIGH_RISK_TOOL.test(toolName)) {
     return { required: true, reason: reason || `${friendlyTool(toolName)} 可能修改系统` }
   }
+  if (/(?:^|__)run_steps$/i.test(toolName)) {
+    const steps = Array.isArray(args.steps) ? args.steps : []
+    for (const raw of steps) {
+      if (!raw || typeof raw !== 'object') continue
+      const step = raw as Record<string, unknown>
+      // 三种步进写法：{tool, args}、{tool, ...参数}、{<tool>: 参数}
+      let nestedTool = typeof step.tool === 'string' ? step.tool : ''
+      let nestedArgs: Record<string, unknown> =
+        step.args && typeof step.args === 'object' ? step.args as Record<string, unknown> : step
+      if (!nestedTool) {
+        const key = Object.keys(step).find(name => /^(?:click|double_click|right_click|set_value|type_text|press_key|hotkey|scroll|drag|move_cursor)$/i.test(name))
+        if (!key) continue
+        nestedTool = key
+        nestedArgs = step[key] && typeof step[key] === 'object' ? step[key] as Record<string, unknown> : {}
+      }
+      const decision = requiresApproval(nestedTool, nestedArgs)
+      if (decision.required) {
+        return {
+          required: true,
+          reason: decision.reason ? `批量操作：${decision.reason}` : '批量操作包含需确认的步骤',
+        }
+      }
+    }
+    return { required: false }
+  }
   if (/click/i.test(toolName)) {
     const element = pickText(args, ['elementText', 'text', 'name', 'label', 'title']).toLowerCase()
     if (DANGER_WORDS.some(word => element.includes(word))) {
       return { required: true, reason: `点击「${shorten(element)}」按钮` }
     }
   }
-  if (/type|fill/i.test(toolName)) {
+  if (/type|fill|set_value/i.test(toolName)) {
     const field = pickText(args, ['fieldType', 'name', 'label', 'placeholder', 'selector'])
     if (SENSITIVE_FIELD.test(field)) return { required: true, reason: '在敏感字段输入内容' }
   }

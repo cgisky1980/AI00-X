@@ -12,7 +12,7 @@
  *   "error": { "code": "timeout", "message": "..." } }
  * ```
  *
- * 兼容：没有信封的旧工具（Windows-MCP 等）继续走纯文本兜底路径。
+ * 兼容：没有信封的旧工具（Cua Driver MCP 等外部工具）继续走纯文本兜底路径。
  */
 export interface ToolResultEnvelope {
   success: boolean

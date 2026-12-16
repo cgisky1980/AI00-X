@@ -107,8 +107,8 @@ it.each(['只有代理自述', '观察后又输入', '引用不匹配', '有已�
   await startIslandCua('t', '回复 BO 的留言')
   await mocks.frame({ type: 'session/assistant-stream', sessionId: 'session', live: { text: '已核验：已回复 BO' } } as DshMuxFrame, 'rpc')
   const sent = 'BO 的会话：我：收到（已发送）'
-  if (scenario !== '只有代理自述') await tool('mcp__cua_driver_native__get_window_state', 'read', sent)
-  if (scenario === '观察后又输入') await tool('mcp__cua_driver_native__type', 'write', 'OK')
+  if (scenario !== '只有代理自述') await tool('mcp__cua_driver__get_window_state', 'read', sent)
+  if (scenario === '观察后又输入') await tool('mcp__cua_driver__type_text', 'write', 'OK')
   mocks.verify.mockResolvedValue({ text: JSON.stringify({
     complete: true, evidenceId: 'read', quote: scenario === '引用不匹配' ? '不存在的引文' : sent, summary: '已回复 BO。',
   }) })

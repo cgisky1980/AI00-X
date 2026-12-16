@@ -164,11 +164,26 @@ mod native {
         },
     };
 
+    /// 单个节点的文本字符上限（防止一个超大 Text 节点挤满整份附件）。
+    const ELEMENT_TEXT_CAP: usize = 1_200;
+    /// 整份窗口附件的字符上限。
+    const DOCUMENT_TEXT_CAP: usize = 12_000;
+    /// UIA 树遍历的节点 / 深度 / 时间预算（弱 UIA 提供者与超大页面不能拖死附件读取）。
+    const UIA_MAX_NODES: usize = 600;
+    const UIA_MAX_DEPTH: usize = 14;
+    const UIA_TIME_BUDGET: std::time::Duration = std::time::Duration::from_millis(1_500);
+
+    /// 读取窗口正文：先走 Document + TextPattern 快速通道（记事本 / Office / 多数
+    /// 浏览器页面一次取全）；读不到时遍历控制视图树，收集可见文本元素（Text /
+    /// ListItem / Edit / Hyperlink 等）的 Name、ValuePattern 与文本模式内容——
+    /// QQ 等没有文档正文的窗口靠这条路读取列表与消息摘要。
     pub(super) fn read_document(window_id: &str, process_id: u32) -> Option<String> {
+        use std::time::Instant;
         use windows::Win32::{
             Foundation::HWND,
             UI::Accessibility::{
-                TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
+                IUIAutomationElement, TreeScope_Descendants, UIA_ControlTypePropertyId,
+                UIA_DocumentControlTypeId,
             },
         };
         let handle = usize::from_str_radix(window_id.strip_prefix("0x")?, 16).ok()?;
@@ -185,28 +200,162 @@ mod native {
                 let automation: IUIAutomation =
                     CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL).ok()?;
                 let root = automation.ElementFromHandle(hwnd).ok()?;
-                let condition = automation
-                    .CreatePropertyCondition(
-                        UIA_ControlTypePropertyId,
-                        &VARIANT::from(UIA_DocumentControlTypeId.0),
-                    )
-                    .ok()?;
-                let document = root.FindFirst(TreeScope_Descendants, &condition).ok()?;
-                let pattern = document
-                    .GetCurrentPattern(UIA_TextPatternId)
-                    .ok()?
-                    .cast::<IUIAutomationTextPattern>()
-                    .ok()?;
-                let text = pattern
-                    .DocumentRange()
-                    .ok()?
-                    .GetText(24000)
-                    .ok()?
-                    .to_string();
-                (!text.trim().is_empty()).then_some(text)
+
+                // 1) 文档正文快速通道：Document + TextPattern.GetText。
+                if let Ok(condition) = automation.CreatePropertyCondition(
+                    UIA_ControlTypePropertyId,
+                    &VARIANT::from(UIA_DocumentControlTypeId.0),
+                ) {
+                    if let Ok(document) = root.FindFirst(TreeScope_Descendants, &condition) {
+                        if let Ok(text) = document_text(&document) {
+                            let cleaned = clean_document(&text);
+                            if !cleaned.is_empty() {
+                                return Some(clip_chars(&cleaned, DOCUMENT_TEXT_CAP));
+                            }
+                        }
+                    }
+                }
+
+                // 2) 控制视图树遍历：按界面顺序收集可见文本元素。
+                let walker = automation.ControlViewWalker().ok()?;
+                let started = Instant::now();
+                let mut out = String::new();
+                let mut last = String::new();
+                let mut visited = 0usize;
+                let mut stack: Vec<(IUIAutomationElement, usize)> = vec![(root, 0)];
+                while let Some((element, depth)) = stack.pop() {
+                    if visited >= UIA_MAX_NODES
+                        || started.elapsed() > UIA_TIME_BUDGET
+                        || out.chars().count() >= DOCUMENT_TEXT_CAP
+                    {
+                        break;
+                    }
+                    visited += 1;
+                    let offscreen = element
+                        .CurrentIsOffscreen()
+                        .map(|value| value.as_bool())
+                        .unwrap_or(false);
+                    if !offscreen {
+                        if let Some(text) = element_text(&element) {
+                            if text != last {
+                                let trimmed = clip_chars(&text, ELEMENT_TEXT_CAP);
+                                let remaining =
+                                    DOCUMENT_TEXT_CAP.saturating_sub(out.chars().count());
+                                if remaining > 0 {
+                                    if !out.is_empty() {
+                                        out.push('\n');
+                                    }
+                                    out.extend(trimmed.chars().take(remaining));
+                                }
+                                last = text;
+                            }
+                        }
+                    }
+                    if depth >= UIA_MAX_DEPTH {
+                        continue;
+                    }
+                    // 子节点逆序压栈：出栈即按界面从左到右的顺序。
+                    let mut children = Vec::new();
+                    let mut child = walker.GetFirstChildElement(&element).ok();
+                    while let Some(node) = child {
+                        children.push(node);
+                        child = walker.GetNextSiblingElement(children.last().unwrap()).ok();
+                    }
+                    for node in children.into_iter().rev() {
+                        stack.push((node, depth + 1));
+                    }
+                }
+                (!out.trim().is_empty()).then_some(out)
             })();
             CoUninitialize();
             result
+        }
+    }
+
+    /// 文档 / 编辑控件的文本模式全文（失败返回 Err，由调用方决定回退）。
+    unsafe fn document_text(
+        element: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+    ) -> Result<String, ()> {
+        let pattern = element
+            .GetCurrentPattern(UIA_TextPatternId)
+            .map_err(|_| ())?
+            .cast::<IUIAutomationTextPattern>()
+            .map_err(|_| ())?;
+        let range = pattern.DocumentRange().map_err(|_| ())?;
+        Ok(range.GetText(24_000).map_err(|_| ())?.to_string())
+    }
+
+    /// 提取单个 UIA 元素的可见文本：Name / ValuePattern / 文本模式（Edit·Document）。
+    unsafe fn element_text(
+        element: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+    ) -> Option<String> {
+        use windows::Win32::UI::Accessibility::{
+            IUIAutomationValuePattern, UIA_ComboBoxControlTypeId, UIA_DataItemControlTypeId,
+            UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
+            UIA_ListItemControlTypeId, UIA_TextControlTypeId, UIA_TreeItemControlTypeId,
+            UIA_ValuePatternId,
+        };
+        let control_type = element.CurrentControlType().map(|kind| kind.0).unwrap_or(0);
+        let text_like = [
+            UIA_TextControlTypeId.0,
+            UIA_EditControlTypeId.0,
+            UIA_DocumentControlTypeId.0,
+            UIA_ListItemControlTypeId.0,
+            UIA_DataItemControlTypeId.0,
+            UIA_TreeItemControlTypeId.0,
+            UIA_HyperlinkControlTypeId.0,
+            UIA_ComboBoxControlTypeId.0,
+        ]
+        .contains(&control_type);
+        if !text_like {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        let mut push = |value: String| {
+            let cleaned = clean_text(&value);
+            if !cleaned.is_empty() && !parts.contains(&cleaned) {
+                parts.push(cleaned);
+            }
+        };
+        if let Ok(name) = element.CurrentName() {
+            push(name.to_string());
+        }
+        if let Ok(pattern) = element
+            .GetCurrentPattern(UIA_ValuePatternId)
+            .and_then(|raw| raw.cast::<IUIAutomationValuePattern>())
+        {
+            if let Ok(value) = pattern.CurrentValue() {
+                push(value.to_string());
+            }
+        }
+        if control_type == UIA_EditControlTypeId.0 || control_type == UIA_DocumentControlTypeId.0 {
+            if let Ok(text) = document_text(element) {
+                push(text);
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
+    /// 清理元素文本：去掉对象替换符，压缩空白（保留可读的单行内容）。
+    fn clean_text(raw: &str) -> String {
+        let replaced = raw.replace('\u{FFFC}', " ");
+        replaced.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// 清理文档正文：逐行去掉对象替换符与多余空白，丢弃空行（保留原有换行结构）。
+    fn clean_document(raw: &str) -> String {
+        raw.lines()
+            .map(clean_text)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn clip_chars(text: &str, max: usize) -> String {
+        if text.chars().count() <= max {
+            text.to_string()
+        } else {
+            text.chars().take(max).collect()
         }
     }
 

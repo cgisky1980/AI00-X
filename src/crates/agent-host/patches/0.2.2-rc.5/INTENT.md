@@ -14,7 +14,7 @@
 | `orchestration-head.patch.yml` | 静态头：bundled-skills 挂载；编排者 persona 由 workbench preset 生成层写入 | `{BUNDLED_SKILLS_DIR}` |
 | `hooks-row.yml.tmpl` | Claude Code 兼容 hooks 桥挂载行（insert 段） | `{CONFIG_PATH}` |
 | `mcp-row.yml.tmpl` | MCP 桥接行骨架（insert 段，transport 动态体由代码追加） | `{SERVER_NAME}` `{TRANSPORT_BODY}` |
-| `capability-rows.yml.tmpl` | 能力包挂载行：computer-use（Cua 驱动）；包本体由 install_capability_packages 全局安装 | 无 |
+| `capability-rows.yml.tmpl` | 引擎能力挂载行：仅定时任务 `dsh-schedule`（桌面操控走 island-cua preset 的 `cua-driver mcp` 行） | 无 |
 
 帮手（worker）行**不在本目录**：由 `dsh_manager::build_worker_rows` 按
 `<DSH_HOME>/agent-workers/*.md` 现算（见下「帮手 → preset 迁移」）。
@@ -122,7 +122,7 @@ preset 机制只能按插件行粗粒度挂载）。
      消费 web-app 已挂好的 registry，不自建）；
    - 沙箱实证：`dsh --profile ai00x --dump-config` 通过、引擎 headless boot
      后 `pluginInventory/list` 里帮手 subagent 行与 preset 行均 active；
-     `dsh-computer-use` 两行因能力包不在 profile 解析链上而未激活
-     （0.2.0 起即如此，属既有缺口，本次不动）。
+     `dsh-computer-use` 两行已移除（2026-12-16：桌面操控改由 island-cua
+     preset 内的 `cua-driver mcp` 外部 MCP 提供，不再全局挂 native CUA）。
 5. **变更纪律**：patch 行为改动与引擎版本升级分开提交；升级时对照上游新版
    变更逐行核对本目录（参考 dsh-desktop 项目的 patches/ 目录做法）。

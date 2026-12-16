@@ -43,12 +43,14 @@ describe('P2.2 工作流总超时表', () => {
 
 describe('P2.1 单工具超时预算', () => {
   it('观察类 15s / 交互类 10s / 命令类 30s / 导航类 20s', () => {
-    expect(calculateToolTimeout('cua_driver_native__get_window_state')).toBe(15_000)
-    expect(calculateToolTimeout('windows_mcp__Snapshot')).toBe(15_000)
-    expect(calculateToolTimeout('windows_mcp__Screenshot')).toBe(15_000)
-    expect(calculateToolTimeout('windows_mcp__Click')).toBe(10_000)
-    expect(calculateToolTimeout('windows_mcp__Type')).toBe(10_000)
-    expect(calculateToolTimeout('windows_mcp__PowerShell')).toBe(30_000)
+    expect(calculateToolTimeout('mcp__cua_driver__get_window_state')).toBe(15_000)
+    expect(calculateToolTimeout('mcp__cua_driver__verify_state')).toBe(15_000)
+    expect(calculateToolTimeout('mcp__cua_driver__get_desktop_state')).toBe(15_000)
+    expect(calculateToolTimeout('mcp__cua_driver__list_windows')).toBe(15_000)
+    expect(calculateToolTimeout('mcp__cua_driver__click')).toBe(10_000)
+    expect(calculateToolTimeout('mcp__cua_driver__type_text')).toBe(10_000)
+    expect(calculateToolTimeout('mcp__cua_driver__hotkey')).toBe(10_000)
+    expect(calculateToolTimeout('pwsh')).toBe(30_000)
     expect(calculateToolTimeout('browser_navigate')).toBe(20_000)
   })
 
@@ -59,43 +61,65 @@ describe('P2.1 单工具超时预算', () => {
   it('单个调用占用上限恒为 30s', () => {
     expect(TOOL_OCCUPANCY_CAP_MS).toBe(30_000)
     // 命令类预算本身就等于占用上限，超时后没有重试余地。
-    expect(calculateToolTimeout('windows_mcp__PowerShell')).toBeLessThanOrEqual(TOOL_OCCUPANCY_CAP_MS)
+    expect(calculateToolTimeout('pwsh')).toBeLessThanOrEqual(TOOL_OCCUPANCY_CAP_MS)
   })
 })
 
 describe('P2.3 审批分级', () => {
   it('点「删除」要确认，点「提交」不要', () => {
-    expect(requiresApproval('windows_mcp__Click', { elementText: '删除' }).required).toBe(true)
-    expect(requiresApproval('windows_mcp__Click', { elementText: 'Delete' }).required).toBe(true)
-    expect(requiresApproval('windows_mcp__Click', { elementText: '卸载' }).required).toBe(true)
-    expect(requiresApproval('windows_mcp__Click', { elementText: '提交' }).required).toBe(false)
-    expect(requiresApproval('windows_mcp__Click', { elementText: 'Submit' }).required).toBe(false)
+    expect(requiresApproval('mcp__cua_driver__click', { name: '删除' }).required).toBe(true)
+    expect(requiresApproval('mcp__cua_driver__click', { name: 'Delete' }).required).toBe(true)
+    expect(requiresApproval('mcp__cua_driver__click', { name: '卸载' }).required).toBe(true)
+    expect(requiresApproval('mcp__cua_driver__click', { name: '提交' }).required).toBe(false)
+    expect(requiresApproval('mcp__cua_driver__click', { name: 'Submit' }).required).toBe(false)
   })
 
   it('密码字段输入要确认，普通文本框不要', () => {
-    expect(requiresApproval('windows_mcp__Type', { fieldType: 'password', text: 'x' }).required).toBe(true)
+    expect(requiresApproval('mcp__cua_driver__type_text', { fieldType: 'password', text: 'x' }).required).toBe(true)
     expect(requiresApproval('browser_fill', { name: '密码', text: 'x' }).required).toBe(true)
-    expect(requiresApproval('windows_mcp__Type', { fieldType: 'text', text: 'x' }).required).toBe(false)
+    expect(requiresApproval('mcp__cua_driver__type_text', { fieldType: 'text', text: 'x' }).required).toBe(false)
     expect(requiresApproval('browser_fill', { name: '备注', text: 'x' }).required).toBe(false)
   })
 
   it('改系统的高危工具一律要确认', () => {
-    for (const tool of ['windows_mcp__PowerShell', 'tool__cmd', 'tool__file_delete', 'tool__registry', 'browser_eval']) {
+    for (const tool of ['pwsh', 'mcp__cua_driver__run_script', 'tool__cmd', 'tool__file_delete', 'tool__registry', 'browser_eval']) {
       expect(requiresApproval(tool, {}).required).toBe(true)
     }
   })
 
   it('只读工具自动放行', () => {
-    for (const tool of ['cua_driver_native__get_window_state', 'windows_mcp__Snapshot', 'windows_mcp__Screenshot', 'windows_mcp__list_windows']) {
+    for (const tool of [
+      'mcp__cua_driver__get_window_state', 'mcp__cua_driver__verify_state',
+      'mcp__cua_driver__get_desktop_state', 'mcp__cua_driver__list_windows',
+      'mcp__cua_driver__list_apps',
+    ]) {
       expect(requiresApproval(tool, {}).required).toBe(false)
     }
   })
 
+  it('批量 run_steps 按子步骤分级', () => {
+    expect(requiresApproval('mcp__cua_driver__run_steps', {
+      steps: [{ tool: 'type_text', args: { text: 'hello' } }],
+    }).required).toBe(false)
+    expect(requiresApproval('mcp__cua_driver__run_steps', {
+      steps: [{ tool: 'click', args: { name: '提交' } }],
+    }).required).toBe(false)
+    const gated = requiresApproval('mcp__cua_driver__run_steps', {
+      steps: [{ tool: 'click', args: { name: '删除' } }],
+    })
+    expect(gated.required).toBe(true)
+    expect(gated.reason).toContain('批量操作')
+    expect(requiresApproval('mcp__cua_driver__run_steps', {
+      steps: [{ click: { name: '卸载' } }],
+    }).required).toBe(true)
+  })
+
   it('每个被拦下的动作都带可读原因', () => {
     const gated = [
-      requiresApproval('windows_mcp__Click', { elementText: '删除' }),
-      requiresApproval('windows_mcp__Type', { fieldType: 'password', text: 'x' }),
-      requiresApproval('windows_mcp__PowerShell', {}),
+      requiresApproval('mcp__cua_driver__click', { name: '删除' }),
+      requiresApproval('mcp__cua_driver__type_text', { fieldType: 'password', text: 'x' }),
+      requiresApproval('pwsh', {}),
+      requiresApproval('mcp__cua_driver__run_script', {}),
     ]
     for (const decision of gated) {
       expect(decision.required).toBe(true)
@@ -105,16 +129,16 @@ describe('P2.3 审批分级', () => {
   })
 
   it('引擎自带原因优先于本地推断', () => {
-    expect(requiresApproval('windows_mcp__PowerShell', {}, '需要执行脚本').reason).toBe('需要执行脚本')
+    expect(requiresApproval('pwsh', {}, '需要执行脚本').reason).toBe('需要执行脚本')
   })
 })
 
 describe('工具名与参数解析', () => {
   it('mcp 三段名压成「服务 · 工具」，两段名原样保留', () => {
     // 三段名（mcp__服务__工具）丢掉前缀，只留服务与工具。
-    expect(friendlyTool('mcp__cua_driver_native__get_window_state')).toBe('cua_driver_native · get_window_state')
+    expect(friendlyTool('mcp__cua_driver__get_window_state')).toBe('cua_driver · get_window_state')
     // 两段名（服务__工具）本身已可读，不做改写。
-    expect(friendlyTool('cua_driver_native__get_window_state')).toBe('cua_driver_native__get_window_state')
+    expect(friendlyTool('cua_driver__get_window_state')).toBe('cua_driver__get_window_state')
     expect(friendlyTool('plain_tool')).toBe('plain_tool')
     expect(friendlyTool('')).toBe('工具')
   })
@@ -127,8 +151,9 @@ describe('工具名与参数解析', () => {
   })
 
   it('进度摘要只取关键参数，不回显长文本', () => {
-    expect(toolSummary('windows_mcp__Click', { elementText: '提交' })).toBe('已点击「提交」')
-    expect(toolSummary('windows_mcp__Type', { text: 'x'.repeat(100) }).length).toBeLessThan(40)
-    expect(toolSummary('windows_mcp__Screenshot', {})).toBe('已截图')
+    expect(toolSummary('mcp__cua_driver__click', { name: '提交' })).toBe('已点击「提交」')
+    expect(toolSummary('mcp__cua_driver__type_text', { text: 'x'.repeat(100) }).length).toBeLessThan(40)
+    expect(toolSummary('mcp__cua_driver__get_desktop_state', {})).toBe('已截图')
+    expect(toolSummary('mcp__cua_driver__run_steps', { steps: [{ tool: 'click' }, { tool: 'click' }] })).toBe('已执行 2 步操作')
   })
 })

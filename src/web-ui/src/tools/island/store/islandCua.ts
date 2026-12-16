@@ -139,9 +139,9 @@ function clipObservation(text: string): string {
     : text
 }
 
-const readTool = /(?:^|__)(?:get_window_state|snapshot|browser_snapshot|read_document)$/i
+const readTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document)$/i
 /** 只读/幂等工具：超时后可以放心让执行器换方式重试。 */
-const idempotentTool = /(?:^|__)(?:get_window_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_processes)$/i
+const idempotentTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_apps|list_processes)$/i
 
 function clearCallTimers(trace: ExecutionTrace | undefined) {
   for (const call of trace?.calls.values() ?? []) clearTimeout(call.timer)
@@ -572,7 +572,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       if (gapStart) trace.spans.gap_ms.push(Date.now() - gapStart)
       // 并行度量：上一个调用还没回执就又来一个 = 引擎确实并发派发。
       if ([...trace.calls.values()].some(call => !call.resolved)) trace.parallelOverlaps += 1
-      if (!readTool.test(name) && !/(?:^|__)(?:list_windows|list_processes|screenshot)$/i.test(name)) {
+      if (!readTool.test(name) && !/(?:^|__)(?:list_windows|list_apps|list_processes|screenshot)$/i.test(name)) {
         trace.revision++
         trace.observations = []
       }
@@ -1403,11 +1403,11 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       + `工作目录：${projectDir}${entry.projectId || entry.dirPicked ? '' : '（岛内工作区）'}。只能操作这个窗口、只能写这个目录。`,
     context.screenshotPath
       ? `目标窗口截图：${context.screenshotPath}`
-      : '窗口截图：未采集到；请先调用 Screenshot/Snapshot 观察。',
+      : '窗口截图：未采集到；请先调用 mcp__cua_driver__get_window_state 观察。',
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),
     // P1.7：静态操作规则已下沉到 island-cua preset 的 persona（编译期常量，每轮只发一次），
     // 这里只留本次的窗口定位参数与完成标准，减少每步重发的输入 token。
-    `首选 cua_driver_native__get_window_state，以 pid=${context.processId}、window_id=${Number(context.windowId)} 直接读取指定窗口；超时后改用目标窗口截图。`,
+    `首选 mcp__cua_driver__get_window_state，以 pid=${context.processId}、window_id=${Number(context.windowId)} 直接读取指定窗口；超时后改用目标窗口截图。`,
     '完成标准：按用户指令完成操作，最后复读目标窗口保留可核验的文字。',
   ].join('\n\n')
 
