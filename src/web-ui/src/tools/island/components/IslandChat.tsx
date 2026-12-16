@@ -2462,124 +2462,113 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           : focusRunning && !focusStopped
             ? t('islandTasks.planRunning')
             : t('islandTasks.planApproved')
+  const focusedKind: IslandTicketKind = focusedTask
+    ? islandTicketKind({ taskId: focusedTask.id, workbenchId: focusedTask.workbenchId }, focusedTask)
+    : 'task'
   const focusPanel = focusedTask ? (
     <section className="island-task-panel" aria-label={t('islandTasks.planTitle')}>
       {focusTaskDraft ? (
         <>
-          <p className="island-task-panel__eyebrow">{t('islandTasks.editTask')}</p>
-          <input
-            className="island-task-panel__title-input"
-            value={focusTaskDraft.title}
-            aria-label={t('islandTasks.editTaskTitle')}
-            onChange={event => setFocusTaskDraft({ ...focusTaskDraft, title: event.target.value })}
-            onKeyDown={event => { if (event.key === 'Escape') setFocusTaskDraft(null) }}
-          />
-          <textarea
-            className="island-task-panel__notes-input"
-            value={focusTaskDraft.notes}
-            rows={5}
-            spellCheck={false}
-            aria-label={t('islandTasks.editTaskNotes')}
-            onChange={event => setFocusTaskDraft({ ...focusTaskDraft, notes: event.target.value })}
-            onKeyDown={event => { if (event.key === 'Escape') setFocusTaskDraft(null) }}
-          />
-          <div className="island-task-panel__actions">
-            <button type="button" className="island-task-panel__btn" onClick={() => setFocusTaskDraft(null)} disabled={focusPlanBusy}>
-              {t('islandTasks.cancel')}
-            </button>
-            <button type="button" className="island-task-panel__btn is-primary" onClick={saveFocusTaskEdit}>
-              {t('islandTasks.save')}
-            </button>
+          <div className="island-task-panel__body">
+            <p className="island-task-panel__eyebrow">{t('islandTasks.editTask')}</p>
+            <input
+              className="island-task-panel__title-input"
+              value={focusTaskDraft.title}
+              aria-label={t('islandTasks.editTaskTitle')}
+              onChange={event => setFocusTaskDraft({ ...focusTaskDraft, title: event.target.value })}
+              onKeyDown={event => { if (event.key === 'Escape') setFocusTaskDraft(null) }}
+            />
+            <textarea
+              className="island-task-panel__notes-input"
+              value={focusTaskDraft.notes}
+              rows={5}
+              spellCheck={false}
+              aria-label={t('islandTasks.editTaskNotes')}
+              onChange={event => setFocusTaskDraft({ ...focusTaskDraft, notes: event.target.value })}
+              onKeyDown={event => { if (event.key === 'Escape') setFocusTaskDraft(null) }}
+            />
+          </div>
+          <div className="island-task-panel__footer">
+            <div className="island-task-panel__actions">
+              <button type="button" className="island-task-panel__btn" onClick={() => setFocusTaskDraft(null)} disabled={focusPlanBusy}>
+                {t('islandTasks.cancel')}
+              </button>
+              <button type="button" className="island-task-panel__btn is-primary" onClick={saveFocusTaskEdit}>
+                {t('islandTasks.save')}
+              </button>
+            </div>
           </div>
         </>
       ) : focusPlanDraft != null ? (
         <>
-          <p className="island-task-panel__eyebrow">{t('islandTasks.editPlan')}</p>
-          <textarea
-            className="island-task-panel__plan-input"
-            value={focusPlanDraft}
-            rows={6}
-            spellCheck={false}
-            aria-label={t('islandTasks.editPlan')}
-            onChange={event => setFocusPlanDraft(event.target.value)}
-            onKeyDown={event => { if (event.key === 'Escape') { setFocusPlanDraft(null); setFocusPlanError('') } }}
-          />
-          <p className="island-task-panel__hint">{t('islandTasks.planEditHint')}</p>
-          {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
-          <div className="island-task-panel__actions">
-            <button type="button" className="island-task-panel__btn" disabled={focusPlanBusy}
-              onClick={() => { setFocusPlanDraft(null); setFocusPlanError('') }}>
-              {t('islandTasks.cancel')}
-            </button>
-            <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy || focusPlanDraft === focusPlan}
-              onClick={() => void saveFocusPlanEdit()}>
-              {t('islandTasks.save')}
-            </button>
+          <div className="island-task-panel__body">
+            <p className="island-task-panel__eyebrow">{t('islandTasks.editPlan')}</p>
+            <textarea
+              className="island-task-panel__plan-input"
+              value={focusPlanDraft}
+              rows={6}
+              spellCheck={false}
+              aria-label={t('islandTasks.editPlan')}
+              onChange={event => setFocusPlanDraft(event.target.value)}
+              onKeyDown={event => { if (event.key === 'Escape') { setFocusPlanDraft(null); setFocusPlanError('') } }}
+            />
+          </div>
+          <div className="island-task-panel__footer">
+            <p className="island-task-panel__hint">{t('islandTasks.planEditHint')}</p>
+            {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
+            <div className="island-task-panel__actions">
+              <button type="button" className="island-task-panel__btn" disabled={focusPlanBusy}
+                onClick={() => { setFocusPlanDraft(null); setFocusPlanError('') }}>
+                {t('islandTasks.cancel')}
+              </button>
+              <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy || focusPlanDraft === focusPlan}
+                onClick={() => void saveFocusPlanEdit()}>
+                {t('islandTasks.save')}
+              </button>
+            </div>
           </div>
         </>
       ) : focusPlanShown ? (
         <>
-          <div className="island-task-panel__head">
-            <span className="island-task-panel__eyebrow">{t('islandTasks.planTitle')}</span>
-            <span className="island-task-panel__status">{focusPlanStatus}</span>
-          </div>
-          {focusGoal && <p className="island-task-panel__goal">{focusGoal}</p>}
-          {focusSteps.length > 0 || legacyFocusSteps.length > 0 ? (
-            <ul className="island-task-panel__steps">
-              {focusSteps.length > 0
-                ? focusSteps.map(step => (
-                  <li key={step.id} data-done={step.done}>
-                    <Check size={12} aria-hidden="true" />
-                    <span className="island-task-panel__step-id">{step.id}</span>
-                    <span className="island-task-panel__step-title">{step.title}</span>
-                  </li>
-                ))
-                : legacyFocusSteps.map((step, index) => (
-                  <li key={index} data-done={step.done}>
-                    <Check size={12} aria-hidden="true" />
-                    <span className="island-task-panel__step-title">{step.title}</span>
-                  </li>
-                ))}
-            </ul>
-          ) : focusPlanExcerpt ? (
-            <p className="island-task-panel__excerpt">{focusPlanExcerpt}</p>
-          ) : null}
-          {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
-          {!focusedTask.completedAt && !focusedTask.agentCompletedAt && (
-            <div className="island-task-panel__actions">
-              {focusPlanEditable && (
-                <button type="button" className="island-task-panel__btn" onClick={startFocusPlanEdit} disabled={focusPlanBusy}>
-                  <Pencil size={12} aria-hidden="true" />
-                  {t('islandTasks.editPlan')}
-                </button>
-              )}
-              {!focusedTask.planApprovedAt && (
-                <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy} onClick={() => void approveFocusPlan()}>
-                  {t('islandTasks.approvePlan')}
-                </button>
-              )}
-              {focusedTask.planApprovedAt && focusStopped && focusedTask.agentSessionId && (
-                <button type="button" className="island-task-panel__btn" disabled={focusPlanBusy} onClick={() => void continueFocusRun()}>
-                  <Play size={12} aria-hidden="true" />
-                  {t('islandTasks.continueRun')}
-                </button>
-              )}
+          <div className="island-task-panel__body">
+            <div className="island-task-panel__head">
+              <span className="island-task-panel__eyebrow">{t('islandTasks.planTitle')}</span>
+              <span className="island-task-panel__status">{focusPlanStatus}</span>
             </div>
-          )}
-          {!focusedTask.planApprovedAt && !focusedTask.agentCompletedAt && (
-            <p className="island-task-panel__hint">{t('islandTasks.planApproveHint')}</p>
-          )}
-          {focusedTask.agentCompletedAt && !focusedTask.completedAt && (
-            <>
-              <div className="island-task-panel__actions">
-                <button type="button" className="island-task-panel__btn is-primary"
-                  disabled={focusPlanBusy || focusAcceptBlocked || focusRunning}
-                  onClick={acceptFocusTask}>
-                  <Check size={12} aria-hidden="true" />
-                  {focusVerifyFailed && focusAcceptConfirm ? t('islandTasks.acceptConfirmFailed') : t('islandTasks.acceptTask')}
-                </button>
-              </div>
-              {(focusAcceptBlocked || focusRunning || focusAcceptance.length > 0) && (
+            {focusGoal && <p className="island-task-panel__goal">{focusGoal}</p>}
+            {focusSteps.length > 0 || legacyFocusSteps.length > 0 ? (
+              <ul className="island-task-panel__steps">
+                {focusSteps.length > 0
+                  ? focusSteps.map(step => (
+                    <li key={step.id} data-done={step.done}>
+                      <Check size={12} aria-hidden="true" />
+                      <span className="island-task-panel__step-id">{step.id}</span>
+                      <span className="island-task-panel__step-title">{step.title}</span>
+                    </li>
+                  ))
+                  : legacyFocusSteps.map((step, index) => (
+                    <li key={index} data-done={step.done}>
+                      <Check size={12} aria-hidden="true" />
+                      <span className="island-task-panel__step-title">{step.title}</span>
+                    </li>
+                  ))}
+              </ul>
+            ) : focusPlanExcerpt ? (
+              <p className="island-task-panel__excerpt">{focusPlanExcerpt}</p>
+            ) : null}
+            {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
+          </div>
+          {(!focusedTask.completedAt && (
+            focusedTask.agentCompletedAt
+            || !focusedTask.planApprovedAt
+            || focusPlanEditable
+            || (focusedTask.planApprovedAt && focusStopped && Boolean(focusedTask.agentSessionId))
+          )) && (
+            <div className="island-task-panel__footer">
+              {!focusedTask.agentCompletedAt && !focusedTask.planApprovedAt && (
+                <p className="island-task-panel__hint">{t('islandTasks.planApproveHint')}</p>
+              )}
+              {focusedTask.agentCompletedAt && (focusAcceptBlocked || focusRunning || focusAcceptance.length > 0) && (
                 <p className="island-task-panel__hint">
                   {focusAcceptBlocked
                     ? t('islandTasks.acceptBlocked', { count: focusAcceptance.length - focusAcceptedCount })
@@ -2588,70 +2577,113 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
                       : t('islandTasks.acceptHint', { done: focusAcceptedCount, total: focusAcceptance.length })}
                 </p>
               )}
-            </>
+              <div className="island-task-panel__actions">
+                {!focusedTask.agentCompletedAt && (
+                  <>
+                    {focusPlanEditable && (
+                      <button type="button" className="island-task-panel__btn" onClick={startFocusPlanEdit} disabled={focusPlanBusy}>
+                        <Pencil size={12} aria-hidden="true" />
+                        {t('islandTasks.editPlan')}
+                      </button>
+                    )}
+                    {focusedTask.planApprovedAt && focusStopped && focusedTask.agentSessionId && (
+                      <button type="button" className="island-task-panel__btn" disabled={focusPlanBusy} onClick={() => void continueFocusRun()}>
+                        <Play size={12} aria-hidden="true" />
+                        {t('islandTasks.continueRun')}
+                      </button>
+                    )}
+                    {!focusedTask.planApprovedAt && (
+                      <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy} onClick={() => void approveFocusPlan()}>
+                        {t('islandTasks.approvePlan')}
+                      </button>
+                    )}
+                  </>
+                )}
+                {focusedTask.agentCompletedAt && (
+                  <button type="button" className="island-task-panel__btn is-primary"
+                    disabled={focusPlanBusy || focusAcceptBlocked || focusRunning}
+                    onClick={acceptFocusTask}>
+                    <Check size={12} aria-hidden="true" />
+                    {focusVerifyFailed && focusAcceptConfirm ? t('islandTasks.acceptConfirmFailed') : t('islandTasks.acceptTask')}
+                  </button>
+                )}
+              </div>
+            </div>
           )}
         </>
       ) : focusedTask.executionMode === 'quick' && focusedTask.agentSessionId ? (
         <>
-          <div className="island-task-panel__head">
-            <span className="island-task-panel__eyebrow">{t('islandTasks.quickTask')}</span>
-            <span className="island-task-panel__status">{focusStopped ? t('islandTasks.planStopped') : t('islandTasks.planRunning')}</span>
+          <div className="island-task-panel__body">
+            <div className="island-task-panel__head">
+              <span className="island-task-panel__eyebrow">{t('islandTasks.quickTask')}</span>
+              <span className="island-task-panel__status">{focusStopped ? t('islandTasks.planStopped') : t('islandTasks.planRunning')}</span>
+            </div>
+            {focusedTask.notes && <p className="island-task-panel__notes">{focusedTask.notes}</p>}
+            {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
           </div>
-          {focusedTask.notes && <p className="island-task-panel__notes">{focusedTask.notes}</p>}
-          {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
           {focusStopped && (
-            <div className="island-task-panel__actions">
-              <button type="button" className="island-task-panel__btn" disabled={focusPlanBusy} onClick={() => void continueFocusRun()}>
-                <Play size={12} aria-hidden="true" />
-                {t('islandTasks.continueQuick')}
-              </button>
+            <div className="island-task-panel__footer">
+              <div className="island-task-panel__actions">
+                <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy} onClick={() => void continueFocusRun()}>
+                  <Play size={12} aria-hidden="true" />
+                  {t('islandTasks.continueQuick')}
+                </button>
+              </div>
             </div>
           )}
         </>
       ) : focusedTask.agentSessionId ? (
         <>
-          <div className="island-task-panel__head">
-            <span className="island-task-panel__eyebrow">{t('islandTasks.planTitle')}</span>
-            <span className="island-task-panel__status">{focusStopped ? t('islandTasks.planStopped') : t('islandTasks.planPlanning')}</span>
+          <div className="island-task-panel__body">
+            <div className="island-task-panel__head">
+              <span className="island-task-panel__eyebrow">{t('islandTasks.planTitle')}</span>
+              <span className="island-task-panel__status">{focusStopped ? t('islandTasks.planStopped') : t('islandTasks.planPlanning')}</span>
+            </div>
+            <p className="island-task-panel__hint">{focusStopped ? t('islandTasks.planStoppedHint') : t('islandTasks.planPlanningHint')}</p>
+            {focusedTask.notes && <p className="island-task-panel__notes">{focusedTask.notes}</p>}
+            {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
           </div>
-          <p className="island-task-panel__hint">{focusStopped ? t('islandTasks.planStoppedHint') : t('islandTasks.planPlanningHint')}</p>
-          {focusedTask.notes && <p className="island-task-panel__notes">{focusedTask.notes}</p>}
-          {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
           {focusStopped && (
-            <div className="island-task-panel__actions">
-              <button type="button" className="island-task-panel__btn" disabled={focusPlanBusy} onClick={() => void continueFocusRun()}>
-                <Play size={12} aria-hidden="true" />
-                {t('islandTasks.continuePlanning')}
-              </button>
+            <div className="island-task-panel__footer">
+              <div className="island-task-panel__actions">
+                <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy} onClick={() => void continueFocusRun()}>
+                  <Play size={12} aria-hidden="true" />
+                  {t('islandTasks.continuePlanning')}
+                </button>
+              </div>
             </div>
           )}
         </>
       ) : (
         <>
-          <div className="island-task-panel__head">
-            <span className="island-task-panel__eyebrow">
-              {focusedTask.workbenchId && focusedTask.workbenchId !== 'tasks'
-                ? tabKindLabel('workbench', focusedTask.workbenchId)
-                : t('islandTasks.taskPreview')}
-            </span>
+          <div className="island-task-panel__body">
+            <div className="island-task-panel__head">
+              <span className="island-task-panel__eyebrow">
+                {focusedTask.workbenchId && focusedTask.workbenchId !== 'tasks'
+                  ? tabKindLabel('workbench', focusedTask.workbenchId)
+                  : t('islandTasks.taskPreview')}
+              </span>
+            </div>
+            <p className="island-task-panel__preview-title">{focusedTask.title}</p>
+            {focusedTask.notes && <p className="island-task-panel__notes">{focusedTask.notes}</p>}
+            {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
           </div>
-          <p className="island-task-panel__preview-title">{focusedTask.title}</p>
-          {focusedTask.notes && <p className="island-task-panel__notes">{focusedTask.notes}</p>}
-          {focusPlanError && <p className="island-task-panel__error" role="alert">{focusPlanError}</p>}
           {canStartFocusedTask && (
-            <div className="island-task-panel__actions">
-              <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy} onClick={() => void startFocusTask()}>
-                <Play size={12} aria-hidden="true" />
-                {focusPlanBusy
-                  ? t('islandTasks.starting')
-                  : focusedTask.executionMode === 'quick'
-                    ? t('islandTasks.startQuick')
-                    : t('islandTasks.startTask')}
-              </button>
-              <button type="button" className="island-task-panel__btn" onClick={startFocusTaskEdit}>
-                <Pencil size={12} aria-hidden="true" />
-                {t('islandTasks.editTask')}
-              </button>
+            <div className="island-task-panel__footer">
+              <div className="island-task-panel__actions">
+                <button type="button" className="island-task-panel__btn" onClick={startFocusTaskEdit}>
+                  <Pencil size={12} aria-hidden="true" />
+                  {t('islandTasks.editTask')}
+                </button>
+                <button type="button" className="island-task-panel__btn is-primary" disabled={focusPlanBusy} onClick={() => void startFocusTask()}>
+                  <Play size={12} aria-hidden="true" />
+                  {focusPlanBusy
+                    ? t('islandTasks.starting')
+                    : focusedTask.executionMode === 'quick'
+                      ? t('islandTasks.startQuick')
+                      : t('islandTasks.startTask')}
+                </button>
+              </div>
             </div>
           )}
         </>
@@ -2660,24 +2692,42 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   ) : null
 
   const history = <div className="island-history">
-    {focusedTask ? (
-      <div className="island-history__focus">
-        <span className="island-history__focus-label">{t('islandTasks.focusing')}</span>
-        <span className="island-history__focus-title" title={focusedTask.title}>{focusedTask.title}</span>
-        <button type="button" className="island-history__focus-open" title={t('islandTasks.openInWorkbench')} aria-label={t('islandTasks.openInWorkbench')}
-          onClick={() => openFocusedInWorkbench(focusedTask.id)}>
-          <ExternalLink size={13} aria-hidden="true" />
-        </button>
-        <button type="button" className="island-history__focus-exit" onClick={exitFocus}>
-          {t('islandTasks.backToDefault')}
-        </button>
-      </div>
-    ) : timeline.length > 0 && <div className="island-history__actions">
-      <button type="button" title="清空对话" aria-label="清空对话"
-        onClick={() => useIslandTopicStore.getState().clearMessages(currentTopic.id)}>
-        <Trash2 size={14} aria-hidden="true" />
-      </button>
-    </div>}
+    <header className="island-history__bar">
+      {focusedTask ? (
+        <>
+          <span className="island-history__bar-glyph" data-kind={focusedKind} aria-hidden="true">
+            {focusedKind === 'workbench' ? <Bell size={13} /> : focusedKind === 'island' ? <Monitor size={13} /> : <Briefcase size={13} />}
+          </span>
+          <div className="island-history__bar-copy">
+            <span className="island-history__bar-eyebrow">{t('islandTasks.focusing')}</span>
+            <span className="island-history__bar-title" title={focusedTask.title}>{focusedTask.title}</span>
+          </div>
+          <div className="island-history__bar-actions">
+            <button type="button" className="island-history__icon-btn" title={t('islandTasks.openInWorkbench')} aria-label={t('islandTasks.openInWorkbench')}
+              onClick={() => openFocusedInWorkbench(focusedTask.id)}>
+              <ExternalLink size={14} aria-hidden="true" />
+            </button>
+            <button type="button" className="island-history__focus-exit" onClick={exitFocus}>
+              {t('islandTasks.backToDefault')}
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="island-history__bar-copy">
+            <span className="island-history__bar-title">{t('islandTasks.historyTitle')}</span>
+          </div>
+          <div className="island-history__bar-actions">
+            {timeline.length > 0 && (
+              <button type="button" className="island-history__icon-btn" title="清空对话" aria-label="清空对话"
+                onClick={() => useIslandTopicStore.getState().clearMessages(currentTopic.id)}>
+                <Trash2 size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </header>
     {focusPanel}
     <div ref={historyLog} role="log" aria-label={focusedTask ? `${focusedTask.title} 的对话` : '对话记录'}
       onScroll={e => { const log = e.currentTarget; stickToEnd.current = log.scrollHeight - log.clientHeight - log.scrollTop < 8 }}
@@ -2723,7 +2773,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             </button>
           )}
         </span> : null}
-      </p>) : <p>{t('islandTasks.noHistory')}</p>}
+      </p>) : <p className="island-history__empty">{t('islandTasks.noHistory')}</p>}
     </div>
     {askCard && askCard.topicId === currentTopic?.id && (
       <div className="island-ask-card" role="dialog" aria-modal="true" aria-label="需要补充信息">

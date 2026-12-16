@@ -353,6 +353,7 @@ html[data-theme-type='light'] {
   max-width: none;
   overflow: hidden;
   pointer-events: auto;
+  padding: 0;
   // ask 卡片要整面盖住面板：卡片出现时去掉面板内边距，让卡片贴满四边。
   &:has(.island-ask-card) { padding: 0; }
 }
@@ -360,59 +361,64 @@ html[data-theme-type='light'] {
 .island-history [role=log]:active { cursor: grabbing; }
 .island-history p[data-kind=progress] { color: var(--color-text-muted); font-size: var(--font-size-xs); }
 .island-history { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.island-history__actions {
-  display: flex;
-  justify-content: flex-end;
-  padding: var(--size-gap-2) var(--size-gap-2) 0;
-}
-.island-history__actions button {
-  display: inline-flex;
-  color: var(--color-text-muted);
-  &:hover, &:focus-visible { color: var(--island-accent); }
-}
-// 任务关注态顶栏：正在关注的任务名 + 返回默认。
-.island-history__focus {
+// 面板统一顶栏：左侧上下文（默认=对话记录 / 关注=任务），右侧固定操作按钮。
+.island-history__bar {
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--size-gap-2);
-  flex: none;
-  min-width: 0;
-  padding: var(--size-gap-2);
+  min-height: var(--size-gap-12);
+  padding: var(--size-gap-2) var(--size-gap-2) var(--size-gap-2) var(--size-gap-3);
   border-bottom: var(--style-stroke-width, 1px) solid var(--border-subtle);
+  background: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
 }
-.island-history__focus-label {
+.island-history__bar-glyph {
+  --bar-kind: var(--island-accent);
+  &[data-kind='workbench'] { --bar-kind: color-mix(in oklab, var(--color-info, var(--island-accent)) 70%, var(--color-text-primary)); }
+  &[data-kind='island'] { --bar-kind: var(--color-text-secondary); }
   flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--size-gap-8);
+  height: var(--size-gap-8);
+  border-radius: var(--size-radius-base);
+  background: color-mix(in srgb, var(--bar-kind) 16%, transparent);
+  color: var(--bar-kind);
+}
+.island-history__bar-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.island-history__bar-eyebrow {
   color: var(--color-text-muted);
   font-size: var(--font-size-2xs);
   letter-spacing: 0.08em;
+  line-height: 1.25;
 }
-.island-history__focus-title {
-  flex: 1;
-  min-width: 0;
+.island-history__bar-title {
   overflow: hidden;
   color: var(--color-text-primary);
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
+  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.island-history__focus-exit {
+.island-history__bar-actions {
   flex: none;
-  padding: var(--size-gap-1) var(--size-gap-2);
-  border: 0;
-  border-radius: var(--size-radius-sm);
-  background: color-mix(in srgb, var(--island-accent) 14%, transparent);
-  color: var(--island-accent);
-  font-size: var(--font-size-xs);
-  cursor: pointer;
-  &:hover, &:focus-visible { background: color-mix(in srgb, var(--island-accent) 24%, transparent); }
-}
-.island-history__focus-open {
-  flex: none;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  padding: var(--size-gap-1);
+  gap: var(--size-gap-1);
+}
+.island-history__icon-btn {
+  display: grid;
+  place-items: center;
+  width: var(--size-gap-8);
+  height: var(--size-gap-8);
+  padding: 0;
   border: 0;
   border-radius: var(--size-radius-sm);
   background: transparent;
@@ -420,21 +426,52 @@ html[data-theme-type='light'] {
   cursor: pointer;
   &:hover, &:focus-visible { color: var(--island-accent); background: color-mix(in srgb, var(--island-accent) 12%, transparent); }
 }
-// 关注态的任务面板：任务预览 / 计划预览 / 编辑与批准（不用打开工作台）。
+.island-history__focus-exit {
+  flex: none;
+  padding: var(--size-gap-1) var(--size-gap-2);
+  border: 0;
+  border-radius: var(--size-radius-sm);
+  background: color-mix(in srgb, var(--color-text-primary) 7%, transparent);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: 1.2;
+  cursor: pointer;
+  &:hover, &:focus-visible { color: var(--color-text-primary); background: color-mix(in srgb, var(--color-text-primary) 12%, transparent); }
+}
+// 关注态任务面板：信息区可滚动，操作区固定在底部（按钮不被滚动顶走）。
 .island-task-panel {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: var(--size-gap-2);
   min-width: 0;
-  max-height: 62%;
-  overflow-y: auto;
-  padding: var(--size-gap-2);
-  border-bottom: var(--style-stroke-width, 1px) solid var(--border-subtle);
+  max-height: 60%;
+  margin: var(--size-gap-2) var(--size-gap-3) 0;
+  border: var(--style-stroke-width, 1px) solid color-mix(in srgb, var(--color-text-primary) 12%, transparent);
+  border-radius: var(--size-radius-base);
+  background: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
+  overflow: hidden;
   user-select: text;
   // 编辑态（标题/说明/计划原文）给输入区留更多高度。
   &:has(.island-task-panel__plan-input),
-  &:has(.island-task-panel__notes-input) { max-height: 78%; }
+  &:has(.island-task-panel__notes-input) { max-height: 76%; }
+}
+.island-task-panel__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-2);
+  padding: var(--size-gap-2) var(--size-gap-3);
+}
+.island-task-panel__footer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-gap-2);
+  padding: var(--size-gap-2) var(--size-gap-3);
+  border-top: var(--style-stroke-width, 1px) solid var(--border-subtle);
+  background: color-mix(in srgb, var(--color-bg-primary) 45%, transparent);
 }
 .island-task-panel__head {
   display: flex;
@@ -466,8 +503,6 @@ html[data-theme-type='light'] {
 .island-task-panel__notes,
 .island-task-panel__excerpt {
   margin: 0;
-  max-height: var(--size-gap-16);
-  overflow-y: auto;
   color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
   line-height: 1.5;
@@ -520,6 +555,8 @@ html[data-theme-type='light'] {
 .island-task-panel__actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
   gap: var(--size-gap-2);
 }
 .island-task-panel__btn {
@@ -529,16 +566,19 @@ html[data-theme-type='light'] {
   padding: var(--size-gap-1) var(--size-gap-2);
   border: 0;
   border-radius: var(--size-radius-sm);
-  background: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
-  color: var(--color-text-primary);
+  background: color-mix(in srgb, var(--color-text-primary) 7%, transparent);
+  color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  line-height: 1.25;
   cursor: pointer;
-  &:hover, &:focus-visible { color: var(--island-accent); }
-  &:disabled { opacity: .5; cursor: default; }
+  &:hover, &:focus-visible { color: var(--color-text-primary); background: color-mix(in srgb, var(--color-text-primary) 12%, transparent); }
+  &:disabled { opacity: .42; cursor: default; }
   &.is-primary {
-    background: color-mix(in srgb, var(--island-accent) 18%, transparent);
-    color: var(--island-accent);
-    &:hover, &:focus-visible { background: color-mix(in srgb, var(--island-accent) 28%, transparent); }
+    padding-inline: var(--size-gap-3);
+    background: var(--island-accent);
+    color: var(--color-bg-primary);
+    &:hover, &:focus-visible { background: color-mix(in oklab, var(--island-accent) 84%, var(--color-text-primary)); color: var(--color-bg-primary); }
   }
 }
 .island-task-panel__title-input,
@@ -559,13 +599,6 @@ html[data-theme-type='light'] {
   &:focus-visible { outline: var(--style-stroke-width, 1px) solid var(--island-accent); outline-offset: calc(-1 * var(--style-stroke-width, 1px)); }
 }
 .island-task-panel__plan-input { font-family: var(--font-family-mono); }
-.island-history p.island-history__focus-hint {
-  align-self: flex-start;
-  margin: 0;
-  padding: 0 var(--size-gap-2);
-  color: var(--color-text-muted);
-  font-size: var(--font-size-xs);
-}
 .island-history small button {
   display: inline-flex;
   color: var(--color-text-muted);
@@ -578,10 +611,44 @@ html[data-theme-type='light'] {
   display: flex;
   flex-direction: column;
   gap: var(--size-gap-2);
-  padding-block: var(--size-gap-5);
+  padding: var(--size-gap-3);
 }
-.island-history p { align-self: flex-start; padding: var(--size-gap-2); margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.island-history p[data-role=user] { align-self: flex-end; color: var(--island-accent); background: color-mix(in srgb, var(--island-accent) 12%, transparent); border-radius: var(--size-radius-base); }
+.island-history [role=log] > p {
+  align-self: flex-start;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--size-gap-2) var(--size-gap-3);
+  border-radius: var(--size-radius-base);
+  background: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.island-history [role=log] > p[data-role=user] {
+  align-self: flex-end;
+  max-width: 88%;
+  color: var(--island-accent);
+  background: color-mix(in srgb, var(--island-accent) 14%, transparent);
+}
+.island-history [role=log] > p[data-kind=progress] {
+  align-self: flex-start;
+  padding: 0 var(--size-gap-1);
+  background: transparent;
+  color: var(--color-text-muted);
+}
+.island-history [role=log] > p.island-history__focus-hint,
+.island-history [role=log] > p.island-history__empty {
+  align-self: center;
+  max-width: 100%;
+  padding: var(--size-gap-2) 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  text-align: center;
+}
 // 检索结果的可点链接与任务建议动作：只出现在左侧历史里，和语音播报分开；
 // 任务类型由模型建议（学习计划/调研任务/行程规划…），不再一律叫学习计划。
 .island-history__links {
