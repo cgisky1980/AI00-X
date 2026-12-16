@@ -3,7 +3,7 @@ import type { Ticket } from '../src/tools/island/store/concierge'
 import type { DshMuxFrame } from '../src/infrastructure/api/service-api/DshAPI'
 
 const mocks = vi.hoisted(() => ({
-  invoke: vi.fn(), prompt: vi.fn(), create: vi.fn(), list: vi.fn(), verify: vi.fn(), ticket: {} as Ticket,
+  invoke: vi.fn(), prompt: vi.fn(), create: vi.fn(), list: vi.fn(), verify: vi.fn(), appendMessage: vi.fn(), ticket: {} as Ticket,
   frame: undefined as unknown as (frame: DshMuxFrame, rpc: string) => Promise<void>,
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
@@ -37,7 +37,9 @@ vi.mock('../src/tools/island/store/islandDispatch', () => ({
   isLocalEngineModel: () => false,
   takeDecisionLatency: () => undefined,
 }))
-vi.mock('../src/tools/island/store/islandTopicStore', () => ({ useIslandTopicStore: {} }))
+vi.mock('../src/tools/island/store/islandTopicStore', () => ({
+  useIslandTopicStore: { getState: () => ({ appendMessage: mocks.appendMessage, linkTask: vi.fn() }) },
+}))
 vi.mock('../src/tools/todo/store/todoStore', () => ({ useTodoStore: { getState: () => ({ loaded: true, data: { projects: [] } }) } }))
 vi.mock('../src/tools/island/store/conciergeStore', () => ({
   useConcierge: { getState: () => ({ desk: { tickets: [mocks.ticket] } }) },
@@ -256,4 +258,53 @@ it('操作已执行但界面文字无法核验（Qt 窗口 UIA 为空）：完�
   expect(mocks.ticket.result).toContain('核对')
   expect(mocks.ticket.result).toContain('刘潇')
   expect(mocks.ticket.result).not.toContain('已核验：')
+})
+
+it('验收未通过（如超时）时仍把界面代理查到的内容作为对话消息发布并口语汇报', async () => {
+  await startIslandCua('t', '看看群里在聊什么')
+  mocks.ticket.goal = { request: '看看群里在聊什么', criteria: [], topicId: 'topic-1' }
+  await mocks.frame({ type: 'session/assistant-stream', sessionId: 'session', live: { text: '群里在聊 **G1n state tuning**，说它很会根据上下文回答。\n\n已核验：G1n state tuning' } } as DshMuxFrame, 'rpc')
+  await tool('mcp__cua_driver__click', 'click', 'ok')
+  await tool('mcp__cua_driver__get_window_state', 'read', '顾真牛: G1n state tuning后 可以很好根据 context 里的信息进行回答')
+  mocks.verify.mockClear()
+  mocks.verify.mockRejectedValue(new Error('timeout'))
+  const lines: string[] = []
+  const unsubscribe = subscribeIslandCuaNarration(line => lines.push(line.text))
+  try {
+    await event('turn/end', {})
+  } finally {
+    unsubscribe()
+  }
+  expect(mocks.ticket.phase).toBe('done')
+  expect(mocks.ticket.result).toContain('G1n state tuning')
+  expect(lines.some(line => line.includes('G1n state tuning'))).toBe(true)
+  expect(lines.at(-1)).not.toContain('**')
+  expect(mocks.appendMessage).toHaveBeenCalledWith('topic-1', expect.objectContaining({
+    kind: 'chat', text: expect.stringContaining('G1n state tuning'),
+  }))
+})
+
+it('验收引文与界面文本仅空格差异也算匹配，并汇报代理正文内容', async () => {
+  await startIslandCua('t', '看看群里在聊什么')
+  mocks.ticket.goal = { request: '看看群里在聊什么', criteria: [], topicId: 'topic-1' }
+  await mocks.frame({ type: 'session/assistant-stream', sessionId: 'session', live: { text: '群里在聊 G1n state tuning，说它很会根据上下文回答。\n\n已核验：顾真牛：“G1n state tuning后 可以很好根据 context 里的信息进行回答”。' } } as DshMuxFrame, 'rpc')
+  await tool('mcp__cua_driver__get_window_state', 'read', 'window_id=1\n- Text "顾真牛"\n- Text "G1n  state tuning后 可以很好根据  context 里的信息进行回答。"')
+  mocks.verify.mockClear()
+  mocks.verify.mockResolvedValue({ text: JSON.stringify({
+    complete: true, evidenceId: 'read', quote: 'G1n state tuning后 可以很好根据 context 里的信息进行回答。', summary: '已看到群聊内容。',
+  }) })
+  const lines: string[] = []
+  const unsubscribe = subscribeIslandCuaNarration(line => lines.push(line.text))
+  try {
+    await event('turn/end', {})
+  } finally {
+    unsubscribe()
+  }
+  expect(mocks.verify).toHaveBeenCalledTimes(1)
+  expect(mocks.verify).toHaveBeenCalledWith(expect.objectContaining({ reasoningEffort: 'off' }))
+  expect(mocks.ticket.phase).toBe('done')
+  expect(mocks.ticket.result).toContain('群里在聊 G1n state tuning')
+  expect(mocks.ticket.result).not.toContain('已核验')
+  expect(lines.some(line => line.includes('群里在聊 G1n state tuning'))).toBe(true)
+  expect(mocks.appendMessage).toHaveBeenCalledWith('topic-1', expect.objectContaining({ kind: 'chat' }))
 })

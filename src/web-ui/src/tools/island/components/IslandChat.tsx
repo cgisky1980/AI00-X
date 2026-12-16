@@ -2384,13 +2384,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }, [desk.tickets])
   const notice = ticket?.cua && (ticket.phase === 'stopped' ? undefined : ticket.cua.approval
     ? `下一步需要确认：${ticket.cua.approval.reason ?? ticket.cua.approval.toolName}。你可以说允许或拒绝。`
-    : ticket.phase === 'done' ? ticket.result?.split('已核验：').at(-1)?.trim()
+    : ticket.phase === 'done' ? ticket.result?.trim()
     : ticket.phase === 'failed' ? ticket.notes.at(-1) : undefined)
   const recordedNotice = useRef('')
   useEffect(() => {
     if (!visible || !ticket || !notice || recordedNotice.current === ticket.id + notice) return
     recordedNotice.current = ticket.id + notice
-    if (!ticket.goal || ticket.cua?.approval) appendTopic(ticket.goal?.topicId ?? useIslandTopicStore.getState().timeline.id,
+    const topicId = ticket.goal?.topicId ?? useIslandTopicStore.getState().timeline.id
+    // 完成/失败结果已由界面代理直接以 chat 消息发布：最后一条已是同一段话就不再重复追加。
+    const messages = useIslandTopicStore.getState().getTopic(topicId)?.messages ?? []
+    const last = [...messages].reverse().find(message => message.kind !== 'progress')
+    if (last && last.text.trim() === notice.trim()) return
+    if (!ticket.goal || ticket.cua?.approval) appendTopic(topicId,
       { role: 'assistant', source: '系统', kind: 'action', text: notice })
   }, [visible, ticket, notice])
   useEffect(() => {

@@ -145,6 +145,9 @@ export function useIslandVoice(
     if (!persona.speak || !isTauri()) return
     const line = text.trim()
     if (!line) return
+    // 按句切成 TTS 友好片段：长汇报一句一句播，字幕逐句跟随，不被长度上限截断。
+    const parts = speechLines(line, 'neutral').map(segment => segment.text)
+    if (!parts.length) return
     // 用户正按住说话/等转写时绝不能 cancel（会把麦克风请求一起取消，导致「停止」说不出去）；
     // 普通步骤播报让路，停止/确认/完成等关键句等这次语音输入结束再补播。
     if (request.current) {
@@ -153,9 +156,11 @@ export function useIslandVoice(
     }
     deferredAnnounce.current = null
     if (options?.interrupt || !announcing.current) cancel()
-    announceQueue.current.push(line)
-    // 工具调用很快时只保留最新的几步，避免播报严重滞后于实际操作。
-    if (announceQueue.current.length > 8) announceQueue.current.splice(0, announceQueue.current.length - 8)
+    announceQueue.current.push(...parts)
+    // 工具调用很快时只保留最新的几步，避免播报严重滞后于实际操作；
+    // 最终汇报（interrupt）分段较多，放宽上限避免结尾被裁掉。
+    const cap = options?.interrupt ? 24 : 8
+    if (announceQueue.current.length > cap) announceQueue.current.splice(0, announceQueue.current.length - cap)
     if (announcing.current && session.current) return
     const controller = new AbortController()
     session.current = controller
