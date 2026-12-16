@@ -572,18 +572,6 @@ html[data-theme-type='light'] {
   font-size: var(--font-size-xs);
   &:hover, &:focus-visible { color: var(--island-accent); }
 }
-.island-history-panel .island-history::before {
-  content: '';
-  position: absolute;
-  inset-block-start: var(--size-gap-3);
-  inset-inline: var(--size-gap-3);
-  height: var(--size-gap-5);
-  z-index: var(--z-decoration);
-  backdrop-filter: var(--blur-subtle);
-  background: linear-gradient(to bottom, var(--color-bg-primary), transparent);
-  mask-image: linear-gradient(to bottom, var(--color-bg-primary), transparent);
-  pointer-events: none;
-}
 .island-history [role=log] {
   min-height: 0;
   overflow-y: auto;
