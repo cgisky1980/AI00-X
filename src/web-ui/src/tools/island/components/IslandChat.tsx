@@ -45,7 +45,7 @@ import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench, islandTicketKind, liveIslandTickets, type IslandTicketKind } from '../store/conciergeWorkbench'
 import { useWorkbenches } from '@/infrastructure/plugins/workbenchRegistry'
 import { runIslandNotice, useIslandNoticeStore } from '../store/islandNoticeStore'
-import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, windowAttachmentKind, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshApproval, dshSession, foldEvents } from '@/infrastructure/api/service-api/DshAPI'
@@ -56,7 +56,7 @@ import { parsePlanGoal, parsePlanSteps } from '@/tools/todo/utils/planStructure'
 import { diffPlanSteps, type PlanStepDiff } from '@/tools/todo/utils/planEdit'
 import { hasFailedVerify, parseAcceptance, parseVerifyRecord } from '@/tools/todo/utils/planAcceptance'
 import { continueTaskRun } from '@/tools/todo/utils/continueRun'
-import { launchLocalTarget, localIntent, routeIslandInput, type LaunchTarget } from '../store/desktop'
+import { launchLocalTarget, localIntent, routeIslandInput, type IslandRoute, type LaunchTarget } from '../store/desktop'
 import { useIslandVoice } from '../hooks/useIslandVoice'
 import { islandGestureRequest, requestedGesture } from '../store/islandGestures'
 import { askKeyOf, useIslandAskStore } from '../store/islandAskStore'
@@ -65,6 +65,8 @@ import { matchIslandAsk } from '../store/islandAskMatcher'
 import { getIslandAskQueue, type IslandAsk } from './IslandQuestion'
 import {
   answerIslandCua,
+  startIslandCua,
+  stopIslandCua,
 } from '../store/islandCua'
 
 
@@ -1815,6 +1817,37 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 先判意图，再解析对应动作的参数。
     const turn = beginTurn()
     const { materials, history } = turn
+    /** 本轮窗口附件的目标窗口：有它时界面操作直接锁定该窗口，且不再把动作送去工作台。 */
+    const attachedWindow = materials.filter(item => item.window).at(-1)?.window
+    /** 建岛内界面操作票据并启动 CUA（目标门禁/会话都在 startIslandCua 内处理）。 */
+    const runUiTask = async (
+      local: Extract<IslandRoute, { kind: 'uiTask' }>,
+      projectId: string | undefined,
+      steps: string[] = [],
+    ) => {
+      const outcome = submit(baseDesk, text, source, { request: requestId, intent, local })
+      const created = outcome.desk.tickets.find(item => !baseDesk.tickets.some(old => old.id === item.id))
+      if (created) created.goal = { request: text, criteria: steps, topicId: turn.topicId }
+      const reply = await finish(baseDesk, outcome, source, turn.topicId, 'action', false, materials, history)
+      if (!created || useConcierge.getState().desk.tickets.some(item => item.id === created.id && item.phase === 'stopped')) {
+        return { ...reply, handled: true }
+      }
+      select(created.id)
+      try {
+        const status = await startIslandCua(created.id, [text, ...steps].join('\n'), projectId, attachedWindow?.windowId)
+        if (status === 'failed') {
+          const current = useConcierge.getState().desk.tickets.find(item => item.id === created.id)
+          return { ...clarify(current?.waiting || current?.notes.at(-1) || '界面操作启动失败。', turn.topicId), handled: true }
+        }
+        if (status === 'confirm') {
+          const current = useConcierge.getState().desk.tickets.find(item => item.id === created.id)
+          return { ...clarify(current?.waiting || '你想操作哪个窗口？', turn.topicId), handled: true }
+        }
+      } catch {
+        return { ...clarify('界面操作启动失败，请重试。', turn.topicId), handled: true }
+      }
+      return { ...reply, handled: true }
+    }
     // 窗口附件在意图路由/决策前预读：UIA 正文优先，读不到就截窗口图交远端视觉提取可见文字，
     // 决策模型与最终回答都能看到窗口里实际写了什么，不再把「最新那个问题」当缺参追问。
     const windowRead = materials.some(item => item.window) && !facets.clockQuestion
@@ -1894,14 +1927,19 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
     }
     // 明确的本地启动优先处理：零 LLM，不让决策模型把「打开浏览器」「打开记事本」
-    // 解释成「打开哪个网站」或「桌面操作已暂停」。带附件/正在补参数时跳过，避免误启动。
-    const earlyRoute = !pending && !materials.length && !answering && !targetUrl ? await routeIslandInput(text, intent) : undefined
+    // 解释成「打开哪个网站」或「桌面操作已暂停」。带附件/正在补参数时跳过，避免误启动；
+    // 唯一例外是窗口附件：窗口上的界面操作（点击/输入/发送消息）走本地 uiTask，直接交 CUA。
+    const rawEarlyRoute = !pending && (!materials.length || Boolean(attachedWindow)) && !answering && !targetUrl
+      ? await routeIslandInput(text, intent)
+      : undefined
+    const earlyRoute = attachedWindow && rawEarlyRoute && rawEarlyRoute.kind !== 'uiTask' ? undefined : rawEarlyRoute
     const directRoute = isDirectLocalRoute(text, earlyRoute)
     if (directRoute && earlyRoute) {
       if (source === '语音') {
         const local = localIntent(earlyRoute)
         recordIslandIntent({ source: local.source, label: local.label, confidence: local.confidence, latencyMs: local.latencyMs })
       }
+      if (earlyRoute.kind === 'uiTask') return runUiTask(earlyRoute, undefined)
       const outcome = submit(baseDesk, text, source, { request: requestId, intent, local: earlyRoute })
       const reply = await finish(baseDesk, outcome, source, turn.topicId, 'action', false, materials, history)
       return { ...reply, handled: true }
@@ -1920,7 +1958,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       const tasks = useTodoStore.getState().data.tasks.filter(task =>
         linkedTaskIds.includes(task.id) && task.origin === 'workbench' && !task.archivedAt && !task.completedAt)
       const result = resolveJevDecision({
-        text: routedText, hasMaterials: materials.length > 0, guess, tasks, linkedTaskIds,
+        text: routedText, hasMaterials: materials.length > 0, windowAttachment: Boolean(attachedWindow), guess, tasks, linkedTaskIds,
         locale: currentLanguage, pending: pending?.kind,
       })
       const { hint } = result
@@ -1945,6 +1983,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       if (facets.clockQuestion && !decision) decision = { kind: 'qa', steps: [] }
       // 只要代码片段/算法示例：4B 决策仍会送工作台（提示词排除条款实测无效），宿主直接走聊天。
       if (facets.codeSnippet && !decision) decision = { kind: 'qa', steps: [] }
+      // 窗口附件 + JEV 判为界面动作/委托：直接按窗口操作处理，不再等决策模型，
+      // 更不能落进 delegate 新建工作台任务（实测 delegate 0.89 后本地/远端失败白等 14s）。
+      if (!decision && attachedWindow && (hint === 'desktop' || hint === 'delegate')) {
+        decision = { kind: 'desktop', steps: [] }
+      }
       // 窗口附件已预读完（或已拿到明确的读取失败原因）：文本分类器因缺少指代判 clarify
       // （如「帮我回答这个窗口里最新那个问题」）时直接走问答，用窗口内容作答，
       // 不再让决策模型反问「你指哪个问题」或把它误送成新任务。
@@ -2065,6 +2108,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         return { ...clarify('这次请求没有完成，原话已保留。' + String(error), turn.topicId), retry: true }
       }
     }
+    // 有窗口附件时把动作类决策统一收口为桌面操作（岛内 CUA 操作该窗口），绝不送去工作台。
+    if (decision) {
+      const kind = windowAttachmentKind(decision.kind, Boolean(attachedWindow))
+      if (kind !== decision.kind) decision = { ...decision, kind: kind as Decision['kind'], steps: decision.steps ?? [] }
+    }
     // 城市时间问题：宿主已在上下文注入世界主要城市当前时间，直接问答，不能联网检索。
     if (facets.clockQuestion && (!decision || decision.kind === 'search')) {
       decision = { kind: 'qa', steps: [] }
@@ -2144,9 +2192,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       })
       return { text: '', speak: false, handled: true }
     }
-    if (decision?.kind === 'desktop') return clarify(decision.question || '原生桌面操作目前还没有开放，我无法直接控制本机应用或系统设置；可以把要处理的内容或网址发给我。', turn.topicId)
     const data = useTodoStore.getState().data
     const project = decision?.projectId ? data.projects.find(p => p.id === decision.projectId) : undefined
+    if (decision?.kind === 'desktop') {
+      // 原生桌面窗口操作：走岛内 CUA（有窗口附件时锁定该窗口，否则采集当前前台窗口）。
+      return runUiTask({
+        kind: 'uiTask', requestId, text,
+        message: '正在准备界面操作。',
+      }, project?.id, decision.steps ?? [])
+    }
     if (decision?.kind === 'clarify') {
       // 记下这次追问：下一句如果是在补充信息，就接回原请求（base），不再当成新问题。
       pendingClarify.current = { topicId: turn.topicId, base: answering ? pendingAnswer.base : text, question: decision.question!, hint: resolvedHint }
@@ -2173,7 +2227,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       useTodoStore.getState().updateTask(task.id, { notes: [task.notes, text].filter(Boolean).join('\n') })
       return clarify(t('islandTasks.saved', { title: task.title }), turn.topicId)
     }
-    if (route?.kind === 'uiStop') return clarify(t('islandTasks.pick'), turn.topicId)
+    if (route?.kind === 'uiStop') {
+      const activeCua = baseDesk.tickets.find(item => item.cua && item.phase !== 'stopped' && item.phase !== 'failed' && item.phase !== 'done')
+      if (activeCua) {
+        await stopIslandCua(activeCua.id)
+        return clarify('已停止当前界面操作；任务没有停。', turn.topicId)
+      }
+      return clarify(route.message || t('islandTasks.pick'), turn.topicId)
+    }
     if (route && route.kind !== 'none') {
       if (source === '语音') {
         const local = localIntent(route)
@@ -2184,6 +2245,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           latencyMs: local.latencyMs,
         })
       }
+      if (route.kind === 'uiTask') return runUiTask(route, project?.id, decision?.steps ?? [])
       const outcome = submit(baseDesk, text, source, { request: requestId, intent, local: route, project })
       // 临时桌面命令的回执统一记为 action；普通问句/状态说明仍走 chat。
       const reply = await finish(baseDesk, outcome, source, turn.topicId, 'action', false, materials, history)

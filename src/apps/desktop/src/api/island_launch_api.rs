@@ -122,8 +122,11 @@ fn route_blocking(app: &AppHandle, input: IslandRouteInput) -> Result<IslandRout
                     _ => None,
                 });
             let message = match &launch {
-                Some(target) => format!("会先打开「{}」，再把界面操作交给工作台。", target.label),
-                None => "这句需要观察当前界面，已交给工作台界面代理。".to_string(),
+                Some(target) => format!(
+                    "会先打开「{}」，再把界面操作交给岛内界面代理。",
+                    target.label
+                ),
+                None => "这句需要观察当前界面，已交给岛内界面代理。".to_string(),
             };
             Ok(IslandRoute::UiTask {
                 request_id: new_request_id(),

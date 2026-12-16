@@ -57,6 +57,8 @@ export function clarificationSlot(guess: TextIntent | undefined, taskCount: numb
 export interface JevDecisionInput {
   text: string
   hasMaterials: boolean
+  /** 本轮附件里有窗口（窗口附件应走界面操作/CUA，而不是由材料规则强制降级成 QA）。 */
+  windowAttachment?: boolean
   tasks: readonly { id: string; title: string }[]
   linkedTaskIds?: readonly string[]
   locale?: string
@@ -127,7 +129,7 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     return { hint: 'qa', reason: 'no-pending-action' }
   }
   if (label === 'qa') return { hint: 'qa', reason: 'semantic-chat' }
-  if (input.hasMaterials && (label === 'search' || label === 'desktop')) {
+  if (input.hasMaterials && !input.windowAttachment && (label === 'search' || label === 'desktop')) {
     return { hint: 'qa', reason: 'local-materials' }
   }
   if (label === 'clarify' || (completeness?.label === 'missing' && confident(completeness.confidence, 0.70))) {
@@ -189,6 +191,15 @@ export function resolveJevDecision(input: JevDecisionInput): JevDecision {
   if (!guess) return { hint: MODEL_HINT, reason: 'unavailable' }
   if (guess.semantic) return semanticDecision(input, guess, guess.semantic)
   return { hint: MODEL_HINT, reason: 'missing-semantic' }
+}
+
+/**
+ * 窗口附件在场时的调度收口：窗口操作类决策（desktop）与工作台委托（delegate）
+ * 一律归为 desktop，由岛内 CUA 直接操作该窗口，绝不再新建工作台任务。
+ */
+export function windowAttachmentKind(kind: string, windowAttached: boolean): string {
+  if (!windowAttached) return kind
+  return kind === 'delegate' || kind === 'desktop' ? 'desktop' : kind
 }
 
 /** 导航 URL 规范化：仅接受 http(s) 与裸域名，不能按品牌推断地址。 */

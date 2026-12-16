@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  allowChatSearch, clarificationSlot, navigationUrl, resolveJevDecision, type TextIntent,
+  allowChatSearch, clarificationSlot, navigationUrl, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -113,6 +113,23 @@ describe('版本化语义头', () => {
       expect(resolveJevDecision({ ...base, hasMaterials: true,
         guess: { ...guess, semantic: dimension(label) } }).hint).toBe('qa')
     }
+  })
+
+  it('窗口附件在场时界面操作保留 desktop，且动作/委托统一收口为 desktop', () => {
+    expect(resolveJevDecision({
+      ...base, hasMaterials: true, windowAttachment: true,
+      guess: { ...guess, semantic: dimension('desktop') },
+    }).hint).toBe('desktop')
+    // 其它材料（截图/选区/文件）仍按本地材料降级问答，不受窗口附件规则影响。
+    expect(resolveJevDecision({
+      ...base, hasMaterials: true, windowAttachment: false,
+      guess: { ...guess, semantic: dimension('desktop') },
+    }).hint).toBe('qa')
+    expect(windowAttachmentKind('desktop', true)).toBe('desktop')
+    expect(windowAttachmentKind('delegate', true)).toBe('desktop')
+    expect(windowAttachmentKind('qa', true)).toBe('qa')
+    expect(windowAttachmentKind('search', true)).toBe('search')
+    expect(windowAttachmentKind('delegate', false)).toBe('delegate')
   })
 
   it('自然语言原文不能触发工具，中文辅助头不参与外语回退', () => {
