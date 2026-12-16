@@ -43,6 +43,33 @@ const LEGACY_REMOTE = "ai00-salvo";
  *  listModels 通告的值一致，否则引擎会按 32k 保守值判定「窗口变小」并拒绝切换。 */
 const ADVERTISED_CONTEXT = new Map();
 
+/** 网关目录下发的思考能力元数据备忘（id → { efforts:[{id,name}], defaultEffort? }）。 */
+const ADVERTISED_REASONING = new Map();
+
+/** 思考档位显示名（与工作台选择器一致）。 */
+const REASONING_LABELS = {
+  off: "关闭",
+  minimal: "极低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  max: "最高",
+};
+
+/** 服务端 reasoning 元数据 `{efforts:[id...], default}` → 引擎 adapter 形状。 */
+function normalizeReasoning(raw) {
+  if (!raw || !Array.isArray(raw.efforts)) return null;
+  const efforts = raw.efforts
+    .filter((id) => typeof id === "string" && id.trim())
+    .map((id) => ({ id, name: REASONING_LABELS[id] ?? id }));
+  if (efforts.length === 0) return null;
+  const def = typeof raw.default === "string" ? raw.default.trim() : "";
+  return {
+    efforts,
+    ...(def && efforts.some((e) => e.id === def) ? { defaultEffort: def } : {}),
+  };
+}
+
 /** 内部保留 id：不在弹层通告，但 resolveModel 需要容量映射
  * （research_worker 经 agentOptions 钉 ai00-auto 走 SmartRouter）。 */
 const INTERNAL_MODELS = [
@@ -800,12 +827,16 @@ class Ai00XAdapter {
           .map((m) => {
             if (m.contextWindow) ADVERTISED_CONTEXT.set(m.id, m.contextWindow);
             else ADVERTISED_CONTEXT.delete(m.id);
+            const reasoning = normalizeReasoning(m.reasoning);
+            if (reasoning) ADVERTISED_REASONING.set(m.id, reasoning);
+            else ADVERTISED_REASONING.delete(m.id);
             return {
               provider: PROVIDER,
               id: m.id,
               name: m.name || m.id,
               inputModalities: modelSupportsImages(m.id) ? ["text", "image"] : ["text"],
               ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+              ...(reasoning ? { reasoning } : {}),
             };
           });
         return [...base, ...extra];
@@ -827,16 +858,20 @@ class Ai00XAdapter {
     // contextWindow = 引擎压缩预算的容量来源（缺失则压缩对该路由不生效）。
     const isLocal = id.startsWith("local-model:") || id.startsWith("gguf-local:");
     if (isLocal && !ADVERTISED_CONTEXT.has(id)) await this.listModels();
+    // ai00s 子模型的思考档位元数据由网关目录下发，未缓存时先拉一次目录
+    if (id.startsWith("ai00s:") && !ADVERTISED_REASONING.has(id)) await this.listModels();
     const fallbackContext = isLocal
       ? undefined
       : id.startsWith("ai00s:") ? 128000 : 32768;
     const contextWindow = known?.contextWindow ?? ADVERTISED_CONTEXT.get(id) ?? fallbackContext;
+    const reasoning = ADVERTISED_REASONING.get(id);
     return {
       provider,
       id,
       name,
       inputModalities: modelSupportsImages(id) ? ["text", "image"] : ["text"],
       ...(contextWindow ? { context: { contextWindow } } : {}),
+      ...(reasoning ? { reasoning } : {}),
     };
   }
 
@@ -861,6 +896,9 @@ class Ai00XAdapter {
         : {}),
       ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
       ...(options.stop && options.stop.length > 0 ? { stop: options.stop } : {}),
+      // 思考程度：引擎按模型 reasoning 元数据选出的档位（off/low/...），
+      // 服务端按模型能力归一化为 reasoning_effort / enable_thinking=false。
+      ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
     });
 
     let body;

@@ -203,6 +203,11 @@ export interface Ai00sModelInfo {
   discountEligible?: boolean;
   /** 当前套餐是否不可用（true=锁定，需升级套餐） */
   locked?: boolean;
+  /** 思考能力元数据（服务端下发）：可选档位与默认档位；未配置 = 不支持前端设置思考程度 */
+  reasoning?: {
+    efforts: string[];
+    default?: string;
+  } | null;
 }
 
 let cachedAi00sModels: Ai00sModelInfo[] | null = null;
@@ -309,6 +314,8 @@ interface RawAi00sModel {
   discount_eligible?: boolean;
   /** 当前套餐是否不可用（true=锁定） */
   locked?: boolean;
+  /** 思考能力元数据（服务端下发） */
+  reasoning?: { efforts?: string[]; default?: string } | null;
   pricing?: { input?: number; output?: number; cached?: number; currency?: string } | null;
   free_quota?: {
     daily_request_limit?: number;
@@ -348,6 +355,12 @@ async function fetchAi00sModelsRemote(): Promise<Ai00sModelInfo[]> {
       if (m.promo_discount !== undefined) info.promoDiscount = m.promo_discount;
       if (m.discount_eligible !== undefined) info.discountEligible = m.discount_eligible;
       if (m.locked !== undefined) info.locked = m.locked;
+      if (m.reasoning && Array.isArray(m.reasoning.efforts) && m.reasoning.efforts.length > 0) {
+        info.reasoning = {
+          efforts: m.reasoning.efforts.filter((e): e is string => typeof e === 'string' && e.length > 0),
+          ...(m.reasoning.default ? { default: m.reasoning.default } : {}),
+        };
+      }
       if (m.pricing) {
         info.pricing = {
           input: m.pricing.input ?? 0,

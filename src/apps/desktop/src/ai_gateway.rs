@@ -232,7 +232,14 @@ fn configured_ai00s_refs(ai: &ai00_x_core::service::config::AIConfig) -> Vec<Str
 /// 注意：**不再按 `locked` 过滤**（2026-11-08 用户要求「模型先都别上锁」）。
 /// 是否可用交由服务端在真正调用时判定（未授权会返回 401/额度错误，UI 有人话提示）；
 /// 过滤掉则引擎目录里根本没有该模型，选择器直接少项、用户误以为服务器没有。
-async fn fetch_remote_ai00s_models(base_url: &str) -> Vec<(String, String)> {
+/// 服务端模型目录条目：(子模型 id, 展示名, 思考能力元数据 `reasoning`)。
+struct RemoteAi00sModel {
+    id: String,
+    name: String,
+    reasoning: Option<Value>,
+}
+
+async fn fetch_remote_ai00s_models(base_url: &str) -> Vec<RemoteAi00sModel> {
     let url = format!("{}/ai00-s/api/ai/models", base_url.trim_end_matches('/'));
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
@@ -268,7 +275,12 @@ async fn fetch_remote_ai00s_models(base_url: &str) -> Vec<(String, String)> {
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or(&id)
                         .to_string();
-                    Some((id, name))
+                    let reasoning = m.get("reasoning").filter(|v| v.is_object()).cloned();
+                    Some(RemoteAi00sModel {
+                        id,
+                        name,
+                        reasoning,
+                    })
                 })
                 .collect()
         })
@@ -314,7 +326,7 @@ async fn list_models(res: &mut Response) {
             {
                 None
             } else {
-                Some(server_models.iter().map(|(id, _)| id.clone()).collect())
+                Some(server_models.iter().map(|m| m.id.clone()).collect())
             };
             for sub in configured_ai00s_refs(&config.ai) {
                 let name = sub.strip_prefix("ai00s:").unwrap_or(&sub).to_string();
@@ -326,28 +338,40 @@ async fn list_models(res: &mut Response) {
                         continue;
                     }
                 }
-                data.push(json!({
+                let mut item = json!({
                     "id": sub,
                     "object": "model",
                     "name": name,
                     "contextWindow": ai00s_cw,
                     "owned_by": "ai00-x",
-                }));
+                });
+                if let Some(reasoning) = server_models
+                    .iter()
+                    .find(|m| m.id == name)
+                    .and_then(|m| m.reasoning.clone())
+                {
+                    item["reasoning"] = reasoning;
+                }
+                data.push(item);
             }
             // 服务端目录补通告：本机配置没绑定的子模型（未锁定）也要可选，
             // 否则选择器里看不到 / 引擎拒绝会话模型。
-            for (sub_id, display) in &server_models {
-                let ref_id = format!("ai00s:{sub_id}");
+            for remote in &server_models {
+                let ref_id = format!("ai00s:{}", remote.id);
                 if data.iter().any(|v| v["id"] == ref_id) {
                     continue;
                 }
-                data.push(json!({
+                let mut item = json!({
                     "id": ref_id,
                     "object": "model",
-                    "name": display,
+                    "name": remote.name,
                     "contextWindow": ai00s_cw,
                     "owned_by": "ai00-x",
-                }));
+                });
+                if let Some(reasoning) = &remote.reasoning {
+                    item["reasoning"] = reasoning.clone();
+                }
+                data.push(item);
             }
             for m in &config.ai.models {
                 // "ai00s" 裸别名条目与 AI00-API 入口语义重叠，不下发

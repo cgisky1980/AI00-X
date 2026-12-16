@@ -2,7 +2,7 @@ use crate::client::quirks::apply_openai_compatible_reasoning_fields;
 use crate::client::utils::{dedupe_remote_models, normalize_base_url_for_discovery};
 use crate::client::AIClient;
 use crate::providers::shared;
-use crate::types::RemoteModelInfo;
+use crate::types::{ReasoningMode, RemoteModelInfo};
 use anyhow::Result;
 use reqwest::RequestBuilder;
 use serde::Deserialize;
@@ -32,7 +32,37 @@ pub(crate) fn apply_reasoning_fields(
     client: &AIClient,
     url: &str,
 ) {
-    apply_openai_compatible_reasoning_fields(request_body, client.config.reasoning_mode, url);
+    // Ai00-S 网关：思考开走 enable_thinking，思考关用统一档位 reasoning_effort=off
+    // （服务端按模型能力归一化为上游字段），不能走通用 `thinking:{type}` 分支。
+    if client.config.format.eq_ignore_ascii_case("ai00s") {
+        match client.config.reasoning_mode {
+            ReasoningMode::Default => {}
+            ReasoningMode::Disabled => {
+                request_body["reasoning_effort"] = serde_json::json!("off");
+            }
+            ReasoningMode::Enabled | ReasoningMode::Adaptive => {
+                request_body["enable_thinking"] = serde_json::json!(true);
+            }
+        }
+    } else {
+        apply_openai_compatible_reasoning_fields(request_body, client.config.reasoning_mode, url);
+    }
+    // 明确配置的思考档位 / 预算上限（ai00s 与其它 OpenAI 兼容上游通用）
+    if let Some(effort) = client
+        .config
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        request_body["reasoning_effort"] = serde_json::json!(effort);
+        if let Some(obj) = request_body.as_object_mut() {
+            obj.remove("enable_thinking");
+        }
+    }
+    if let Some(budget) = client.config.thinking_budget_tokens {
+        request_body["thinking_budget"] = serde_json::json!(budget);
+    }
 }
 
 pub(crate) fn resolve_models_url(client: &AIClient) -> String {
