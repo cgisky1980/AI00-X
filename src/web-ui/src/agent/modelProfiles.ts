@@ -67,7 +67,7 @@ export const MODEL_SPARK = 'local-model:spark-x2.6-4b-q8';
 export const MODEL_AUTO = 'ai00-auto';
 
 /** 内置组合钉住的远端模型（AI00-API 目录里的公开模型 id）。 */
-export const REMOTE_DEEPSEEK = 'ai00s:deepseek-v4.1-flash';
+export const REMOTE_DEEPSEEK = 'ai00s:deepseek-v4.1-flash-1214';
 export const REMOTE_QWEN = 'ai00s:qwen4-35b-a3b';
 
 /**

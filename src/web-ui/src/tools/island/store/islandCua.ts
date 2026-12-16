@@ -880,7 +880,7 @@ async function resolveIslandCuaModel(): Promise<string | undefined> {
   try {
     const { groups } = await dshSession.models('island-cua')
     const ids = groups.flatMap(group => group.models.map(model => model.id))
-    for (const preferred of ['ai00s:deepseek-v4.1-flash', 'ai00s:qwen4-35b-a3b', 'ai00s:deepseek-v4.1-flash-1214']) {
+    for (const preferred of ['ai00s:deepseek-v4.1-flash-1214', 'ai00s:qwen4-35b-a3b']) {
       if (ids.includes(preferred)) return preferred
     }
     const remote = ids.find(id => id.startsWith('ai00s:') || id === 'ai00-api')
@@ -958,15 +958,18 @@ export async function startIslandCua(
   }
 
   const scopeStarted = performance.now()
-  const refs: ScopeRefs = windowId && ticket.cua?.scope
-    // 用户已明确点选窗口：沿用已分析结果，不再调用模型。
-    ? {
-        reasons: ticket.cua.scope.reasons,
-        windowRef: 'current',
-        projectRef: ticket.cua.scope.projectRef,
-        fileRef: ticket.cua.scope.fileRef,
-        missing: ticket.cua.scope.missing,
-      }
+  const refs: ScopeRefs = windowId
+    // 已带窗口附件/已明确点选窗口：窗口已锁定，不再花 ~6s 调模型做范围分析；
+    // 只保留本地规则的「当前项目/这个文件」检查（必要时再进入目标门禁确认）。
+    ? (ticket.cua?.scope
+        ? {
+            reasons: ticket.cua.scope.reasons,
+            windowRef: 'current',
+            projectRef: ticket.cua.scope.projectRef,
+            fileRef: ticket.cua.scope.fileRef,
+            missing: ticket.cua.scope.missing,
+          }
+        : { ...detectScopeRefs(text), windowRef: 'current' })
     : await analyzeCuaScope(text)
   const scopeMs = Math.round(performance.now() - scopeStarted)
   let resolvedWindow = Boolean(windowId)
