@@ -90,6 +90,65 @@ it('口头补充窗口后接回原指令，只启动一次', async () => {
   expect(mocks.prompt).toHaveBeenCalledWith('session', expect.stringContaining(original), { requestId: 't' })
 })
 
+it('口令点名 QQ 且有多个同名窗口：自动挑主窗口启动，不追问「要操作哪个窗口」', async () => {
+  mocks.invoke.mockImplementation(async command => command === 'island_list_windows'
+    ? [
+      { windowId: 'qq-chat', title: 'QQ', processName: 'QQ.exe', className: 'ChatWnd', rect: { left: 0, top: 0, width: 520, height: 420 } },
+      { windowId: 'qq-main', title: 'QQ', processName: 'QQ.exe', className: 'MainWnd', rect: { left: 0, top: 0, width: 1020, height: 760 } },
+    ]
+    : command === 'island_cua_workspace' ? 'C:/island'
+    : { windowId: 'qq-main', title: 'QQ', rect: { left: 0, top: 0, width: 1020, height: 760 } })
+  expect(await startIslandCua('t', '到QQ里面找一下RWKV技术研发群发一句hello')).toBe('started')
+  expect(mocks.invoke).toHaveBeenCalledWith('island_capture_window', { windowId: 'qq-main' })
+  expect(mocks.create).toHaveBeenCalledTimes(1)
+})
+
+it('点名微信但窗口一时不在列表：唤起微信后自动重试匹配并启动，不追问', async () => {
+  let listed = 0
+  mocks.invoke.mockImplementation(async command => {
+    if (command === 'island_list_windows') {
+      listed += 1
+      return listed === 1 ? [] : [
+        { windowId: 'wx-main', title: '微信', processName: 'Weixin.exe', className: 'mmui::MainWindow', rect: { left: 0, top: 0, width: 1200, height: 860 } },
+      ]
+    }
+    if (command === 'island_focus_app') return { ok: true, message: '已切换到正在运行的「微信」。', target: '微信' }
+    if (command === 'island_cua_workspace') return 'C:/island'
+    return { windowId: 'wx-main', title: '微信', rect: { left: 0, top: 0, width: 1200, height: 860 } }
+  })
+  expect(await startIslandCua('t', '找下微信窗口然后找一下刘潇')).toBe('started')
+  expect(mocks.invoke).toHaveBeenCalledWith('island_focus_app', { request: { query: '微信' } })
+  expect(mocks.invoke).toHaveBeenCalledWith('island_capture_window', { windowId: 'wx-main' })
+  expect(mocks.prompt).toHaveBeenCalledWith('session', expect.stringContaining('找下微信窗口然后找一下刘潇'), { requestId: 't' })
+})
+
+it('点名微信但找不到窗口：直接说微信窗口没找到，不泛问要操作哪个窗口', async () => {
+  mocks.invoke.mockImplementation(async command => {
+    if (command === 'island_list_windows') return []
+    if (command === 'island_focus_app') return { ok: false, message: '没有找到应用「微信」。' }
+    if (command === 'island_cua_workspace') return 'C:/island'
+    return { windowId: '1', title: '桌面', rect: { left: 0, top: 0, width: 800, height: 600 } }
+  })
+  expect(await startIslandCua('t', '找下微信窗口然后找一下刘潇')).toBe('confirm')
+  expect(mocks.create).not.toHaveBeenCalled()
+  expect(mocks.ticket.waiting).toContain('没有找到微信窗口')
+  expect(mocks.ticket.waiting).not.toBe('要操作哪个窗口？')
+})
+
+it('追问后回答「微信」仍找不到窗口：明确说微信窗口没打开，不列无关候选', async () => {
+  mocks.invoke.mockImplementation(async command => {
+    if (command === 'island_list_windows') {
+      return [{ windowId: 'chrome', title: 'YouTube - Google Chrome', processName: 'chrome.exe', rect: { left: 0, top: 0, width: 1000, height: 700 } }]
+    }
+    if (command === 'island_focus_app') return { ok: false, message: '没有找到应用「微信」。' }
+    if (command === 'island_cua_workspace') return 'C:/island'
+    return { windowId: '1', title: '浏览器', rect: { left: 0, top: 0, width: 800, height: 600 } }
+  })
+  expect(await startIslandCua('t', '点击另一个窗口的按钮')).toBe('confirm')
+  expect(await answerIslandCua(mocks.ticket, '微信。')).toContain('还没有找到微信窗口')
+  expect(mocks.create).not.toHaveBeenCalled()
+})
+
 it.each([true, false])('建会话超时后按请求目录恢复，空会话=%s', async blank => {
   mocks.create.mockImplementationOnce(async (_dir, _preset, _model, recover) =>
     (await recover(Error('signal timed out'))).sessionId)

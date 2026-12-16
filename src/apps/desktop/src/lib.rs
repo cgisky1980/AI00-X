@@ -546,6 +546,7 @@ pub async fn run() {
             api::jev_api::jev_classify_island,
             api::jev_api::jev_classify_emotion,
             island_route_input,
+            island_focus_app,
             island_capture_context,
             island_list_windows,
             island_capture_window,

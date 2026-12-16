@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  allowChatSearch, clarificationSlot, islandEngineModel, isLocalEngineModel, matchWindowsByMention, navigationUrl, resolveJevDecision, windowAttachmentKind, type TextIntent,
+  allowChatSearch, clarificationSlot, islandEngineModel, isLocalEngineModel, matchWindowsByMention, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -208,6 +208,23 @@ describe('matchWindowsByMention 未附窗口时按口令找窗口', () => {
     expect(matchWindowsByMention(noQQ, '找下飞书')).toMatchObject({ matches: [], explicit: true })
     // 没说任何应用/窗口名：不算显式指定，保留前台采集兜底。
     expect(matchWindowsByMention(windows, '点一下发送')).toMatchObject({ matches: [], explicit: false })
+  })
+
+  it('多个同名窗口自动挑主窗口，不把「QQ、QQ」丢给用户选', () => {
+    const qqWindows = [
+      { windowId: 'qq-chat', title: 'QQ', processName: 'QQ.exe', rect: { left: 0, top: 0, width: 520, height: 420 } },
+      { windowId: 'qq-main', title: 'QQ', processName: 'QQ.exe', rect: { left: 0, top: 0, width: 1020, height: 760 } },
+      { windowId: 'qq-chat2', title: 'QQ', processName: 'QQ.exe', rect: { left: 0, top: 0, width: 560, height: 440 } },
+    ]
+    expect(pickBestWindow(qqWindows, '到QQ里面找一下群发消息')?.windowId).toBe('qq-main')
+    const wxWindows = [
+      { windowId: 'wx-chat', title: '微信', processName: 'Weixin.exe', rect: { left: 0, top: 0, width: 400, height: 300 } },
+      { windowId: 'wx-main', title: '微信', processName: 'Weixin.exe', rect: { left: 0, top: 0, width: 1200, height: 860 } },
+    ]
+    expect(pickBestWindow(wxWindows, '找下微信窗口然后找一下刘潇')?.windowId).toBe('wx-main')
+    expect(pickBestWindow(wxWindows, '找下微信窗口')).toMatchObject({ windowId: 'wx-main' })
+    expect(mentionedAppLabel('找下微信窗口然后找一下刘潇')).toBe('微信')
+    expect(mentionedAppLabel('把文档全选复制')).toBeUndefined()
   })
 })
 

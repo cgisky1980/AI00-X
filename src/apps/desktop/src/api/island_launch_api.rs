@@ -215,6 +215,64 @@ pub async fn island_route_input(
         .map_err(|error| format!("island route task failed: {error}"))?
 }
 
+/// 按应用名聚焦已运行的窗口（最小化则还原），没运行则启动；
+/// 供界面操作点名了应用却不在可见窗口列表里（最小化/托盘/未启动）时兜底。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusAppRequest {
+    pub query: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusAppResult {
+    pub ok: bool,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+#[tauri::command]
+pub async fn island_focus_app(
+    app: AppHandle,
+    request: FocusAppRequest,
+) -> Result<FocusAppResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let usage = usage_store(&app);
+        let query = request.query.trim().to_string();
+        if query.is_empty() {
+            return FocusAppResult {
+                ok: false,
+                message: "缺少应用名。".to_string(),
+                target: None,
+            };
+        }
+        match catalog::resolve(&query, usage.as_ref()) {
+            Resolution::One(mut target) => {
+                catalog::enrich_shortcut(&mut target);
+                let label = target.label.clone();
+                let receipt = launch::launch(&LaunchRequest {
+                    request_id: new_request_id(),
+                    target,
+                });
+                let ok = matches!(receipt.status.as_str(), "focused" | "launched");
+                FocusAppResult {
+                    ok,
+                    message: receipt.message,
+                    target: Some(label),
+                }
+            }
+            _ => FocusAppResult {
+                ok: false,
+                message: format!("没有找到应用「{query}」。"),
+                target: None,
+            },
+        }
+    })
+    .await
+    .map_err(|error| format!("island focus app task failed: {error}"))
+}
+
 #[tauri::command]
 pub async fn island_launch_target(request: LaunchRequest) -> Result<LaunchReceipt, String> {
     let query = request.target.label.clone();

@@ -226,6 +226,8 @@ export interface WindowMentionCandidate {
   windowId: string
   title: string
   processName: string
+  /** 窗口矩形（可选；多窗口命中时按面积挑主窗口）。 */
+  rect?: { width: number; height: number }
 }
 
 /** 语音识别常把英文应用名拆开（Q Q / We Chat）：去掉空白后比较。 */
@@ -234,15 +236,15 @@ function compactName(value: string): string {
 }
 
 /** 应用别名 → 窗口标题/进程名里的匹配关键词（未附窗口时按口令自动找窗口）。 */
-const WINDOW_MENTION_ALIASES: ReadonlyArray<{ mentions: readonly string[]; targets: readonly string[] }> = [
-  { mentions: ['qq'], targets: ['qq', 'qqnt', 'tim'] },
-  { mentions: ['微信', 'weixin', 'wechat', 'vx'], targets: ['weixin', 'wechat', '微信'] },
-  { mentions: ['钉钉', 'dingtalk'], targets: ['dingtalk', '钉钉'] },
-  { mentions: ['飞书', 'lark', 'feishu'], targets: ['lark', 'feishu', '飞书'] },
-  { mentions: ['记事本', 'notepad'], targets: ['notepad', '记事本'] },
-  { mentions: ['计算器', 'calculator'], targets: ['calculator', 'calc', '计算器'] },
-  { mentions: ['终端', 'terminal', 'powershell'], targets: ['terminal', 'powershell', 'windowsterminal', 'cmd', '终端'] },
-  { mentions: ['vscode', 'vs code'], targets: ['visualstudiocode', 'vscode', 'code'] },
+const WINDOW_MENTION_ALIASES: ReadonlyArray<{ label: string; mentions: readonly string[]; targets: readonly string[] }> = [
+  { label: 'QQ', mentions: ['qq'], targets: ['qq', 'qqnt', 'tim'] },
+  { label: '微信', mentions: ['微信', 'weixin', 'wechat', 'vx'], targets: ['weixin', 'wechat', '微信'] },
+  { label: '钉钉', mentions: ['钉钉', 'dingtalk'], targets: ['dingtalk', '钉钉'] },
+  { label: '飞书', mentions: ['飞书', 'lark', 'feishu'], targets: ['lark', 'feishu', '飞书'] },
+  { label: '记事本', mentions: ['记事本', 'notepad'], targets: ['notepad', '记事本'] },
+  { label: '计算器', mentions: ['计算器', 'calculator'], targets: ['calculator', 'calc', '计算器'] },
+  { label: '终端', mentions: ['终端', 'terminal', 'powershell'], targets: ['terminal', 'powershell', 'windowsterminal', 'cmd', '终端'] },
+  { label: 'VSCode', mentions: ['vscode', 'vs code'], targets: ['visualstudiocode', 'vscode', 'code'] },
 ]
 
 export interface WindowMentionMatch<T extends WindowMentionCandidate> {
@@ -276,6 +278,40 @@ export function matchWindowsByMention<T extends WindowMentionCandidate>(
       }))
   })
   return { matches, explicit: matches.length > 0 || mentionedAliases.length > 0 }
+}
+
+/** 口令里点名的应用展示名（如「微信」「QQ」）；没点名应用返回 undefined。 */
+export function mentionedAppLabel(text: string): string | undefined {
+  const compactText = compactName(text)
+  return WINDOW_MENTION_ALIASES.find(alias =>
+    alias.mentions.some(mention => compactText.includes(compactName(mention))))?.label
+}
+
+/**
+ * 多个窗口命中同一口令时挑最可能的目标：标题完整出现在口令里（主窗口）优先，
+ * 其次面积最大（主窗口 > 独立聊天窗），最后取 Z 序靠前（列表原始顺序）。
+ */
+export function pickBestWindow<T extends WindowMentionCandidate>(matches: readonly T[], text: string): T | undefined {
+  if (!matches.length) return undefined
+  const compactText = compactName(text)
+  const rank = (window: T) => {
+    const title = compactName(window.title)
+    const exact = title && compactText.includes(title) ? 2
+      : WINDOW_MENTION_ALIASES.some(alias => alias.targets.some(target => compactName(target) === title)) ? 1 : 0
+    const area = Math.max(0, window.rect?.width ?? 0) * Math.max(0, window.rect?.height ?? 0)
+    return { exact, area }
+  }
+  let best = matches[0]
+  let bestRank = rank(best)
+  for (let index = 1; index < matches.length; index++) {
+    const next = matches[index]
+    const nextRank = rank(next)
+    if (nextRank.exact > bestRank.exact || (nextRank.exact === bestRank.exact && nextRank.area > bestRank.area)) {
+      best = next
+      bestRank = nextRank
+    }
+  }
+  return best
 }
 
 /** 导航 URL 规范化：仅接受 http(s) 与裸域名，不能按品牌推断地址。 */

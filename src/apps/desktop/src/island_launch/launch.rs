@@ -241,8 +241,9 @@ fn focus_window_for_pids(pids: &[u32]) -> Option<u32> {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId,
-        IsWindowVisible, SetForegroundWindow, ShowWindow, SwitchToThisWindow, SW_RESTORE,
+        BringWindowToTop, EnumWindows, GetClassNameW, GetWindowTextLengthW,
+        GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, ShowWindow,
+        SwitchToThisWindow, SW_RESTORE,
     };
 
     struct Search {
@@ -257,11 +258,19 @@ fn focus_window_for_pids(pids: &[u32]) -> Option<u32> {
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
         let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
         let has_title = unsafe { GetWindowTextLengthW(hwnd) } > 0;
-        if search.pids.contains(&pid) && visible && has_title {
-            search.found = Some(hwnd);
-            return false.into();
+        if !(search.pids.contains(&pid) && visible && has_title) {
+            return true.into();
         }
-        true.into()
+        // 跳过 Chromium 辅助窗口（Chrome_WidgetWin_0，如微信常驻最小化的内置窗口），
+        // 否则「找微信窗口」会去还原一个隐藏辅助窗而不是真正的微信主窗口。
+        let mut class_buf = [0u16; 128];
+        let class_len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+        let class_name = String::from_utf16_lossy(&class_buf[..class_len.max(0) as usize]);
+        if class_name.starts_with("Chrome_WidgetWin_0") {
+            return true.into();
+        }
+        search.found = Some(hwnd);
+        false.into()
     }
 
     let mut search = Search {

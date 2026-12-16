@@ -248,7 +248,7 @@ mod windows_impl {
                 return windows;
             };
             while !current.is_invalid() && windows.len() < 30 {
-                if is_candidate(current) {
+                if is_listable(current) {
                     let mut raw = RECT::default();
                     let _ = GetWindowRect(current, &mut raw);
                     let rect = WindowRect::from_raw(raw.left, raw.top, raw.right, raw.bottom);
@@ -490,7 +490,21 @@ mod windows_impl {
     }
 
     unsafe fn is_candidate(hwnd: HWND) -> bool {
-        if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        is_window_target(hwnd, false)
+    }
+
+    /// 供 `list_windows` 使用：最小化窗口也列出（用户点名应用时可命中，采集时自动还原），
+    /// 避免「找微信窗口」因为微信最小化而在列表里找不到、反被追问要操作哪个窗口。
+    unsafe fn is_listable(hwnd: HWND) -> bool {
+        is_window_target(hwnd, true)
+    }
+
+    unsafe fn is_window_target(hwnd: HWND, allow_iconic: bool) -> bool {
+        if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        let iconic = IsIconic(hwnd).as_bool();
+        if iconic && !allow_iconic {
             return false;
         }
         let mut process_id = 0u32;
@@ -498,10 +512,24 @@ mod windows_impl {
         if process_id == 0 || process_id == std::process::id() {
             return false;
         }
-        if window_text(hwnd).trim().is_empty() {
+        let title = window_text(hwnd);
+        if title.trim().is_empty() {
+            return false;
+        }
+        // 界面代理自己的光标覆盖层不是可操作目标：不列进候选，避免混入追问候选。
+        if title.starts_with("Cua.") {
+            return false;
+        }
+        let (_, process_name) = process_info(hwnd).unwrap_or((0, String::new()));
+        if process_name.eq_ignore_ascii_case("cua-driver.exe") {
             return false;
         }
         let class_name = window_class(hwnd);
+        // 最小化的 Chromium 辅助窗口（Chrome_WidgetWin_0，如微信常驻最小化的内置窗口）
+        // 不是可操作主窗口，即使允许列出最小化窗口也跳过。
+        if iconic && class_name.starts_with("Chrome_WidgetWin_0") {
+            return false;
+        }
         if matches!(
             class_name.as_str(),
             "Shell_TrayWnd"
@@ -516,7 +544,8 @@ mod windows_impl {
         if GetWindowRect(hwnd, &mut rect).is_err() {
             return false;
         }
-        rect.right - rect.left >= 80 && rect.bottom - rect.top >= 60
+        // 最小化窗口的矩形是 -21333,-21333 的 158×26 占位，不做最小尺寸过滤。
+        iconic || (rect.right - rect.left >= 80 && rect.bottom - rect.top >= 60)
     }
 
     fn window_text(hwnd: HWND) -> String {
