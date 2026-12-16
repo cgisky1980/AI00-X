@@ -141,7 +141,7 @@ function parsedSteps(args: Record<string, unknown>): ParsedStep[] {
 
 function clickPhrase(verb: string, args: Record<string, unknown>): string {
   const target = shorten(pickText(args, ['elementText', 'text', 'name', 'label', 'title', 'target']))
-  return target ? `${verb}「${target}」` : `${verb}界面控件`
+  return target ? `${verb}「${target}」` : `${verb}界面上的控件`
 }
 
 const SAFE_TOOL = /(?:^|__)(?:get_window_state|verify_state|get_desktop_state|get_accessibility_tree|get_screen_size|get_cursor_position|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_apps|list_processes|get_title|get_url|wait_for)$/i
@@ -149,53 +149,82 @@ const HIGH_RISK_TOOL = /(?:^|__)(?:powershell|pwsh|cmd|shell|run_command|run_scr
 const DANGER_WORDS = ['delete', 'remove', 'uninstall', 'format', 'erase', '删除', '卸载', '格式化', '清空']
 const SENSITIVE_FIELD = /password|passwd|密码|credit|card|银行卡|身份证|secret|token/i
 
-/** 口述用的动作短语（不带「正在」），只取能朗读的关键参数。 */
-function actionPhrase(name: string, args: Record<string, unknown>): string {
+/** 把批量步骤串成口语顺序：先…然后…最后…（不含开头的「先」，由语气模板补）。 */
+function joinStepPhrases(parts: string[]): string {
+  if (!parts.length) return '操作一下界面'
+  if (parts.length === 1) return parts[0]
+  if (parts.length === 2) return `${parts[0]}，然后${parts[1]}`
+  const middle = parts.slice(0, -1).map((part, index) => index === 0 ? part : `接着${part}`)
+  return `${middle.join('，')}，最后${parts.at(-1)}`
+}
+
+/**
+ * 动作短语（口语动词开头，不含「正在」/主语/语气词），只取能朗读的关键参数。
+ * 用于界面 waiting 展示和重复操作判定；语音播报由 `toolNarration` 再包一层自然语气。
+ */
+export function toolActionLabel(name: string, args: Record<string, unknown>): string {
   const tool = name.split('__').at(-1) ?? name
   if (/run_steps/i.test(tool)) {
-    const parts = parsedSteps(args).map(step => actionPhrase(step.tool, step.args)).filter(Boolean)
-    return parts.length ? parts.join('，再') : '执行操作步骤'
+    return joinStepPhrases(parsedSteps(args).map(step => toolActionLabel(step.tool, step.args)).filter(Boolean))
   }
-  if (/screenshot|get_desktop_state/i.test(tool)) return '查看桌面'
+  if (/screenshot|get_desktop_state/i.test(tool)) return '看一下桌面'
   if (/get_window_state|verify_state|snapshot|read_document/i.test(tool)) {
-    return /verify_state/i.test(tool) ? '核对操作结果' : '查看窗口内容'
+    return /verify_state/i.test(tool) ? '核对一下结果' : '看一下窗口内容'
   }
-  if (/list_windows/i.test(tool)) return '查找窗口'
-  if (/list_apps/i.test(tool)) return '查找运行中的应用'
-  if (/list_processes/i.test(tool)) return '查找进程'
+  if (/list_windows/i.test(tool)) return '找一下窗口'
+  if (/list_apps/i.test(tool)) return '看看开了哪些应用'
+  if (/list_processes/i.test(tool)) return '查一下后台进程'
   if (/double_click/i.test(tool)) return clickPhrase('双击', args)
-  if (/right_click/i.test(tool)) return clickPhrase('右键点击', args)
-  if (/click/i.test(tool)) return clickPhrase('点击', args)
+  if (/right_click/i.test(tool)) return clickPhrase('右键点一下', args)
+  if (/click/i.test(tool)) return clickPhrase('点一下', args)
   if (/type|fill|set_value/i.test(tool)) {
     const field = pickText(args, ['fieldType', 'name', 'label', 'placeholder', 'selector'])
-    if (SENSITIVE_FIELD.test(field)) return '填写敏感信息'
+    if (SENSITIVE_FIELD.test(field)) return '填一下敏感信息'
     const text = shorten(pickText(args, ['text', 'value', 'input']), 30)
     return text ? `输入「${text}」` : '输入文字'
   }
   if (/shortcut|hotkey/i.test(tool)) {
     const keys = shorten(pickText(args, ['keys', 'key', 'shortcut', 'combo']))
-    return keys ? `按快捷键 ${keys}` : '按快捷键'
+    return keys ? `按一下快捷键 ${keys}` : '按一下快捷键'
   }
   if (/press_key|key|press/i.test(tool)) {
     const keys = shorten(pickText(args, ['key', 'keys', 'shortcut', 'combo']))
-    return keys ? `按 ${keys}` : '按键'
+    return keys ? `按一下 ${keys}` : '按一下键'
   }
-  if (/scroll/i.test(tool)) return '滚动界面'
-  if (/drag/i.test(tool)) return '拖动界面内容'
-  if (/move/i.test(tool)) return '移动指针'
-  if (/wait/i.test(tool)) return '等待界面响应'
+  if (/scroll/i.test(tool)) return '滚动一下界面'
+  if (/drag/i.test(tool)) return '拖一下界面内容'
+  if (/move/i.test(tool)) return '移动一下指针'
+  if (/wait/i.test(tool)) return '等界面响应一下'
   if (/navigate|goto|open|launch/i.test(tool)) {
     const target = shorten(pickText(args, ['url', 'target', 'app', 'name']), 40)
     return target ? `打开 ${target}` : '打开页面'
   }
-  if (/powershell|pwsh|cmd|shell|run_command/i.test(tool)) return '执行命令'
-  if (/run_script/i.test(tool)) return '执行脚本'
+  if (/powershell|pwsh|cmd|shell|run_command/i.test(tool)) return '执行一下命令'
+  if (/run_script/i.test(tool)) return '跑一下脚本'
   return `执行 ${friendlyTool(name)}`
 }
 
-/** 语音口述：把一次工具调用翻成进行时的一句话（正在查找窗口、正在点击「发送」…）。 */
-export function toolNarration(name: string, args: Record<string, unknown>): string {
-  return `正在${actionPhrase(name, args)}`
+/**
+ * 语音口述的风格模板：按步数轮换「先… / 接下来… / 然后… / 现在我… / 接着…」，
+ * 像助手边操作边说话，而不是每一步都念「正在…」。
+ */
+const STEP_OPENERS: ReadonlyArray<(label: string) => string> = [
+  label => `好，我先${label}。`,
+  label => `嗯，接下来${label}。`,
+  label => `然后${label}。`,
+  label => `好，现在我${label}。`,
+  label => `接着${label}。`,
+  label => `我${label}。`,
+]
+
+/** 语音口述：把一次工具调用说成自然的一句话；step 为本轮已完成的步数（用来轮换语气）。 */
+export function toolNarration(name: string, args: Record<string, unknown>, step = 0): string {
+  const label = toolActionLabel(name, args)
+  const sequenced = /(?:，然后|，接着|，最后)/.test(label)
+  let index = Math.max(0, step) % STEP_OPENERS.length
+  // 批量步骤本身已带「然后/接着/最后」，避开再叠加一个「然后」，免得一句话里两个然后。
+  if (sequenced && index === 2) index = 1
+  return STEP_OPENERS[index](label)
 }
 
 /**

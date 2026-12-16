@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout,
-  friendlyTool, isCuaStopCommand, isDeliveryHint, parseArgs, requiresApproval, runStepsOkCount, toolNarration, toolSummary,
+  friendlyTool, isCuaStopCommand, isDeliveryHint, parseArgs, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary,
 } from './islandCuaPolicy'
 
 describe('P2.2 工作流总超时表', () => {
@@ -157,20 +157,25 @@ describe('工具名与参数解析', () => {
     expect(toolSummary('mcp__cua_driver__run_steps', { steps: [{ tool: 'click' }, { tool: 'click' }] })).toBe('已执行 2 步操作')
   })
 
-  it('语音口述用进行时说明每一步在做什么', () => {
-    expect(toolNarration('mcp__cua_driver__list_windows', {})).toBe('正在查找窗口')
-    expect(toolNarration('mcp__cua_driver__get_window_state', {})).toBe('正在查看窗口内容')
-    expect(toolNarration('mcp__cua_driver__click', { name: '发送' })).toBe('正在点击「发送」')
-    expect(toolNarration('mcp__cua_driver__type_text', { text: '你好' })).toBe('正在输入「你好」')
-    expect(toolNarration('mcp__cua_driver__hotkey', { keys: 'ctrl+a' })).toBe('正在按快捷键 ctrl+a')
+  it('语音口述自然轮换：先…、接下来…、然后…，不再每步都是正在…', () => {
+    expect(toolNarration('mcp__cua_driver__list_windows', {}, 0)).toBe('好，我先找一下窗口。')
+    expect(toolNarration('mcp__cua_driver__get_window_state', {}, 1)).toBe('嗯，接下来看一下窗口内容。')
+    expect(toolNarration('mcp__cua_driver__click', { name: '发送' }, 2)).toBe('然后点一下「发送」。')
+    expect(toolNarration('mcp__cua_driver__type_text', { text: '你好' }, 3)).toBe('好，现在我输入「你好」。')
+    expect(toolNarration('mcp__cua_driver__hotkey', { keys: 'ctrl+a' }, 4)).toBe('接着按一下快捷键 ctrl+a。')
+    expect(toolNarration('mcp__cua_driver__click', {}, 0)).toBe('好，我先点一下界面上的控件。')
     expect(toolNarration('mcp__cua_driver__run_steps', {
       steps: [{ tool: 'click', args: { name: '输入框' } }, { tool: 'type_text', args: { text: '你好' } }],
-    })).toBe('正在点击「输入框」，再输入「你好」')
+    }, 0)).toBe('好，我先点一下「输入框」，然后输入「你好」。')
+    expect(toolNarration('mcp__cua_driver__run_steps', {
+      steps: [{ tool: 'click', args: { name: '输入框' } }, { tool: 'type_text', args: { text: '你好' } }, { tool: 'press_key', args: { key: 'Enter' } }],
+    }, 2)).toBe('嗯，接下来点一下「输入框」，接着输入「你好」，最后按一下 Enter。')
+    expect(toolActionLabel('mcp__cua_driver__click', { name: '发送' })).toBe('点一下「发送」')
   })
 
   it('敏感字段口述不泄露输入内容', () => {
     const line = toolNarration('mcp__cua_driver__type_text', { fieldType: 'password', text: 'secret' })
-    expect(line).toBe('正在填写敏感信息')
+    expect(line).toBe('好，我先填一下敏感信息。')
     expect(line).not.toContain('secret')
   })
 

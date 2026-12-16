@@ -181,9 +181,9 @@ it('每一步都有语音口述，停止时明确播报', async () => {
   } finally {
     unsubscribe()
   }
-  expect(lines.some(line => line.includes('开始操作窗口'))).toBe(true)
-  expect(lines).toContain('正在点击界面控件')
-  expect(lines).toContain('已停止界面操作')
+  expect(lines.some(line => line.includes('我们来看看界面'))).toBe(true)
+  expect(lines).toContain('好，我先点一下界面上的控件。')
+  expect(lines).toContain('好，界面操作已经停下来了')
 })
 
 it('口语「操作要停止」也能停止界面操作', async () => {

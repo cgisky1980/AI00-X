@@ -25,7 +25,7 @@ import { matchWindowsByMention, mentionedAppLabel, pickBestWindow } from './isla
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import {
   MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, friendlyTool,
-  isCuaStopCommand, isDeliveryHint, parseArgs, requiresApproval, runStepsOkCount, toolNarration, toolSummary,
+  isCuaStopCommand, isDeliveryHint, parseArgs, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary,
 } from './islandCuaPolicy'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -287,7 +287,7 @@ function monitor(sessionId: string, ticket: Ticket) {
     reportTelemetry(trace, 'timeout')
     updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
     publish(ticket, message)
-    narrate('操作超时，已停止。' + message, { interrupt: true })
+    narrate('等了好久还没结果，我先停下来了。' + reason, { interrupt: true })
   }, remainingMs)
 }
 
@@ -307,7 +307,7 @@ function stopLoopingSession(sessionId: string, ticket: Ticket, trace: ExecutionT
     notes: [...t.notes, message].slice(-20),
   }, 'failed'))
   publish(ticket, message)
-  narrate(message, { interrupt: true })
+  narrate(`操作已经超过 ${MAX_CUA_TOOL_CALLS} 步了，感觉一直在原地打转，我先停下来了。`, { interrupt: true })
 }
 
 /**
@@ -625,7 +625,7 @@ function onToolTimeout(sessionId: string, ticket: Ticket, callId: string) {
       waiting: `${label} 超时，正在中止该步并让执行器换一种方式…`,
       notes: [...t.notes, `⚠ ${label} 超时`].slice(-20),
     }))
-    narrate(`${label}超时，正在换一种方式`)
+    narrate('这一步等太久了，我换个办法试试')
     // 宿主不能重放单个工具：改用 steer 插话，并明确禁止重复同一调用。
     void dshSession.prompt(
       sessionId,
@@ -643,7 +643,7 @@ function onToolTimeout(sessionId: string, ticket: Ticket, callId: string) {
     notes: [...t.notes, `✗ ${label} 超时`].slice(-20),
   }))
   publish(ticket, `${label} 超时，已跳过这一步。`)
-  narrate(`${label}超时，已跳过这一步`)
+  narrate('这一步超时了，我先跳过它')
 }
 
 async function handleFrame(frame: DshMuxFrame, rpcId: string) {
@@ -697,7 +697,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           },
         } : t.cua,
       }, 'question'))
-      narrate(`需要你确认：${decision.reason ?? friendlyTool(frame.toolName)}。可以说允许或拒绝`, { interrupt: true })
+      narrate(`这一步需要你点个头确认一下：${decision.reason ?? friendlyTool(frame.toolName)}。说“允许”或者“拒绝”都行`, { interrupt: true })
     } else {
       // 只读与普通交互自动放行；改系统/危险点击/敏感输入由 requiresApproval 拦下。
       void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'allowed-once')
@@ -726,9 +726,10 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       stopLoopingSession(sessionId, ticket, trace)
       return
     }
-    const narration = name ? toolNarration(name, args) : ''
-    const actionLabel = narration.replace(/^正在/, '')
-    // 重复判定要带上具体参数/坐标：不同按钮的点击都叫「点击界面控件」，
+    const actionLabel = name ? toolActionLabel(name, args) : ''
+    // 按本轮已完成的步数轮换语气：先…、接下来…、然后…，不再每步都是「正在…」。
+    const narration = name ? toolNarration(name, args, trace?.tools.length ?? 0) : ''
+    // 重复判定要带上具体参数/坐标：不同按钮的点击都叫「点一下界面上的控件」，
     // 不能把点刘潇、点表情、点发送误算成同一操作。
     const actionKey = actionLabel && !observeTool.test(name) ? `${actionLabel}|${JSON.stringify(args)}` : undefined
     if (trace && actionKey) {
@@ -737,10 +738,10 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       if (count === 4 || count === 7) {
         const strong = count >= 7
         const nudge = strong
-          ? `「${actionLabel}」已经重复 ${count} 次仍未完成。请立即停止重复尝试：不要再用相同或相近的操作/坐标；如果无法确认目标，直接停止并在回复中说明卡点。`
-          : `你已 ${count} 次执行相同操作「${actionLabel}」。请先看最新截图确认结果；同一目标再试一次仍无可见变化就换方法（元素标识/前台输入/快捷键/滚动/关闭遮挡弹窗），三次仍无效就停止并说明卡点，不要继续重复。`
+          ? `${actionLabel}，已经重复 ${count} 次仍没进展。请立即停止重复尝试：不要再用相同或相近的操作、坐标；如果无法确认目标，直接停止并在回复里说明卡点。`
+          : `${actionLabel}，已经重复 ${count} 次了。请先看最新截图确认结果；同一个目标再试一次仍没变化就换方法（元素标识/前台输入/快捷键/滚动/关闭遮挡弹窗），三次还不行就停止并说明卡点，不要一直重复。`
         void dshSession.prompt(sessionId, nudge, { mode: 'steer' }).catch(() => {})
-        narrate(strong ? '同一操作反复无效，请换一种方式或停止' : '同一操作重复多次，正在换一种方式')
+        narrate(strong ? '这个动作反复试都没效果，我先停下来，换个办法或者听你的' : '嗯，同一个动作重复好几次了，我换个方式试试')
       }
     }
     if (trace && callId) {
@@ -764,8 +765,8 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     if (narration) narrate(narration)
     updateTicket(ticket.id, t => ({
       ...t,
-      // 工具调用即刷新 waiting：界面上直接显示「执行中：点击「发送」…」。
-      ...(narration ? { waiting: PROGRESS_PREFIX + narration.replace(/^正在/, '') } : {}),
+      // 工具调用即刷新 waiting：界面上直接显示「执行中：点一下「发送」…」。
+      ...(actionLabel ? { waiting: PROGRESS_PREFIX + actionLabel } : {}),
       notes: [...t.notes, `操作：${friendlyTool(name)}`].slice(-20),
     }))
     return
@@ -796,12 +797,12 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       const okSteps = runStepsOkCount(value)
       if (isDeliveryHint(`${value}\n${errorText}`)) {
         // 能力提示：后台通道不支持该输入，模型按提示改前台重试即可，不算失败。
-        narrate('后台输入不可用，正在改用前台重试')
+        narrate('后台输入用不了，我换前台再试一次')
         updateTicket(ticket.id, t => ({ ...t, waiting: PROGRESS_PREFIX + '后台输入不可用，改前台重试…' }))
       } else if (okSteps > 0) {
         // 批量步骤部分生效：不能整步播报成失败；保留回执里的观察供验收。
         trace.error = undefined
-        narrate(`已执行 ${okSteps} 步，剩余步骤没有成功，正在继续处理`)
+        narrate(`前面 ${okSteps} 步已经做好了，剩下的没成，我接着看看`)
         updateTicket(ticket.id, t => ({
           ...t,
           waiting: PROGRESS_PREFIX + '部分步骤已完成，正在继续处理…',
@@ -810,7 +811,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         recordObservation(trace, call, id, tool, value)
       } else {
         trace.error = friendlyTool(tool) + '：' + errorText
-        narrate('这一步没有成功')
+        narrate('嗯，这一步没成功，我调整一下')
         // 有些动作报错后界面其实已经变化，观察仍送给验收，避免把成功操作判死。
         recordObservation(trace, call, id, tool, value)
       }
@@ -849,7 +850,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     }
     abortBrowserSession(sessionId)
     updateTicket(ticket.id, t => ({ ...t, waiting: '正在核对目标与界面结果…' }))
-    narrate('正在核对操作结果')
+    narrate('好，都做完了，我来核对一下结果')
     const verifyStarted = performance.now()
     // 最后一步写操作之后必须留下一条新鲜观察（独立复读或随写操作附带的 observe），
     // 否则不能拿操作前的旧状态验收；历史观察保留作上下文（会话/按钮定位）。
@@ -917,10 +918,10 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           : taskId ? '材料已核验，已交给工作台。' : String(evidence),
     )
     narrate(
-      blocked || handoffFailure ? '未能完成操作：' + (blocked || handoffFailure)
-        : softDone ? '操作已执行完，请你核对一下结果'
-          : taskId ? '操作完成，材料已核验并已交给工作台'
-            : '操作完成。' + String(evidence),
+      blocked || handoffFailure ? '这次没做成：' + (blocked || handoffFailure)
+        : softDone ? '我这边已经操作完了，你帮我看一眼，核对一下结果'
+          : taskId ? '好啦，材料已经核对过了，也交给工作台了'
+            : '搞定，已经核对过了：' + String(evidence),
       { interrupt: true },
     )
   }
@@ -1150,7 +1151,7 @@ export async function startIslandCua(
   }
   if (stopped(ticketId)) return 'failed'
   updateTicket(ticketId, t => transition({ ...t, waiting: '正在分析指令与目标窗口…' }, 'working'))
-  narrate('正在分析指令和目标窗口')
+  narrate('好，我先看一下这条指令和要操作的窗口')
 
   let context: WindowContext | undefined
   const captureStarted = performance.now()
@@ -1163,7 +1164,7 @@ export async function startIslandCua(
   if (!windowId && mention && mention.explicit && !mention.matches.length && appLabel) {
     // 用户已点名应用（例如「找下微信窗口」）：窗口可能最小化/在托盘里未被列出，
     // 先让宿主聚焦或唤起一次，再重新匹配；不要反过来追问「要操作哪个窗口」。
-    narrate(`没找到${appLabel}窗口，正在帮你唤起`)
+    narrate(`没看到${appLabel}窗口，我先帮你把它打开`)
     summoned = await summonMentionedWindow(text, appLabel)
   }
   // 多个同名窗口（如多个「QQ」）按标题命中与面积挑主窗口，不再让用户在「QQ、QQ」里选。
@@ -1285,8 +1286,8 @@ export async function startIslandCua(
   }, needsTarget ? 'question' : 'working'))
   if (needsTarget) {
     narrate(windowPending
-      ? (missingAppWaiting ?? '要操作哪个窗口，请告诉我窗口名')
-      : '要使用哪个项目目录，请选择或告诉我目录名', { interrupt: true })
+      ? (appLabel ? `没找到${appLabel}窗口，你先把它打开一下，再告诉我一声` : '你想让我操作哪个窗口呀？告诉我窗口名就行')
+      : '要用哪个项目目录呢？你选一个，或者直接告诉我目录名', { interrupt: true })
     return 'confirm'
   }
   await runIslandCua(ticketId, entry)
@@ -1562,7 +1563,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       scope: undefined,
     } : t.cua,
   }, 'working'))
-  narrate('正在启动界面代理')
+  narrate('好，我先准备一下界面代理')
 
   // 引擎就绪等待必须有时限：宿主 dsh_ensure_ready = 环境自检/安装 + spawn + 180s
   // 健康等待，三段都没有总超时。引擎起不来时票据会永远停在「正在启动界面代理…」，
@@ -1575,7 +1576,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       updateTicket(ticketId, t => (t.phase === 'working' && t.waiting === '正在启动界面代理…'
         ? { ...t, waiting: '正在准备界面代理引擎（首次启动较慢）…' }
         : t))
-      narrate('正在准备界面代理引擎，首次启动会比较慢')
+      narrate('界面代理第一次启动会慢一点，稍等一下')
     })
     .catch(() => undefined)
   let engineError: unknown
@@ -1661,7 +1662,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       waiting: undefined,
       notes: [...t.notes, `界面代理启动失败：${String(createError)}`].slice(-20),
     }, 'failed'))
-    narrate(`界面代理启动失败：${String(createError)}`, { interrupt: true })
+    narrate(`界面代理没启动起来：${String(createError)}`, { interrupt: true })
     return
   }
 
@@ -1716,7 +1717,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       timeoutMs,
     } : t.cua,
   }))
-  narrate(`开始操作窗口「${context.title}」，正在观察界面`)
+  narrate(`找到「${context.title}」窗口啦，我们来看看界面`)
 
   // CUA 的 get_window_state 截图按长边约 1568 缩放（与窗口物理尺寸不同）。
   // 不在任务书里写清截图坐标空间时，模型会拿上面的物理尺寸（如 1828×1700）换算，
@@ -1755,7 +1756,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     if (!watched.has(sessionId)) return
     if (/timeout|timed out/i.test(String(error))) {
       updateTicket(ticketId, t => ({ ...t, waiting: '已提交操作，正在等待执行器回执…' }))
-      narrate('已提交操作，正在等待执行器回执')
+      narrate('已经交给执行器了，稍等一下它的回执')
       return
     }
     watched.delete(sessionId)
@@ -1787,7 +1788,7 @@ export async function respondCuaApproval(ticketId: string, allow: boolean): Prom
     waiting: allow ? '已允许，界面代理继续…' : '已拒绝该操作。',
     cua: t.cua ? { ...t.cua, approval: undefined } : t.cua,
   }))
-  narrate(allow ? '已允许，继续执行' : '已拒绝这一步', { interrupt: true })
+  narrate(allow ? '好，允许了，我继续' : '好，那这一步我就不做了', { interrupt: true })
 }
 
 /** 停止岛内 CUA 会话；还在目标门禁时直接取消票据。 */
@@ -1797,7 +1798,7 @@ export async function stopIslandCua(ticketId: string): Promise<void> {
   prepared.delete(ticketId)
   if (ticket.agentSessionId) forgetSession(ticket.agentSessionId)
   updateTicket(ticketId, t => transition({ ...t, waiting: undefined }, 'stopped'))
-  narrate(ticket.agentSessionId ? '已停止界面操作' : '已取消界面操作', { interrupt: true })
+  narrate(ticket.agentSessionId ? '好，界面操作已经停下来了' : '好，界面操作已经取消了', { interrupt: true })
   if (!ticket.agentSessionId) {
     updateTicket(ticketId, t => transition({
       ...t,
