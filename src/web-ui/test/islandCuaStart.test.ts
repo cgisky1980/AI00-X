@@ -132,6 +132,21 @@ it('口语「操作要停止」也能停止界面操作', async () => {
   expect(mocks.ticket.phase).toBe('stopped')
 })
 
+it('最后一步 run_steps observe 的观察可用于验收，不再误判失败', async () => {
+  await startIslandCua('t', '发送 hello 到群聊')
+  mocks.verify.mockClear()
+  const sent = 'run_steps: 1/1 steps ok\nobservation: window_id=1\n- Text "顾真牛"\n- Text "hello，大家好。"'
+  await tool('mcp__cua_driver__run_steps', 'send', sent)
+  mocks.verify.mockResolvedValue({ text: JSON.stringify({
+    complete: true, evidenceId: 'send', quote: 'hello，大家好。', summary: '已在群聊发送 hello。',
+  }) })
+  await event('turn/end', {})
+  expect(mocks.verify).toHaveBeenCalledWith(expect.objectContaining({
+    userPrompt: expect.stringContaining('hello，大家好。'),
+  }))
+  expect(mocks.ticket.phase).toBe('done')
+})
+
 it.each(['只有代理自述', '观察后又输入', '引用不匹配', '有已发送回执'])('回复 BO 的最终验收：%s', async scenario => {
   await startIslandCua('t', '回复 BO 的留言')
   await mocks.frame({ type: 'session/assistant-stream', sessionId: 'session', live: { text: '已核验：已回复 BO' } } as DshMuxFrame, 'rpc')

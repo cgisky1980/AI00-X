@@ -199,6 +199,14 @@ export function toolNarration(name: string, args: Record<string, unknown>): stri
 }
 
 /**
+ * cua-driver 的「后台通道不支持该输入，请改前台重试」是能力提示，不是动作失败。
+ * 宿主不能把它当作失败播报/写入 trace.error，否则用户会看到「明明输入成功却说失败」。
+ */
+export function isDeliveryHint(text: string): boolean {
+  return /(?:Background delivery is not available|background_unavailable|Retry this action with delivery_mode:\s*"?foreground|foreground_fallback|Retry with delivery_mode:\s*"?foreground)/i.test(text)
+}
+
+/**
  * 是否是「停止界面操作」的口令。
  *
  * 覆盖「停止」「停止操作」「操作要停止」「把操作停下来」「取消」「算了」等常见说法；

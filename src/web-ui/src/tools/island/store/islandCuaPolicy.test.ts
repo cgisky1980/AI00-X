@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout,
-  friendlyTool, isCuaStopCommand, parseArgs, requiresApproval, toolNarration, toolSummary,
+  friendlyTool, isCuaStopCommand, isDeliveryHint, parseArgs, requiresApproval, toolNarration, toolSummary,
 } from './islandCuaPolicy'
 
 describe('P2.2 工作流总超时表', () => {
@@ -182,5 +182,11 @@ describe('工具名与参数解析', () => {
       expect(isCuaStopCommand(text), text).toBe(false)
     }
     expect(MAX_CUA_TOOL_CALLS).toBe(30)
+  })
+
+  it('后台输入不可用是能力提示，不当作失败', () => {
+    expect(isDeliveryHint('Error: run_steps: step 1 of 1 failed\n1. type_text ERROR (action): Background delivery is not available for target window class \'Chrome_WidgetWin_1\' on this event kind (text_input). Retry this action with delivery_mode:"foreground"')).toBe(true)
+    expect(isDeliveryHint('background_unavailable')).toBe(true)
+    expect(isDeliveryHint('Error: window not found')).toBe(false)
   })
 })
