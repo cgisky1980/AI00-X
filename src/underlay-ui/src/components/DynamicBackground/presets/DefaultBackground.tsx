@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef } from 'react';
 import './DefaultBackground.css';
 
 interface Props {
@@ -6,28 +6,84 @@ interface Props {
 }
 
 /**
- * 内置默认动态背景 ——「墨汐」。
+ * 内置默认动态背景 ——「远山暮色」。
  *
- * 这是智能桌面的出厂背景：纯 CSS 合成层动画（transform / opacity），
- * 不依赖网络、文件或壁纸工程，因此启动首帧即可成像，不会出现白屏；
- * 也不可编辑、不出现在动态背景工作台的项目列表里。
+ * 定位：给 underlay 前景动画（草地 / 花圃 / 长椅 / 云与飞鸟 / 日月）当远景。
+ * 用五层纸刻山脊 + 雾带 + 远湖 + 暖调地平线，营造由近及远的空气透视与立体感；
+ * 纯 CSS/SVG，无网络、无文件依赖，首帧即可成像，不会白屏；不可编辑、不进壁纸工作台。
  *
  * 开销纪律：
- *   1) 只动 transform / opacity，无 canvas / rAF；
- *   2) 动画元素 ≤ 8，无大面积 blur/backdrop-filter；
- *   3) 尊重 prefers-reduced-motion（降档但不停），不可见时暂停。
+ *   1) 动画只动 transform / opacity，无 canvas / rAF、无 blur 滤镜；
+ *   2) 动画层保持个位数，周期 20s–118s；
+ *   3) 尊重 prefers-reduced-motion（放慢但不停），页面不可见时暂停。
  */
+
+const PALETTE = {
+  sky0: '#04080e',
+  sky1: '#071520',
+  sky2: '#0c2732',
+  sky3: '#163f4a',
+  sky4: '#23535a',
+  warmGlow: 'rgba(236, 148, 100, 0.36)',
+  warmCore: 'rgba(255, 198, 142, 0.2)',
+  coolGlow: 'rgba(110, 185, 205, 0.12)',
+  farTop: '#4f7d89',
+  farMid: '#315a66',
+  farBase: '#1f3d48',
+  midFarTop: '#2c5562',
+  midFarMid: '#1b3944',
+  midFarBase: '#122a34',
+  midTop: '#1a3a46',
+  midMid: '#10262f',
+  midBase: '#0a1a22',
+  nearTop: '#0e222b',
+  nearBase: '#061119',
+  pine: '#07141c',
+  rim: '#c7eaec',
+  snow: '#d6ecec',
+} as const;
+
+const FAR_RIDGE =
+  'M0,448 L96,406 L168,428 L282,316 L356,384 L414,350 L472,300 L540,362 L624,332 L706,390 L792,322 L850,214 L920,300 L982,268 L1052,336 L1124,362 L1212,300 L1284,342 L1362,396 L1452,276 L1524,352 L1600,382 L1600,700 L0,700 Z';
+
+const FAR_CAPS =
+  'M282,316 L294,335 L287,332 L281,343 L275,332 L268,336 Z M850,214 L868,242 L858,237 L850,251 L841,236 L832,241 Z M1212,300 L1226,322 L1218,318 L1212,331 L1205,318 L1198,322 Z M1452,276 L1467,300 L1458,296 L1452,311 L1444,296 L1436,300 Z';
+
+const MID_FAR_RIDGE =
+  'M0,506 L74,476 L152,420 L222,456 L300,378 L372,432 L444,402 L522,458 L612,386 L692,432 L772,464 L850,414 L932,450 L1012,402 L1092,454 L1172,420 L1252,464 L1332,410 L1412,442 L1492,392 L1562,432 L1600,446 L1600,700 L0,700 Z';
+
+const MID_FAR_CAPS =
+  'M300,378 L311,396 L304,393 L299,403 L293,393 L287,396 Z M1492,392 L1503,409 L1497,406 L1492,415 L1486,406 L1480,409 Z';
+
+const MID_RIDGE =
+  'M0,562 L70,540 L142,492 L204,524 L282,470 L352,512 L422,480 L502,534 L582,498 L652,538 L732,512 L802,550 L882,494 L952,532 L1032,514 L1102,554 L1182,524 L1262,560 L1342,518 L1412,554 L1492,522 L1562,550 L1600,562 L1600,700 L0,700 Z';
+
+const NEAR_RIDGE =
+  'M0,520 C90,510 160,496 240,506 C320,516 390,492 470,498 C550,504 620,522 700,518 C780,514 850,492 930,494 C1010,496 1080,518 1160,522 C1240,526 1320,506 1400,498 C1480,490 1540,506 1600,512 L1600,700 L0,700 Z';
+
+/** 确定性针叶林天际线（避免 Math.random，保证每次渲染一致；疏密高低成簇）。 */
+function buildPineLine(): string {
+  const parts: string[] = [];
+  let x = -8;
+  let i = 0;
+  while (x < 1612) {
+    const baseY = 512 + Math.sin(x * 0.007) * 12 + Math.sin(x * 0.019 + 1.3) * 5 + 4;
+    const cluster = (Math.sin(i * 2.3) + 1) * 0.5;
+    const height = 16 + cluster * 26 + Math.sin(i * 1.1) * 4;
+    const width = 5 + cluster * 5;
+    parts.push(
+      `M${(x - width).toFixed(1)},${baseY.toFixed(1)} L${x.toFixed(1)},${(baseY - height).toFixed(1)} L${(x + width).toFixed(1)},${baseY.toFixed(1)} Z`,
+    );
+    x += 14 + ((i * 37) % 23);
+    i++;
+  }
+  return parts.join(' ');
+}
+
 export function DefaultBackground({ style }: Props) {
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
-  const farGrad = `ai00-default-far-${uid}`;
-  const nearGrad = `ai00-default-near-${uid}`;
   const rootRef = useRef<HTMLDivElement>(null);
-  const [now, setNow] = useState(() => new Date());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 20000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const pineLine = useMemo(buildPineLine, []);
 
   useEffect(() => {
     const el = rootRef.current;
@@ -41,123 +97,123 @@ export function DefaultBackground({ style }: Props) {
   const paletteStyle = useMemo(
     () =>
       ({
-        '--bg-ink0': '#05070a',
-        '--bg-ink1': '#0a1117',
-        '--bg-ink2': '#111c24',
-        '--bg-qing-rgb': '92, 141, 162',
-        '--bg-shu-rgb': '176, 66, 46',
-        '--bg-paper-rgb': '242, 239, 232',
-        '--bg-paper-strong': 'rgba(242, 239, 232, 0.88)',
-        '--bg-paper-soft': 'rgba(242, 239, 232, 0.56)',
-        '--bg-paper-mute': 'rgba(242, 239, 232, 0.34)',
-        '--bg-qing-line': 'rgba(92, 141, 162, 0.42)',
-        '--bg-qing-arc': 'rgba(92, 141, 162, 0.55)',
-        '--bg-shu-soft': 'rgba(176, 66, 46, 0.88)',
+        '--bg-sky-0': PALETTE.sky0,
+        '--bg-sky-1': PALETTE.sky1,
+        '--bg-sky-2': PALETTE.sky2,
+        '--bg-sky-3': PALETTE.sky3,
+        '--bg-sky-4': PALETTE.sky4,
+        '--bg-warm-soft': PALETTE.warmGlow,
+        '--bg-warm-core': PALETTE.warmCore,
+        '--bg-cool-soft': PALETTE.coolGlow,
+        '--bg-mist-rgb': '178, 216, 222',
+        '--bg-mist-strong': 'rgba(214, 236, 236, 0.16)',
+        '--bg-lake-rgb': '150, 200, 208',
       }) as React.CSSProperties,
     [],
   );
 
-  const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  const date = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`;
-  const weekday = now.toLocaleDateString(undefined, { weekday: 'short' });
+  const farFill = `${uid}-far-fill`;
+  const midFarFill = `${uid}-midfar-fill`;
+  const midFill = `${uid}-mid-fill`;
+  const nearFill = `${uid}-near-fill`;
+  const farRim = `${uid}-far-rim`;
+  const midFarRim = `${uid}-midfar-rim`;
+  const midRim = `${uid}-mid-rim`;
+  const nearRim = `${uid}-near-rim`;
 
   return (
     <div ref={rootRef} className="ai00-default-bg" style={{ ...style, ...paletteStyle }} aria-hidden="true">
-      <div className="ai00-default-bg__glow ai00-default-bg__glow--qing" />
-      <div className="ai00-default-bg__glow ai00-default-bg__glow--deep" />
-      <div className="ai00-default-bg__glow ai00-default-bg__glow--ember" />
+      <div className="ai00-default-bg__horizon-glow" />
+      <div className="ai00-default-bg__stars" />
+      <div className="ai00-default-bg__stars ai00-default-bg__stars--b" />
 
-      <div className="ai00-default-bg__halo">
-        <span className="ai00-default-bg__halo-glow" />
-        <span className="ai00-default-bg__halo-ring" />
-        <svg className="ai00-default-bg__halo-arc" viewBox="0 0 200 200" fill="none">
-          <circle
-            cx="100"
-            cy="100"
-            r="86"
-            stroke="currentColor"
-            strokeWidth="0.8"
-            strokeDasharray="10 22"
-            strokeLinecap="round"
-          />
-        </svg>
-      </div>
+      <svg
+        className="ai00-default-bg__range ai00-default-bg__range--far"
+        viewBox="0 0 1600 700"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <linearGradient id={farFill} x1="0" y1="0" x2="0.25" y2="1">
+            <stop offset="0%" stopColor={PALETTE.farTop} stopOpacity="0.95" />
+            <stop offset="48%" stopColor={PALETTE.farMid} />
+            <stop offset="100%" stopColor={PALETTE.farBase} />
+          </linearGradient>
+          <linearGradient id={farRim} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={PALETTE.rim} stopOpacity="0.42" />
+            <stop offset="72%" stopColor={PALETTE.rim} stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={FAR_RIDGE} fill={`url(#${farFill})`} />
+        <path d={FAR_CAPS} fill={PALETTE.snow} opacity="0.3" />
+        <path d={FAR_RIDGE} fill="none" stroke={`url(#${farRim})`} strokeWidth="2" />
+      </svg>
 
-      <div className="ai00-default-bg__ridge ai00-default-bg__ridge--far">
-        <svg viewBox="0 0 1440 520" preserveAspectRatio="none">
-          <defs>
-            <linearGradient id={farGrad} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#16242e" stopOpacity="0.82" />
-              <stop offset="100%" stopColor="#070b0f" stopOpacity="0.96" />
-            </linearGradient>
-          </defs>
-          <path
-            d="M0,310 C120,286 196,236 300,252 C392,266 452,196 556,174 C650,154 704,226 800,236 C892,246 960,188 1060,170 C1162,152 1240,236 1330,248 C1384,255 1416,270 1440,274 L1440,520 L0,520 Z"
-            fill={`url(#${farGrad})`}
-          />
-        </svg>
-      </div>
+      <div className="ai00-default-bg__mist ai00-default-bg__mist--far" />
 
-      <div className="ai00-default-bg__ridge ai00-default-bg__ridge--near">
-        <svg viewBox="0 0 1440 520" preserveAspectRatio="none">
-          <defs>
-            <linearGradient id={nearGrad} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#0c151b" stopOpacity="0.94" />
-              <stop offset="100%" stopColor="#05070a" stopOpacity="1" />
-            </linearGradient>
-          </defs>
-          <path
-            d="M0,388 C110,360 218,330 332,350 C430,368 500,318 604,300 C700,284 770,336 872,346 C972,356 1046,318 1146,322 C1250,326 1344,366 1440,378 L1440,520 L0,520 Z"
-            fill={`url(#${nearGrad})`}
-          />
-          <path
-            d="M0,388 C110,360 218,330 332,350 C430,368 500,318 604,300 C700,284 770,336 872,346 C972,356 1046,318 1146,322 C1250,326 1344,366 1440,378"
-            fill="none"
-            stroke="#5c8da2"
-            strokeOpacity="0.22"
-            strokeWidth="1"
-          />
-        </svg>
-      </div>
+      <svg
+        className="ai00-default-bg__range ai00-default-bg__range--midfar"
+        viewBox="0 0 1600 700"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <linearGradient id={midFarFill} x1="0" y1="0" x2="0.2" y2="1">
+            <stop offset="0%" stopColor={PALETTE.midFarTop} />
+            <stop offset="55%" stopColor={PALETTE.midFarMid} />
+            <stop offset="100%" stopColor={PALETTE.midFarBase} />
+          </linearGradient>
+          <linearGradient id={midFarRim} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={PALETTE.rim} stopOpacity="0.34" />
+            <stop offset="72%" stopColor={PALETTE.rim} stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={MID_FAR_RIDGE} fill={`url(#${midFarFill})`} />
+        <path d={MID_FAR_CAPS} fill={PALETTE.snow} opacity="0.22" />
+        <path d={MID_FAR_RIDGE} fill="none" stroke={`url(#${midFarRim})`} strokeWidth="1.6" opacity="0.7" />
+      </svg>
 
-      <div className="ai00-default-bg__dust" />
+      <div className="ai00-default-bg__mist ai00-default-bg__mist--mid" />
 
-      <div className="ai00-default-bg__topbar">
-        <div className="ai00-default-bg__brand">
-          <div className="ai00-default-bg__seal">
-            <svg viewBox="0 0 24 24" fill="none">
-              <defs>
-                <mask id={`${uid}-seal-mask`}>
-                  <rect width="24" height="24" fill="white" />
-                  <circle cx="12" cy="12" r="8.5" fill="black" />
-                </mask>
-              </defs>
-              <g
-                stroke="currentColor"
-                strokeWidth="4"
-                strokeLinecap="round"
-                mask={`url(#${uid}-seal-mask)`}
-              >
-                <line x1="3" y1="3" x2="21" y2="21" />
-                <line x1="21" y1="3" x2="3" y2="21" />
-              </g>
-              <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.6" />
-              <circle cx="8.5" cy="12" r="1.5" fill="currentColor" />
-              <circle cx="15.5" cy="12" r="1.5" fill="currentColor" />
-            </svg>
-          </div>
-          <div className="ai00-default-bg__brand-text">
-            <div className="ai00-default-bg__name">Ai00-X</div>
-            <div className="ai00-default-bg__tag">Ink lives · 墨为骨 青为神</div>
-          </div>
-        </div>
-        <div className="ai00-default-bg__clock">
-          <div className="ai00-default-bg__time">{time}</div>
-          <div className="ai00-default-bg__date">
-            {date} &nbsp;{weekday}
-          </div>
-        </div>
-      </div>
+      <svg
+        className="ai00-default-bg__range ai00-default-bg__range--mid"
+        viewBox="0 0 1600 700"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <linearGradient id={midFill} x1="0" y1="0" x2="0.15" y2="1">
+            <stop offset="0%" stopColor={PALETTE.midTop} />
+            <stop offset="56%" stopColor={PALETTE.midMid} />
+            <stop offset="100%" stopColor={PALETTE.midBase} />
+          </linearGradient>
+          <linearGradient id={midRim} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={PALETTE.rim} stopOpacity="0.26" />
+            <stop offset="72%" stopColor={PALETTE.rim} stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={MID_RIDGE} fill={`url(#${midFill})`} />
+        <path d={MID_RIDGE} fill="none" stroke={`url(#${midRim})`} strokeWidth="1.4" opacity="0.38" />
+      </svg>
+
+      <div className="ai00-default-bg__lake" />
+
+      <svg
+        className="ai00-default-bg__range ai00-default-bg__range--near"
+        viewBox="0 0 1600 700"
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <linearGradient id={nearFill} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={PALETTE.nearTop} />
+            <stop offset="100%" stopColor={PALETTE.nearBase} />
+          </linearGradient>
+          <linearGradient id={nearRim} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={PALETTE.rim} stopOpacity="0.2" />
+            <stop offset="72%" stopColor={PALETTE.rim} stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={NEAR_RIDGE} fill={`url(#${nearFill})`} />
+        <path d={pineLine} fill={PALETTE.pine} />
+        <path d={NEAR_RIDGE} fill="none" stroke={`url(#${nearRim})`} strokeWidth="1.2" opacity="0.22" />
+      </svg>
     </div>
   );
 }
