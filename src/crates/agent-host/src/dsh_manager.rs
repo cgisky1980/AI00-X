@@ -1557,13 +1557,37 @@ fn build_workbench_preset_row_from_standard(
     if spec.flavor == WorkbenchFlavor::IslandCua {
         // 只挂到岛内 CUA 会话：Cua Driver（独立 Rust 驱动，stdio MCP）负责用户
         // 当前窗口/原生应用，受控浏览器负责需要导航/表单的网页任务。
+        // 直连 cua-driver 会暴露 63 个工具（精简 schema 仍约 39k tokens），32k
+        // 上下文模型直接超限；经 cua-driver-proxy 只保留 17 个常用工具并裁掉
+        // 冗长 schema 描述（约 3.3k tokens）。
         if let Some(command) = resolve_cua_driver() {
-            plugins.push(mcp_preset_row(
-                "mcp-bridge-cua-driver",
-                "cua_driver",
-                &command,
-                &["mcp".to_string()],
-            ));
+            if let Some(proxy) = cua_proxy_script() {
+                let node = if node_exe().is_file() {
+                    node_exe().to_string_lossy().to_string()
+                } else {
+                    resolve_command("node").unwrap_or_default()
+                };
+                if node.is_empty() {
+                    log::warn!("[DshManager] node not found; island CUA cua-driver proxy disabled");
+                } else {
+                    plugins.push(mcp_preset_row(
+                        "mcp-bridge-cua-driver",
+                        "cua_driver",
+                        &node,
+                        &[proxy, command, "mcp".to_string()],
+                    ));
+                }
+            } else {
+                log::warn!(
+                    "[DshManager] cua-driver-proxy missing; fallback to direct cua-driver (large tool catalog)"
+                );
+                plugins.push(mcp_preset_row(
+                    "mcp-bridge-cua-driver",
+                    "cua_driver",
+                    &command,
+                    &["mcp".to_string()],
+                ));
+            }
         } else {
             log::warn!("[DshManager] cua-driver not found; island CUA desktop driver disabled");
         }
@@ -1712,6 +1736,15 @@ fn resolve_cua_driver() -> Option<String> {
         .into_iter()
         .find(|candidate| candidate.is_file())
         .map(|candidate| candidate.to_string_lossy().to_string())
+}
+
+/// 岛内 CUA 的 MCP 精简代理脚本路径（`dsh-plugins/cua-driver-proxy/index.cjs`）。
+fn cua_proxy_script() -> Option<String> {
+    let dir = bundled_plugin_dir("cua-driver-proxy")?;
+    let script = dir.join("index.cjs");
+    script
+        .is_file()
+        .then(|| script.to_string_lossy().to_string())
 }
 
 async fn ensure_orchestration_patch() -> Result<(), String> {
@@ -3667,12 +3700,22 @@ mod tests {
                 .find(|plugin| plugin["id"].as_str() == Some("mcp-bridge-cua-driver"))
                 .expect("cua driver row must exist");
             assert_eq!(cua["config"]["serverName"].as_str(), Some("cua_driver"));
-            assert_eq!(cua["config"]["command"].as_str(), Some(command.as_str()));
-            assert_eq!(
-                cua["config"]["args"].as_sequence().map(|args| args.len()),
-                Some(1)
-            );
-            assert_eq!(cua["config"]["args"][0].as_str(), Some("mcp"));
+            let args = cua["config"]["args"]
+                .as_sequence()
+                .expect("cua args must be a sequence");
+            let values: Vec<&str> = args.iter().filter_map(|arg| arg.as_str()).collect();
+            if let Some(proxy) = cua_proxy_script() {
+                let node = if node_exe().is_file() {
+                    node_exe().to_string_lossy().to_string()
+                } else {
+                    resolve_command("node").unwrap_or_default()
+                };
+                assert_eq!(cua["config"]["command"].as_str(), Some(node.as_str()));
+                assert_eq!(values, vec![proxy.as_str(), command.as_str(), "mcp"]);
+            } else {
+                assert_eq!(cua["config"]["command"].as_str(), Some(command.as_str()));
+                assert_eq!(values, vec!["mcp"]);
+            }
         }
         // 受控浏览器默认走宿主直接 CDP；关掉开关才回退 Playwright MCP。
         if cdp_browser_enabled() {

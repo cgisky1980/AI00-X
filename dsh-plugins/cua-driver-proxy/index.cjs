@@ -1,0 +1,173 @@
+#!/usr/bin/env node
+/**
+ * Cua Driver MCP 精简代理（Ai00-X 岛内 CUA 专用）。
+ *
+ * 背景：上游 `cua-driver mcp` 的 tools/list 有 63 个工具、精简 schema 后仍约 155KB
+ * （≈39k tokens），直接挂进岛内 CUA 会话会把 32k 上下文的模型直接顶爆
+ * （`request (43163 tokens) exceeds the available context size (32768 tokens)`）。
+ *
+ * 本代理在 dsh-mcp-client 与 cua-driver 之间做一层 stdio 透传：
+ * - tools/list 响应只保留岛内 CUA 白名单里的工具，并把工具描述换成精简版、
+ *   递归去掉 schema 里的冗长 description/title/examples；
+ * - tools/call 对白名单外工具直接返回 JSON-RPC 错误；其余消息原样双向转发。
+ *
+ * 用法：node index.cjs <cua-driver 可执行文件> [cua-driver args...]
+ */
+const { spawn } = require('node:child_process')
+
+const driver = process.argv[2]
+const driverArgs = process.argv.slice(3)
+if (!driver) {
+  process.stderr.write('cua-driver-proxy: missing cua-driver executable path\n')
+  process.exit(2)
+}
+
+/** 岛内 CUA 需要的桌面操作工具（与 ISLAND_CUA_PERSONA / islandCuaPolicy 对齐）。 */
+const WHITELIST = new Set([
+  'list_windows',
+  'list_apps',
+  'get_window_state',
+  'verify_state',
+  'click',
+  'double_click',
+  'right_click',
+  'set_value',
+  'type_text',
+  'press_key',
+  'hotkey',
+  'scroll',
+  'drag',
+  'move_cursor',
+  'run_steps',
+  'launch_app',
+  'get_desktop_state',
+])
+
+/** 精简工具描述（替代上游几 KB 的长说明；详细规则在 ISLAND_CUA_PERSONA 与 get_guide 里）。 */
+const SHORT = {
+  list_windows: 'List top-level windows (optional app filter). Returns pid and window_id.',
+  list_apps: 'List running apps with pids and window counts.',
+  get_window_state: 'Read one window: UIA element tree (element_token = <snapshot_id>:N) plus screenshot. Pass pid + window_id (or target, never both). A new snapshot invalidates old tokens; since:"latest" gives a cheap diff.',
+  verify_state: 'Verify window/element predicates against pid + window_id; returns satisfied/unsatisfied/unknown.',
+  click: 'Left-click a control by element_token (preferred) or window-screenshot x/y. Background delivery by default.',
+  double_click: 'Double-click by element_token or window-screenshot x/y.',
+  right_click: 'Right-click by element_token or window-screenshot x/y.',
+  set_value: 'Set a UIA element value via ValuePattern (element_token).',
+  type_text: 'Type text into the window; with element_token writes that control value. Background first; foreground only after background_unavailable.',
+  press_key: 'Press and release a single key.',
+  hotkey: 'Press a key combination, e.g. ctrl+a.',
+  scroll: 'Scroll the target window or element.',
+  drag: 'Press-drag-release from (from_x,from_y) to (to_x,to_y) in window-screenshot pixels.',
+  move_cursor: 'Move the agent cursor overlay to x,y.',
+  run_steps: 'Run ordered action steps in one call; optional observe returns a get_window_state diff (since:"latest" by default). Steps: {tool,args} or {tool,...args}.',
+  launch_app: 'Launch an app hidden (can steal focus on packaged apps); prefer existing windows.',
+  get_desktop_state: 'Capture a full-desktop screenshot in screen coordinates.',
+}
+
+const STRIP_KEYS = new Set(['description', 'title', 'examples', '$comment', 'deprecated'])
+
+function sanitize(schema) {
+  if (!schema || typeof schema !== 'object') return schema
+  if (Array.isArray(schema)) return schema.map(sanitize)
+  const out = {}
+  for (const [key, value] of Object.entries(schema)) {
+    if (STRIP_KEYS.has(key)) continue
+    if (key === 'properties' && value && typeof value === 'object' && !Array.isArray(value)) {
+      out.properties = Object.fromEntries(Object.entries(value).map(([name, sub]) => [name, sanitize(sub)]))
+    } else if (key === 'items' || key === 'additionalProperties' || key === 'anyOf' || key === 'oneOf' || key === 'allOf') {
+      out[key] = sanitize(value)
+    } else {
+      out[key] = value
+    }
+  }
+  return out
+}
+
+function shapeTools(tools) {
+  return (tools || [])
+    .filter(tool => WHITELIST.has(tool.name))
+    .map(tool => ({
+      name: tool.name,
+      description: SHORT[tool.name] || tool.name,
+      inputSchema: sanitize(tool.inputSchema || { type: 'object', properties: {} }),
+    }))
+}
+
+function writeOut(message) {
+  process.stdout.write(JSON.stringify(message) + '\n')
+}
+
+const child = spawn(driver, driverArgs, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+let pendingToolsList = new Set()
+let inputBuffer = ''
+let outputBuffer = ''
+
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', chunk => {
+  inputBuffer += chunk
+  let idx
+  while ((idx = inputBuffer.indexOf('\n')) >= 0) {
+    const line = inputBuffer.slice(0, idx).trim()
+    inputBuffer = inputBuffer.slice(idx + 1)
+    if (!line) continue
+    try {
+      const msg = JSON.parse(line)
+      if (msg && msg.method === 'tools/list' && msg.id != null) {
+        pendingToolsList.add(msg.id)
+      } else if (msg && msg.method === 'tools/call' && msg.id != null
+        && msg.params && !WHITELIST.has(msg.params.name)) {
+        writeOut({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: { code: -32602, message: `tool ${String(msg.params.name)} is not available in this session` },
+        })
+        continue
+      }
+    } catch {
+      // 非 JSON 行原样转发给上游
+    }
+    if (!child.stdin.destroyed) child.stdin.write(line + '\n')
+  }
+})
+process.stdin.on('end', () => {
+  try { child.stdin.end() } catch { /* ignore */ }
+  setTimeout(() => process.exit(0), 2000)
+})
+
+child.stdout.setEncoding('utf8')
+child.stdout.on('data', chunk => {
+  outputBuffer += chunk
+  let idx
+  while ((idx = outputBuffer.indexOf('\n')) >= 0) {
+    const line = outputBuffer.slice(0, idx).trim()
+    outputBuffer = outputBuffer.slice(idx + 1)
+    if (!line) continue
+    let msg
+    try {
+      msg = JSON.parse(line)
+    } catch {
+      process.stdout.write(line + '\n')
+      continue
+    }
+    if (msg && msg.id != null && pendingToolsList.has(msg.id)) {
+      pendingToolsList.delete(msg.id)
+      if (msg.result && Array.isArray(msg.result.tools)) {
+        msg.result = { ...msg.result, tools: shapeTools(msg.result.tools) }
+      }
+    }
+    writeOut(msg)
+  }
+})
+child.stderr.on('data', chunk => process.stderr.write(chunk))
+child.on('error', error => {
+  process.stderr.write(`cua-driver-proxy: failed to start cua-driver: ${String(error)}\n`)
+  process.exit(1)
+})
+child.on('exit', code => {
+  setTimeout(() => process.exit(code ?? 0), 20)
+})
+process.on('exit', () => {
+  try { child.kill() } catch { /* ignore */ }
+})
+process.on('SIGINT', () => process.exit(0))
+process.on('SIGTERM', () => process.exit(0))

@@ -1,0 +1,8 @@
+{
+  "name": "@ai00-x/cua-driver-proxy",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ai00-X Cua Driver MCP proxy: narrows the upstream 63-tool catalog to the island CUA whitelist with compact schemas",
+  "main": "index.cjs",
+  "license": "MIT"
+}
