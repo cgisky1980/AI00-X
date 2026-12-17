@@ -155,11 +155,23 @@ export function useIslandVoice(
       return
     }
     deferredAnnounce.current = null
+    // CUA 跑得比语音快时的平衡：步骤进度不排队堆积。
+    // 正在播上一步时，新步骤直接替换掉尚未播出的旧进度（只保留最新一条），
+    // 这样最多是「当前正在念的一句 + 最新一步」；如果期间 CUA 已完成，
+    // 最终汇报（interrupt）会立刻打断并清空进度队列直接汇报结果。
+    const progress = !options?.interrupt
+    if (progress && announcing.current) {
+      const latest = parts.slice(0, 2)
+      if (latest.join('\u0001') !== announceQueue.current.join('\u0001')) {
+        announceQueue.current = latest
+      }
+      return
+    }
     if (options?.interrupt || !announcing.current) cancel()
     announceQueue.current.push(...parts)
-    // 工具调用很快时只保留最新的几步，避免播报严重滞后于实际操作；
-    // 最终汇报（interrupt）分段较多，放宽上限避免结尾被裁掉。
-    const cap = options?.interrupt ? 24 : 8
+    // 最终汇报（interrupt）分段较多，放宽上限避免结尾被裁掉；
+    // 普通进度最多留当前一句 + 一条待播，防止执行快时播报越积越滞后。
+    const cap = options?.interrupt ? 24 : 2
     if (announceQueue.current.length > cap) announceQueue.current.splice(0, announceQueue.current.length - cap)
     if (announcing.current && session.current) return
     const controller = new AbortController()
