@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
-  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, calculateToolTimeout, calculateWorkflowTimeout,
-  cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords, findSimilarCuaCases,
-  formatAppProfileNote, friendlyTool, isCuaStopCommand, isDeliveryHint, mergeCuaCase, mergeProfileLesson,
-  mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, requiresApproval, runStepsOkCount,
+  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, bumpCuaSkillMisses, calculateToolTimeout,
+  calculateWorkflowTimeout, compileCuaSkill, cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice,
+  extractIntentKeywords, findSimilarCuaCases, findSimilarCuaSkills, formatAppProfileNote, friendlyTool,
+  isCuaStopCommand, isDeliveryHint, mergeCuaCase, mergeCuaSkill, mergeProfileLesson, mergeProfileRun,
+  mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, parsedSteps, requiresApproval, runStepsOkCount,
   toolActionLabel, toolNarration, toolSummary, updateVisionInference,
   type CuaAppProfile,
 } from './islandCuaPolicy'
@@ -346,5 +347,95 @@ describe('CUA 相似任务案例检索（playbook）', () => {
     for (let index = 0; index < 3; index++) profile = bumpCuaCaseMisses(profile, matched, 200 + index)
     expect(profile.cases?.[0].misses).toBe(3)
     expect(findSimilarCuaCases(profile, queryInstruction, 2, 300)).toHaveLength(0)
+  })
+})
+
+describe('CUA 已验证技能 playbook（带守卫的可复用技能宏）', () => {
+  const sendInstruction = '到QQ里给RWKV研发群发送消息'
+  const sendActions = [
+    { tool: 'get_window_state', via: 'element' },
+    { tool: 'click', role: 'Edit', name: '输入框', via: 'element' },
+    { tool: 'type_text', role: 'Edit', name: '输入框', via: 'element' },
+    { tool: 'click', role: 'Button', name: '发送', via: 'element' },
+    { tool: 'verify_state', via: 'observe' },
+  ]
+
+  it('验收通过的语义动作编译成带文本槽与按键的技能步骤', () => {
+    const skill = compileCuaSkill(
+      [...sendActions, { tool: 'hotkey', key: 'ctrl+a', delivery: 'foreground' }, { tool: 'press_key', key: 'Enter' }],
+      extractIntentKeywords(sendInstruction),
+      ['发送'],
+      '消息已出现在聊天区',
+    )
+    expect(skill).toBeDefined()
+    expect(skill?.steps.map(step => step.tool)).toEqual(['click', 'type_text', 'click', 'hotkey', 'press_key'])
+    expect(skill?.steps[0]).toMatchObject({ tool: 'click', role: 'Edit', name: '输入框' })
+    expect(skill?.steps[1]).toMatchObject({ tool: 'type_text', role: 'Edit', name: '输入框', needsText: true })
+    expect(skill?.steps[3]).toMatchObject({ tool: 'hotkey', key: 'ctrl+a', delivery: 'foreground' })
+    expect(skill?.steps[4]).toMatchObject({ tool: 'press_key', key: 'Enter' })
+    expect(skill?.queries).toEqual(['发送'])
+    expect(skill?.evidence).toBe('消息已出现在聊天区')
+  })
+
+  it('坐标定位、缺定位、不支持的动作与纯只读轨迹一律不编译', () => {
+    expect(compileCuaSkill([{ tool: 'click', via: 'coords', role: 'Button', name: '发送' }], ['发送消息'], ['发送'])).toBeUndefined()
+    expect(compileCuaSkill([{ tool: 'click', via: 'element' }], ['发送消息'], ['发送'])).toBeUndefined()
+    expect(compileCuaSkill([{ tool: 'click', role: 'Button', name: '发送' }, { tool: 'drag', role: 'Pane', name: 'x' }], ['发送消息'], ['发送'])).toBeUndefined()
+    expect(compileCuaSkill([{ tool: 'get_window_state', via: 'element' }], ['发送消息'], ['发送'])).toBeUndefined()
+    expect(compileCuaSkill([{ tool: 'click', role: 'Button', name: '发送' }], [], ['发送'])).toBeUndefined()
+  })
+
+  it('技能按 hits>=2 才注入，任务书含 role/name、wait_for 守卫与文本变量槽', () => {
+    let profile: CuaAppProfile = { processName: 'QQ.exe', windowClass: 'Chrome_WidgetWin_1', updatedAt: 1, lessons: [], runs: [] }
+    const skill = compileCuaSkill(sendActions, extractIntentKeywords(sendInstruction), ['发送'], '消息已出现在聊天区')
+    expect(skill).toBeDefined()
+    if (!skill) return
+    profile = mergeCuaSkill(profile, skill, 100)
+    expect(profile.skills?.[0].hits).toBe(1)
+    // 只成功一次（hits=1）还不算稳定技能，不注入。
+    expect(findSimilarCuaSkills(profile, '在QQ里给RWKV研发群发一条消息', 1, 150)).toHaveLength(0)
+    expect(formatAppProfileNote(profile, '在QQ里给RWKV研发群发一条消息', 150)).not.toContain('已验证技能 playbook')
+    profile = mergeCuaSkill(profile, skill, 110)
+    expect(profile.skills?.[0].hits).toBe(2)
+    const matched = findSimilarCuaSkills(profile, '在QQ里给RWKV研发群发一条消息', 1, 200)
+    expect(matched).toHaveLength(1)
+    expect(findSimilarCuaSkills(profile, '把计算器打开算乘法', 1, 200)).toHaveLength(0)
+    const note = formatAppProfileNote(profile, '在QQ里给RWKV研发群发一条消息', 200)
+    expect(note).toContain('⚡ 已验证技能 playbook')
+    expect(note).toContain('已成功 2 次')
+    expect(note).toContain('role:"Edit", name:"输入框"')
+    expect(note).toContain('"text":"<按当前指令填写>"')
+    expect(note).toContain('wait_for:{ role:"Button", name:"发送", timeout_ms:2000 }')
+    expect(note).toContain('降级守卫')
+    expect(note).toContain('verify_state')
+  })
+
+  it('技能 30 天过期，注入后仍失败累加 miss 达到阈值后不再检索', () => {
+    let profile: CuaAppProfile = { processName: 'QQ.exe', windowClass: 'Chrome_WidgetWin_1', updatedAt: 1, lessons: [], runs: [] }
+    const skill = compileCuaSkill(sendActions, extractIntentKeywords(sendInstruction), ['发送'])
+    expect(skill).toBeDefined()
+    if (!skill) return
+    profile = mergeCuaSkill(profile, skill, 100)
+    profile = mergeCuaSkill(profile, skill, 110)
+    expect(findSimilarCuaSkills(profile, sendInstruction, 1, 110 + 31 * 24 * 3600 * 1000)).toHaveLength(0)
+    const matched = findSimilarCuaSkills(profile, sendInstruction, 1, 200)
+    expect(matched).toHaveLength(1)
+    for (let index = 0; index < 3; index++) profile = bumpCuaSkillMisses(profile, matched, 200 + index)
+    expect(profile.skills?.[0].misses).toBe(3)
+    expect(findSimilarCuaSkills(profile, sendInstruction, 1, 300)).toHaveLength(0)
+  })
+
+  it('run_steps 三种步骤写法都能展开为子步骤（供语义轨迹采样）', () => {
+    const steps = parsedSteps({
+      steps: [
+        { tool: 'click', args: { role: 'Button', name: '发送' } },
+        { type_text: { role: 'Edit', name: '输入框', text: 'x' } },
+        { tool: 'press_key', key: 'Enter' },
+      ],
+    })
+    expect(steps.map(step => step.tool)).toEqual(['click', 'type_text', 'press_key'])
+    expect(steps[0].args).toMatchObject({ role: 'Button', name: '发送' })
+    expect(steps[1].args).toMatchObject({ role: 'Edit', name: '输入框' })
+    expect(steps[2].args).toMatchObject({ key: 'Enter' })
   })
 })

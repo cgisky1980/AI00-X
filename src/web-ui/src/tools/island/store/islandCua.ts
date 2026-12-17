@@ -25,12 +25,13 @@ import { islandCuaModel, isLocalEngineModel, takeDecisionLatency } from './islan
 import { matchWindowsByMention, mentionedAppLabel, pickBestWindow } from './islandDispatchRules'
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import {
-  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, calculateToolTimeout, calculateWorkflowTimeout,
-  cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords, findSimilarCuaCases,
-  formatAppProfileNote, friendlyTool, isCuaStopCommand, isDeliveryHint, mergeCuaCase, mergeProfileLesson,
-  mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, requiresApproval, runStepsOkCount,
-  toolActionLabel, toolNarration, toolSummary, updateVisionInference,
-  type CuaAppProfile, type CuaCase, type CuaLessonKind,
+  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, bumpCuaSkillMisses, calculateToolTimeout,
+  calculateWorkflowTimeout, compileCuaSkill, cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice,
+  extractIntentKeywords, findSimilarCuaCases, findSimilarCuaSkills, formatAppProfileNote, friendlyTool,
+  isCuaStopCommand, isDeliveryHint, mergeCuaCase, mergeCuaSkill, mergeProfileLesson, mergeProfileRun, mergeQueryHint,
+  mergeRecipe, parseArgs, parseDeliveryHint, parsedSteps, requiresApproval, runStepsOkCount, toolActionLabel,
+  toolNarration, toolSummary, updateVisionInference,
+  type CuaAppProfile, type CuaCase, type CuaLessonKind, type CuaSkill,
 } from './islandCuaPolicy'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -154,7 +155,7 @@ interface ToolCallTracker {
   resolved: boolean
 }
 
-/** 脱敏工具调用样本：仅用于自动蒸馏成功配方与遥测（不存输入文本/截图内容）。 */
+/** 脱敏工具调用样本：仅用于自动蒸馏成功配方/技能与遥测（不存输入文本/截图内容）。 */
 interface TraceCallSample {
   tool: string
   ok: boolean
@@ -162,29 +163,88 @@ interface TraceCallSample {
   query?: string
   via?: 'element' | 'coords' | 'observe'
   includeScreenshot?: boolean
+  /** 语义定位：来自参数或由 element_token 回查最近 UIA 快照。 */
+  role?: string
+  name?: string
+  /** press_key/hotkey 的按键（hotkey 用 + 连接）。 */
+  key?: string
+  /** type_text/set_value 的值不落盘，仅标记需要按当前指令填写。 */
+  needsText?: boolean
 }
 
 function shortToolName(tool: string): string {
   return tool.split('__').at(-1) ?? tool
 }
 
-function sampleToolCall(tool: string, args: Record<string, unknown>, ok: boolean): TraceCallSample {
+const clipTraceText = (raw: string, limit: number) => Array.from(raw.replace(/\s+/g, ' ').trim()).slice(0, limit).join('')
+
+/** 解析 get_window_state / verify_state 回执里的 UIA 快照行：[N] Role "Name" ↔ element_token。 */
+function rememberSnapshotRows(trace: ExecutionTrace, value: string) {
+  const snapshot = /snapshot_id=([A-Za-z0-9_-]+)/.exec(value)?.[1]
+  if (!snapshot) return
+  const rows = new Map<number, { role?: string; name?: string }>()
+  for (const line of value.split(/\r?\n/)) {
+    const match = /^\s*-\s*\[(\d+)\]\s+([A-Za-z][A-Za-z0-9_.-]*)(?:\s+"((?:[^"\\]|\\.)*)")?/.exec(line)
+    if (!match) continue
+    rows.set(Number(match[1]), {
+      role: match[2],
+      ...(match[3] ? { name: match[3].replace(/\\(.)/g, '$1') } : {}),
+    })
+  }
+  if (!rows.size) return
+  trace.snapshotRows.set(snapshot, rows)
+  while (trace.snapshotRows.size > 6) {
+    const oldest = trace.snapshotRows.keys().next().value
+    if (oldest === undefined) break
+    trace.snapshotRows.delete(oldest)
+  }
+}
+
+function locatorFromToken(trace: ExecutionTrace, token: string): { role?: string; name?: string } | undefined {
+  const match = /^(.+):(\d+)$/.exec(token.trim())
+  if (!match) return undefined
+  return trace.snapshotRows.get(match[1])?.get(Number(match[2]))
+}
+
+/** 把一个动作调用压成脱敏样本：优先语义定位（role/name 或 element_token 回查），记录投递/按键/文本槽。 */
+function sampleAction(trace: ExecutionTrace, tool: string, args: Record<string, unknown>, ok: boolean): TraceCallSample {
   const name = shortToolName(tool)
   const sample: TraceCallSample = { tool: name, ok }
   const delivery = typeof args.delivery_mode === 'string' ? args.delivery_mode : undefined
   if (delivery === 'foreground' || args.foreground_fallback === true) sample.delivery = 'foreground'
-  if (typeof args.query === 'string' && args.query.trim()) {
-    sample.query = Array.from(args.query.trim()).slice(0, 24).join('')
+  if (typeof args.query === 'string' && args.query.trim()) sample.query = clipTraceText(args.query, 24)
+  const role = typeof args.role === 'string' && args.role.trim() ? clipTraceText(args.role, 24) : undefined
+  const nameArg = typeof args.name === 'string' && args.name.trim() ? clipTraceText(args.name, 48) : undefined
+  if (role) sample.role = role
+  if (nameArg) sample.name = nameArg
+  if (typeof args.element_token === 'string') {
+    sample.via = 'element'
+    const locator = locatorFromToken(trace, args.element_token)
+    if (locator) {
+      if (!sample.role && locator.role) sample.role = locator.role
+      if (!sample.name && locator.name) sample.name = locator.name
+    }
+  } else if (role || nameArg) {
+    sample.via = 'element'
+  } else if (typeof args.x === 'number' || typeof args.y === 'number') {
+    sample.via = 'coords'
   }
-  if (typeof args.element_token === 'string') sample.via = 'element'
-  else if (typeof args.x === 'number' || typeof args.y === 'number') sample.via = 'coords'
+  if (name === 'press_key' && typeof args.key === 'string' && args.key.trim()) {
+    sample.key = clipTraceText(args.key, 24)
+  } else if (name === 'hotkey') {
+    const keys = Array.isArray(args.keys)
+      ? args.keys.filter((key): key is string => typeof key === 'string').join('+')
+      : typeof args.keys === 'string' ? args.keys : ''
+    if (keys.trim()) sample.key = clipTraceText(keys, 32)
+  }
+  if (name === 'type_text' || name === 'set_value') sample.needsText = true
   if (name === 'get_window_state' || name === 'verify_state' || name === 'run_steps') {
     const observe = args.observe && typeof args.observe === 'object' && !Array.isArray(args.observe)
       ? args.observe as Record<string, unknown>
       : undefined
     if (observe) {
       if (!sample.query && typeof observe.query === 'string' && observe.query.trim()) {
-        sample.query = Array.from(observe.query.trim()).slice(0, 24).join('')
+        sample.query = clipTraceText(observe.query, 24)
       }
       if (typeof observe.element_token === 'string') sample.via = 'element'
       if (typeof observe.x === 'number' || typeof observe.y === 'number') sample.via = 'coords'
@@ -194,6 +254,40 @@ function sampleToolCall(tool: string, args: Record<string, unknown>, ok: boolean
     else sample.includeScreenshot = Boolean(observe && observe.include_screenshot === true)
   }
   return sample
+}
+
+/**
+ * 展开一次工具调用的脱敏样本：
+ * - `run_steps` 展开成每个子步骤的动作样本（技能编译需要真实的 role/name 序列），
+ *   若带 observe 再附一条 observe 样本保留查询词/是否截图；
+ * - 其余工具一条样本。
+ */
+function sampleToolCalls(trace: ExecutionTrace, tool: string, args: Record<string, unknown>, ok: boolean): TraceCallSample[] {
+  const name = shortToolName(tool)
+  if (name !== 'run_steps') return [sampleAction(trace, tool, args, ok)]
+  const samples: TraceCallSample[] = []
+  const observe = args.observe && typeof args.observe === 'object' && !Array.isArray(args.observe)
+    ? args.observe as Record<string, unknown>
+    : undefined
+  if (observe) {
+    const observeSample: TraceCallSample = {
+      tool: 'run_steps', ok, via: 'observe', includeScreenshot: observe.include_screenshot === true,
+    }
+    if (typeof observe.query === 'string' && observe.query.trim()) {
+      observeSample.query = clipTraceText(observe.query, 24)
+    }
+    samples.push(observeSample)
+  }
+  for (const step of parsedSteps(args)) {
+    const stepArgs: Record<string, unknown> = { ...step.args }
+    if (stepArgs.delivery_mode === undefined) {
+      if (typeof args.delivery_mode === 'string') stepArgs.delivery_mode = args.delivery_mode
+      else if (args.foreground_fallback === true) stepArgs.delivery_mode = 'foreground'
+    }
+    samples.push(sampleAction(trace, step.tool, stepArgs, ok))
+  }
+  if (!samples.length) return [sampleAction(trace, tool, args, ok)]
+  return samples
 }
 
 interface ExecutionTrace {
@@ -253,6 +347,10 @@ interface ExecutionTrace {
   callLog: TraceCallSample[]
   /** 任务书注入的相似成功案例（用于失败时累加 miss 降权）。 */
   matchedCases?: CuaCase[]
+  /** 最近 UIA 快照行：snapshot_id → (row index → role/name)，用于把 element_token 还原成语义定位。 */
+  snapshotRows: Map<string, Map<number, { role?: string; name?: string }>>
+  /** 任务书注入的技能 playbook（用于失败时累加 miss 降权）。 */
+  matchedSkills?: CuaSkill[]
 }
 
 /**
@@ -415,6 +513,7 @@ function recordVerifiedRecipe(
   const keywords = extractIntentKeywords(instruction)
   const caseSteps = buildCaseSteps(samples)
   const evidence = evidenceText.replace(/\s+/g, ' ').trim().slice(0, 60)
+  const skill = compileCuaSkill(samples, keywords, queries, evidence)
   const now = Date.now()
   withAppProfile(processName, windowClass, profile => {
     let next = mergeRecipe(profile, { steps, queries, delivery, usedScreenshot }, now)
@@ -429,6 +528,7 @@ function recordVerifiedRecipe(
         ...(evidence ? { evidence } : {}),
       }, now)
     }
+    if (skill) next = mergeCuaSkill(next, skill, now)
     return next
   })
 }
@@ -438,6 +538,15 @@ function recordCaseMisses(processName: string | undefined, windowClass: string |
   if (!cases?.length || !processName?.trim() || !windowClass?.trim()) return
   withAppProfile(processName, windowClass, profile => bumpCuaCaseMisses(profile, cases, Date.now()))
 }
+
+/** 注入过的技能 playbook 本轮未通过验收：累加 miss，达到阈值后不再注入。 */
+function recordSkillMisses(processName: string | undefined, windowClass: string | undefined, skills: CuaSkill[] | undefined) {
+  if (!skills?.length || !processName?.trim() || !windowClass?.trim()) return
+  withAppProfile(processName, windowClass, profile => bumpCuaSkillMisses(profile, skills, Date.now()))
+}
+
+/** 只读观察类工具：不计入重复写操作统计。 */
+const observeTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|get_desktop_state|screenshot|list_windows|list_apps|list_processes)$/i
 
 /** 本轮是否已经执行过写操作（只读观察类工具不算）。 */
 function localActionTaken(trace: ExecutionTrace | undefined): boolean {
@@ -468,6 +577,7 @@ async function fallbackToRemoteIfPossible(ticket: Ticket, trace: ExecutionTrace,
   })
   recordLocalUiaAttempt(processName, windowClass, 'fallback')
   recordCaseMisses(processName, windowClass, trace.matchedCases)
+  recordSkillMisses(processName, windowClass, trace.matchedSkills)
   recordAppRun(processName, windowClass, {
     ok: false,
     instruction: current.cua?.instruction ?? current.request ?? entry.instruction,
@@ -535,8 +645,6 @@ function clipObservation(text: string): string {
 }
 
 const readTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document)$/i
-/** 只读观察类工具：不计入重复写操作统计。 */
-const observeTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|get_desktop_state|screenshot|list_windows|list_apps|list_processes)$/i
 /** 只读/幂等工具：超时后可以放心让执行器换方式重试。 */
 const idempotentTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_apps|list_processes)$/i
 
@@ -620,6 +728,7 @@ function monitor(sessionId: string, ticket: Ticket) {
       if (trace.localTextOnly) recordLocalUiaAttempt(processName, trace.windowClass, 'fail')
       else recordRemoteAttempt(processName, trace.windowClass, false)
       recordCaseMisses(processName, trace.windowClass, trace.matchedCases)
+      recordSkillMisses(processName, trace.windowClass, trace.matchedSkills)
       updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
       publish(ticket, message, 'chat')
       narrate('等了好久还没结果，我先停下来了。' + reason, { interrupt: true })
@@ -649,6 +758,7 @@ function stopLoopingSession(sessionId: string, ticket: Ticket, trace: ExecutionT
     if (trace.localTextOnly) recordLocalUiaAttempt(processName, trace.windowClass, 'fail')
     else recordRemoteAttempt(processName, trace.windowClass, false)
     recordCaseMisses(processName, trace.windowClass, trace.matchedCases)
+    recordSkillMisses(processName, trace.windowClass, trace.matchedSkills)
     updateTicket(ticket.id, t => transition({
       ...t,
       waiting: undefined,
@@ -833,7 +943,7 @@ const EARLY_OBSERVATION_SLICE = 1500
 function canonicalEvidence(text: string) {
   return text
     .replace(/[\s\u3000]+/g, '')
-    .replace(/[，,。.！!？?；;：:、"'“”‘’「」『』（）()【】\[\]《》<>·…\-—_/\\|]/g, '')
+    .replace(/[，,。.！!？?；;：:、"'“”‘’「」『』（）()【】\u005B\u005D《》<>·…\-—_/\\|]/g, '')
     .toLowerCase()
 }
 
@@ -1179,7 +1289,8 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     trace.tools.push({ tool, durationMs })
     const engineFailed = Boolean(data.error) || msg?.isError === true || msg?.content?.some(c => c.isError) === true
     const failed = envelope ? !envelope.success : engineFailed
-    trace.callLog.push(sampleToolCall(tool, call.args, !failed))
+    rememberSnapshotRows(trace, value)
+    trace.callLog.push(...sampleToolCalls(trace, tool, call.args, !failed))
     const errorText = envelope?.error?.message ?? value.trim().slice(0, 180) ?? '失败'
     if (failed) {
       const hintText = `${value}\n${errorText}`
@@ -1408,6 +1519,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     }
     if (!verifiedSuccess) {
       recordCaseMisses(processName, windowClass, trace?.matchedCases)
+      recordSkillMisses(processName, windowClass, trace?.matchedSkills)
     }
     if (verifiedSuccess && trace) {
       recordVerifiedRecipe(
@@ -1680,7 +1792,7 @@ export async function startIslandCua(
   // 未附窗口：先按口令里的应用/窗口名匹配（支持语音拆字 Q Q / We Chat、中文名对进程名）；
   // 明确点名应用但窗口不存在时不退回前台窗口，避免误操作当前前台。
   const windows = windowId ? [] : ((await listIslandWindows().catch(() => [])) || [])
-  let mention = !windowId ? matchWindowsByMention(windows, text) : undefined
+  const mention = !windowId ? matchWindowsByMention(windows, text) : undefined
   const appLabel = !windowId ? mentionedAppLabel(text) : undefined
   let summoned: WindowBrief | undefined
   if (!windowId && mention && mention.explicit && !mention.matches.length && appLabel) {
@@ -2072,6 +2184,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const text = entry.instruction
   const windowProfile = readAppProfile(context.processName, context.className)
   const matchedCases = findSimilarCuaCases(windowProfile, text)
+  const matchedSkills = findSimilarCuaSkills(windowProfile, text)
   updateTicket(ticketId, t => transition({
     ...t,
     waiting: options.fallbackFromLocal ? '本地模型没做成，改用远端模型重试…' : '正在启动界面代理…',
@@ -2219,6 +2332,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     cuaEntry: entry,
     callLog: [],
     matchedCases,
+    matchedSkills,
+    snapshotRows: new Map(),
     deliverySteers: new Set(),
     profileLessons: new Set(),
     firstResponseSeen: false,

@@ -117,10 +117,10 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
   return `已完成 ${friendlyTool(name)}`
 }
 
-interface ParsedStep { tool: string; args: Record<string, unknown> }
+export interface ParsedStep { tool: string; args: Record<string, unknown> }
 
 /** 解析 `run_steps` 的三种步进写法：{tool,args}、{tool,...参数}、{<tool>: 参数}。 */
-function parsedSteps(args: Record<string, unknown>): ParsedStep[] {
+export function parsedSteps(args: Record<string, unknown>): ParsedStep[] {
   const steps = Array.isArray(args.steps) ? args.steps : []
   const out: ParsedStep[] = []
   for (const raw of steps) {
@@ -329,6 +329,28 @@ export interface CuaCase {
   /** 注入后仍失败的次数；达到阈值后检索时跳过，避免旧配方持续误导。 */
   misses?: number
 }
+/** 已验证技能 playbook 的单步动作（语义定位，值类动作以占位符参数化，不存原始文本）。 */
+export interface CuaSkillStep {
+  tool: 'click' | 'double_click' | 'right_click' | 'type_text' | 'set_value' | 'press_key' | 'hotkey'
+  role?: string
+  name?: string
+  /** press_key / hotkey 的键（hotkey 用 + 连接） */
+  key?: string
+  delivery?: 'foreground'
+  /** type_text / set_value 需要按当前指令填写内容 */
+  needsText?: boolean
+}
+/** 稳定成功的技能 playbook（hits>=2 才注入任务书），带前置/降级守卫说明。 */
+export interface CuaSkill {
+  keywords: string[]
+  steps: CuaSkillStep[]
+  queries: string[]
+  evidence?: string
+  hits: number
+  createdAt: number
+  lastVerifiedAt: number
+  misses?: number
+}
 export type CuaBackendPreference = 'local' | 'remote' | 'auto'
 export interface CuaAppProfile {
   processName: string
@@ -349,6 +371,8 @@ export interface CuaAppProfile {
   needsVision?: boolean
   /** 按任务意图检索的相似成功案例（最多 8 条，带过期与 miss 降权）。 */
   cases?: CuaCase[]
+  /** 稳定成功轨迹编译的技能 playbook（最多 4 条，hits>=2 才注入）。 */
+  skills?: CuaSkill[]
 }
 
 const PROFILE_LESSON_LIMIT = 8
@@ -399,6 +423,8 @@ export function mergeProfileRun(
 const RECIPE_LIMIT = 3
 const QUERY_HINT_LIMIT = 4
 const CASE_LIMIT = 8
+const SKILL_LIMIT = 4
+const SKILL_PROMOTE_HITS = 2
 const CASE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const CASE_MAX_MISSES = 3
 const INTENT_KEYWORD_LIMIT = 12
@@ -435,17 +461,21 @@ export function extractIntentKeywords(text: string, limit = INTENT_KEYWORD_LIMIT
   return tokens.slice(0, limit)
 }
 
-/** 计算案例与当前指令关键词的相关度（相同词权重 2，部分包含权重 1）。 */
-export function scoreCuaCase(item: CuaCase, keywords: string[]): number {
-  if (!keywords.length || !item.keywords.length) return 0
+const keywordOverlapScore = (stored: string[], keywords: string[]): number => {
+  if (!keywords.length || !stored.length) return 0
   let score = 0
   for (const keyword of keywords) {
-    for (const caseKeyword of item.keywords) {
-      if (caseKeyword === keyword) score += 2
-      else if (caseKeyword.includes(keyword) || keyword.includes(caseKeyword)) score += 1
+    for (const storedKeyword of stored) {
+      if (storedKeyword === keyword) score += 2
+      else if (storedKeyword.includes(keyword) || keyword.includes(storedKeyword)) score += 1
     }
   }
   return score
+}
+
+/** 计算案例与当前指令关键词的相关度（相同词权重 2，部分包含权重 1）。 */
+export function scoreCuaCase(item: CuaCase, keywords: string[]): number {
+  return keywordOverlapScore(item.keywords, keywords)
 }
 
 /** 检索当前窗口档案里与指令最相似的 top-k 成功案例（过滤过期与 miss 过多的旧配方）。 */
@@ -628,6 +658,138 @@ export function updateVisionInference(profile: CuaAppProfile): CuaAppProfile {
   return profile
 }
 
+const SKILL_TOOL_SET = new Set(['click', 'double_click', 'right_click', 'type_text', 'set_value', 'press_key', 'hotkey'])
+const READ_TOOL_SET = new Set(['get_window_state', 'verify_state', 'list_windows', 'list_apps', 'get_desktop_state', 'run_steps'])
+
+/**
+ * 把一次验收成功的动作轨迹编译成带语义定位的技能 playbook。
+ * 只接受可用 role/name（或按键）重放的确定性动作；任何坐标定位、未知工具
+ * （drag/scroll/launch_app 等）或缺定位的点击一律返回 undefined（不生成技能，仅保留案例）。
+ */
+export function compileCuaSkill(
+  actions: Array<{ tool: string; role?: string; name?: string; key?: string; delivery?: string; via?: string }>,
+  keywords: string[],
+  queries: string[],
+  evidenceText?: string,
+): Omit<CuaSkill, 'hits' | 'createdAt' | 'lastVerifiedAt' | 'misses'> | undefined {
+  const actionSamples = actions.filter(action => !READ_TOOL_SET.has(action.tool))
+  if (!actionSamples.length) return undefined
+  const steps: CuaSkillStep[] = []
+  for (const action of actionSamples) {
+    const tool = action.tool as CuaSkillStep['tool']
+    if (!SKILL_TOOL_SET.has(tool)) return undefined
+    if (action.via === 'coords') return undefined
+    if (tool === 'press_key' || tool === 'hotkey') {
+      const key = clipText(action.key ?? '', 24)
+      if (!key) return undefined
+      steps.push({ tool, key, ...(action.delivery === 'foreground' ? { delivery: 'foreground' as const } : {}) })
+      continue
+    }
+    const role = clipText(action.role ?? '', 24)
+    const name = clipText(action.name ?? '', 48)
+    if (!role && !name) return undefined
+    steps.push({
+      tool,
+      ...(role ? { role } : {}),
+      ...(name ? { name } : {}),
+      ...(action.delivery === 'foreground' ? { delivery: 'foreground' as const } : {}),
+      ...(tool === 'type_text' || tool === 'set_value' ? { needsText: true } : {}),
+    })
+    if (steps.length > 8) return undefined
+  }
+  const cleanKeywords = [...new Set(keywords.map(keyword => clipText(keyword, 24).toLowerCase()).filter(keyword => keyword.length >= 2))]
+    .slice(0, INTENT_KEYWORD_LIMIT)
+  if (!cleanKeywords.length) return undefined
+  const evidence = evidenceText ? clipText(evidenceText, 60) : undefined
+  return {
+    keywords: cleanKeywords,
+    steps,
+    queries: [...new Set(queries.map(clipQuery).filter(query => query.length >= 2))].slice(0, 2),
+    ...(evidence ? { evidence } : {}),
+  }
+}
+
+const skillSignature = (skill: Pick<CuaSkill, 'keywords' | 'steps'>) =>
+  `${[...skill.keywords].sort().join(',')}|${JSON.stringify(skill.steps)}`
+
+/** 合并一条技能 playbook（同关键词+步骤签名累加 hits、刷新验证时间与证据）。 */
+export function mergeCuaSkill(
+  profile: CuaAppProfile,
+  input: Omit<CuaSkill, 'hits' | 'createdAt' | 'lastVerifiedAt' | 'misses'>,
+  now: number,
+): CuaAppProfile {
+  if (!input.keywords.length || !input.steps.length) return profile
+  const fresh = (profile.skills ?? []).filter(item =>
+    now - item.lastVerifiedAt <= CASE_TTL_MS && (item.misses ?? 0) < CASE_MAX_MISSES)
+  const existing = fresh.find(item => skillSignature(item) === skillSignature(input))
+  const updated: CuaSkill = existing
+    ? { ...existing, ...input, hits: existing.hits + 1, lastVerifiedAt: now, misses: 0 }
+    : { ...input, hits: 1, createdAt: now, lastVerifiedAt: now }
+  const next = existing ? fresh.map(item => item === existing ? updated : item) : [...fresh, updated]
+  return {
+    ...profile,
+    updatedAt: now,
+    skills: [...next].sort((a, b) => b.hits - a.hits || b.lastVerifiedAt - a.lastVerifiedAt).slice(0, SKILL_LIMIT),
+  }
+}
+
+/** 检索与当前指令最相似的稳定技能（hits>=2、未过期、未达 miss 上限）。 */
+export function findSimilarCuaSkills(
+  profile: CuaAppProfile | undefined,
+  instruction: string,
+  limit = 1,
+  now = Date.now(),
+): CuaSkill[] {
+  if (!profile?.skills?.length) return []
+  const keywords = extractIntentKeywords(instruction)
+  if (!keywords.length) return []
+  return profile.skills
+    .filter(item => item.hits >= SKILL_PROMOTE_HITS
+      && now - item.lastVerifiedAt <= CASE_TTL_MS
+      && (item.misses ?? 0) < CASE_MAX_MISSES)
+    .map(item => {
+      const keywordScore = keywordOverlapScore(item.keywords, keywords)
+      return keywordScore > 0 ? { item, score: keywordScore + Math.min(item.hits, 3) * 0.25 } : undefined
+    })
+    .filter((entry): entry is { item: CuaSkill; score: number } => Boolean(entry))
+    .sort((a, b) => b.score - a.score || b.item.lastVerifiedAt - a.item.lastVerifiedAt)
+    .slice(0, limit)
+    .map(entry => entry.item)
+}
+
+/** 注入后仍失败的技能累加 miss，达到阈值后不再注入。 */
+export function bumpCuaSkillMisses(profile: CuaAppProfile, matched: CuaSkill[], now: number): CuaAppProfile {
+  if (!matched.length || !profile.skills?.length) return profile
+  const signatures = new Set(matched.map(skillSignature))
+  return {
+    ...profile,
+    updatedAt: now,
+    skills: profile.skills.map(item => signatures.has(skillSignature(item))
+      ? { ...item, misses: (item.misses ?? 0) + 1, lastVerifiedAt: item.lastVerifiedAt }
+      : item),
+  }
+}
+
+function formatSkillStep(step: CuaSkillStep): string {
+  if (step.tool === 'press_key') {
+    return `press_key(key=${JSON.stringify(step.key ?? '')}${step.delivery ? ', delivery_mode:"foreground"' : ''})`
+  }
+  if (step.tool === 'hotkey') {
+    const keys = (step.key ?? '').split('+').map(part => part.trim()).filter(Boolean)
+    return `hotkey(keys=${JSON.stringify(keys.length ? keys : [step.key ?? ''])})${step.delivery ? ', delivery_mode:"foreground"' : ''}`
+  }
+  const parts = [`tool:"${step.tool}"`]
+  if (step.role) parts.push(`role:${JSON.stringify(step.role)}`)
+  if (step.name) parts.push(`name:${JSON.stringify(step.name)}`)
+  if (step.needsText) parts.push(`"${step.tool === 'set_value' ? 'value' : 'text'}":"<按当前指令填写>"`)
+  if (step.delivery) parts.push('delivery_mode:"foreground"')
+  // 每个带语义定位的动作都带前置守卫：控件不在/不可见时 run_steps 直接失败，立刻退回探索。
+  const guard = [step.role ? `role:${JSON.stringify(step.role)}` : '', step.name ? `name:${JSON.stringify(step.name)}` : '']
+    .filter(Boolean)
+  if (guard.length) parts.push(`wait_for:{ ${guard.join(', ')}, timeout_ms:2000 }`)
+  return `{ ${parts.join(', ')} }`
+}
+
 /**
  * 把某软件的操作档案压成任务书里的一段「类似 Skill 的经验」。
  *
@@ -641,13 +803,15 @@ export function formatAppProfileNote(profile: CuaAppProfile | undefined, instruc
     .slice(0, PROFILE_LESSON_LIMIT)
   const runs = [...profile.runs].sort((a, b) => b.at - a.at).slice(0, 2)
   const matchedCases = instruction ? findSimilarCuaCases(profile, instruction, 2, now) : []
+  const matchedSkills = instruction ? findSimilarCuaSkills(profile, instruction, 1, now) : []
   const hasLearningData = Boolean(
     profile.recipes?.length
     || profile.queryHints?.length
     || profile.localUia?.attempts
     || profile.remote?.attempts
     || profile.needsVision
-    || matchedCases.length,
+    || matchedCases.length
+    || matchedSkills.length,
   )
   if (!lessons.length && !runs.length && !hasLearningData) return ''
   const target = [profile.processName, profile.windowClass].filter(Boolean).join(' · ')
@@ -661,6 +825,17 @@ export function formatAppProfileNote(profile: CuaAppProfile | undefined, instruc
   }
   if (profile.needsVision) {
     parts.push('视觉依赖：该窗口此前仅靠 UIA 文本树未完成成功操作，需要截图/远端多模态。')
+  }
+  if (matchedSkills.length) {
+    for (const skill of matchedSkills) {
+      parts.push(`⚡ 已验证技能 playbook（自动编译，已成功 ${skill.hits} 次；命中时优先按此执行，但每一步都必须过守卫）：`)
+      parts.push(`适用意图关键词：${skill.keywords.slice(0, 6).join(' / ')}`)
+      parts.push('前置守卫：先用 get_window_state(query) 或 verify_state 确认关键控件存在且界面匹配；不匹配/找不到控件 → 立即放弃技能，回到正常探索。')
+      parts.push('执行模板（建议用 run_steps 批量执行；role/name 是语义定位，步骤里的 wait_for 是动作前置守卫，可在关键步骤按 run_steps schema 补 expect 后置守卫；<按当前指令填写> 是文本变量槽，按当前指令取值；权限/审批规则照常，不因技能跳过）：')
+      skill.steps.forEach((step, index) => parts.push(`  ${index + 1}. ${formatSkillStep(step)}`))
+      parts.push('降级守卫：任一步报错、wait_for/expect 不满足或 background_unavailable → 立刻停止技能并回到正常探索（不要猜坐标或重复盲试）；需要前台时仅按 delivery_mode:"foreground" 重试一次。')
+      parts.push(`完成后必须用 verify_state 或 get_window_state(query) 复核目标窗口并给出文字证据${skill.evidence ? `（上次证据：「${skill.evidence}」）` : ''}。`)
+    }
   }
   if (matchedCases.length) {
     parts.push('相似任务成功案例（按当前指令 + 窗口类型检索的脱敏摘要，可参考；界面变化或控件不匹配时以当前观察为准）：')
