@@ -403,3 +403,46 @@ it('本地已执行写操作后失败也会自动交回远端接管，并在任�
   expect(profile.localUia?.attempts).toBe(1)
   expect(profile.localUia?.consecutiveFails).toBe(1)
 })
+
+it('验收主模型超时后切换备选模型并验收通过', async () => {
+  await startIslandCua('t', '发送 hello 到群聊')
+  mocks.verify.mockClear()
+  await tool('mcp__cua_driver__get_window_state', 'read', '顾真牛: hello，大家好。')
+  mocks.verify
+    .mockRejectedValueOnce(new Error('timeout'))
+    .mockResolvedValueOnce({ text: JSON.stringify({
+      complete: true, evidenceId: 'read', quote: 'hello，大家好。', summary: '已发送。',
+    }) })
+  await event('turn/end', {})
+  expect(mocks.verify).toHaveBeenCalledTimes(2)
+  expect(mocks.ticket.phase).toBe('done')
+  expect(mocks.ticket.result).toBe('已发送。')
+})
+
+it('远端执行完成但验收模型超时：记为软成功弱经验并沉淀查询词与案例', async () => {
+  const qq = { windowId: '0x1096C', title: 'QQ', processName: 'QQ.exe', processId: 17672, className: 'Chrome_WidgetWin_1', rect: { left: 0, top: 0, width: 1923, height: 1633 } }
+  mocks.invoke.mockImplementation(async command => command === 'island_list_windows' ? [] : command === 'island_cua_workspace' ? 'C:/island' : qq)
+  expect(await startIslandCua('t', '看看群里在聊什么')).toBe('started')
+  mocks.verify.mockClear()
+  mocks.verify.mockRejectedValue(new Error('timeout'))
+  await tool('mcp__cua_driver__click', 'write', 'ok')
+  await event('tool/call', { name: 'mcp__cua_driver__get_window_state', callId: 'read', arguments: JSON.stringify({ query: '聊天' }) })
+  await event('tool/result', { message: { source: { callId: 'read' }, content: [{ type: 'text', text: 'window_id=1\n- Text "聊天内容"' }] } })
+  await event('turn/end', {})
+  expect(mocks.verify).toHaveBeenCalledTimes(2)
+  expect(mocks.ticket.phase).toBe('done')
+  expect(String(mocks.ticket.result)).toContain('核对')
+  const parsed = JSON.parse(storage.getItem('ai00-x:island-cua-app-profiles') ?? '{}') as {
+    profiles: Record<string, {
+      remote?: { attempts: number; ok: number; weak?: number }
+      cases?: unknown[]
+      recipes?: unknown[]
+      queryHints?: unknown[]
+    }>
+  }
+  const profile = parsed.profiles['qq.exe|chrome_widgetwin_1']
+  expect(profile.remote).toEqual({ attempts: 1, ok: 0, weak: 1 })
+  expect(profile.cases?.length).toBeGreaterThan(0)
+  expect(profile.recipes?.length).toBeGreaterThan(0)
+  expect(profile.queryHints?.length).toBeGreaterThan(0)
+})

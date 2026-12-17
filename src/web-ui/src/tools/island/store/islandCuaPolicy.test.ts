@@ -523,4 +523,40 @@ describe('CUA 远端先行与本地经验试用（新流程）', () => {
     expect(note).toContain('远端复盘本地失败后改进')
     expect(note).toContain('改进提示')
   })
+
+  it('远端验收超时软成功（weak）也视为已有经验，允许本地带经验试跑', () => {
+    const profile: CuaAppProfile = {
+      processName: 'QQ.exe', windowClass: 'Chrome_WidgetWin_1', updatedAt: 1, lessons: [], runs: [],
+      remote: { attempts: 1, ok: 0, weak: 1 },
+    }
+    expect(hasCuaExperience(profile)).toBe(true)
+    expect(cuaBackendPreference(profile)).toBe('local')
+    const note = formatAppProfileNote(profile, instruction, 100)
+    expect(note).toContain('未核验完成 1 次')
+  })
+
+  it('技能按步骤签名合并：相似任务不同目标词也能累计 hits 并注入', () => {
+    let profile: CuaAppProfile = { processName: 'Notepad.exe', windowClass: 'Notepad', updatedAt: 1, lessons: [], runs: [] }
+    const first = compileCuaSkill(
+      [{ tool: 'set_value', role: 'Document', name: '文本编辑器', via: 'element' }],
+      extractIntentKeywords('在记事本窗口 ai00x-cua-exp.txt 里输入 hello-one'),
+      ['文档'],
+      '第一次证据',
+    )
+    const second = compileCuaSkill(
+      [{ tool: 'set_value', role: 'Document', name: '文本编辑器', via: 'element' }],
+      extractIntentKeywords('在记事本窗口 ai00x-cua-exp.txt 里输入 hello-two'),
+      [],
+    )
+    expect(first).toBeDefined()
+    expect(second).toBeDefined()
+    if (!first || !second) return
+    profile = mergeCuaSkill(profile, first, 100)
+    profile = mergeCuaSkill(profile, second, 110)
+    expect(profile.skills).toHaveLength(1)
+    expect(profile.skills?.[0].hits).toBe(2)
+    expect(profile.skills?.[0].keywords).toEqual(expect.arrayContaining(['hello-two', '记事']))
+    expect(profile.skills?.[0].queries).toEqual(expect.arrayContaining(['文档']))
+    expect(findSimilarCuaSkills(profile, '在记事本窗口里输入 hello-three', 1, 200)).toHaveLength(1)
+  })
 })

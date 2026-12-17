@@ -1643,12 +1643,22 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       ? pendingClarify.current : undefined
     pendingClarify.current = undefined
     // 二元判断「在补充追问 vs 新请求」用独立小调用，和 facets 并发，不增加等待。
-    const [facets, answering] = await Promise.all([
+    const [rawFacets, answering] = await Promise.all([
       classifyIslandFacets(text, islandModel(), turnLocalRef),
       pendingQuestion
         ? isAnsweringPending(pendingQuestion.question, text, islandModel(), turnLocalRef)
         : Promise.resolve(false),
     ])
+    let facets = rawFacets
+    // 本地规则已明确是界面操作（uiTask）时，不让小模型 facets 的误判（实测 1.7B 会把
+    // 「…并保存」判成验收指令、「只看最近几条消息」判成网页总结）抢先拦在 CUA 门外。
+    if (facets !== emptyFacets && (
+      facets.control !== 'none' || facets.pageSummary || facets.weatherCity || facets.freshFacts
+      || facets.preference !== 'none' || facets.askChoice !== 'none' || facets.clockQuestion || facets.codeSnippet
+    )) {
+      const localUiRoute = await routeIslandInput(text, intent).catch(() => undefined)
+      if (localUiRoute?.kind === 'uiTask') facets = emptyFacets
+    }
     currentFacets.current = facets
     if (!dest?.startsWith('ask:')) {
       const slot = preferenceQuestion(text)

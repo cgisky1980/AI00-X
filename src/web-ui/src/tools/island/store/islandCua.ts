@@ -464,18 +464,22 @@ function recordLocalUiaAttempt(processName: string | undefined, windowClass: str
   })
 }
 
-/** 记录一次远端（视觉/多模态）尝试结果，用于与本地 UIA-only 对比推导路由。 */
-function recordRemoteAttempt(processName: string | undefined, windowClass: string | undefined, ok: boolean) {
+/** 记录一次远端（视觉/多模态）尝试结果：ok 验收通过，weak 执行完成但验收超时/不可用，fail 失败。 */
+function recordRemoteAttempt(processName: string | undefined, windowClass: string | undefined, result: 'ok' | 'weak' | 'fail') {
   if (!processName?.trim() || !windowClass?.trim()) return
   withAppProfile(processName, windowClass, profile => {
     const stat = profile.remote ?? { attempts: 0, ok: 0 }
     const next: CuaAppProfile = {
       ...profile,
-      remote: { attempts: stat.attempts + 1, ok: stat.ok + (ok ? 1 : 0) },
+      remote: {
+        attempts: stat.attempts + 1,
+        ok: stat.ok + (result === 'ok' ? 1 : 0),
+        weak: (stat.weak ?? 0) + (result === 'weak' ? 1 : 0),
+      },
       updatedAt: Date.now(),
     }
-    if (!ok) return next
-    // 远端验收成功刷新了经验：解除视觉锁定并清零本地连续失败，下次允许本地带新经验试跑。
+    if (result === 'fail') return next
+    // 远端执行成功（含验收超时软成功）刷新了经验：解除视觉锁定并清零本地连续失败，下次允许本地带经验试跑。
     const local = next.localUia
     return {
       ...next,
@@ -530,13 +534,17 @@ function buildCaseSteps(samples: TraceCallSample[]): string[] {
   return collapsed.slice(0, 10)
 }
 
-/** 从验收成功的轮次自动蒸馏配方与相似案例（脱敏）：工具序列 + 查询词 + 投递 + 是否用截图 + 证据摘要。 */
+/**
+ * 从验收成功/验超时软成功的轮次自动蒸馏配方与相似案例（脱敏）：
+ * 工具序列 + 查询词 + 投递 + 是否用截图 + 证据摘要（weak 时无证据摘要）。
+ */
 function recordVerifiedRecipe(
   trace: ExecutionTrace,
   processName: string | undefined,
   windowClass: string | undefined,
   instruction: string,
   evidenceText: string,
+  options: { weak?: boolean } = {},
 ) {
   if (!processName?.trim() || !windowClass?.trim()) return
   const samples = trace.callLog.filter(item => item.ok)
@@ -549,8 +557,8 @@ function recordVerifiedRecipe(
   const usedScreenshot = samples.some(item => item.includeScreenshot === true)
   const keywords = extractIntentKeywords(instruction)
   const caseSteps = buildCaseSteps(samples)
-  const evidence = evidenceText.replace(/\s+/g, ' ').trim().slice(0, 60)
-  const skill = compileCuaSkill(samples, keywords, queries, evidence)
+  const evidence = options.weak ? '' : evidenceText.replace(/\s+/g, ' ').trim().slice(0, 60)
+  const skill = compileCuaSkill(samples, keywords, queries, evidence || undefined)
   const now = Date.now()
   withAppProfile(processName, windowClass, profile => {
     let next = mergeRecipe(profile, { steps, queries, delivery, usedScreenshot }, now)
@@ -940,7 +948,7 @@ function monitor(sessionId: string, ticket: Ticket) {
     const finishTimeout = () => {
       const processName = trace.processName ?? ticket.cua?.processName
       if (trace.localTextOnly) recordLocalUiaAttempt(processName, trace.windowClass, 'fail')
-      else recordRemoteAttempt(processName, trace.windowClass, false)
+      else recordRemoteAttempt(processName, trace.windowClass, 'fail')
       recordCaseMisses(processName, trace.windowClass, trace.matchedCases)
       recordSkillMisses(processName, trace.windowClass, trace.matchedSkills)
       recordGuideMiss(processName, trace.windowClass, trace.matchedGuide)
@@ -971,7 +979,7 @@ function stopLoopingSession(sessionId: string, ticket: Ticket, trace: ExecutionT
   const finishLoop = () => {
     const processName = trace.processName ?? ticket.cua?.processName
     if (trace.localTextOnly) recordLocalUiaAttempt(processName, trace.windowClass, 'fail')
-    else recordRemoteAttempt(processName, trace.windowClass, false)
+    else recordRemoteAttempt(processName, trace.windowClass, 'fail')
     recordCaseMisses(processName, trace.windowClass, trace.matchedCases)
     recordSkillMisses(processName, trace.windowClass, trace.matchedSkills)
     recordGuideMiss(processName, trace.windowClass, trace.matchedGuide)
@@ -1163,8 +1171,28 @@ function canonicalEvidence(text: string) {
     .toLowerCase()
 }
 
-async function verifyGoal(ticket: Ticket, observations: Observation[], finalRevision: number): Promise<string | undefined> {
-  if (!observations.length) return
+type VerifyOutcome =
+  | { kind: 'verified'; summary: string }
+  | { kind: 'rejected' }
+  | { kind: 'unavailable'; reason: string }
+
+/** 验收模型候选：首选岛内模型；失败/超时时改用远端 CUA 优先模型兜底。 */
+async function verifyModelCandidates(): Promise<string[]> {
+  const primary = islandModel()
+  let fallback = 'fast'
+  try {
+    fallback = await resolveIslandCuaRemoteModel()
+  } catch {
+    fallback = 'fast'
+  }
+  const models = [primary]
+  if (fallback && !models.includes(fallback)) models.push(fallback)
+  else if (!models.includes('fast')) models.push('fast')
+  return models
+}
+
+async function verifyGoal(ticket: Ticket, observations: Observation[], finalRevision: number): Promise<VerifyOutcome> {
+  if (!observations.length) return { kind: 'unavailable', reason: 'no observations' }
   const annotated = observations.map(o => {
     const final = o.revision === finalRevision
     const text = !final && o.text.length > EARLY_OBSERVATION_SLICE * 2
@@ -1181,20 +1209,28 @@ async function verifyGoal(ticket: Ticket, observations: Observation[], finalRevi
       scope: ticket.handoff ? '仅验收计划中的材料读取步骤，成品由后续工作台交付' : '验收原话的完整目标',
       observations: annotated }),
   }
-  // 模型瞬时超时/输出格式异常时重试一次，避免已成功操作被验收抖动判死。
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // 区分「验收明确判未完成」与「验收模型超时/不可用」：
+  // 前者直接拒绝；后者换备选模型重试，仍不可用则返回 unavailable（供软经验/弱成功通道使用）。
+  let lastReason = 'verification failed'
+  for (const model of await verifyModelCandidates()) {
     let response
     try {
-      response = await islandComplete(request, islandModel())
-    } catch {
-      if (attempt === 0) continue
-      return undefined
+      response = await islandComplete(request, model)
+    } catch (error) {
+      lastReason = error instanceof Error ? error.message : String(error)
+      continue
     }
     const verdict = parseVerifyVerdict(response.text)
-    if (!verdict) continue
-    if (verdict.complete !== true) return undefined
+    if (!verdict) {
+      lastReason = 'invalid verdict'
+      continue
+    }
+    if (verdict.complete !== true) return { kind: 'rejected' }
     const quote = typeof verdict.quote === 'string' ? verdict.quote.trim() : ''
-    if (!quote) continue
+    if (!quote) {
+      lastReason = 'missing quote'
+      continue
+    }
     // 引文必须真的出现在观察文本中；evidenceId 写错时按引文反查（优先最新观察），
     // 不能只因模型写错 callId 或界面文本多空格就把已完成的真实操作判失败。
     const canonicalQuote = canonicalEvidence(quote)
@@ -1204,11 +1240,14 @@ async function verifyGoal(ticket: Ticket, observations: Observation[], finalRevi
       ? observations.find(o => o.id === verdict.evidenceId) : undefined
     const evidence = (byId && matches(byId) ? byId : undefined)
       ?? [...observations].reverse().find(o => matches(o))
-    if (!evidence) continue
+    if (!evidence) {
+      lastReason = 'quote not found'
+      continue
+    }
     const summary = typeof verdict.summary === 'string' && verdict.summary.trim() ? verdict.summary.trim() : quote
-    return summary
+    return { kind: 'verified', summary }
   }
-  return undefined
+  return { kind: 'unavailable', reason: lastReason }
 }
 
 
@@ -1625,8 +1664,14 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     // 最后一步写操作之后必须留下一条新鲜观察（独立复读或随写操作附带的 observe），
     // 否则不能拿操作前的旧状态验收；历史观察保留作上下文（会话/按钮定位）。
     const hasFinalObservation = Boolean(trace?.observations.some(o => o.revision === trace.revision))
-    const evidence = !error && !trace?.calls.size && hasFinalObservation
-      && await verifyGoal(ticket, trace?.observations ?? [], trace?.revision ?? 0).catch(() => undefined)
+    let verifyOutcome: VerifyOutcome = { kind: 'unavailable', reason: 'verification skipped' }
+    let verificationAttempted = false
+    if (!error && !trace?.calls.size && hasFinalObservation) {
+      verificationAttempted = true
+      verifyOutcome = await verifyGoal(ticket, trace?.observations ?? [], trace?.revision ?? 0)
+        .catch((verifyError: unknown) => ({ kind: 'unavailable' as const, reason: String(verifyError) }))
+    }
+    const evidence = verifyOutcome.kind === 'verified' ? verifyOutcome.summary : undefined
     if (trace) {
       trace.verifyMs = Math.round(performance.now() - verifyStarted)
       reportTelemetry(trace, evidence ? 'verified' : error ? 'turn-error' : 'unverified')
@@ -1718,8 +1763,11 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     })
     const verifiedSuccess = Boolean(evidence) && !failureNote && !error
     const weakSuccess = softDone && !failureNote && !verifiedSuccess
+    // 执行无报错且有实际动作，但验收模型超时/不可用（非明确判定未完成）：
+    // 记为远端「弱经验」，允许难窗口（QQ/计算器）进入本地带经验试跑，并蒸馏脱敏查询词/案例/配方。
+    const weakExperience = weakSuccess && verificationAttempted && verifyOutcome.kind === 'unavailable'
     if (trace && !trace.localTextOnly) {
-      recordRemoteAttempt(processName, windowClass, verifiedSuccess)
+      recordRemoteAttempt(processName, windowClass, verifiedSuccess ? 'ok' : weakExperience ? 'weak' : 'fail')
     }
     if (trace?.localTextOnly) {
       const result = verifiedSuccess ? 'ok' : weakSuccess ? 'weak' : 'fail'
@@ -1737,7 +1785,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         })
       }
     }
-    if (!verifiedSuccess) {
+    if (!verifiedSuccess && !weakSuccess) {
       recordCaseMisses(processName, windowClass, trace?.matchedCases)
       recordSkillMisses(processName, windowClass, trace?.matchedSkills)
       recordGuideMiss(processName, windowClass, trace?.matchedGuide)
@@ -1748,6 +1796,9 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       if (!trace.localTextOnly) {
         scheduleRemoteExperienceSummary(trace, processName, windowClass, instruction, evidenceText)
       }
+    } else if (weakExperience && trace && !trace.localTextOnly) {
+      // 验收超时/不可用但执行无报错：沉淀弱经验（查询词/配方/案例/技能，不写证据、不触发远端总结）。
+      recordVerifiedRecipe(trace, processName, windowClass, instruction, '', { weak: true })
     }
   }
 }

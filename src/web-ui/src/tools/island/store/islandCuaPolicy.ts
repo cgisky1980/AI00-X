@@ -388,8 +388,8 @@ export interface CuaAppProfile {
   runs: CuaProfileRun[]
   /** 本地纯文本（无截图）UIA-only 试行统计：用来判断以后能否只靠 UIA 树完成。 */
   localUia?: { attempts: number; ok: number; fallback: number; weak?: number; consecutiveFails?: number }
-  /** 远端（含截图/多模态）模型操作统计：与本地对比推导路由偏好。 */
-  remote?: { attempts: number; ok: number }
+  /** 远端（含截图/多模态）模型操作统计：与本地对比推导路由偏好。weak 为执行无报错但验收超时/不可用的软成功次数。 */
+  remote?: { attempts: number; ok: number; weak?: number }
   /** 自动蒸馏的成功配方（最多 3 条）。 */
   recipes?: CuaRecipe[]
   /** 高置信 UIA 查询关键词（最多 4 个）。 */
@@ -654,10 +654,10 @@ export function mergeRecipe(
   }
 }
 
-/** 该窗口是否已有可参考的远端验证经验（远端成功过，或有未过期的远端总结指南）。 */
+/** 该窗口是否已有可参考的远端经验（验收通过、验超时软成功，或有未过期的远端总结指南）。 */
 export function hasCuaExperience(profile: CuaAppProfile | undefined, now = Date.now()): boolean {
   if (!profile) return false
-  if ((profile.remote?.ok ?? 0) >= 1) return true
+  if ((profile.remote?.ok ?? 0) + (profile.remote?.weak ?? 0) >= 1) return true
   return (profile.guides ?? []).some(guide =>
     now - guide.lastVerifiedAt <= CASE_TTL_MS && (guide.misses ?? 0) < GUIDE_MAX_MISSES)
 }
@@ -685,7 +685,7 @@ export function cuaBackendPreference(profile: CuaAppProfile | undefined, now = D
 export function updateVisionInference(profile: CuaAppProfile): CuaAppProfile {
   const local = profile.localUia
   if (!local || local.attempts < 2) return profile
-  const remoteOk = profile.remote?.ok ?? 0
+  const remoteOk = (profile.remote?.ok ?? 0) + (profile.remote?.weak ?? 0)
   if (local.ok === 0
     && (local.fallback >= 1 || (local.weak ?? 0) >= 1 || (local.consecutiveFails ?? 0) >= LOCAL_TRIAL_FAIL_LIMIT)
     && remoteOk >= 1) {
@@ -748,10 +748,11 @@ export function compileCuaSkill(
   }
 }
 
-const skillSignature = (skill: Pick<CuaSkill, 'keywords' | 'steps'>) =>
-  `${[...skill.keywords].sort().join(',')}|${JSON.stringify(skill.steps)}`
+// 技能按「动作序列（语义定位步骤）」签名，不把任务特有词算进签名：
+// 同一套操作换了一个目标文本/任务词时仍累加 hits，避免相似任务各自停在 hits=1。
+const skillSignature = (skill: Pick<CuaSkill, 'steps'>) => JSON.stringify(skill.steps)
 
-/** 合并一条技能 playbook（同关键词+步骤签名累加 hits、刷新验证时间与证据）。 */
+/** 合并一条技能 playbook（同步骤签名累加 hits、合并关键词/查询词、刷新验证时间与证据）。 */
 export function mergeCuaSkill(
   profile: CuaAppProfile,
   input: Omit<CuaSkill, 'hits' | 'createdAt' | 'lastVerifiedAt' | 'misses'>,
@@ -762,7 +763,16 @@ export function mergeCuaSkill(
     now - item.lastVerifiedAt <= CASE_TTL_MS && (item.misses ?? 0) < CASE_MAX_MISSES)
   const existing = fresh.find(item => skillSignature(item) === skillSignature(input))
   const updated: CuaSkill = existing
-    ? { ...existing, ...input, hits: existing.hits + 1, lastVerifiedAt: now, misses: 0 }
+    ? {
+      ...existing,
+      ...input,
+      keywords: [...new Set([...input.keywords, ...existing.keywords])].slice(0, INTENT_KEYWORD_LIMIT),
+      queries: [...new Set([...input.queries, ...existing.queries])].slice(0, 2),
+      evidence: input.evidence ?? existing.evidence,
+      hits: existing.hits + 1,
+      lastVerifiedAt: now,
+      misses: 0,
+    }
     : { ...input, hits: 1, createdAt: now, lastVerifiedAt: now }
   const next = existing ? fresh.map(item => item === existing ? updated : item) : [...fresh, updated]
   return {
@@ -1041,7 +1051,7 @@ export function formatAppProfileNote(profile: CuaAppProfile | undefined, instruc
     parts.push(`本地文本模型（无截图）UIA-only 试行统计：尝试 ${stat.attempts} 次，验证成功 ${stat.ok} 次，回退远端 ${stat.fallback} 次${stat.weak ? `，未核验 ${stat.weak} 次` : ''}`)
   }
   if (profile.remote && profile.remote.attempts > 0) {
-    parts.push(`远端模型操作统计：尝试 ${profile.remote.attempts} 次，验收通过 ${profile.remote.ok} 次`)
+    parts.push(`远端模型操作统计：尝试 ${profile.remote.attempts} 次，验收通过 ${profile.remote.ok} 次${profile.remote.weak ? `，未核验完成 ${profile.remote.weak} 次` : ''}`)
   }
   if (runs.length) {
     parts.push('最近操作记录：')
