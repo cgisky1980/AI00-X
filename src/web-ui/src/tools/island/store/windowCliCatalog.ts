@@ -323,7 +323,7 @@ export function windowCliApproval(
  */
 export function inferWindowCliRisk(declared: unknown, script: string): WindowCliRisk {
   const text = String(script || '')
-  const hasWrite = /\b(?:type_text|set_value|press_key|hotkey|drag|run_steps)\b/.test(text)
+  const hasWrite = /\b(?:type_text|set_value|press_key|hotkey|drag|run_steps|sendChatMessage|sendMessage)\b/.test(text)
   const hasNavigate = /\b(?:click|double_click|right_click|scroll|move_cursor)\b/.test(text)
   const declaredRisk = declared === 'write' || declared === 'navigate' || declared === 'read' ? declared : 'read'
   if (hasWrite || declaredRisk === 'write') return 'write'

@@ -350,6 +350,10 @@ interface ExecutionTrace {
   fallbackAttempted?: boolean
   /** 本轮是否为本地失败后的远端回退尝试。 */
   fallbackFromLocal?: boolean
+  /** 远端脚本模式已调用 inspect 次数（硬上限 2）。 */
+  remoteInspects?: number
+  /** 远端脚本模式已尝试保存脚本次数（硬上限 3）。 */
+  remoteSaves?: number
   /** 回退远端时复用的启动上下文。 */
   cuaEntry?: PreparedCua
   /** 本轮脱敏工具调用序列（用于成功配方蒸馏与遥测 toolTrace）。 */
@@ -745,6 +749,12 @@ async function syncWindowCliCatalogFromDisk(): Promise<void> {
     // 非 Tauri 环境或命令不可用时保持现有目录。
   }
 }
+
+/** 常被模型误当成 window_cli 命令的脚本内 helper 名（实际只能在脚本里用 ctx.xxx 调用）。 */
+const HELPER_COMMAND_NAMES = new Set([
+  'panemessages', 'panelines', 'clicktext', 'openconversation', 'sendchatmessage',
+  'parsetree', 'readtree', 'tokenof', 'findpanerange', 'get_window_state', 'list_windows',
+])
 
 /** 只读观察类工具：不计入重复写操作统计。 */
 const observeTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|get_desktop_state|screenshot|list_windows|list_apps|list_processes|window_cli(?:_save_script)?)$/i
@@ -1482,6 +1492,36 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         }
       }
     }
+    // 远端脚本模式硬约束：减少步骤（inspect 最多 2 次、保存脚本最多 3 次），并拒绝把 ctx helper 当命令调用。
+    if (trace && !trace.localTextOnly) {
+      if (/(?:^|__)window_cli_save_script$/i.test(frame.toolName)) {
+        trace.remoteSaves = (trace.remoteSaves ?? 0) + 1
+        if (trace.remoteSaves > 3) {
+          void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
+          void dshSession.prompt(sessionId, '本会话保存脚本已达上限（3 次）。停止继续改写脚本：直接调用已保存命令完成，或停止并汇报卡点。', { mode: 'steer' }).catch(() => {})
+          return
+        }
+      }
+      if (/(?:^|__)window_cli$/i.test(frame.toolName)) {
+        const remoteCommand = typeof (args as { command?: unknown })?.command === 'string'
+          ? (args as { command: string }).command.trim()
+          : ''
+        const lowerCommand = remoteCommand.toLowerCase()
+        if (HELPER_COMMAND_NAMES.has(lowerCommand)) {
+          void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
+          void dshSession.prompt(sessionId, `「${remoteCommand}」是脚本内的 ctx helper，不是 window_cli 命令；只能调用任务书列出的命令或 inspect。请直接收敛完成。`, { mode: 'steer' }).catch(() => {})
+          return
+        }
+        if (lowerCommand === 'inspect') {
+          trace.remoteInspects = (trace.remoteInspects ?? 0) + 1
+          if (trace.remoteInspects > 2) {
+            void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
+            void dshSession.prompt(sessionId, '本会话 inspect 已达上限（2 次）。停止继续探索：直接调用已有命令，或用现有信息一次 window_cli_save_script 保存最终脚本（只读带 run；写命令不传 run，写消息用 ctx.sendChatMessage）后结束。', { mode: 'steer' }).catch(() => {})
+            return
+          }
+        }
+      }
+    }
     const decision = requiresApproval(frame.toolName, args, frame.reason)
     if (decision.required) {
       clearTimeout(trace?.timer)
@@ -1561,6 +1601,14 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         callId, name, revision: trace.revision, args, startedAt: Date.now(), nudges: 0, resolved: false,
         timer: setTimeout(() => onToolTimeout(sessionId, ticket, callId), timeoutMs),
       })
+      const stepCount = trace.tools.length + trace.calls.size
+      if (!trace.localTextOnly && (stepCount === 5 || stepCount === 8 || stepCount === 11)) {
+        void dshSession.prompt(
+          sessionId,
+          `已用 ${stepCount} 步：严格收敛——不要再试探或重复 inspect；有已保存命令就直接调用并结束；必须新建脚本时立即用一次 window_cli_save_script 保存最终脚本（只读带 run 自测；写命令不传 run，发送消息用 ctx.sendChatMessage(chat,text)）后直接调用或汇报。`,
+          { mode: 'steer' },
+        ).catch(() => {})
+      }
     }
     if (narration) narrate(narration)
     updateTicket(ticket.id, t => ({
@@ -2734,7 +2782,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     + `需要观察界面时先调用 window_cli({ command:"inspect", args:{ query? 或 pane?, max_elements?, max_depth? }, pid, window_id }) 读取聚焦 UIA 文本（必须带 query 或 pane；会话列表只返回标题）。`
   const modeNote = localTextOnly
     ? '本地小模型模式：不要写脚本，不要调用 window_cli_save_script/inspect 或其他未列出的命令；直接调用上面列出的第一个匹配的 window_cli 命令一次，args 必填参数必须从用户指令提取填好（禁止传空 {}），pid/window_id 用上面的值。拿到返回文字立即结束并逐字引用为最终证据（单独一行「已核验：…」）；返回缺少参数就修正参数重试一次，连续两次失败或没有合适命令就立即停止并说明卡点，交给远端模型接管。'
-    : '远端脚本模式：本会话只暴露窗口 CLI 工具，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。优先直接调用上面列出的命令；没有合适命令、命令失败或需要界面结构时，用 window_cli 的 inspect（必须带 query 或 pane，会话列表只返回标题）查看聚焦 UIA 文本，再用 window_cli_save_script 编写/更新参数化 CommonJS 脚本；只读/导航命令必须传 run:{command,args} 立即自测：自测通过才会保存并递增版本（失败不落盘、保留上一版），新脚本未定义的同名命令会自动保留旧命令，保存后可被后续会话与本地小模型直接复用。编写脚本优先用高层 helper：ctx.openConversation(会话名) 安全打开会话（已打开会跳过点击——QQ 对已选中会话再点一次会折叠右侧消息列表；会话名匹配忽略空格，语音转写「R W K V技术研发群」也能匹配「RWKV技术研发群」）；ctx.paneMessages("消息列表",{limit}) 直接取最新消息正文（自动带发送者、排除徽章/时间，含 [图片]/[表情]）；ctx.paneLines(pane,{limit,skip}) 取列表/菜单文本；不要手写下标过滤或用 Set 去重消息行。需要输入/发送等写操作时：写命令不能自动自测，保存时不要传 run（若脚本只有写命令，传了 run 也会被忽略并保存为未自测版本），保存后调用该命令并通过审批等待用户确认；脚本内用 ctx.openConversation 打开会话，点击「发送」按钮前最近的无名输入区 Group（actions 含 text），ctx.sleep(250) 后用 ctx.callTool("type_text",{text,delivery_mode:"foreground"}) 输入，再点击发送按钮并复读 paneMessages 确认发出。只返回目标会话的紧凑文本（通常 <1500 字）；输出原始 UIA 树（5 行以上 `- [N] Role "..."`）会被运行时拒绝，整树/无关会话预览还会触发上游内容检查 400。get_window_state 必须 include_screenshot:false、禁止坐标；会话名/群名/输入作为 args 传入，不硬编码具体值；只读任务只生成只读命令。反复迭代直到自测输出正确且核验通过。'
+    : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击、会话名忽略空格匹配）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。'
   const brief = [
     `用户指令：${text}`,
     ...(ticket.handoff ? ['本轮仅负责获取材料，最终交付由后续工作台处理。请在回复中完整给出读取的材料。'] : []),

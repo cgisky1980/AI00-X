@@ -122,7 +122,7 @@ function loadScriptModule(file) {
 
 function scriptRisk(declared, script) {
   const text = String(script || '')
-  const hasWrite = /\b(?:type_text|set_value|press_key|hotkey|drag|run_steps)\b/.test(text)
+  const hasWrite = /\b(?:type_text|set_value|press_key|hotkey|drag|run_steps|sendChatMessage|sendMessage)\b/.test(text)
   const hasNavigate = /\b(?:click|double_click|right_click|scroll|move_cursor)\b/.test(text)
   const risk = declared === 'write' || declared === 'navigate' || declared === 'read' ? declared : 'read'
   if (hasWrite || risk === 'write') return 'write'
@@ -538,8 +538,9 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
   function describeTool() {
     const lines = [
       'Run a registered per-window CLI command (script or macro over the target window UIA tree: read + locate + act + verify in one call).',
+      'STRICT STEP BUDGET: (1) if a registered command fits the user task (read or write), call it directly and finish — do NOT inspect first; (2) if no command fits, do at most 1-2 focused inspect calls (with query or pane) then immediately write ONE complete script; (3) never call ctx helper names (paneMessages/parseTree/clickText/openConversation/sendChatMessage/readTree/get_window_state/list_windows) as window_cli commands — they are only ctx methods inside scripts; (4) after saving, call the new command once (or finish with quoted output).',
       'Args: { command, args?, pid?, window_id?, app? }. pid/window_id identify the target window; app (manifest id or process name) is auto-detected from pid when omitted.',
-      'Built-in command for any window: inspect (args: query? OR pane?, max_elements=800, max_depth=30) returns a focused slice of the window UIA text tree (read-only, no screenshot); pass query to match rows or pane:"PaneName" for that pane subtree (conversation-list panes are compacted to titles only). Bare inspect without query/pane is rejected.',
+      'Built-in command for any window: inspect (args: query? OR pane?, max_elements=800, max_depth=30) returns a focused slice of the window UIA text tree (read-only, no screenshot); pass query to match rows or pane:"PaneName" for that pane subtree (conversation-list panes are compacted to titles only). Bare inspect without query/pane is rejected. Do not probe with many different query words.',
       'Raw cua-driver tools are NOT exposed directly; all desktop actions go through window_cli commands. read/navigate commands are auto-approved; write commands need user approval.',
     ]
     if (apps.size) {
@@ -1179,6 +1180,58 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         const result = await ctx.clickText(chat, { pane: listPane, expectPane: messagePane })
         return { ...result, listPane, messagePane }
       },
+      /**
+       * 一步完成「打开会话 → 定位发送按钮前输入区 → 前台输入 → 点击发送 → 复读消息列表确认」。
+       * 供生成的写命令脚本直接调用，避免模型自行摸索输入框拖长步骤；调用该命令仍受前端写操作审批拦截。
+       */
+      sendChatMessage: async (chat, text, options) => {
+        const wantedChat = String(chat ?? '').trim()
+        const content = String(text ?? '')
+        if (!wantedChat) throw new WindowCliError('sendChatMessage 缺少会话名 chat')
+        if (!content.trim()) throw new WindowCliError('sendChatMessage 缺少要发送的文字 text')
+        const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
+        const messagePane = typeof opts.messagePane === 'string' && opts.messagePane.trim() ? opts.messagePane.trim() : '消息列表'
+        const sendLabel = typeof opts.sendLabel === 'string' && opts.sendLabel.trim() ? opts.sendLabel.trim() : '发送'
+        await ctx.openConversation(wantedChat, { listPane: opts.listPane, messagePane })
+        const readRaw = async () => parseTree(await helperCallTool('get_window_state', {
+          pid: target.pid,
+          window_id: target.window_id,
+          include_screenshot: false,
+          max_elements: Math.max(1, Math.min(3000, Math.trunc(Number(opts.max_elements) || 1600))),
+          max_depth: Math.max(1, Math.min(60, Math.trunc(Number(opts.max_depth) || 50))),
+        }))
+        const findSend = tree => tree.all.find(node => node.role === 'Button' && node.index != null && node.name.trim() === sendLabel) || null
+        let tree = await readRaw()
+        let sendNode = findSend(tree)
+        if (!sendNode) throw new WindowCliError(`未找到「${sendLabel}」按钮，无法发送消息`)
+        let inputNode = null
+        for (let index = tree.all.indexOf(sendNode) - 1; index >= 0; index--) {
+          const node = tree.all[index]
+          if (node.index == null) continue
+          const isEdit = ['Edit', 'TextBox', 'Document'].includes(node.role) && !/搜索|search/i.test(node.name)
+          const isTextGroup = node.role === 'Group' && node.actions.includes('text')
+          if (isEdit || isTextGroup) {
+            inputNode = node
+            break
+          }
+        }
+        if (!inputNode) throw new WindowCliError(`未找到「${sendLabel}」按钮前的输入区（无名文本 Group 或 Edit/TextBox）`)
+        await helperCallTool('click', { element_token: tokenOf(inputNode, tree.snapshotId) })
+        await sleep(250)
+        await helperCallTool('type_text', { text: content, delivery_mode: opts.delivery_mode || 'foreground' })
+        await sleep(400)
+        tree = await readRaw()
+        sendNode = findSend(tree)
+        if (!sendNode) throw new WindowCliError(`输入后未找到「${sendLabel}」按钮`)
+        await helperCallTool('click', { element_token: tokenOf(sendNode, tree.snapshotId) })
+        await sleep(700)
+        const tail = await ctx.paneMessages(messagePane, { limit: Math.max(2, Math.min(20, Math.trunc(Number(opts.verifyLimit) || 8))) })
+        const confirmed = tail.split(/\r?\n/).filter(line => line.includes(content.trim())).slice(-1)[0] || ''
+        if (!confirmed) {
+          return { isError: true, text: `已点击「${sendLabel}」但复读「${messagePane}」未找到刚发送的「${content}」。最近消息：\n${tail}` }
+        }
+        return `已向「${wantedChat}」发送「${content}」并复读确认：${confirmed}`
+      },
     }
     // 远端模型总结生成的 CLI 脚本命令：handler 对应脚本模块导出的函数；
     // 保留的旧命令通过 command.scriptFile 指向 history/ 里的旧脚本模块。
@@ -1285,17 +1338,18 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
   function describeSaveTool() {
     return [
       'Save or evolve the window-specific CLI script (persisted under DSH_HOME/window-cli/apps/<id>/ with version history; later sessions and the local small model reuse the verified version).',
+      'CONVERGE FAST (hard contract): finish authoring in at most 2 tool calls total — optional 1 inspect, then ONE window_cli_save_script. Never save diagnostic/preview scripts. Only ONE corrective re-save is allowed if the self-test output is wrong; then run the saved command or report. Prefer high-level helpers and keep each script a few lines.',
       'Input: { pid, window_id, id?, name?, instruction?, windowClasses?, commands:[{name, risk?, description?, usage?, handler?, args?}], script, run:{command, args?} }.',
       'SELF-TEST: if the script declares any read/navigate command you MUST pass run:{command,args} (targeting that read/navigate command). Save is atomic: only a passing self-test is written to disk (version increments, previous version backed up to history/); a failing self-test saves nothing and keeps the previous working version. Existing commands are PRESERVED automatically when a new script does not redefine them, so earlier verified commands never disappear. Write-only scripts cannot be self-tested: omit run (or run on a write command is ignored when there is no read/navigate command); they are saved as unverified and require user approval when invoked.',
       'Script contract (CommonJS, isolated vm with no require/process/fs): module.exports = { handlerName: async (args, ctx) => { ... } } returning a compact string or {text,isError}.',
       'ctx.callTool(name, args) calls cua-driver with pid/window_id auto-injected; allowed tools: get_window_state, verify_state, list_windows, list_apps, click, double_click, right_click, set_value, type_text, press_key, hotkey, scroll, drag, move_cursor. get_window_state results are sanitized (conversation-list previews removed, titles kept).',
       'Tree helpers: ctx.readTree(opts) calls get_window_state (screenshot-free, defaults max_elements 1600/max_depth 34); ctx.parseTree(text) -> {all, snapshotId, partial} nodes (index/role/name/actions/indent); ctx.tokenOf(node, snapshotId); ctx.findPaneRange(tree, paneName); ctx.sleep(ms) waits up to 3000ms.',
-      'HIGH-LEVEL HELPERS (prefer these over hand-written filtering): ctx.openConversation(chat, {listPane?, messagePane?}) safely opens a conversation (skips clicking when it is already open, verifies the message pane appears, retries once) — USE THIS INSTEAD OF clickText for chat rows, because clicking an already-active QQ conversation toggles the right message panel closed; ctx.paneMessages(paneName, {limit=10}) returns the deepest text/image rows of a pane (message contents with `sender：text`, badges excluded) joined by newline; ctx.paneLines(paneName, {limit=20, skip?}) returns tail text lines of a pane; ctx.clickText(text, {pane?, expectPane?}) single-clicks the nearest clickable ancestor and skips if a same-name header Button shows it is already open. Missing panes report available pane names.',
+      'HIGH-LEVEL HELPERS (USE THESE — do not hand-write filters): ctx.openConversation(chat, {listPane?, messagePane?}) safely opens a conversation (skips clicking when it is already open, verifies the message pane appears; clicking an already-active QQ conversation toggles the right panel closed); ctx.paneMessages(paneName, {limit=10}) returns the deepest text/image rows of a pane (`sender：text`, badges excluded); ctx.paneLines(paneName, {limit=20, skip?}) returns tail text lines of a pane; ctx.sendChatMessage(chat, text, opts) one-step sends a message (opens chat, focuses input before the Send button, foreground type_text, clicks send, reads back the message pane and returns compact confirmation or {isError}); ctx.clickText(text, {pane?, expectPane?}) single-clicks the nearest clickable ancestor and skips if already open. Missing panes report available pane names.',
       'OUTPUT CONTRACT: return ONLY compact target text (for a chat: the target message lines, usually <800 chars; mention [图片]/[表情] placeholders). Raw UIA tree output (5+ lines like `- [12] Text "..."`) is REJECTED at runtime, and whole trees/unrelated conversations trigger upstream content inspection 400 errors. Results are capped at 2600 chars (head+tail kept).',
       'Example chat reader: module.exports = { recentMessages: async (args, ctx) => { const chat = String(args.chat || "").trim(); if (!chat) throw new Error("缺少会话名 chat"); await ctx.openConversation(chat); return ctx.paneMessages("消息列表", { limit: args.limit || 5 }); } }; commands: [{ name:"recent-messages", handler:"recentMessages", risk:"read", args:[{name:"chat",type:"string",required:true},{name:"limit",type:"integer",default:5}], description:"读取指定会话最近 N 条消息" }].',
-      'Write-task guidance (sending/typing): save write commands WITHOUT run, then call them via window_cli (the host asks the user to approve each write command). For QQ-like chat windows: await ctx.openConversation(chat); read the tree via get_window_state (include_screenshot:false, max_elements 1600, max_depth 50); locate the Send button (role Button, name "发送"), then pick the nearest preceding input area node (the unnamed Group with actions including "text" just above it, or an Edit/TextBox element); click its element_token via ctx.callTool("click",{element_token}); await ctx.sleep(250); ctx.callTool("type_text",{text, delivery_mode:"foreground"}); await ctx.sleep(400); click the Send button token; await ctx.sleep(600); re-read ctx.paneMessages("消息列表",{limit:5}) and confirm the message appears before returning a compact success line. If no input node is found, return candidates instead of guessing.',
+      'Example chat sender (write): module.exports = { sendChat: async (args, ctx) => ctx.sendChatMessage(String(args.chat || "").trim(), String(args.text || "")) }; commands: [{ name:"send-chat", handler:"sendChat", risk:"write", args:[{name:"chat",type:"string",required:true},{name:"text",type:"string",required:true}], description:"向指定会话发送文本" }] — save WITHOUT run, then call send-chat once via window_cli (user approval will be requested); never build preview/diagnostic scripts.',
       'Rules: never use screenshot or x/y coordinates; parameterize conversation/group/chat names and input text through args (no hardcoded names/message contents; conversation matching ignores whitespace so speech-spaced names like "R W K V技术研发群" match "RWKV技术研发群"); only read/navigate actions unless the user explicitly asked for text input or sending; throw clear Chinese errors listing candidates when a target is missing; prefer one openConversation + one paneMessages/readTree per command; do not dedupe message rows (repeated text is a separate message).',
-      'Risk is inferred locally from script content (type_text/set_value/press_key/hotkey/drag/run_steps -> write requires approval; click/scroll -> navigate; else read).',
+      'Risk is inferred locally from script content (type_text/set_value/press_key/hotkey/drag/run_steps/sendChatMessage -> write requires approval; click/scroll -> navigate; else read).',
     ].join('\n')
   }
 
