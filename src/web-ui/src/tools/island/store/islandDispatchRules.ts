@@ -288,25 +288,42 @@ export function mentionedAppLabel(text: string): string | undefined {
 }
 
 /**
- * 多个窗口命中同一口令时挑最可能的目标：标题完整出现在口令里（主窗口）优先，
- * 其次面积最大（主窗口 > 独立聊天窗），最后取 Z 序靠前（列表原始顺序）。
+ * 多个窗口命中同一口令时挑最可能的目标：
+ * 1) 进程名与别名 target 精确匹配的主程序（微信 → Weixin.exe）优先于仅包含别名的子进程/内嵌窗口
+ *    （WeChatAppEx.exe 公众号文章窗，标题也叫「微信」且面积更大，曾把「微信」任务带偏）；
+ * 2) 标题完整出现在口令里（主窗口）优先于独立聊天窗/弹窗；
+ * 3) 面积更大（主窗口 > 独立聊天窗）；
+ * 4) 列表原始顺序（Z 序靠前）。
  */
 export function pickBestWindow<T extends WindowMentionCandidate>(matches: readonly T[], text: string): T | undefined {
   if (!matches.length) return undefined
   const compactText = compactName(text)
+  const mentionedAliases = WINDOW_MENTION_ALIASES.filter(alias =>
+    alias.mentions.some(mention => compactText.includes(compactName(mention))))
   const rank = (window: T) => {
     const title = compactName(window.title)
+    const proc = compactName(window.processName.replace(/\.exe$/i, ''))
+    const procRank = mentionedAliases.length === 0
+      ? 0
+      : mentionedAliases.some(alias => alias.targets.some(target => proc === compactName(target)))
+        ? 2
+        : mentionedAliases.some(alias => alias.targets.some(target => {
+            const wanted = compactName(target)
+            return proc.includes(wanted) || wanted.includes(proc)
+          })) ? 1 : 0
     const exact = title && compactText.includes(title) ? 2
       : WINDOW_MENTION_ALIASES.some(alias => alias.targets.some(target => compactName(target) === title)) ? 1 : 0
     const area = Math.max(0, window.rect?.width ?? 0) * Math.max(0, window.rect?.height ?? 0)
-    return { exact, area }
+    return { procRank, exact, area }
   }
   let best = matches[0]
   let bestRank = rank(best)
   for (let index = 1; index < matches.length; index++) {
     const next = matches[index]
     const nextRank = rank(next)
-    if (nextRank.exact > bestRank.exact || (nextRank.exact === bestRank.exact && nextRank.area > bestRank.area)) {
+    if (nextRank.procRank > bestRank.procRank
+      || (nextRank.procRank === bestRank.procRank && nextRank.exact > bestRank.exact)
+      || (nextRank.procRank === bestRank.procRank && nextRank.exact === bestRank.exact && nextRank.area > bestRank.area)) {
       best = next
       bestRank = nextRank
     }
