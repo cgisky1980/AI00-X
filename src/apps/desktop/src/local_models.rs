@@ -18,6 +18,72 @@ fn builtin_model_path(entry: &crate::llama_server_manager::BuiltinCatalogModel) 
     crate::llama_server_manager::builtin_path(entry)
 }
 
+/// 当前逻辑 `local` 指向的物理后端：优先 `ai.local_model`；否则沿用 primary 的物理
+/// 本地引用；否则取第一个已就绪的内置 GGUF；最后回退 RWKV 3B。
+pub async fn selected_local_ref() -> String {
+    if let Ok(service) = ai00_x_core::service::config::get_global_config_service() {
+        if let Ok(config) = service
+            .get_config::<ai00_x_core::service::config::GlobalConfig>(None)
+            .await
+        {
+            if let Some(selected) = config
+                .ai
+                .local_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && *v != "local")
+            {
+                return selected.to_string();
+            }
+            if let Some(primary) = config
+                .ai
+                .default_models
+                .primary
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| ai00_x_core::service::config::types::is_physical_local_ref(v))
+            {
+                return primary.to_string();
+            }
+        }
+    }
+    for entry in crate::llama_server_manager::builtin_gguf_models() {
+        if builtin_model_path(entry).is_file() {
+            return format!("local-model:{}", entry.key);
+        }
+    }
+    "rwkv-local".to_string()
+}
+
+/// 当前本地选择的（物理引用, 展示名, 上下文窗口）——供网关模型列表与状态展示。
+pub async fn selected_local_info() -> (String, String, Option<u32>) {
+    let reference = selected_local_ref().await;
+    if let Some(key) = reference.strip_prefix("local-model:") {
+        if let Some(entry) = crate::llama_server_manager::builtin_gguf_entry(key) {
+            let path = builtin_model_path(entry);
+            let cw = crate::gguf_context::effective_context_window(&path)
+                .await
+                .or(Some(32768));
+            return (reference, entry.display.to_string(), cw);
+        }
+        return (reference.clone(), key.to_string(), None);
+    }
+    if let Some(path_str) = reference.strip_prefix("gguf-local:") {
+        let path = Path::new(path_str);
+        let display = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(path_str)
+            .to_string();
+        let cw = crate::gguf_context::effective_context_window(path).await;
+        return (reference, display, cw);
+    }
+    if reference == "rwkv-local" {
+        return (reference, "RWKV 3B".to_string(), Some(65536));
+    }
+    (reference.clone(), reference, None)
+}
+
 const SOURCES: &[&str] = &[
     "https://modelscope.cn/models/cgisky/Ai00-X/resolve/master/local-models-manifest.json",
     "https://huggingface.co/cgisky/ai00-x/resolve/main/local-models-manifest.json",
@@ -257,54 +323,6 @@ pub async fn local_model_catalog(refresh: bool) -> Vec<CatalogEntry> {
         .collect()
 }
 
-pub async fn installed_models() -> Vec<(String, String, Option<u32>)> {
-    let bundled = parse_catalog(BUNDLED.as_bytes()).expect("valid bundled model manifest");
-    let mut out: Vec<(String, String, Option<u32>)> = Vec::new();
-    for release in cached_catalog() {
-        let Some((installed_release, path)) = installed(&release.id) else {
-            continue;
-        };
-        let context_window = match installed_release.backend {
-            Backend::Rwkv => installed_release.context_window.or_else(|| {
-                // 旧安装记录按相同权重补齐，避免把新权重的容量套到旧文件。
-                std::iter::once(&release)
-                    .chain(&bundled)
-                    .find(|entry| {
-                        entry.id == installed_release.id
-                            && entry.version == installed_release.version
-                            && entry.files[0].sha256 == installed_release.files[0].sha256
-                            && entry.context_window.is_some()
-                    })
-                    .and_then(|entry| entry.context_window)
-            }),
-            Backend::Gguf => {
-                let model_path = path.join(&installed_release.files[0].name);
-                crate::gguf_context::effective_context_window(&model_path).await
-            }
-        };
-        out.push((
-            format!("local-model:{}", release.id),
-            release.name,
-            context_window,
-        ));
-    }
-    // 内置本地 GGUF 槽位（models/llm 落盘即生效）。
-    for entry in crate::llama_server_manager::builtin_gguf_models() {
-        let path = builtin_model_path(entry);
-        if path.is_file() {
-            let context_window = crate::gguf_context::effective_context_window(&path)
-                .await
-                .or(Some(32768));
-            out.push((
-                format!("local-model:{}", entry.key),
-                entry.display.to_string(),
-                context_window,
-            ));
-        }
-    }
-    out
-}
-
 /// 已安装的 curated GGUF 模型：(绝对路径, 展示名)。供上下文设置页合并展示。
 pub fn installed_gguf_entries() -> Vec<(String, String)> {
     cached_catalog()
@@ -374,36 +392,50 @@ pub async fn local_model_warmup(reference: String) -> Result<String, String> {
 /// 「Primary model not configured or invalid」。这里与 `ai_complete_once` 同一口径：
 /// 先激活本地引擎（加载 GGUF 并写入 base URL），再交给工厂解析。
 pub async fn resolve_local_slot(model_ref: &str) -> Result<String, String> {
-    let trimmed = model_ref.trim();
-    if trimmed.starts_with("local-model:") || trimmed.starts_with("gguf-local:") {
-        return activate(trimmed).await;
-    }
-    let slot_name = match trimmed {
-        "primary" | "ai00-api" | "ai00-salvo" => "primary",
-        "fast" => "fast",
-        _ => return Ok(trimmed.to_string()),
-    };
-    let Ok(service) = ai00_x_core::service::config::get_global_config_service() else {
-        return Ok(trimmed.to_string());
-    };
-    let Ok(config) = service
-        .get_config::<ai00_x_core::service::config::GlobalConfig>(None)
-        .await
-    else {
-        return Ok(trimmed.to_string());
-    };
-    let defaults = &config.ai.default_models;
-    let slot = if slot_name == "primary" {
-        defaults.primary.as_deref()
-    } else {
-        defaults.fast.as_deref().or(defaults.primary.as_deref())
-    };
-    match slot.map(str::trim) {
-        Some(value) if value.starts_with("local-model:") || value.starts_with("gguf-local:") => {
-            activate(value).await
+    let original = model_ref.trim().to_string();
+    let mut current = original.clone();
+    for _ in 0..4 {
+        if current == "local" {
+            current = selected_local_ref().await;
+            continue;
         }
-        _ => Ok(trimmed.to_string()),
+        if current.starts_with("local-model:") || current.starts_with("gguf-local:") {
+            return activate(&current).await;
+        }
+        if current == "rwkv-local" || current.starts_with("rwkv-local:") {
+            return Ok(current);
+        }
+        let slot_name = match current.as_str() {
+            "primary" | "ai00-api" | "ai00-salvo" => "primary",
+            "fast" => "fast",
+            _ => return Ok(current),
+        };
+        let Ok(service) = ai00_x_core::service::config::get_global_config_service() else {
+            return Ok(original);
+        };
+        let Ok(config) = service
+            .get_config::<ai00_x_core::service::config::GlobalConfig>(None)
+            .await
+        else {
+            return Ok(original);
+        };
+        let defaults = &config.ai.default_models;
+        let slot = if slot_name == "primary" {
+            defaults.primary.as_deref()
+        } else {
+            defaults.fast.as_deref().or(defaults.primary.as_deref())
+        };
+        match slot.map(str::trim) {
+            Some(value) if ai00_x_core::service::config::types::is_physical_local_ref(value) => {
+                current = value.to_string();
+            }
+            Some("local") => {
+                current = "local".to_string();
+            }
+            _ => return Ok(original),
+        }
     }
+    Ok(current)
 }
 
 fn verify(path: &Path, file: &ModelFile) -> std::io::Result<bool> {
@@ -509,6 +541,13 @@ async fn install(release: &ModelRelease) -> Result<(), String> {
 }
 
 pub async fn activate(reference: &str) -> Result<String, String> {
+    let resolved_local;
+    let reference = if reference.trim() == "local" {
+        resolved_local = selected_local_ref().await;
+        resolved_local.as_str()
+    } else {
+        reference.trim()
+    };
     if let Some(id) = reference.strip_prefix("local-model:") {
         // 内置本地 GGUF 槽位（Spark-X2.6 4B / 1.7B）：按 models/llm 文件就绪判定。
         if let Some(entry) = crate::llama_server_manager::builtin_gguf_entry(id) {

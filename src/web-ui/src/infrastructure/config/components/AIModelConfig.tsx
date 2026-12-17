@@ -981,7 +981,8 @@ const AIModelConfig: React.FC = () => {
           const primaryRef = typeof currentDefaultModels.primary === 'string' ? currentDefaultModels.primary : '';
           // 本地槽位（rwkv-local / gguf-local:<路径> / local-model:<id>）不在 ai.models 里，
           // 但同样是合法 primary，不能被新增自定义模型覆盖。
-          const isLocalPrimary = primaryRef === 'rwkv-local'
+          const isLocalPrimary = primaryRef === 'local'
+            || primaryRef === 'rwkv-local'
             || primaryRef.startsWith('gguf-local:')
             || primaryRef.startsWith('local-model:');
           const primaryModelExists = primaryRef && (isLocalPrimary || fullModels.some(m => m.id === primaryRef));

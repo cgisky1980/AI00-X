@@ -996,7 +996,7 @@ export async function decideIslandRequest(text: string, topic: IslandTopic | und
   // 回退一次无 mode 调用）；shadow 只旁路运行，界面仍用现行结果。
   // state 只对本地 RWKV 有效：远端/GGUF 模型没有 state，系统提示词却会被替换成
   // 单工具小提示（按 hint 直接产参数，clarify hint 会强造追问），必须走完整契约。
-  const mode = model === 'rwkv-local' ? dispatchStateModeForHint(hint) : undefined
+  const mode = (model === 'rwkv-local' || model === 'local') ? dispatchStateModeForHint(hint) : undefined
   const experiment = readIslandStateExperiment()
   const arm = mode ? experiment.modes[mode] : 'off'
   const key = JSON.stringify([

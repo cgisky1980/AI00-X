@@ -15,10 +15,13 @@ export interface ModelSelectionRadioProps {
 }
 
 const isLocalRef = (value: string): boolean =>
-  value === 'rwkv-local' || value.startsWith('gguf-local:') || value.startsWith('local-model:');
+  value === 'local'
+  || value === 'rwkv-local'
+  || value.startsWith('gguf-local:')
+  || value.startsWith('local-model:');
 
-const isSpecialModel = (value: string): value is 'primary' | 'fast' | 'rwkv-local' => {
-  return value === 'primary' || value === 'fast' || value === 'rwkv-local';
+const isSpecialModel = (value: string): value is 'primary' | 'fast' | 'local' => {
+  return value === 'primary' || value === 'fast' || value === 'local';
 };
 
 export const ModelSelectionRadio: React.FC<ModelSelectionRadioProps> = ({
@@ -49,8 +52,8 @@ export const ModelSelectionRadio: React.FC<ModelSelectionRadioProps> = ({
       const newModelId = customModelId || models[0]?.id || 'primary';
       onChange(newModelId);
     } else if (selection === 'local') {
-      // 保留已选的本地槽位（RWKV / GGUF），没有时才回落到 RWKV。
-      onChange(isLocalRef(value) ? value : 'rwkv-local');
+      // 统一本地模型入口：物理后端由 ai.local_model 决定，这里写逻辑 local。
+      onChange(isLocalRef(value) ? value : 'local');
     } else {
       onChange(selection);
     }
@@ -111,7 +114,7 @@ export const ModelSelectionRadio: React.FC<ModelSelectionRadioProps> = ({
         <input
           type="radio"
           name={radioName}
-          value="rwkv-local"
+          value="local"
           checked={selectionType === 'local'}
           onChange={() => handleSelectionChange('local')}
           disabled={disabled}

@@ -98,7 +98,7 @@ impl AIClientFactory {
             .get(func_agent_name)
             .or_else(|| global_config.ai.agent_models.get(func_agent_name))
             .map(String::as_str)
-            .unwrap_or("rwkv-local");
+            .unwrap_or("local");
         self.get_client_resolved(model_id).await
     }
 
@@ -117,7 +117,10 @@ impl AIClientFactory {
                     .ok_or_else(|| anyhow!("请在设置中选择远端图片理解模型"))?;
                 let id = Self::resolve_model_reference_in_config(&global_config, reference)
                     .ok_or_else(|| anyhow!("图片理解模型配置无效"))?;
-                if id == "rwkv-local" || id.starts_with("gguf-local:") {
+                if id == "rwkv-local"
+                    || id.starts_with("gguf-local:")
+                    || id.starts_with("local-model:")
+                {
                     return Err(anyhow!("图片理解需要选择远端 API 模型"));
                 }
                 id

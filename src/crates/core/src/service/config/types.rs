@@ -1042,6 +1042,16 @@ pub struct DefaultModelsConfig {
 /// `rwkv-router` crate; re-exported here for config-file compatibility.
 pub use rwkv_router::{RouterConfig, RouterTierModels};
 
+/// 逻辑本地模型引用：统一代表「当前选中的本地模型」（RWKV 或 GGUF），
+/// 由 [`AIConfig::resolved_local_model`] 解析到实际物理引用。
+pub const MODEL_LOCAL: &str = "local";
+
+/// 是否物理本地模型引用（本地 RWKV 或 llama.cpp GGUF）。
+pub fn is_physical_local_ref(value: &str) -> bool {
+    let value = value.trim();
+    value == "rwkv-local" || value.starts_with("local-model:") || value.starts_with("gguf-local:")
+}
+
 /// AI configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -1061,6 +1071,11 @@ pub struct AIConfig {
     /// Default model configuration.
     #[serde(default)]
     pub default_models: DefaultModelsConfig,
+
+    /// 本地模型唯一后端选择（`rwkv-local` / `local-model:<key>` / `gguf-local:<path>`）。
+    /// 逻辑引用 `local` 解析到它；缺省按 primary 的物理本地引用或内置 Spark 回退。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_model: Option<String>,
 
     /// Smart routing configuration (auto model mode).
     #[serde(default)]
@@ -1113,6 +1128,29 @@ pub struct AIConfig {
 }
 
 impl AIConfig {
+    /// 解析逻辑本地引用 `local` 的物理后端：优先 `local_model`，否则沿用 primary 的
+    /// 物理本地引用，最后回退内置 Spark 4B（缺文件时由桌面激活层回退 RWKV）。
+    pub fn resolved_local_model(&self) -> String {
+        if let Some(selected) = self
+            .local_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && *value != MODEL_LOCAL)
+        {
+            return selected.to_string();
+        }
+        if let Some(primary) = self
+            .default_models
+            .primary
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| is_physical_local_ref(value))
+        {
+            return primary.to_string();
+        }
+        "local-model:spark-x2.6-4b-q8".to_string()
+    }
+
     /// Resolves a configured model reference by `id`, `name`, or `model_name`.
     ///
     /// Composite reference `ai00s:<sub_model>` resolves to the Ai00-API entry
@@ -1120,6 +1158,9 @@ impl AIConfig {
     /// `default_models.fast` can each pin a different Ai00-API sub-model
     /// (the plain `ai00s` ref still follows the shared `ai00s.model_name`).
     pub fn resolve_model_reference(&self, model_ref: &str) -> Option<String> {
+        if model_ref == MODEL_LOCAL {
+            return Some(self.resolved_local_model());
+        }
         if model_ref == "rwkv-local" {
             return Some("rwkv-local".to_string());
         }
@@ -2054,6 +2095,7 @@ impl Default for AIConfig {
             agent_models: std::collections::HashMap::new(),
             func_agent_models: std::collections::HashMap::new(),
             default_models: DefaultModelsConfig::default(),
+            local_model: None,
             router: RouterConfig::default(),
             mode_configs: std::collections::HashMap::new(),
             subagent_configs: std::collections::HashMap::new(),

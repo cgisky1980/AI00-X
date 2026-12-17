@@ -33,29 +33,36 @@ export const getGgufModelDisplayName = (modelName: string): string => {
   return fileName.replace(/\.gguf$/i, '');
 };
 
-/** 是否为本地模型引用（RWKV / llama.cpp GGUF / curated 本地包）。 */
+/** 是否为本地模型引用（逻辑 `local`，或物理 RWKV / llama.cpp GGUF / curated 本地包）。 */
 export const isLocalModelRef = (ref: string | null | undefined): ref is string => {
   const value = (ref ?? '').trim();
-  return value === 'rwkv-local'
+  return value === 'local'
+    || value === 'rwkv-local'
     || value.startsWith('gguf-local:')
     || value.startsWith('local-model:');
 };
 
 /**
- * 当前用户选择的本地对话模型引用（灵动岛等固定本地入口使用）。
+ * 当前用户选择的本地对话模型物理引用（灵动岛等固定本地入口使用）。
  *
  * 优先级：
- * 1. 用户显式选了本地槽位 → 沿用（Spark 的 `gguf-local:<路径>` 或 RWKV 的
- *    `rwkv-local`）；
- * 2. 否则默认用已就绪的 GGUF 本地模型（Spark-X2.6），实现「本地对话默认
- *    Spark」；
- * 3. 都没有 → 回落到 RWKV，保持旧机器可用。
+ * 1. `ai.local_model`（唯一本地后端选择，物理引用）；
+ * 2. primary 若仍是物理本地引用 → 沿用；
+ * 3. 默认用已就绪的 GGUF 本地模型（Spark-X2.6）；
+ * 4. 都没有 → 回落到 RWKV，保持旧机器可用。
  */
 export const resolveLocalChatRef = async (): Promise<string> => {
   try {
+    const selected = await configManager.getConfig<string>('ai.local_model');
+    const selectedRef = (selected ?? '').trim();
+    if (isLocalModelRef(selectedRef) && selectedRef !== 'local') return selectedRef;
+  } catch {
+    // 配置尚未就绪：继续走默认本地模型
+  }
+  try {
     const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models');
     const ref = (defaults?.primary ?? '').trim();
-    if (isLocalModelRef(ref)) return ref;
+    if (isLocalModelRef(ref) && ref !== 'local') return ref;
   } catch {
     // 配置尚未就绪：继续走默认本地模型
   }

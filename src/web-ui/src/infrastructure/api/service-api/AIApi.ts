@@ -80,6 +80,7 @@ function withStoredReasoningEffort(request: AiCompleteOnceRequest): AiCompleteOn
   const rawId = (request.modelId ?? '').trim();
   if (!rawId || rawId === 'fast' || rawId === 'primary') return request;
   if (
+    rawId === 'local' ||
     rawId.startsWith('rwkv-local') ||
     rawId.startsWith('gguf-local:') ||
     rawId.startsWith('local-model:')

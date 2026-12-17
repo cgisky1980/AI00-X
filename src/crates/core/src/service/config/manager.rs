@@ -86,6 +86,7 @@ impl ConfigManager {
             self.config = self.providers.get_default_config();
             Self::add_default_agent_models_config(&mut self.config.ai.agent_models);
             Self::add_default_func_agent_models_config(&mut self.config.ai.func_agent_models);
+            Self::normalize_local_model_config(&mut self.config.ai);
             self.config.version = env!("CARGO_PKG_VERSION").to_string();
             self.save_config().await?;
             // CLI 覆盖放 save 之后：仅改进程内存，绝不落盘
@@ -197,6 +198,9 @@ impl ConfigManager {
                 Self::add_default_func_agent_models_config(&mut config.ai.func_agent_models);
                 Self::ensure_ai00s_models(&mut config.ai);
                 Self::migrate_fast_model_refs(&mut config.ai);
+                if Self::normalize_local_model_config(&mut config.ai) {
+                    needs_migration = true;
+                }
 
                 if config.migrate_vrm_to_standalone() {
                     needs_migration = true;
@@ -246,6 +250,7 @@ impl ConfigManager {
         Self::add_default_func_agent_models_config(&mut config.ai.func_agent_models);
         Self::ensure_ai00s_models(&mut config.ai);
         Self::migrate_fast_model_refs(&mut config.ai);
+        Self::normalize_local_model_config(&mut config.ai);
 
         let _ = config.migrate_vrm_to_standalone();
 
@@ -345,40 +350,117 @@ impl ConfigManager {
             .retain(|m| !(m.id == "ai00s" && m.provider == "ai00s"));
     }
 
-    /// Unifies the model tier system: `rwkv-local` (R0/R1 lightweight) /
+    /// Unifies the model tier system: `local` (R0/R1 lightweight) /
     /// `fast` (R2 mid-tier) / `primary` (R3 flagship). Migrates legacy "fast"
-    /// references whose semantics was the forced RWKV local binding:
-    /// - agent/func-agent "fast" refs -> "rwkv-local" (lightweight tasks)
-    /// - router R0/R1 tier "fast" -> "rwkv-local"
-    /// - `default_models.fast` force-bound to "rwkv-local" -> cleared
+    /// references whose semantics was the forced local binding:
+    /// - agent/func-agent "fast" refs -> "local" (lightweight tasks)
+    /// - router R0/R1 tier "fast" -> "local"
+    /// - `default_models.fast` force-bound to "rwkv-local"/"local" -> cleared
     ///   (unset fast falls back to primary)
     fn migrate_fast_model_refs(config: &mut AIConfig) {
-        const RWKV_LOCAL: &str = "rwkv-local";
+        const LOCAL: &str = crate::service::config::types::MODEL_LOCAL;
         for v in config.agent_models.values_mut() {
             if v == "fast" {
-                *v = RWKV_LOCAL.to_string();
+                *v = LOCAL.to_string();
             }
         }
         for v in config.func_agent_models.values_mut() {
             if v == "fast" {
-                *v = RWKV_LOCAL.to_string();
+                *v = LOCAL.to_string();
             }
         }
         {
             let tm = &mut config.router.tier_models;
             for slot in [&mut tm.r0, &mut tm.r1] {
                 if slot == "fast" {
-                    *slot = RWKV_LOCAL.to_string();
+                    *slot = LOCAL.to_string();
                 }
             }
         }
-        if config.default_models.fast.as_deref() == Some(RWKV_LOCAL) {
-            info!(
-                "Clearing legacy fast binding to '{}' (fast is now a free mid-tier slot)",
-                RWKV_LOCAL
-            );
+        if matches!(
+            config.default_models.fast.as_deref(),
+            Some("rwkv-local") | Some("local")
+        ) {
+            info!("Clearing legacy fast binding to local (fast is now a free mid-tier slot)");
             config.default_models.fast = None;
         }
+    }
+
+    /// 归一「唯一本地模型」配置（幂等，每次加载/默认构造都跑）：
+    /// - 旧字段里的物理本地引用（`rwkv-local` / `local-model:*` / `gguf-local:*`）迁成逻辑 `local`；
+    /// - 确保 `ai.local_model` 记录唯一后端：已选保留，否则从原 primary 的物理本地引用推断；
+    /// - primary / fast 若是物理本地引用，归一为逻辑 `local`。
+    fn normalize_local_model_config(config: &mut AIConfig) -> bool {
+        use crate::service::config::types::{is_physical_local_ref, MODEL_LOCAL};
+        let mut changed = false;
+        let existing = config
+            .local_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && *v != MODEL_LOCAL)
+            .map(str::to_string);
+        if let Some(selected) = existing {
+            if config.local_model.as_deref() != Some(selected.as_str()) {
+                config.local_model = Some(selected);
+                changed = true;
+            }
+        } else if let Some(primary_selected) = config
+            .default_models
+            .primary
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| is_physical_local_ref(v))
+            .map(str::to_string)
+        {
+            config.local_model = Some(primary_selected);
+            changed = true;
+        }
+        if config
+            .default_models
+            .primary
+            .as_deref()
+            .is_some_and(is_physical_local_ref)
+        {
+            config.default_models.primary = Some(MODEL_LOCAL.to_string());
+            changed = true;
+        }
+        if config
+            .default_models
+            .fast
+            .as_deref()
+            .is_some_and(is_physical_local_ref)
+        {
+            config.default_models.fast = Some(MODEL_LOCAL.to_string());
+            changed = true;
+        }
+        for v in config.agent_models.values_mut() {
+            if is_physical_local_ref(v) {
+                *v = MODEL_LOCAL.to_string();
+                changed = true;
+            }
+        }
+        for v in config.func_agent_models.values_mut() {
+            if is_physical_local_ref(v) {
+                *v = MODEL_LOCAL.to_string();
+                changed = true;
+            }
+        }
+        {
+            let tm = &mut config.router.tier_models;
+            for slot in [&mut tm.r0, &mut tm.r1] {
+                if is_physical_local_ref(slot) {
+                    *slot = MODEL_LOCAL.to_string();
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            info!(
+                "Normalized local model config: local_model={:?}, primary={:?}",
+                config.local_model, config.default_models.primary
+            );
+        }
+        changed
     }
 
     /// Adds default configuration for the primary agents (`agent_models`).
@@ -395,7 +477,7 @@ impl ConfigManager {
         ];
         for key in agents_using_local {
             if !agent_models.contains_key(key) {
-                agent_models.insert(key.to_string(), "rwkv-local".to_string());
+                agent_models.insert(key.to_string(), "local".to_string());
             }
         }
     }
@@ -412,7 +494,7 @@ impl ConfigManager {
         ];
         for key in func_agents_using_local {
             if !func_agent_models.contains_key(key) {
-                func_agent_models.insert(key.to_string(), "rwkv-local".to_string());
+                func_agent_models.insert(key.to_string(), "local".to_string());
             }
         }
     }

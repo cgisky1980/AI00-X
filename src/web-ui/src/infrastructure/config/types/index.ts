@@ -160,6 +160,8 @@ export interface DefaultModelsConfig {
 export interface AIConfig {
   models: AIModelConfig[];
   default_models: DefaultModelsConfig;
+  /** 唯一本地模型后端（rwkv-local / local-model:* / gguf-local:*）；逻辑 local 解析到它。 */
+  local_model?: string | null;
   router?: SmartRouterConfig;
   agent_models: Record<string, string>;
   proxy: ProxyConfig;

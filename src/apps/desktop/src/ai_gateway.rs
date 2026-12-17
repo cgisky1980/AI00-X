@@ -37,6 +37,8 @@ use crate::rwkv_llm::{pool_infer, InferenceEvent, StateMode};
 /// 逻辑模型 id（对 dsh provider UI 暴露）。
 pub const MODEL_AUTO: &str = "ai00-auto";
 pub const MODEL_RWKV: &str = "rwkv-local";
+/// 逻辑本地模型入口：解析到用户选择的本地后端（RWKV 或 GGUF）。
+pub const MODEL_LOCAL: &str = "local";
 /// 远端网关（AI00-API）入口：按配置的 primary 槽转发。
 pub const MODEL_REMOTE: &str = "ai00-api";
 /// 旧入口 id 的兼容别名：仅接受，不再对外通告（存量会话/配置迁移用）。
@@ -293,13 +295,11 @@ async fn list_models(res: &mut Response) {
     // 模型选择器可见可选；桥按 id 透传回网关按引用解析）。
     // ai00-auto 不再广告（弹层去 auto）：主会话钉远端、编排 worker 内部
     // 使用该 id 走 SmartRouter，分流语义保留（存量会话/aux 兼容）。
+    let (_, local_display, local_cw) = crate::local_models::selected_local_info().await;
     let mut data = vec![
-        json!({"id": MODEL_RWKV,   "object": "model", "name": "Ai00-X Local RWKV", "contextWindow": 65536, "owned_by": "ai00-x"}),
+        json!({"id": MODEL_LOCAL, "object": "model", "name": format!("Ai00-X 本地模型 · {local_display}"), "contextWindow": local_cw.unwrap_or(65536), "owned_by": "ai00-x"}),
         json!({"id": MODEL_REMOTE, "object": "model", "name": "AI00-API", "contextWindow": 128000, "owned_by": "ai00-x"}),
     ];
-    data.extend(crate::local_models::installed_models().await.into_iter().map(|(id, name, context_window)| {
-        json!({"id": id, "object": "model", "name": name, "contextWindow": context_window, "owned_by": "ai00-x"})
-    }));
     if let Ok(service) = get_global_config_service() {
         if let Ok(config) = service
             .get_config::<ai00_x_core::service::config::GlobalConfig>(None)
@@ -617,11 +617,15 @@ async fn chat_completions(req: &mut Request, res: &mut Response) {
         return;
     }
 
-    let model = body
+    let mut model = body
         .get("model")
         .and_then(|v| v.as_str())
         .unwrap_or(MODEL_AUTO)
         .to_string();
+    // 逻辑 `local` → 当前选中的本地后端（rwkv-local 或 local-model:/gguf-local:）
+    if model == MODEL_LOCAL {
+        model = crate::local_models::selected_local_ref().await;
+    }
     let session_id = req
         .headers()
         .get("x-ai00-session-id")
@@ -1889,15 +1893,18 @@ async fn compose_final_remote(
 /// 统一落到 primary 槽；具体远端引用（ai00s:xxx / 自定义 id / `ai00-api`）原样保留。
 fn remote_fallback_ref(model: &str) -> &str {
     match model {
-        MODEL_RWKV | MODEL_AUTO => MODEL_REMOTE,
+        MODEL_RWKV | MODEL_LOCAL | MODEL_AUTO => MODEL_REMOTE,
         _ => model,
     }
 }
 
-/// 该模型引用是否指向本地模型（内置 GGUF / 本地 RWKV）。
+/// 该模型引用是否指向本地模型（逻辑 local / 内置 GGUF / 本地 RWKV）。
 fn is_local_model_ref(value: &str) -> bool {
     let value = value.trim();
-    value.starts_with("local-model:") || value.starts_with("gguf-local:") || value == MODEL_RWKV
+    value == MODEL_LOCAL
+        || value == MODEL_RWKV
+        || value.starts_with("local-model:")
+        || value.starts_with("gguf-local:")
 }
 
 /// 「强制远端」该投哪个模型槽。

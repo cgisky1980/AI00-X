@@ -340,8 +340,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const [userPlan, setUserPlan] = useState<UserPlanInfo | null>(null);
   const [ai00ApiModels, setAi00ApiModels] = useState<Ai00sModelInfo[]>([]);
   const [upgradeDialog, setUpgradeDialog] = useState<{ modelName: string; requiredTier: string } | null>(null);
-  // 本地模型目录（就绪/下载进度，来自 Rust 内置目录：仅 RWKV 3B）
+  // 本地模型目录（就绪/下载进度，来自 Rust 内置目录：GGUF 槽位 + RWKV 槽位）
   const [localCatalog, setLocalCatalog] = useState<LocalModelEntry[]>([]);
+  // 唯一本地后端选择（ai.local_model 物理引用）；逻辑 primary='local' 解析到它
+  const [localModelRef, setLocalModelRef] = useState('');
   const [localDownloads, setLocalDownloads] = useState<Record<string, LocalDownloadState>>({});
 
   const autoSelectedRef = useRef(false);
@@ -491,13 +493,15 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
 
   const loadConfigData = useCallback(async () => {
     try {
-      const [models, defaultModelsData] = await Promise.all([
+      const [models, defaultModelsData, localModel] = await Promise.all([
         configManager.getConfig<AIModelConfig[]>('ai.models') || [],
         configManager.getConfig<any>('ai.default_models') || {},
+        configManager.getConfig<string>('ai.local_model') || '',
       ]);
 
       setAllModels(models);
       setDefaultModels(defaultModelsData);
+      setLocalModelRef((localModel ?? '').trim());
       setConfigLoaded(true);
 
       log.debug('Configuration loaded', {
@@ -591,6 +595,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     if (!ref) return '';
     if (ref === 'ai00-api' || ref === 'ai00-salvo') return defaultApiModel?.displayName ?? 'Ai00-API 默认';
     if (ref === 'ai00-auto' || ref === 'auto') return '智能路由';
+    if (ref === 'local') {
+      const slot = localCatalog.find(entry => localSlotRef(entry) === localModelRef);
+      return slot ? `本地 · ${slot.display}` : '本地模型';
+    }
     if (ref === 'rwkv-local') return '本地 RWKV';
     if (ref.startsWith('gguf-local:')) {
       const slot = localCatalog.find(entry =>
@@ -608,7 +616,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     }
     const hit = allModels.find(m => m.id === ref);
     return hit?.name || hit?.model_name || ref;
-  }, [defaultApiModel, ai00ApiModels, allModels, localCatalog]);
+  }, [defaultApiModel, ai00ApiModels, allModels, localCatalog, localModelRef]);
 
   /// 当前生效模型的展示信息（受控/非受控统一按 primaryModelId 解析：
   /// ai00s 复合引用 → 服务器列表；ai00-api 主模型槽 → 服务器默认子模型；
@@ -616,6 +624,17 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   const currentModel = useMemo((): ModelInfo | null => {
     const ref = primaryModelId;
     if (!ref || ref === 'auto') return buildAutoModelInfo(t);
+    if (ref === 'local') {
+      const slot = localCatalog.find(entry => localSlotRef(entry) === localModelRef);
+      const label = slot ? `本地 · ${slot.display}` : '本地模型';
+      return {
+        id: ref,
+        configName: label,
+        modelName: label,
+        providerName: 'Ai00-X',
+        provider: 'ai00-x',
+      };
+    }
     if (ref === 'ai00-api' || ref === 'ai00-salvo') {
       // 网关主模型槽：跟随服务端 is_default，展示真实子模型名而非裸引用
       return {
@@ -701,7 +720,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       enableThinking: isReasoningVisiblyEnabled(getEffectiveReasoningMode(model)),
       reasoningEffort: model.reasoning_effort,
     };
-  }, [primaryModelId, allModels, ai00ApiModels, defaultApiModel, localCatalog, t, isControlled, displayLabel, reasoningEffort, reasoningTick]);
+  }, [primaryModelId, allModels, ai00ApiModels, defaultApiModel, localCatalog, localModelRef, t, isControlled, displayLabel, reasoningEffort, reasoningTick]);
 
   const availableModels = useMemo((): ModelInfo[] => {
     return allModels
@@ -790,13 +809,37 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     }
   }, [loading, isControlled, onControlledSelect]);
 
-  /// 选中本地槽位：Spark 走 `gguf-local:<路径>`，RWKV 走 `rwkv-local`。
+  /// 选中本地后端：写唯一本地选择 ai.local_model，primary 统一为逻辑 `local`。
   const handleSelectLocalModel = useCallback(async (slot: LocalModelEntry) => {
     if (loading) return;
     const ref = localSlotRef(slot);
     if (!ref) return;
-    await handleSelectModel(ref);
-  }, [loading, handleSelectModel]);
+    persistActiveProfileId(null);
+    setActiveProfileId(null);
+    if (isControlled) {
+      onControlledSelect?.('local');
+      setDropdownOpen(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const currentDefaultModels = await configManager.getConfig<any>('ai.default_models') || {};
+      await configManager.setConfig('ai.local_model', ref);
+      await configManager.setConfig('ai.default_models', {
+        ...currentDefaultModels,
+        primary: 'local',
+      });
+      setLocalModelRef(ref);
+      setDefaultModels(prev => ({ ...prev, primary: 'local' }));
+      log.info('Local model selection updated', { ref });
+      globalEventBus.emit('mode:config:updated');
+      setDropdownOpen(false);
+    } catch (error) {
+      log.error('Failed to switch local model', error);
+    } finally {
+      setLoading(false);
+    }
+  }, [loading, isControlled, onControlledSelect]);
   const currentAi00ApiModelId = useMemo(() => {
     if (!primaryModelId) return null;
     if (primaryModelId.startsWith('ai00s:')) {
@@ -950,7 +993,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         autoSelectedRef.current = true;
         localStorage.setItem('ai00x.localChatSparkDefault', '1');
         log.info('Migrating local chat default to Spark', { key: spark.key });
-        void handleSelectModel(`local-model:${spark.key}`);
+        void handleSelectLocalModel(spark);
         return;
       }
     }
@@ -978,7 +1021,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       log.info('Auto-selecting server default model', { modelId: defaultModel.id });
       void handleSelectAi00ApiModel(defaultModel);
     }
-  }, [isControlled, configLoaded, primaryModelId, ai00ApiModels, allModels, localCatalog, handleSelectAi00ApiModel, handleSelectModel]);
+  }, [isControlled, configLoaded, primaryModelId, ai00ApiModels, allModels, localCatalog, handleSelectAi00ApiModel, handleSelectModel, handleSelectLocalModel]);
 
   const tokenPercentage = useMemo(() => {
     if (!maxTokens || maxTokens <= 0 || !currentTokens) return 0;
@@ -1105,7 +1148,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     const localSlot = localCatalog.find(entry => {
       if (!entry.downloaded) return false;
       const ref = localSlotRef(entry);
-      return !!ref && (primaryModelId === ref || primaryModelId === `local-model:${entry.key}`);
+      return !!ref
+        && ((primaryModelId === 'local' && localModelRef === ref)
+          || primaryModelId === ref
+          || primaryModelId === `local-model:${entry.key}`);
     });
     if (localSlot) return localSlot.display;
     if (currentModel && currentModel.id !== 'auto') {
@@ -1123,7 +1169,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       return ref;
     }
     return t('modelSelector.autoModel');
-  }, [activeProfile, currentModel, primaryModelId, localCatalog, ai00ApiModels, allModels, t]);
+  }, [activeProfile, currentModel, primaryModelId, localCatalog, localModelRef, ai00ApiModels, allModels, t]);
 
   if (!isControlled && availableModels.length === 0 && ai00ApiModels.length === 0) {
     return null;
@@ -1387,7 +1433,10 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
               const actionable = slot.downloadable && slot.available && !slot.ready && !downloading;
               const selectable = slot.ready && !!slotRef;
               const interactive = actionable || selectable;
-              const isSelectedLocal = selectable && !activeProfile && !!slotRef && primaryModelId === slotRef;
+              const isSelectedLocal = selectable && !activeProfile && !!slotRef && (
+                (primaryModelId === 'local' && localModelRef === slotRef)
+                || primaryModelId === slotRef
+              );
               const detailKey = `local:${slot.key}`;
               const detailItems: ModelDetailItem[] = [{ label: '下载大小 / Download size', value: slot.size }];
               if (slot.installError) detailItems.push({ label: '下载失败 / Download failed', value: slot.installError });

@@ -526,11 +526,7 @@ impl crate::vram_manager::ManagedEngine for RwkvLlmGoverned {
                 .get_config::<ai00_x_core::service::config::GlobalConfig>(None)
                 .await
             {
-                Ok(config) => {
-                    let primary = config.ai.default_models.primary.as_deref();
-                    let fast = config.ai.default_models.fast.as_deref();
-                    primary == Some("rwkv-local") || fast == Some("rwkv-local")
-                }
+                Ok(config) => config.ai.resolved_local_model() == "rwkv-local",
                 Err(_) => false,
             }
         });

@@ -1409,33 +1409,45 @@ pub async fn plugin_ai_complete(
     plugin_ai_check_rate_limit(&request.plugin_id)?;
 
     let has_explicit_model = request.model.is_some();
+    // 未显式指定模型：先看 plugin 的 func-agent / agent 槽位，缺省走逻辑 `local`
+    let requested = match request.model.clone() {
+        Some(explicit) => explicit,
+        None => match ai00_x_core::service::config::get_global_config_service() {
+            Ok(service) => service
+                .get_config::<ai00_x_core::service::config::GlobalConfig>(None)
+                .await
+                .ok()
+                .and_then(|cfg| {
+                    cfg.ai
+                        .func_agent_models
+                        .get("plugin")
+                        .or_else(|| cfg.ai.agent_models.get("plugin"))
+                        .cloned()
+                })
+                .unwrap_or_else(|| "local".to_string()),
+            Err(_) => "local".to_string(),
+        },
+    };
     // 本地模型引用预处理：
     // - rwkv-local:<模型路径> → 路径感知引擎加载/热切换，引用改写为标准 rwkv-local
-    // - gguf-local:<GGUF 路径> → 懒启动/复用 llama-server（base URL 写入 core 全局槽）
-    let effective_model = match request.model.as_deref() {
-        Some(r) if r.starts_with("rwkv-local:") => {
-            let model_path = &r["rwkv-local:".len()..];
-            let vocab = std::path::Path::new(model_path)
-                .parent()
-                .map(|d| d.join("vocab.json"))
-                .filter(|v| v.exists())
-                .map(|v| v.to_string_lossy().into_owned());
-            crate::model_init::init_llm_engine(app.clone(), Some(model_path.to_string()), vocab)
-                .await?;
-            Some("rwkv-local".to_string())
-        }
-        Some(r) => Some(crate::local_models::resolve_local_slot(r).await?),
-        None => None,
-    };
-    let ai_client = if let Some(model_ref) = effective_model.as_deref() {
-        state.ai_client_factory.get_client_resolved(model_ref).await
+    // - 逻辑 local / local-model: / gguf-local: → 激活当前选择的本地后端
+    let effective_model = if let Some(model_path) = requested.strip_prefix("rwkv-local:") {
+        let vocab = std::path::Path::new(model_path)
+            .parent()
+            .map(|d| d.join("vocab.json"))
+            .filter(|v| v.exists())
+            .map(|v| v.to_string_lossy().into_owned());
+        crate::model_init::init_llm_engine(app.clone(), Some(model_path.to_string()), vocab)
+            .await?;
+        "rwkv-local".to_string()
     } else {
-        state
-            .ai_client_factory
-            .get_client_by_func_agent("plugin")
-            .await
-    }
-    .map_err(|e| format!("Failed to get AI client: {}", e))?;
+        crate::local_models::resolve_local_slot(&requested).await?
+    };
+    let ai_client = state
+        .ai_client_factory
+        .get_client_resolved(&effective_model)
+        .await
+        .map_err(|e| format!("Failed to get AI client: {}", e))?;
 
     let ai_client = plugin_ai_with_overrides(
         ai_client,

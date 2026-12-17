@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use ai00_x_core::websearch::{is_private_ip, WebSearchTool};
 
-use crate::rwkv_llm::{pool_infer, InferenceEvent};
+// 本地模型统一经 ai_client_factory 解析（当前 local 选择：RWKV 或 GGUF）
 
 /// 单页提取结果（路由响应与工具输出共用形状）。
 #[derive(Debug, Clone, Serialize)]
@@ -66,23 +66,6 @@ const SUMMARIZE_MERGE_INPUT_CHARS: usize = 2000;
 /// 单次分组归并的要点条数。
 const SUMMARIZE_MERGE_GROUP: usize = 6;
 const SUMMARIZE_DEFAULT_MAX_LENGTH: usize = 500;
-
-/// 本地筛选/摘要统一 stop 序列（与 ai_gateway local_tool_round 对齐；
-/// 追加无换行变体——3B 模型会在句中直接接 "User:" 幻觉，见 2026-09-11 实录）。
-fn rwkv_stop() -> Vec<String> {
-    [
-        "\n\nUser:",
-        "\nUser:",
-        "User:",
-        "\n\nSystem:",
-        "\n\nInstruction:",
-        "\n\nInput:",
-        "\n\nAssistant:",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
-}
 
 /// 「not initialized」错误时后台触发 lazy-init（与 ai_gateway 同策略）：
 /// 本请求已按降级处理，下一次调用恢复正常路径。
@@ -1050,51 +1033,16 @@ async fn screen_page(query: &str, page: &FetchedPage, markdown: &str) -> Option<
     );
     let started = std::time::Instant::now();
     let infer = async {
-        let mut rx = pool_infer(
-            prompt,
-            SCREEN_MAX_TOKENS,
-            0.1, // 近贪心（JSON 骨架稳定配方）
-            0,
-            0.5,
-            0.5,
-            0.996,
-            Some(rwkv_stop()),
-            None, // 零状态临时会话
-            false,
-            false,
-            String::new(),
-            None,
-        )
-        .await?;
-        let mut text = String::new();
-        let mut input_tokens = 0usize;
-        let mut output_tokens = 0usize;
-        while let Some(event) = rx.recv().await {
-            match event {
-                InferenceEvent::Done {
-                    text: t,
-                    input_tokens: it,
-                    output_tokens: ot,
-                    ..
-                } => {
-                    text = t;
-                    input_tokens = it;
-                    output_tokens = ot;
-                    break;
-                }
-                InferenceEvent::Error(e) => return Err(e),
-                _ => {}
-            }
-        }
+        let text = local_model_complete(prompt, SCREEN_MAX_TOKENS).await?;
         crate::rwkv_llm::record_local_usage(
             "local-direct-extract",
-            "rwkv-local",
-            input_tokens,
-            output_tokens,
+            "local",
+            0,
+            0,
             started.elapsed().as_millis() as u64,
         )
         .await;
-        Ok(text)
+        Ok::<String, String>(text)
     };
     let text = match tokio::time::timeout(Duration::from_secs(SCREEN_TIMEOUT_SECS), infer).await {
         Ok(Ok(t)) => t,
@@ -1151,81 +1099,48 @@ pub struct SummarizeResult {
     pub degraded: bool,
 }
 
-/// 摘要采样档：贪心（top_k=1）。
-///
-/// 2026-12-01 同提示词 A/B（3k 真实技术文档，n=3）：top_k=1 三次逐字相同且内容
-/// 正确；top_k=5 三次均出现字级错乱/复读（唯一字符占比 0.23–0.33 vs 0.52）。
-/// 摘要任务要事实保真、不需要多样性，故与工具轮同档贪心；可用
-/// `AI00X_SUMMARIZE_TOPK` 覆盖排查。
-fn summarize_top_k() -> usize {
-    static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *K.get_or_init(|| {
-        std::env::var("AI00X_SUMMARIZE_TOPK")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(1)
-    })
+/// 走统一本地模型（当前 `local` 选择：RWKV 或 GGUF）的一次性补全。
+async fn local_model_complete(prompt: String, max_tokens: usize) -> Result<String, String> {
+    let factory = ai00_x_core::infrastructure::ai::AIClientFactory::get_global()
+        .map_err(|e| format!("Failed to get AI client factory: {}", e))?;
+    let model_ref = crate::local_models::resolve_local_slot("local").await?;
+    let client = factory
+        .get_client_resolved(&model_ref)
+        .await
+        .map_err(|e| format!("Failed to resolve local model client: {}", e))?;
+    let client = if max_tokens > 0 {
+        std::sync::Arc::new(client.as_ref().with_max_tokens(max_tokens as u32))
+    } else {
+        client
+    };
+    let messages = vec![ai00_x_core::util::types::message::Message::user(prompt)];
+    let call = client.send_message(messages, None);
+    let response = tokio::time::timeout(Duration::from_secs(SCREEN_TIMEOUT_SECS), call)
+        .await
+        .map_err(|_| "local model call timed out".to_string())?
+        .map_err(|e| format!("local model call failed: {}", e))?;
+    Ok(response.text.trim().to_string())
 }
 
 /// 单次本地总结推理：Instruction 格式。返回 (文本, hit_len)。
-///
-/// 采样：贪心 top_k=1 + presence/frequency 0.3（网关非工具档同值）。旧配置
-/// top_k=0→50、0.5/0.5 在真实文档上会退化出字级乱码（见 `summarize_top_k`）。
 async fn summarize_once(
     prompt: String,
     max_tokens: usize,
-    top_p: f32,
+    _top_p: f32,
 ) -> Result<(String, bool), String> {
     let started = std::time::Instant::now();
-    let mut rx = pool_infer(
-        prompt,
-        max_tokens,
-        top_p,
-        summarize_top_k(),
-        0.3,
-        0.3,
-        0.996,
-        Some(rwkv_stop()),
-        None, // 零状态临时会话
-        false,
-        false,
-        String::new(),
-        None,
-    )
-    .await
-    .inspect_err(|e| maybe_lazy_init(e))?;
-    let mut text = String::new();
-    let mut hit_len = false;
-    let mut input_tokens = 0usize;
-    let mut output_tokens = 0usize;
-    while let Some(event) = rx.recv().await {
-        match event {
-            InferenceEvent::Done {
-                text: t,
-                input_tokens: it,
-                output_tokens: ot,
-                stop_sequence,
-                ..
-            } => {
-                text = t;
-                input_tokens = it;
-                output_tokens = ot;
-                hit_len = stop_sequence.is_none();
-                break;
-            }
-            InferenceEvent::Error(e) => return Err(e),
-            _ => {}
-        }
-    }
+    let text = local_model_complete(prompt, max_tokens)
+        .await
+        .inspect_err(|e| maybe_lazy_init(e))?;
     crate::rwkv_llm::record_local_usage(
         "local-direct-summarize",
-        "rwkv-local",
-        input_tokens,
-        output_tokens,
+        "local",
+        0,
+        0,
         started.elapsed().as_millis() as u64,
     )
     .await;
-    Ok((text.trim().to_string(), hit_len))
+    Ok((text.trim().to_string(), false))
 }
 
 /// 从最后一个句末标点处剪断（截断收尾用）。返回 None = 没有可用句末或剩余过短。

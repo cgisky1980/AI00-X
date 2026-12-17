@@ -367,10 +367,13 @@ fn translation_template(text: &str, src_label: &str, tgt_label: &str) -> String 
 async fn infer_once(prompt: String) -> Result<String, String> {
     let factory = AIClientFactory::get_global()
         .map_err(|e| format!("Failed to get AI client factory: {}", e))?;
-    let client = factory
-        .get_client_resolved("rwkv-local")
+    let model_ref = crate::local_models::resolve_local_slot("local")
         .await
-        .map_err(|e| format!("Failed to resolve rwkv-local client: {}", e))?;
+        .map_err(|e| format!("Failed to resolve local model: {}", e))?;
+    let client = factory
+        .get_client_resolved(&model_ref)
+        .await
+        .map_err(|e| format!("Failed to resolve local model client: {}", e))?;
 
     let messages = vec![AIMessage::user(prompt)];
 

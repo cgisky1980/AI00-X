@@ -219,7 +219,7 @@ export function islandEngineModel(raw: string | null | undefined): string | unde
 /** 本地/自托管模型引用（32k 上下文且不适合作为界面代理操作员，CUA 固定走远端）。 */
 export function isLocalEngineModel(ref: string | null | undefined): boolean {
   const value = (ref ?? '').trim()
-  return value === 'rwkv-local' || value.startsWith('local-model:') || value.startsWith('gguf-local:')
+  return value === 'local' || value === 'rwkv-local' || value.startsWith('local-model:') || value.startsWith('gguf-local:')
 }
 
 export interface WindowMentionCandidate {

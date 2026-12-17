@@ -83,10 +83,10 @@ export const PROFILE_LOCAL_QWEN = 'local-rwkv-qwen';
 function mixedModels(remote: string): Record<AgentStage, string> {
   return {
     plan: remote,
-    execute: MODEL_SPARK,
-    review: MODEL_SPARK,
+    execute: 'local',
+    review: 'local',
     fallback: remote,
-    research: MODEL_SPARK,
+    research: 'local',
   };
 }
 
