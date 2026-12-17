@@ -1310,17 +1310,27 @@ function captureErrorReason(error: unknown): string {
   return typeof value?.reason === 'string' ? value.reason : String(error)
 }
 
-/** CUA 操作员优先模型：千问4 35B 为首选，其次 DeepSeek V4.1 Flash（仍限远端强模型）。 */
+/** CUA 操作员优先模型：千问4 35B 为首选，其次 DeepSeek V4.1 Flash（远端强模型兜底）。 */
 const CUA_PREFERRED_MODELS = ['ai00s:qwen4-35b-a3b', 'ai00s:deepseek-v4.1-flash-1214']
 
 /**
- * 岛内 CUA 操作员固定用远端模型（本地 Spark/RWKV 只有 32k 上下文且不适合操控桌面）：
- * 显式岛内模型（非本地）→ 引擎目录里的优先模型（千问4 35B 优先）→ 主模型（若非本地）
+ * 岛内 CUA 操作员模型解析：
+ * 显式岛内模型（`local` 或非本地）→ 主模型为逻辑 `local` 时走统一本地模型试用
+ * → 引擎目录里的远端优先模型（千问4 35B 优先）→ 主模型（若非本地）
  * → 引擎目录首个云端模型 → ai00-api。
+ * 本地为纯文本模型时，任务书会强制 include_screenshot:false（见 startIslandCua）。
  */
 async function resolveIslandCuaModel(): Promise<string | undefined> {
   const explicit = islandCuaModel()
+  if (explicit === 'local') return 'local'
   if (explicit && !isLocalEngineModel(explicit)) return explicit
+  try {
+    const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models')
+    const primary = (defaults?.primary ?? '').trim()
+    if (primary === 'local') return 'local'
+  } catch {
+    // 配置读取失败：继续按引擎目录/远端模型回退
+  }
   let catalog: string[] = []
   try {
     const { groups } = await dshSession.models('island-cua')
@@ -1843,13 +1853,16 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     }
     throw Error('等待代理启动超时，未找到本次请求的会话。')
   }
+  const cuaModel = await resolveIslandCuaModel()
+  const localTextOnly = cuaModel === 'local'
+  log.info(`cua run ${ticketId} model=${cuaModel ?? 'default'} localTextOnly=${localTextOnly}`)
   const createStarted = performance.now()
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       // createWorkbenchPresetSession 内部还会 await dshEngine.ensureReady()（同样无总
       // 超时），外层再压一道上限；超时按目录认领已建会话，不留孤儿也不丢进度。
       sessionId = await withDeadline(
-        createWorkbenchPresetSession(sessionDir, 'island-cua', await resolveIslandCuaModel(), recoverCreate),
+        createWorkbenchPresetSession(sessionDir, 'island-cua', cuaModel, recoverCreate),
         240_000,
         'timeout: 创建界面代理会话超时。',
       )
@@ -1960,6 +1973,12 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       ? `目标窗口截图：${context.screenshotPath}`
       : '窗口截图：未采集到；请先调用 mcp__cua_driver__get_window_state 观察。',
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),
+    ...(localTextOnly ? [
+      '本地文本模型模式：当前运行的是纯文本本地模型，无法读取任何截图图像。'
+      + '所有 mcp__cua_driver__get_window_state / verify_state / run_steps 的 observe 必须传 include_screenshot:false；'
+      + '禁止调用 get_desktop_state 或依赖截图坐标。只能依据 UIA 树和 element_token 操作；'
+      + '若 UIA 树里找不到目标、elements=0 或需要视觉判断，立即停止并说明「本地文本模型无法通过截图定位」，不要猜坐标。',
+    ] : []),
     '操作过程：先看最新截图/界面确认要找什么和位置；每步只做一个动作并立即复读新截图/状态核验。同一位置、同一动作或相近坐标连续两次没有可见变化，必须换方法（元素标识与截图坐标互换、前台输入、快捷键、滚动、等待、关闭遮挡弹窗）；三次仍找不到或操作无效就停止并说明卡点，不要反复尝试。UIA 树 elements=0 或超时的窗口（微信/QQ 等自绘界面）直接按截图操作，不要换 timeout_ms 反复重读树；两次无变化就换方式或停止。确认目标完成后立即结束，不要继续操作。',
     '弹层与桌面坐标：若动作后主窗口截图无变化但可能打开了独立弹层（表情面板、右键菜单、下拉列表或系统对话框），不要继续重复点主窗口：调用 get_desktop_state 查看全屏弹层；点击弹层里的元素必须使用 scope:"desktop" 和全屏截图自身的像素坐标（宽高见回执 Screenshot size，如 1568×662 对应 5120×2160 屏幕），不能混用主窗口截图坐标；完成后复读主窗口确认。',
     // P1.7：静态操作规则已下沉到 island-cua preset 的 persona（编译期常量，每轮只发一次），
