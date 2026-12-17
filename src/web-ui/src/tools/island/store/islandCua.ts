@@ -390,6 +390,8 @@ interface ExecutionTrace {
   fallbackAttempted?: boolean
   /** 本轮是否为本地失败后的远端回退尝试。 */
   fallbackFromLocal?: boolean
+  /** 本轮是否使用了 window_vision 视觉回退通道（空 UIA 窗口，如微信 4.x）。 */
+  visionMode?: boolean
   /** 远端脚本模式已调用 inspect 次数（硬上限 2）。 */
   remoteInspects?: number
   /** 远端脚本模式已尝试保存脚本次数（硬上限 3）。 */
@@ -1095,7 +1097,7 @@ function clipObservation(text: string): string {
     : text
 }
 
-const readTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|window_cli(?:_save_script)?)$/i
+const readTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|window_cli(?:_save_script)?|window_vision)$/i
 /** 只读/幂等工具：超时后可以放心让执行器换方式重试。 */
 const idempotentTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_apps|list_processes|window_cli(?:_save_script)?)$/i
 
@@ -1686,11 +1688,14 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
   if (frame.type === 'approval/requested') {
     const call = frame.callId ? trace?.calls.get(frame.callId) : undefined
     let args = call?.args ?? (trace?.lastCall?.name === frame.toolName ? trace.lastCall.args : {})
-    if (/(?:^|__)window_cli$/i.test(frame.toolName)) {
+    if (/(?:^|__)(?:window_cli|window_vision)$/i.test(frame.toolName)) {
       await syncWindowCliCatalogFromDisk()
-      // tool/call 帧可能晚于审批帧到达：短暂等待参数落入 trace，避免把命令误判成「未知命令」。
+      // tool/call 帧可能晚于审批帧到达：短暂等待参数落入 trace，避免把命令/视觉动作误判成「未知」。
       for (let attempt = 0; attempt < 6; attempt++) {
-        if (typeof args.command === 'string' && args.command.trim()) break
+        const ready = /window_vision$/i.test(frame.toolName)
+          ? typeof args.action === 'string' && Boolean(args.action.trim())
+          : typeof args.command === 'string' && Boolean(args.command.trim())
+        if (ready) break
         await new Promise(resolve => setTimeout(resolve, 50))
         const latest = trace?.lastCall
         if (latest?.name === frame.toolName) args = latest.args
@@ -1700,6 +1705,11 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     }
     // 本地小模型只允许调用任务书列出的窗口 CLI 命令：禁止写脚本（会覆盖已验证脚本）、禁止 inspect/未知命令（会陷入探索循环）。
     if (trace?.localTextOnly) {
+      if (/(?:^|__)window_vision$/i.test(frame.toolName)) {
+        void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
+        void dshSession.prompt(sessionId, '本地小模型模式禁止使用 window_vision 视觉回退。只调用任务书列出的 window_cli 命令；无法完成就停止并说明卡点，交远端模型接管。', { mode: 'steer' }).catch(() => {})
+        return
+      }
       if (/(?:^|__)window_cli_save_script$/i.test(frame.toolName)) {
         void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
         void dshSession.prompt(sessionId, '本地小模型模式禁止保存或修改窗口脚本。只调用任务书列出的 window_cli 命令；如果命令无法完成用户指令，直接停止并说明卡点。', { mode: 'steer' }).catch(() => {})
@@ -1796,11 +1806,13 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       return
     }
     const actionLabel = name ? toolActionLabel(name, args) : ''
+    if (trace && /(?:^|__)window_vision$/i.test(name)) trace.visionMode = true
     // 按本轮已完成的步数轮换语气：先…、接下来…、然后…，不再每步都是「正在…」。
     const narration = name ? toolNarration(name, args, trace?.tools.length ?? 0) : ''
     // 重复判定要带上具体参数/坐标：不同按钮的点击都叫「点一下界面上的控件」，
-    // 不能把点刘潇、点表情、点发送误算成同一操作。
-    const actionKey = actionLabel && !observeTool.test(name) ? `${actionLabel}|${JSON.stringify(args)}` : undefined
+    // 不能把点刘潇、点表情、点发送误算成同一操作；视觉回退的 screenshot/wait 是正常观察，不计重复。
+    const visionPassive = /(?:^|__)window_vision$/i.test(name) && /^(?:screenshot|wait)$/i.test(String(args.action ?? ''))
+    const actionKey = actionLabel && !observeTool.test(name) && !visionPassive ? `${actionLabel}|${JSON.stringify(args)}` : undefined
     if (trace && actionKey) {
       const count = (trace.actionRepeats.get(actionKey) ?? 0) + 1
       trace.actionRepeats.set(actionKey, count)
@@ -1831,12 +1843,14 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         timer: setTimeout(() => onToolTimeout(sessionId, ticket, callId), timeoutMs),
       })
       const stepCount = trace.tools.length + trace.calls.size
-      if (!trace.localTextOnly && (stepCount === 5 || stepCount === 8 || stepCount === 11)) {
-        void dshSession.prompt(
-          sessionId,
-          `已用 ${stepCount} 步：严格收敛——不要再试探或重复 inspect；有已保存命令就直接调用并结束；必须新建脚本时立即用一次 window_cli_save_script 保存最终脚本（只读带 run 自测；写命令不传 run，发送消息用 ctx.sendChatMessage(chat,text)）后直接调用或汇报。`,
-          { mode: 'steer' },
-        ).catch(() => {})
+      const steerSteps = trace.visionMode ? [5, 10, 15, 20] : [5, 8, 11]
+      if (!trace.localTextOnly && steerSteps.includes(stepCount)) {
+        const steerText = trace.visionMode
+          ? (stepCount >= 15
+            ? `已用 ${stepCount} 步：视觉回退请立即收敛——能确认结果就先 screenshot 核验后给最终答复；仍无法完成就如实说明卡点并结束，不要继续盲目点击/滚动。`
+            : `已用 ${stepCount} 步：继续用 window_vision 视觉回退稳步推进——先 screenshot 确认当前界面，再按截图像素坐标操作（scroll 只用少量格数），每步后重新 screenshot 核验；不要改回 UIA/window_cli 脚本，不要重复无效点击；完成后给出最终答复与核验说明。`)
+          : `已用 ${stepCount} 步：严格收敛——不要再试探或重复 inspect；有已保存命令就直接调用并结束；必须新建脚本时立即用一次 window_cli_save_script 保存最终脚本（只读带 run 自测；写命令不传 run，发送消息用 ctx.sendChatMessage(chat,text)）后直接调用或汇报。`
+        void dshSession.prompt(sessionId, steerText, { mode: 'steer' }).catch(() => {})
       }
     }
     if (narration) narrate(narration)
@@ -2364,8 +2378,14 @@ async function resolveIslandCuaModel(processName?: string, windowClass?: string,
     const primary = (defaults?.primary ?? '').trim()
     if (primary === 'local') {
       const profile = readAppProfile(processName, windowClass)
-      const preference = cuaBackendPreference(profile)
       const target = `${processName ?? '?'}/${windowClass ?? '?'}`
+      // 已知 UIA 为空的窗口（如微信 4.x Qt 自定义绘制窗口）本地纯文本模型和 UIA 脚本都无法操作，
+      // 直接交给远端走视觉回退通道，不再让本地盲试或误用旧脚本。
+      if (profile?.lessons?.some(lesson => lesson.key === 'uia:empty' && (lesson.hits ?? 0) > 0)) {
+        log.info(`cua backend routing -> remote (uia-empty): ${target}`)
+        return resolveIslandCuaRemoteModel()
+      }
+      const preference = cuaBackendPreference(profile)
       if (preference === 'remote') {
         const reason = !profile
           ? 'no-profile'
@@ -3036,14 +3056,21 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   )
   const cliApp = windowCliNote ? findWindowCliApp(context.processName, context.className) : undefined
   if (cliApp) trace.windowCliAppId = cliApp.id
+  const uiaEmptyKnown = Boolean(windowProfile?.lessons?.some(lesson => lesson.key === 'uia:empty' && (lesson.hits ?? 0) > 0))
+  const visionNote = '视觉回退通道：mcp__cua_driver__window_vision（仅空 UIA 窗口使用）——先 action:"screenshot" 取窗口截图与截图像素尺寸，再用截图像素坐标执行 focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag（scroll 的 amount 是滚轮格数，默认 3、最多 20；坐标/输入动作会自动把目标窗口置前，若仍被遮挡可先 action:"focus"）；每步操作后必须重新 screenshot 核验；不要用视觉坐标替代正常 UIA 脚本，也不要保存视觉脚本。'
   // 窗口 CLI 已可用时不再注入旧的手动 UIA 指南/案例（会误导本地小模型去 inspect/手写步骤）。
   const appProfileNote = windowCliNote ? '' : formatAppProfileNote(windowProfile, text)
-  const cliNote = windowCliNote || `🪟 窗口专用 CLI：本会话只提供 mcp__cua_driver__window_cli 与 mcp__cua_driver__window_cli_save_script；`
-    + `目标窗口 pid=${context.processId}、window_id=${Number(context.windowId)}。`
-    + `需要观察界面时先调用 window_cli({ command:"inspect", args:{ query? 或 pane?, max_elements?, max_depth? }, pid, window_id }) 读取聚焦 UIA 文本（必须带 query 或 pane；会话列表只返回标题）。`
+  const cliNote = windowCliNote
+    ? `${windowCliNote}\n${visionNote}（仅当 inspect/命令显示 UIA 为空或 Pane 不存在时切换）`
+    : `🪟 窗口专用 CLI：本会话提供 mcp__cua_driver__window_cli（inspect/已保存命令）、mcp__cua_driver__window_cli_save_script 与 window_vision；`
+      + `目标窗口 pid=${context.processId}、window_id=${Number(context.windowId)}。`
+      + (uiaEmptyKnown
+        ? '该窗口已知 UIA 树为空（elements=0，常见于 Qt 自定义绘制窗口如微信 4.x）：不要继续试 Pane 或保存 UIA 脚本，直接使用 window_vision：先 screenshot 看界面，再按截图像素坐标操作，每步后重新 screenshot 核验。'
+        : '需要观察界面时先调用 window_cli({ command:"inspect", args:{ query? 或 pane?, max_elements?, max_depth? }, pid, window_id }) 读取聚焦 UIA 文本（必须带 query 或 pane；会话列表只返回标题）。若 inspect 返回 elements=0 或只有空 Pane（UIA 不可用，如微信 4.x Qt 窗口），立即改用 window_vision 视觉回退：先 screenshot，再按截图像素坐标操作、每步重新 screenshot 核验；不要保存基于空 UIA 的脚本。')
+      + `\n${visionNote}`
   const modeNote = localTextOnly
-    ? '本地小模型模式：不要写脚本，不要调用 window_cli_save_script/inspect 或其他未列出的命令；优先调用上面标注「★ 推荐命令」的 window_cli 命令一次（写命令会请用户确认），args 必填参数必须从用户指令提取填好（禁止传空 {}），pid/window_id 用上面的值。拿到返回文字立即结束并逐字引用为最终证据（单独一行「已核验：…」）；返回缺少参数就修正参数重试一次，连续两次失败或标记「没有写命令」/没有合适命令就立即停止并说明卡点，交给远端模型接管。用户指令来自语音识别（ASR），群名/人名可能有同音错字、漏字、多空格或口头语：把指令里的名称按原样填入 chat，若命令报未找到/多个相近并列出候选标题，用你的语言理解判断哪个最像用户说的目标，把 chat 换成候选原名重试一次；多个候选都像或拿不准时（尤其写操作）先停止并向用户确认，不要硬猜。若你调用过多次命令，最终答复只能引用最后一次返回的文字，绝不能引用更早一次的结果。'
-    : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击、会话名忽略空格匹配）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。用户指令来自语音识别（ASR），群名/联系人名可能有同音错字、漏字、多空格或口头语：需要定位会话时，用你的语言理解把指令里的名称与界面真实标题（可 inspect({pane:"会话列表"}) 查看）对应起来；拿不准时列候选或向用户确认，写操作绝不在歧义时硬猜。脚本不要把会话名写死，把 args.chat 传给 ctx.openConversation/ctx.sendChatMessage；不要自己写同音字表或相似度规则去猜名称，名称无法匹配时让脚本抛出列出候选标题的中文错误，由模型判断选择。若任务书含「接管说明」，本轮预算放宽到 ≤5 步：完成用户任务并核验后，必须再调用 1 次 window_cli_save_script 按接管说明加固脚本（只读/导航带 run 自测，仅写命令不传 run，保存后不要再执行写命令）。窗口类型与 Pane 检查：默认会话 Pane「会话列表/消息列表」只适用于 QQ；其他应用写脚本前先 inspect 实际 Pane，发送/读取时给 ctx.openConversation/ctx.sendChatMessage 显式传 {listPane, messagePane}（例如微信实际 Pane 名）并验证存在；若当前窗口没有会话列表/聊天输入区（例如公众号文章、内置浏览器窗口），不要保存或运行聊天脚本，直接说明目标窗口不是聊天主窗口。'
+    ? '本地小模型模式：不要写脚本，不要调用 window_cli_save_script/inspect/window_vision 或其他未列出的命令；优先调用上面标注「★ 推荐命令」的 window_cli 命令一次（写命令会请用户确认），args 必填参数必须从用户指令提取填好（禁止传空 {}），pid/window_id 用上面的值。拿到返回文字立即结束并逐字引用为最终证据（单独一行「已核验：…」）；返回缺少参数就修正参数重试一次，连续两次失败或标记「没有写命令」/没有合适命令就立即停止并说明卡点，交给远端模型接管。用户指令来自语音识别（ASR），群名/人名可能有同音错字、漏字、多空格或口头语：把指令里的名称按原样填入 chat，若命令报未找到/多个相近并列出候选标题，用你的语言理解判断哪个最像用户说的目标，把 chat 换成候选原名重试一次；多个候选都像或拿不准时（尤其写操作）先停止并向用户确认，不要硬猜。若你调用过多次命令，最终答复只能引用最后一次返回的文字，绝不能引用更早一次的结果。'
+    : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具和 window_vision 视觉回退，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击、会话名忽略空格匹配）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。用户指令来自语音识别（ASR），群名/联系人名可能有同音错字、漏字、多空格或口头语：需要定位会话时，用你的语言理解把指令里的名称与界面真实标题（可 inspect({pane:"会话列表"}) 查看）对应起来；拿不准时列候选或向用户确认，写操作绝不在歧义时硬猜。脚本不要把会话名写死，把 args.chat 传给 ctx.openConversation/ctx.sendChatMessage；不要自己写同音字表或相似度规则去猜名称，名称无法匹配时让脚本抛出列出候选标题的中文错误，由模型判断选择。若任务书含「接管说明」，本轮预算放宽到 ≤5 步：完成用户任务并核验后，必须再调用 1 次 window_cli_save_script 按接管说明加固脚本（只读/导航带 run 自测，仅写命令不传 run，保存后不要再执行写命令）。窗口类型与 Pane 检查：默认会话 Pane「会话列表/消息列表」只适用于 QQ；其他应用写脚本前先 inspect 实际 Pane，发送/读取时给 ctx.openConversation/ctx.sendChatMessage 显式传 {listPane, messagePane}（例如微信实际 Pane 名）并验证存在；若当前窗口没有会话列表/聊天输入区（例如公众号文章、内置浏览器窗口），不要保存或运行聊天脚本，直接说明目标窗口不是聊天主窗口。视觉回退：仅当 UIA 为空/不可用（inspect 返回 elements=0 或只有空 Pane，典型是微信 4.x 这类 Qt 自定义绘制窗口）时，改用 mcp__cua_driver__window_vision：先 action:"screenshot" 看截图和像素尺寸，按截图像素坐标 click/type_text/press_key/hotkey/scroll/drag，每步后重新 screenshot 核验（不受上面 ≤3 步脚本预算限制，但禁止无脑重复点击）；如果 driver 报 background_unavailable 或确认没生效，改传 delivery_mode:"foreground" 重试一次。UIA 可用时必须继续走 window_cli 脚本，不要用视觉坐标替代脚本；视觉回退完成后不要调用 window_cli_save_script 保存视觉脚本。'
   const brief = [
     `用户指令：${text}`,
     ...(ticket.handoff ? ['本轮仅负责获取材料，最终交付由后续工作台处理。请在回复中完整给出读取的材料。'] : []),
@@ -3072,10 +3099,10 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
           + '④ 只读/导航命令必须带 run:{command,args} 自测通过才落盘（自测失败保留上一版，最多修正重写一次）；仅写命令不传 run；写任务缺少写命令时先用 ctx.sendChatMessage(chat,text) 写一行写命令脚本（不传 run），保存后调用一次并请用户确认；'
           + '⑤ 若本次执行过写操作（发送/输入），保存加固脚本后不要再次调用写命令，避免重复发送。'
           + '\n步骤预算（接管轮 ≤5 次工具调用）：已有命令能完成就直接调用一次完成任务，随后 1 次 window_cli_save_script 加固，再给最终答复；缺少命令时最多 1 次 inspect → 1 次保存（如创建写命令）→ 1 次调用并请用户确认 → 1 次加固保存。'
-        : ''),
+        : (uiaEmptyKnown ? '\n接管说明（空 UIA 窗口）：使用 mcp__cua_driver__window_vision 视觉回退完成并核验（先 screenshot→截图像素坐标操作→每步重新 screenshot 核验）；不要保存 window_cli 脚本。' : '')),
     ] : []),
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),
-    '完成标准：按用户指令完成操作并核验；最终回答必须引用 window_cli 返回的实际文字作为证据，成功时单独一行「已核验：…」，失败时说明卡点。只读任务禁止发送消息或输入文字。',
+    '完成标准：按用户指令完成操作并核验；UIA 脚本模式最终回答必须引用 window_cli 返回的实际文字作为证据（成功时单独一行「已核验：…」）；视觉回退模式需说明每步截图观察到的现象与最终结果，能确认的写明依据，无法确认的如实说明；失败时说明卡点。只读任务禁止发送消息或输入文字。',
   ].join('\n\n')
 
   // 等 mux 的 follow 订阅确认（事件驱动），避免漏掉首轮事件又不必固定等待。

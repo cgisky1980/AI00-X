@@ -88,6 +88,7 @@ function sanitize(schema) {
 /** 合成工具：窗口专用 CLI（由 window-cli 引擎执行，不转发给 cua-driver）。 */
 const WINDOW_CLI_TOOL = 'window_cli'
 const WINDOW_CLI_SAVE_TOOL = 'window_cli_save_script'
+const WINDOW_VISION_TOOL = 'window_vision'
 let windowCli = null
 
 function windowCliTool() {
@@ -133,9 +134,44 @@ function windowCliSaveTool() {
   }
 }
 
-// 脚本专用模式：不向模型暴露 cua-driver 原始工具，桌面操作只能经 window_cli 命令脚本完成。
+// 脚本专用模式：不向模型暴露 cua-driver 原始工具，桌面操作默认只能经 window_cli 命令脚本完成。
+// 额外提供 window_vision 作为「空 UIA 窗口」的远端视觉回退通道（Qt/QML 自定义绘制窗口等）。
+function windowVisionTool() {
+  return {
+    name: WINDOW_VISION_TOOL,
+    description: [
+      'Vision fallback for a window whose UIA tree is empty/unusable (Qt/QML/custom-rendered windows such as Weixin 4.x; window_cli inspect shows elements=0 or only empty Panes). REMOTE MODEL ONLY — local small-model mode must never call it.',
+      'Use only when UIA is empty/unavailable; normal windows with a usable UIA tree must keep using window_cli scripts. Call with { pid, window_id, action, ... }. Always start with action:"screenshot" to get the window PNG plus its exact screenshot pixel size, and use those screenshot pixel coordinates for x/y (origin top-left); re-screenshot after every action and verify each step.',
+      'Actions: screenshot {}; focus {} (bring the target window to foreground when another window overlaps it); click {x,y, delivery_mode?}; double_click {x,y}; right_click {x,y}; type_text {text, delivery_mode?}; press_key {key}; hotkey {keys:["ctrl","c"]}; scroll {direction:"up|down|left|right", amount? (wheel ticks 1-20, default 3), x?, y?}; drag {from_x,from_y,to_x,to_y}; wait {ms}.',
+      'Background delivery is the default; if the driver returns background_unavailable or a verified no-op, retry the same action once with delivery_mode:"foreground". Mutating actions auto-raise the target window first to avoid clicks landing on an overlapping window. Never save a vision flow as a window_cli script; vision is a one-off remote fallback.',
+    ].join('\n'),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pid: { type: 'integer' },
+        window_id: { type: 'integer' },
+        action: { type: 'string', enum: ['screenshot', 'focus', 'click', 'double_click', 'right_click', 'type_text', 'press_key', 'hotkey', 'scroll', 'drag', 'wait'] },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        from_x: { type: 'number' },
+        from_y: { type: 'number' },
+        to_x: { type: 'number' },
+        to_y: { type: 'number' },
+        text: { type: 'string' },
+        key: { type: 'string' },
+        keys: { type: 'array', items: { type: 'string' } },
+        direction: { type: 'string' },
+        amount: { type: 'number' },
+        delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
+        ms: { type: 'integer' },
+      },
+      required: ['pid', 'window_id', 'action'],
+    },
+  }
+}
+
 function shapeTools() {
-  return [windowCliTool(), windowCliSaveTool()]
+  return [windowCliTool(), windowCliSaveTool(), windowVisionTool()]
 }
 
 function writeOut(message) {
@@ -287,6 +323,7 @@ function callUpstream(name, args) {
       resolve: result => resolve({
         text: collectResultText(result),
         isError: Boolean(result?.isError) || (Array.isArray(result?.content) && result.content.some(item => item?.isError === true)),
+        content: Array.isArray(result?.content) ? result.content : [],
       }),
       reject,
       timer,
@@ -348,6 +385,124 @@ async function handleWindowCliSaveMessage(msg) {
   }
 }
 
+/**
+ * 视觉回退通道：直接转发 cua-driver 的截图/坐标动作（不走脚本引擎），
+ * 供 UIA 树为空的 Qt/QML/自定义绘制窗口（如微信 4.x）使用。
+ */
+async function handleWindowVisionMessage(msg) {
+  try {
+    const params = msg.params.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {}
+    const pid = Number(params.pid) || 0
+    const windowId = Number(params.window_id) || 0
+    if (pid <= 0 || windowId <= 0) throw new Error('window_vision 需要 pid 和 window_id')
+    const action = String(params.action || '').trim().toLowerCase()
+    const delivery = params.delivery_mode === 'foreground'
+      ? 'foreground'
+      : params.delivery_mode === 'background' ? 'background' : undefined
+    if (action === 'wait') {
+      const ms = Math.max(50, Math.min(5000, Math.trunc(Number(params.ms) || 500)))
+      await new Promise(resolve => setTimeout(resolve, ms))
+      writeOut({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: { resultType: 'complete', content: [{ type: 'text', text: `已等待 ${ms}ms；请重新 screenshot 观察当前界面` }] },
+      })
+      return
+    }
+    let tool = ''
+    let args = {}
+    if (action === 'screenshot') {
+      tool = 'get_window_state'
+      args = { pid, window_id: windowId, include_screenshot: true, max_elements: 30, max_depth: 4 }
+    } else if (action === 'focus') {
+      tool = 'bring_to_front'
+      args = { pid, window_id: windowId }
+    } else if (action === 'click' || action === 'double_click' || action === 'right_click') {
+      const x = Number(params.x)
+      const y = Number(params.y)
+      if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('click 需要 x、y（截图像素坐标）')
+      tool = 'click'
+      args = {
+        pid,
+        window_id: windowId,
+        x,
+        y,
+        ...(action === 'double_click' ? { count: 2 } : {}),
+        ...(action === 'right_click' ? { button: 'right' } : {}),
+        ...(delivery ? { delivery_mode: delivery } : {}),
+      }
+    } else if (action === 'type_text') {
+      const text = String(params.text ?? '')
+      if (!text) throw new Error('type_text 需要 text')
+      tool = 'type_text'
+      args = { pid, window_id: windowId, text, ...(delivery ? { delivery_mode: delivery } : {}) }
+    } else if (action === 'press_key') {
+      const key = String(params.key ?? '').trim()
+      if (!key) throw new Error('press_key 需要 key')
+      tool = 'press_key'
+      args = { pid, window_id: windowId, key, ...(delivery ? { delivery_mode: delivery } : {}) }
+    } else if (action === 'hotkey') {
+      const keys = Array.isArray(params.keys)
+        ? params.keys.map(item => String(item)).filter(Boolean)
+        : typeof params.keys === 'string' ? params.keys.split(/[+\s,]+/).filter(Boolean) : []
+      if (!keys.length) throw new Error('hotkey 需要 keys（例如 ["ctrl","a"]）')
+      tool = 'hotkey'
+      args = { pid, window_id: windowId, keys, ...(delivery ? { delivery_mode: delivery } : {}) }
+    } else if (action === 'scroll') {
+      const direction = String(params.direction || 'down').trim().toLowerCase()
+      tool = 'scroll'
+      args = { pid, window_id: windowId, direction, ...(delivery ? { delivery_mode: delivery } : {}) }
+      if (Number.isFinite(Number(params.amount))) args.amount = Math.max(1, Math.min(20, Math.trunc(Number(params.amount))))
+      if (Number.isFinite(Number(params.x))) args.x = Number(params.x)
+      if (Number.isFinite(Number(params.y))) args.y = Number(params.y)
+    } else if (action === 'drag') {
+      const [fromX, fromY, toX, toY] = ['from_x', 'from_y', 'to_x', 'to_y'].map(key => Number(params[key]))
+      if (![fromX, fromY, toX, toY].every(Number.isFinite)) throw new Error('drag 需要 from_x/from_y/to_x/to_y')
+      tool = 'drag'
+      args = {
+        pid,
+        window_id: windowId,
+        from_x: fromX,
+        from_y: fromY,
+        to_x: toX,
+        to_y: toY,
+        ...(delivery ? { delivery_mode: delivery } : {}),
+      }
+    } else {
+      throw new Error(`window_vision 不支持的 action：${action || '(空)'}（可用 screenshot/focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag/wait）`)
+    }
+    // 坐标/输入类动作先尝试把目标窗口置前，避免被同应用文章窗/其他窗口遮挡，点击落到别的窗口上。
+    if (action !== 'screenshot' && action !== 'focus') {
+      await callUpstream('bring_to_front', { pid, window_id: windowId }).catch(() => {})
+    }
+    const result = await callUpstream(tool, args)
+    const content = Array.isArray(result.content) && result.content.length
+      ? result.content
+      : [{ type: 'text', text: result.text || 'ok' }]
+    const responseMsg = {
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        resultType: 'complete',
+        content,
+        ...(result.isError ? { isError: true } : {}),
+      },
+    }
+    annotateScreenshots(responseMsg)
+    writeOut(responseMsg)
+  } catch (error) {
+    writeOut({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        resultType: 'complete',
+        content: [{ type: 'text', text: `window_vision 失败：${error?.message || String(error)}` }],
+        isError: true,
+      },
+    })
+  }
+}
+
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', chunk => {
   inputBuffer += chunk
@@ -371,6 +526,10 @@ process.stdin.on('data', chunk => {
         }
         if (msg.params.name === WINDOW_CLI_SAVE_TOOL) {
           void handleWindowCliSaveMessage(msg)
+          continue
+        }
+        if (msg.params.name === WINDOW_VISION_TOOL) {
+          void handleWindowVisionMessage(msg)
           continue
         }
         // 脚本专用模式：拒绝直接调用 cua-driver 原始工具。

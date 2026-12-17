@@ -42,8 +42,9 @@ export function calculateWorkflowTimeout(instruction: string, processName: strin
 
 /** 单个工具的超时预算：观察类 15s、交互类 10s、命令类 30s、导航类 20s。 */
 export function calculateToolTimeout(name: string): number {
-  // 窗口 CLI 脚本内部可串行多次 cua 调用（引擎上限 25 秒），预算需覆盖完整脚本执行。
-  if (/window_cli(?:_save_script)?$/i.test(name)) return 30_000
+  // 窗口 CLI 脚本内部可串行多次 cua 调用（引擎上限 25 秒），预算需覆盖完整脚本执行；
+  // 视觉回退截图/坐标动作也走同一条 cua 通道，给同样的 30s 预算。
+  if (/(?:window_cli(?:_save_script)?|window_vision)$/i.test(name)) return 30_000
   if (/get_window_state|verify_state|get_desktop_state|snapshot|screenshot|read_document/i.test(name)) return 15_000
   if (/click|type|fill|scroll|move|shortcut|hotkey|press_key|drag|set_value/i.test(name)) return 10_000
   if (/run_steps/i.test(name)) return 20_000
@@ -89,6 +90,17 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
   const tool = name.split('__').at(-1) ?? name
   if (/(?:^|__)window_cli_save_script$/i.test(tool)) return '已保存窗口 CLI 脚本'
   if (/(?:^|__)window_cli$/i.test(tool)) return `已${windowCliActionText(args)}`
+  if (/(?:^|__)window_vision$/i.test(tool)) {
+    const action = pickText(args, ['action']).toLowerCase()
+    if (action === 'screenshot') return '已截图'
+    if (action === 'wait') return '已等待界面响应'
+    if (action === 'type_text') return '已输入文字'
+    if (action === 'click' || action === 'double_click' || action === 'right_click') return '已点击界面'
+    if (action === 'press_key' || action === 'hotkey') return '已按键'
+    if (action === 'scroll') return '已滚动界面'
+    if (action === 'drag') return '已拖动界面'
+    return '已执行视觉操作'
+  }
   if (/screenshot|get_desktop_state/i.test(tool)) return '已截图'
   if (/get_window_state|verify_state|snapshot|read_document/i.test(tool)) return '已读取界面内容'
   if (/list_windows/i.test(tool)) return '已列出窗口'
@@ -172,6 +184,17 @@ export function toolActionLabel(name: string, args: Record<string, unknown>): st
   const tool = name.split('__').at(-1) ?? name
   if (/(?:^|__)window_cli_save_script$/i.test(tool)) return '编写窗口脚本'
   if (/(?:^|__)window_cli$/i.test(tool)) return windowCliActionText(args)
+  if (/(?:^|__)window_vision$/i.test(tool)) {
+    const action = pickText(args, ['action']).toLowerCase()
+    if (action === 'screenshot') return '看一下窗口截图'
+    if (action === 'wait') return '等界面响应一下'
+    if (action === 'type_text') return '在界面里输入文字'
+    if (action === 'click' || action === 'double_click' || action === 'right_click') return '按截图坐标点一下界面'
+    if (action === 'press_key' || action === 'hotkey') return '按一下快捷键'
+    if (action === 'scroll') return '滚动一下界面'
+    if (action === 'drag') return '拖一下界面内容'
+    return '执行一次视觉操作'
+  }
   if (/run_steps/i.test(tool)) {
     return joinStepPhrases(parsedSteps(args).map(step => toolActionLabel(step.tool, step.args)).filter(Boolean))
   }
@@ -1111,6 +1134,16 @@ export function requiresApproval(
   reason?: string,
 ): { required: boolean; reason?: string } {
   if (/(?:^|__)window_cli_save_script$/i.test(toolName)) return { required: false }
+  if (/(?:^|__)window_vision$/i.test(toolName)) {
+    const action = pickText(args, ['action']).toLowerCase()
+    // 截图/等待/坐标点击/滚动机与原有 raw cua 交互分级一致自动放行；
+    // 输入文字与按键/拖拽会真正改变内容或触发提交，要求用户确认。
+    if (action === 'type_text' || action === 'press_key' || action === 'hotkey' || action === 'drag') {
+      const label = action === 'type_text' ? '输入文字' : action === 'drag' ? '拖拽' : '按键'
+      return { required: true, reason: `视觉回退操作：${label}，请确认` }
+    }
+    return { required: false }
+  }
   if (/(?:^|__)window_cli$/i.test(toolName)) {
     return windowCliApproval(
       pickText(args, ['command']),
