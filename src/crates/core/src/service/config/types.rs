@@ -1104,6 +1104,12 @@ pub struct AIConfig {
     /// `None` (default), anonymous access is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anysearch_api_key: Option<String>,
+
+    /// Per-model local GGUF context length overrides, keyed by the GGUF
+    /// absolute path. Value is `"auto"` (auto-pick by total GPU VRAM) or a
+    /// decimal token count. Missing keys default to auto.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub local_gguf_context: HashMap<String, String>,
 }
 
 impl AIConfig {
@@ -2058,6 +2064,7 @@ impl Default for AIConfig {
             debug_mode_config: DebugModeConfig::default(),
             computer_use_enabled: false,
             anysearch_api_key: None,
+            local_gguf_context: HashMap::new(),
         }
     }
 }

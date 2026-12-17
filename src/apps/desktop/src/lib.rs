@@ -27,6 +27,7 @@ pub use agent_host::dsh_manager;
 pub use agent_host::dsh_proxy;
 pub mod dsh_grants;
 pub mod embedding;
+pub mod gguf_context;
 pub mod gguf_meta;
 pub mod headless_fetch;
 pub mod internal_api;
@@ -638,6 +639,7 @@ pub async fn run() {
             crate::llama_server_manager::gguf_builtin_catalog,
             crate::llama_server_manager::gguf_builtin_download,
             crate::llama_server_manager::gguf_ensure_server,
+            crate::gguf_context::gguf_context_infos,
             crate::rwkv_llm::rwkv_builtin_catalog,
             crate::rwkv_llm::rwkv_builtin_download,
             crate::vram_manager::vram_list_engines,

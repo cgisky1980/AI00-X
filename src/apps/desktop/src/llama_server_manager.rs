@@ -235,20 +235,6 @@ fn read_gguf_meta(path: &Path) -> (String, u64) {
     }
 }
 
-/// 本地 GGUF 运行时上下文上限。
-///
-/// 模型训练上下文可能远大于本机可承受的 KV cache（Spark-X2.6 标称 1M），
-/// llama-server 会按 `-c` 实际分配显存，因此通告/启动统一截到该档位。
-const LOCAL_GGUF_MAX_CONTEXT: u32 = 32768;
-
-pub fn gguf_context_window(path: &Path) -> Option<u32> {
-    let (_, trained_context) = read_gguf_meta(path);
-    u32::try_from(trained_context)
-        .ok()
-        .filter(|tokens| *tokens > 0)
-        .map(|tokens| tokens.min(LOCAL_GGUF_MAX_CONTEXT))
-}
-
 /// GGUF 是否含 MTP（nextn）投机解码层。b10837 起 llama-server 带
 /// `--spec-type draft-mtp` 加载非 MTP 模型会直接报错退出（b10665 及之前
 /// 为静默忽略），spawn 前按元数据 `<arch>.nextn_predict_layers` 判定。
@@ -579,9 +565,10 @@ fn compute_partial_ngl(
     }
     let avail = crate::vram_manager::free_after_reserve(None)
         .ok_or_else(|| "VRAM monitor unavailable".to_string())?;
-    let kv_per_layer =
-        2u64 * meta.n_kv_heads as u64 * meta.head_dim as u64 * u64::from(context_window);
-    let weights_per_layer = file_bytes / meta.n_layers as u64;
+    // SWA-aware KV 估算（与上下文自动档位同口径），均摊到每层。
+    let kv_total = crate::gguf_context::kv_bytes_for_context(&meta, context_window);
+    let kv_per_layer = kv_total / u64::from(meta.n_layers.max(1));
+    let weights_per_layer = file_bytes / u64::from(meta.n_layers.max(1));
     let per_layer = weights_per_layer + kv_per_layer;
     let detail = format!(
         "avail-after-reserve {} MB, per-layer {} MB (weights {} + kv {}), {} layers",
@@ -661,11 +648,30 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
     // 有 GPU 加速但速度下降；连一层都放不下才向调用方报错。
     // ensure_capacity 可能阻塞（驱逐等待确认），放 blocking 线程。
     let cpu_experts = crate::local_models::uses_cpu_experts(Path::new(gguf_path));
-    // -c 0 让 llama-server 在文件头无法读取时自行解析模型容量。
-    let context_window = gguf_context_window(Path::new(gguf_path)).unwrap_or(0);
+    // 上下文：自动（按显卡总显存分档）或每模型手动覆盖；元数据不可读时回退 -c 0
+    // 让 llama-server 在文件头自行解析模型容量。
+    let context_resolution = crate::gguf_context::resolve_path_async(Path::new(gguf_path)).await;
+    let context_window = context_resolution
+        .as_ref()
+        .map(|r| r.effective_context)
+        .unwrap_or(0);
+    if let Some(r) = &context_resolution {
+        log::info!(
+            "[LlamaServer] context: model={} effective={} auto={} manual={:?} trained={} kv_est={}MB",
+            gguf_path,
+            r.effective_context,
+            r.auto_context,
+            r.manual_context,
+            r.trained_context,
+            r.kv_bytes / (1024 * 1024)
+        );
+    }
     let file_bytes = crate::local_models::installed_gguf_bytes(Path::new(gguf_path))
         .unwrap_or_else(|| std::fs::metadata(gguf_path).map(|md| md.len()).unwrap_or(0));
-    let kv_estimate = u64::from(context_window).max(16384) * (1024 * 1024 * 1024 / 16384);
+    let kv_estimate = context_resolution
+        .as_ref()
+        .map(|r| r.kv_bytes)
+        .unwrap_or(1024 * 1024 * 1024);
     let estimate = file_bytes + file_bytes / 7 + kv_estimate;
     let budget = if cpu_experts {
         Ok(())
@@ -706,6 +712,11 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
         .arg("-c")
         .arg(context_window.to_string())
         .arg("--kv-unified")
+        // 宿主机内存 prompt cache 关闭（-cram 默认 8GiB）+ 空闲槽不落缓存：省内存；
+        // 活跃对话的显存 KV / prompt 复用不受影响。
+        .arg("-cram")
+        .arg("0")
+        .arg("--no-cache-idle-slots")
         .arg("-ctk")
         .arg("q8_0")
         .arg("-ctv")
@@ -947,32 +958,66 @@ pub struct BuiltinGgufEntry {
 }
 
 #[derive(Debug, Clone)]
-struct BuiltinCatalogModel {
-    key: &'static str,
-    display: &'static str,
-    file_rel: &'static str,
+pub(crate) struct BuiltinCatalogModel {
+    pub(crate) key: &'static str,
+    pub(crate) display: &'static str,
+    pub(crate) file_rel: &'static str,
     /// 近似字节数（精确 total 由下载响应 content-length 提供）。
-    size_bytes: u64,
-    gguf_file: &'static str,
+    pub(crate) size_bytes: u64,
+    pub(crate) gguf_file: &'static str,
     /// 下载源 HF 仓库 id 与仓库内子目录（空串 = 仓库根）。
-    download_repo: &'static str,
-    download_dir: &'static str,
+    pub(crate) download_repo: &'static str,
+    pub(crate) download_dir: &'static str,
 }
 
 /// 内置 GGUF 目录（本地对话模型切换档）。
 ///
-/// 2026-12-14 起提供 Spark-X2.6-4B-Q8 本地槽位，与 RWKV 3B 并列可切换；
+/// 2026-12-14 起提供 Spark-X2.6-4B-Q8 本地槽位；2026-12-17 增加
+/// Spark-X2.6-1.7B（bartowski Q5_K_M）本地槽位，与 RWKV 3B 并列可切换；
 /// 用户决策「仅本机使用」：`download_repo` 留空 → 不提供内置下载，只按
 /// `models/llm/<file>` 就绪判定。原有 Qwen3.8/MiniCPM5 等登记保持移除。
-const BUILTIN_GGUF: &[BuiltinCatalogModel] = &[BuiltinCatalogModel {
-    key: "spark-x2.6-4b-q8",
-    display: "Spark-X2.6 4B",
-    file_rel: "llm/Spark-X2.6-4B-Q8_0.gguf",
-    size_bytes: 4_375_021_824,
-    gguf_file: "Spark-X2.6-4B-Q8_0.gguf",
-    download_repo: "",
-    download_dir: "",
-}];
+const BUILTIN_GGUF: &[BuiltinCatalogModel] = &[
+    BuiltinCatalogModel {
+        key: "spark-x2.6-4b-q8",
+        display: "Spark-X2.6 4B",
+        file_rel: "llm/Spark-X2.6-4B-Q8_0.gguf",
+        size_bytes: 4_375_021_824,
+        gguf_file: "Spark-X2.6-4B-Q8_0.gguf",
+        download_repo: "",
+        download_dir: "",
+    },
+    BuiltinCatalogModel {
+        key: "spark-x2.6-1.7b-q5",
+        display: "Spark-X2.6 1.7B",
+        file_rel: "llm/Spark-X2.6-1.7B-Q5_K_M.gguf",
+        size_bytes: 1_331_620_768,
+        gguf_file: "Spark-X2.6-1.7B-Q5_K_M.gguf",
+        download_repo: "",
+        download_dir: "",
+    },
+];
+
+/// 内置本地 GGUF 模型目录（供 local_models 与上下文设置复用）。
+pub(crate) fn builtin_gguf_models() -> &'static [BuiltinCatalogModel] {
+    BUILTIN_GGUF
+}
+
+pub(crate) fn builtin_gguf_entry(key: &str) -> Option<&'static BuiltinCatalogModel> {
+    BUILTIN_GGUF.iter().find(|m| m.key == key)
+}
+
+pub(crate) fn builtin_path(entry: &BuiltinCatalogModel) -> PathBuf {
+    crate::runtime::get_models_dir().join(entry.file_rel)
+}
+
+/// 已知内置模型文件 → 展示名（设置页做友好名称）。
+pub(crate) fn builtin_display_for_path(path: &Path) -> Option<String> {
+    let file_name = path.file_name()?.to_str()?;
+    BUILTIN_GGUF
+        .iter()
+        .find(|m| m.gguf_file == file_name)
+        .map(|m| m.display.to_string())
+}
 
 /// 仓库内相对路径（空 download_dir = 仓库根）。
 fn builtin_repo_path(entry: &BuiltinCatalogModel) -> String {

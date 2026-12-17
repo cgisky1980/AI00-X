@@ -297,7 +297,7 @@ async fn list_models(res: &mut Response) {
         json!({"id": MODEL_RWKV,   "object": "model", "name": "Ai00-X Local RWKV", "contextWindow": 65536, "owned_by": "ai00-x"}),
         json!({"id": MODEL_REMOTE, "object": "model", "name": "AI00-API", "contextWindow": 128000, "owned_by": "ai00-x"}),
     ];
-    data.extend(crate::local_models::installed_models().into_iter().map(|(id, name, context_window)| {
+    data.extend(crate::local_models::installed_models().await.into_iter().map(|(id, name, context_window)| {
         json!({"id": id, "object": "model", "name": name, "contextWindow": context_window, "owned_by": "ai00-x"})
     }));
     if let Ok(service) = get_global_config_service() {
@@ -380,7 +380,7 @@ async fn list_models(res: &mut Response) {
                 }
                 // contextWindow 随目录下发——dsh 桥透传给引擎，压缩预算据此计算
                 let cw = if let Some(path) = m.id.strip_prefix("gguf-local:") {
-                    crate::llama_server_manager::gguf_context_window(std::path::Path::new(path))
+                    crate::gguf_context::effective_context_window(std::path::Path::new(path)).await
                 } else {
                     Some(m.context_window.filter(|v| *v > 0).unwrap_or(32768))
                 };

@@ -17,6 +17,7 @@ import { aiApi, systemAPI } from '@/infrastructure/api';
 import { useNotification } from '@/shared/notification-system';
 import { ConfigPageHeader, ConfigPageLayout, ConfigPageContent, ConfigPageSection, ConfigPageRow, ConfigCollectionItem } from './common';
 import LocalModelVramConfig from './LocalModelVramConfig';
+import LocalGgufContextConfig from './LocalGgufContextConfig';
 import { createLogger } from '@/shared/utils/logger';
 import { translateConnectionTestMessage } from '@/shared/utils/aiConnectionTestMessages';
 import './AIModelConfig.scss';
@@ -2179,6 +2180,13 @@ const AIModelConfig: React.FC = () => {
           description={t('localModelVram.description')}
         >
           <LocalModelVramConfig />
+        </ConfigPageSection>
+
+        <ConfigPageSection
+          title={t('localGgufContext.title')}
+          description={t('localGgufContext.description')}
+        >
+          <LocalGgufContextConfig />
         </ConfigPageSection>
 
         <ConfigPageSection

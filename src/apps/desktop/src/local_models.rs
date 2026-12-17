@@ -10,17 +10,12 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 const BUNDLED: &str = include_str!("../../../../local-models-manifest.json");
-/// 内置 GGUF 对话模型（仅本机放置，不在 curated 清单里）：虚拟 `local-model:` id。
-///
-/// 会话/组合持久化用这个稳定 id，不把本机绝对路径写进配置；激活时再解析到
-/// `models/llm/` 实际文件，缺失则回退 RWKV（保证未放模型的环境仍可用）。
-pub const BUILTIN_SPARK_REF: &str = "local-model:spark-x2.6-4b-q8";
-const BUILTIN_SPARK_FILE: &str = "llm/Spark-X2.6-4B-Q8_0.gguf";
-const BUILTIN_SPARK_CONTEXT: u32 = 32768;
+/// 旧内置 4B 的稳定 key：文件缺失时回退 RWKV，保证未放模型的环境仍可用。
+const BUILTIN_SPARK_FALLBACK_KEY: &str = "spark-x2.6-4b-q8";
 
-fn builtin_spark_path() -> Option<PathBuf> {
-    let path = crate::runtime::get_models_dir().join(BUILTIN_SPARK_FILE);
-    path.is_file().then_some(path)
+/// 内置 GGUF 模型（4B / 1.7B）在 `models/llm/` 的就绪路径。
+fn builtin_model_path(entry: &crate::llama_server_manager::BuiltinCatalogModel) -> PathBuf {
+    crate::llama_server_manager::builtin_path(entry)
 }
 
 const SOURCES: &[&str] = &[
@@ -262,44 +257,70 @@ pub async fn local_model_catalog(refresh: bool) -> Vec<CatalogEntry> {
         .collect()
 }
 
-pub fn installed_models() -> Vec<(String, String, Option<u32>)> {
+pub async fn installed_models() -> Vec<(String, String, Option<u32>)> {
     let bundled = parse_catalog(BUNDLED.as_bytes()).expect("valid bundled model manifest");
-    let mut out: Vec<(String, String, Option<u32>)> = cached_catalog()
-        .into_iter()
-        .filter_map(|release| {
-            let (installed_release, path) = installed(&release.id)?;
-            let context_window = match installed_release.backend {
-                Backend::Rwkv => installed_release.context_window.or_else(|| {
-                    // 旧安装记录按相同权重补齐，避免把新权重的容量套到旧文件。
-                    std::iter::once(&release)
-                        .chain(&bundled)
-                        .find(|entry| {
-                            entry.id == installed_release.id
-                                && entry.version == installed_release.version
-                                && entry.files[0].sha256 == installed_release.files[0].sha256
-                                && entry.context_window.is_some()
-                        })
-                        .and_then(|entry| entry.context_window)
-                }),
-                Backend::Gguf => crate::llama_server_manager::gguf_context_window(
-                    &path.join(&installed_release.files[0].name),
-                ),
-            };
-            Some((
-                format!("local-model:{}", release.id),
-                release.name,
-                context_window,
-            ))
-        })
-        .collect();
-    if builtin_spark_path().is_some() {
+    let mut out: Vec<(String, String, Option<u32>)> = Vec::new();
+    for release in cached_catalog() {
+        let Some((installed_release, path)) = installed(&release.id) else {
+            continue;
+        };
+        let context_window = match installed_release.backend {
+            Backend::Rwkv => installed_release.context_window.or_else(|| {
+                // 旧安装记录按相同权重补齐，避免把新权重的容量套到旧文件。
+                std::iter::once(&release)
+                    .chain(&bundled)
+                    .find(|entry| {
+                        entry.id == installed_release.id
+                            && entry.version == installed_release.version
+                            && entry.files[0].sha256 == installed_release.files[0].sha256
+                            && entry.context_window.is_some()
+                    })
+                    .and_then(|entry| entry.context_window)
+            }),
+            Backend::Gguf => {
+                let model_path = path.join(&installed_release.files[0].name);
+                crate::gguf_context::effective_context_window(&model_path).await
+            }
+        };
         out.push((
-            BUILTIN_SPARK_REF.to_string(),
-            "Spark-X2.6 4B".to_string(),
-            Some(BUILTIN_SPARK_CONTEXT),
+            format!("local-model:{}", release.id),
+            release.name,
+            context_window,
         ));
     }
+    // 内置本地 GGUF 槽位（models/llm 落盘即生效）。
+    for entry in crate::llama_server_manager::builtin_gguf_models() {
+        let path = builtin_model_path(entry);
+        if path.is_file() {
+            let context_window = crate::gguf_context::effective_context_window(&path)
+                .await
+                .or(Some(32768));
+            out.push((
+                format!("local-model:{}", entry.key),
+                entry.display.to_string(),
+                context_window,
+            ));
+        }
+    }
     out
+}
+
+/// 已安装的 curated GGUF 模型：(绝对路径, 展示名)。供上下文设置页合并展示。
+pub fn installed_gguf_entries() -> Vec<(String, String)> {
+    cached_catalog()
+        .into_iter()
+        .filter_map(|release| {
+            if release.backend != Backend::Gguf {
+                return None;
+            }
+            let (installed_release, path) = installed(&release.id)?;
+            let first = installed_release.files.first()?;
+            Some((
+                path.join(&first.name).to_string_lossy().into_owned(),
+                release.name,
+            ))
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -488,14 +509,19 @@ async fn install(release: &ModelRelease) -> Result<(), String> {
 }
 
 pub async fn activate(reference: &str) -> Result<String, String> {
-    if reference == BUILTIN_SPARK_REF {
-        // 本机放置的 Spark：缺失时回退 RWKV，保证组合/会话在未放模型的环境仍可用。
-        return match builtin_spark_path() {
-            Some(path) => activate_gguf(&path.to_string_lossy()).await,
-            None => Ok("rwkv-local".into()),
-        };
-    }
     if let Some(id) = reference.strip_prefix("local-model:") {
+        // 内置本地 GGUF 槽位（Spark-X2.6 4B / 1.7B）：按 models/llm 文件就绪判定。
+        if let Some(entry) = crate::llama_server_manager::builtin_gguf_entry(id) {
+            let path = builtin_model_path(entry);
+            if path.is_file() {
+                return activate_gguf(&path.to_string_lossy()).await;
+            }
+            if id == BUILTIN_SPARK_FALLBACK_KEY {
+                // 旧内置 4B 缺失时回退 RWKV，保证组合/会话在未放模型的环境仍可用。
+                return Ok("rwkv-local".into());
+            }
+            return Err(format!("Local model {id} is not installed"));
+        }
         if !valid_id(id) {
             return Err("Invalid local model ID".into());
         }

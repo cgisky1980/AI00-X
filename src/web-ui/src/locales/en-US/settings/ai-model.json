@@ -275,6 +275,20 @@
       "description": "Preload the local model when an Agent session starts to shorten the first local tool round; turn off if you only use cloud models"
     }
   },
+  "localGgufContext": {
+    "title": "Local GGUF Context Length",
+    "description": "Set the chat context length per local GGUF model. Auto picks the largest feasible rung (4K-1M) within 75% of total GPU VRAM after reserving 25% for the OS/display/other apps and the VRAM needed by ASR, TTS and the intent router. Changes take effect the next time the model loads",
+    "autoOption": "Auto (recommended {{value}})",
+    "modelMeta": "Trained max {{trained}} · Auto {{auto}} · Effective {{effective}} · Est. VRAM {{vram}} (KV {{kv}})",
+    "overBudget": "May exceed the VRAM budget and squeeze ASR/TTS",
+    "saved": "Context settings saved",
+    "saveFailed": "Save failed: {{error}}",
+    "loading": "Loading local models…",
+    "empty": {
+      "label": "No local GGUF models",
+      "description": "Put GGUF files into models/llm/ and they will appear here"
+    }
+  },
   "advancedSettings": {
     "title": "Advanced Settings",
     "inlineThinkInText": {

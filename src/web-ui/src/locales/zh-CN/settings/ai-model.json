@@ -275,6 +275,20 @@
       "description": "进入 Agent 会话时提前加载本地模型，减少首个本地工具轮的等待；只用云端模型时建议关闭"
     }
   },
+  "localGgufContext": {
+    "title": "本地 GGUF 上下文长度",
+    "description": "按模型分别设置本地 GGUF 对话的上下文长度；自动档位按显卡总显存的 75% 预算计算，并预留系统/显示与其他应用 25% 以及 ASR、TTS、意图路由等必要引擎的显存，从 4K~1M 档位取最大可行值。保存后下次加载模型生效",
+    "autoOption": "自动（推荐 {{value}}）",
+    "modelMeta": "训练上限 {{trained}} · 自动 {{auto}} · 生效 {{effective}} · 预计显存 {{vram}}（KV {{kv}}）",
+    "overBudget": "可能超出显存预算，会挤占 ASR/TTS 空间",
+    "saved": "上下文设置已保存",
+    "saveFailed": "保存失败：{{error}}",
+    "loading": "正在读取本地模型…",
+    "empty": {
+      "label": "暂无本地 GGUF 模型",
+      "description": "把 GGUF 文件放入 models/llm/ 后会自动列在这里"
+    }
+  },
   "advancedSettings": {
     "title": "高级设置",
     "inlineThinkInText": {

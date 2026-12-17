@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
-/// 部分卸载决策所需的模型元数据。
+/// 部分卸载 / 上下文估算所需的模型元数据。
 pub struct LlmMeta {
     /// transformer 层数（`<arch>.block_count`）
     pub n_layers: u32,
@@ -16,13 +16,21 @@ pub struct LlmMeta {
     pub n_kv_heads: u32,
     /// 每头维度（`<arch>.attention.key_length`，缺省 embedding_length/head_count）
     pub head_dim: u32,
+    /// 模型训练上下文长度（`<arch>.context_length`）
+    pub context_length: Option<u32>,
+    /// 滑动窗口大小（`<arch>.attention.sliding_window`）
+    pub sliding_window: Option<u32>,
+    /// 使用全上下文 KV cache 的层数（`sliding_window_pattern` 中非滑窗层；
+    /// 无 SWA 元数据时为全部层）
+    pub full_attn_layers: u32,
 }
 
-/// 标量收集器：只保留关心的标量 KV，数组取首元素，其余消费后丢弃。
+/// 标量收集器：只保留关心的标量 KV 与小数组，其余消费后丢弃。
 #[derive(Default)]
 struct MetaScraper {
     scalars: HashMap<String, u64>,
     strings: HashMap<String, String>,
+    arrays: HashMap<String, Vec<u64>>,
 }
 
 impl MetaScraper {
@@ -62,12 +70,40 @@ impl MetaScraper {
                 "gguf: degenerate meta (layers={n_layers}, kv_heads={n_kv_heads}, head_dim={head_dim})"
             ));
         }
+        let context_length = self
+            .u64_of(&format!("{arch}.context_length"))
+            .and_then(|v| u32::try_from(v).ok());
+        let sliding_window = self
+            .u64_of(&format!("{arch}.attention.sliding_window"))
+            .and_then(|v| u32::try_from(v).ok());
+        let full_attn_layers = {
+            let pattern_key = format!("{arch}.attention.sliding_window_pattern");
+            match self.arrays.get(&pattern_key) {
+                Some(vals) if !vals.is_empty() => {
+                    // true(非 0) = 滑动窗口层，false(0) = 全上下文层；按 n_layers 循环展开
+                    let period = vals.len() as u64;
+                    let full_per_period = vals.iter().filter(|&&v| v == 0).count() as u64;
+                    let tail = (n_layers % period) as usize;
+                    let full = (n_layers / period) * full_per_period
+                        + vals[..tail].iter().filter(|&&v| v == 0).count() as u64;
+                    u32::try_from(full)
+                        .map_err(|_| "gguf: full_attn_layers overflow".to_string())?
+                }
+                // 仅知滑动窗口、无逐层模式：保守按全部层滑窗（只计固定窗口缓存）
+                _ if sliding_window.is_some() => 0,
+                _ => u32::try_from(n_layers)
+                    .map_err(|_| "gguf: full_attn_layers overflow".to_string())?,
+            }
+        };
         let fit =
             |v: u64, what: &str| u32::try_from(v).map_err(|_| format!("gguf: {what} overflow"));
         Ok(LlmMeta {
             n_layers: fit(n_layers, "block_count")?,
             n_kv_heads: fit(n_kv_heads, "head_count_kv")?,
             head_dim: fit(head_dim, "head_dim")?,
+            context_length,
+            sliding_window,
+            full_attn_layers,
         })
     }
 }
@@ -167,6 +203,18 @@ fn consume_value(
                         if let Some(v) = scalar_as_u64(elem_t, &buf[..w as usize]) {
                             s.scalars.insert(key.to_string(), v);
                         }
+                        // 小数组（如 sliding_window_pattern）整组保留，供 SWA 层数判定
+                        if count <= 1024 {
+                            let width = w as usize;
+                            let vals: Vec<u64> = (0..count as usize)
+                                .filter_map(|i| {
+                                    scalar_as_u64(elem_t, &buf[i * width..(i + 1) * width])
+                                })
+                                .collect();
+                            if vals.len() as u64 == count {
+                                s.arrays.insert(key.to_string(), vals);
+                            }
+                        }
                     }
                 } else {
                     let mut remaining = total;
@@ -239,8 +287,13 @@ mod tests {
         };
         let meta = super::read_llm_meta(std::path::Path::new(&path)).unwrap();
         println!(
-            "layers={} kv_heads={} head_dim={}",
-            meta.n_layers, meta.n_kv_heads, meta.head_dim
+            "layers={} kv_heads={} head_dim={} context={:?} sliding_window={:?} full_attn_layers={}",
+            meta.n_layers,
+            meta.n_kv_heads,
+            meta.head_dim,
+            meta.context_length,
+            meta.sliding_window,
+            meta.full_attn_layers
         );
         assert!(meta.n_layers > 0 && meta.n_kv_heads > 0 && meta.head_dim > 0);
     }
