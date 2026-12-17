@@ -257,14 +257,23 @@ function loadApps(baseDir, env) {
           if (!fs.existsSync(helperPath)) throw new Error(`helper 文件不存在：${helperPath}`)
           helperModule = require(helperPath)
         }
+        const scripts = new Map()
+        const loadScriptFile = relFile => {
+          const key = String(relFile || '').trim().replace(/\\/g, '/')
+          if (!key) return null
+          if (scripts.has(key)) return scripts.get(key)
+          const scriptPath = path.resolve(dir, key)
+          if (!fs.existsSync(scriptPath)) throw new Error(`script 文件不存在：${scriptPath}`)
+          const loaded = loadScriptModule(scriptPath)
+          scripts.set(key, loaded)
+          return loaded
+        }
         let scriptModule = null
         if (typeof manifest.script === 'string' && manifest.script.trim()) {
-          const scriptPath = path.resolve(dir, manifest.script.trim())
-          if (!fs.existsSync(scriptPath)) throw new Error(`script 文件不存在：${scriptPath}`)
-          scriptModule = loadScriptModule(scriptPath)
+          scriptModule = loadScriptFile(manifest.script)
         }
         // 同一 id 的用户/生成清单覆盖内置清单：命令按名字合并（同名的脚本命令覆盖内置），
-        // 内置 helper 与生成 script 并存，保证自动进化的同时不丢已有命令。
+        // 内置 helper 与生成 script 并存；旧命令可通过 scriptFile 指向 history/ 中保留的旧脚本。
         const base = apps.get(id)
         const commands = new Map(base ? [...base.commands] : [])
         for (const command of manifest.commands) commands.set(command.name, command)
@@ -272,7 +281,16 @@ function loadApps(baseDir, env) {
         for (const [name, command] of commands) {
           const handler = command.handler || command.name
           const hasSteps = Array.isArray(command.steps) && command.steps.length > 0
-          const hasScript = Boolean(scriptModule && typeof scriptModule[handler] === 'function')
+          let moduleForCommand = scriptModule
+          if (typeof command.scriptFile === 'string' && command.scriptFile.trim()) {
+            try {
+              moduleForCommand = loadScriptFile(command.scriptFile)
+            } catch (error) {
+              warnings.push(`${file}: 命令 ${name} 的脚本加载失败：${error.message}`)
+              moduleForCommand = null
+            }
+          }
+          const hasScript = Boolean(moduleForCommand && typeof moduleForCommand[handler] === 'function')
           if (!hasSteps && !hasScript) {
             warnings.push(`${file}: 命令 ${name} 缺少可执行实现（steps 或脚本函数 ${handler}）`)
             continue
@@ -296,6 +314,7 @@ function loadApps(baseDir, env) {
           commands: implemented,
           helper: { ...(base?.helper ?? {}), ...helperModule },
           script: scriptModule ?? base?.script ?? null,
+          scripts,
         })
       } catch (error) {
         warnings.push(`跳过 ${file}: ${error.message}`)
@@ -695,7 +714,9 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         .join(' ')
       const canonicalUsage = signature ? `${name} ${signature}` : name
       const rawUsage = typeof rawCommand.usage === 'string' ? rawCommand.usage.trim() : ''
-      const usage = (rawUsage.toLowerCase().startsWith(name.toLowerCase()) ? rawUsage : canonicalUsage).slice(0, 120)
+      const usage = (signature
+        ? canonicalUsage
+        : (rawUsage.toLowerCase().startsWith(name.toLowerCase()) ? rawUsage : canonicalUsage)).slice(0, 120)
       manifestCommands.push({ name, risk, description, usage, args, handler })
     }
     if (!manifestCommands.length) {
@@ -729,11 +750,38 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       // 旧清单损坏时按 0 计，新版本覆盖。
     }
     const version = prevVersion + 1
-    // 与磁盘加载同构：保留内置声明式命令，新脚本同名命令覆盖；脚本命令只保留本脚本实现的。
-    const mergedCommands = new Map(
-      base ? [...base.commands].filter(([, command]) => Array.isArray(command.steps) && command.steps.length > 0) : [],
-    )
+    // 自动进化不丢旧命令：旧脚本里未被本次同名覆盖的命令自动保留，指向 history/ 中备份的上一版脚本；
+    // 内置声明式命令（steps）继续保留。
+    const newNames = new Set(manifestCommands.map(command => command.name))
+    const preservedCommands = []
+    const historyScriptFile = prevVersion > 0 ? `history/v${prevVersion}.cjs` : ''
+    if (base) {
+      for (const [name, command] of base.commands) {
+        if (newNames.has(name)) continue
+        if (Array.isArray(command.steps) && command.steps.length > 0) {
+          preservedCommands.push(command)
+          continue
+        }
+        const existingScriptFile = typeof command.scriptFile === 'string' && command.scriptFile.trim()
+          ? command.scriptFile.trim().replace(/\\/g, '/')
+          : ''
+        const commandModule = existingScriptFile
+          ? (base.scripts instanceof Map ? base.scripts.get(existingScriptFile) : null)
+          : base.script
+        if (!commandModule) continue
+        const handlerName = command.handler || name
+        if (typeof commandModule[handlerName] !== 'function') continue
+        const preservedFile = existingScriptFile || historyScriptFile
+        if (!preservedFile) continue
+        preservedCommands.push({ ...command, scriptFile: preservedFile })
+      }
+    }
+    const savedCommands = [...preservedCommands, ...manifestCommands]
+    const mergedCommands = new Map(preservedCommands.map(command => [command.name, command]))
     for (const command of manifestCommands) mergedCommands.set(command.name, command)
+    const candidateScripts = new Map(base?.scripts instanceof Map ? base.scripts : [])
+    candidateScripts.set('script.cjs', scriptModule)
+    if (historyScriptFile && base?.script) candidateScripts.set(historyScriptFile, base.script)
     const candidate = {
       id,
       dir,
@@ -743,15 +791,17 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         name: appName,
         match: { process: processes, ...(windowClasses.length ? { windowClass: windowClasses } : {}) },
         script: 'script.cjs',
-        commands: manifestCommands,
+        commands: savedCommands,
       },
       processes,
       commands: mergedCommands,
       helper: { ...(base?.helper ?? {}) },
       script: scriptModule,
+      scripts: candidateScripts,
       pendingSave: true,
     }
     // 保存契约：脚本含只读/导航命令时必须带 run 立即自测；未通过自测不落盘并保留上一版可用脚本。
+    // 仅含写命令的脚本无法自动自测（会真实修改界面）：保存为未自测版本，调用时由审批拦截确认。
     let rawRun = request.run
     if (typeof rawRun === 'string') {
       try {
@@ -762,14 +812,20 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     }
     const runRequest = rawRun && typeof rawRun === 'object' && !Array.isArray(rawRun) ? rawRun : null
     const runCommandName = typeof runRequest?.command === 'string' ? runRequest.command.trim() : ''
-    const runSpec = runCommandName ? manifestCommands.find(command => command.name === runCommandName) : null
+    let runSpec = runCommandName ? manifestCommands.find(command => command.name === runCommandName) : null
     if (runCommandName && !runSpec) {
       throw new WindowCliError(`run.command「${runCommandName}」不在本次保存的命令中（可用：${manifestCommands.map(command => command.name).join('、')}）`)
     }
-    if (runSpec && runSpec.risk === 'write') {
-      throw new WindowCliError('写命令不能用 run 自动自测（会真实修改界面）；请改用只读/导航命令自测，或不传 run 保存（写命令调用时仍需用户确认）')
-    }
     const autoTestable = manifestCommands.find(command => command.risk !== 'write')
+    let skippedWriteRun = false
+    if (runSpec && runSpec.risk === 'write') {
+      if (autoTestable) {
+        throw new WindowCliError(`run 指向写命令 ${runSpec.name}，不能自动自测（会真实修改界面）。请改用只读/导航命令自测（如 ${autoTestable.name}），或省略 run（脚本含只读命令时仍需自测）。`)
+      }
+      // 只有写命令：忽略 run，不执行自测，保存后由用户审批确认再执行。
+      runSpec = null
+      skippedWriteRun = true
+    }
     if (!runRequest && autoTestable) {
       throw new WindowCliError(`保存脚本必须带 run:{command,args} 立即执行自测（未通过自测的脚本不会保存）。请传 run:{command:"${autoTestable.name}",args:{...}}`)
     }
@@ -804,7 +860,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
           : {}),
         ...(lastRun ? { lastRunAt: lastRun.at, lastCommand: lastRun.command, lastRunMs: lastRun.ms } : {}),
       },
-      commands: manifestCommands,
+      commands: savedCommands,
     }
     // 自测通过后才写盘：先把上一版备份到 history/，再先脚本后清单写入（读侧始终一致）。
     try {
@@ -839,8 +895,11 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     writeStats(dir, stats)
     const verifiedText = runSpec
       ? `v${version}，已通过自测命令 ${runSpec.name}，可被后续会话和本地小模型直接复用`
-      : `v${version}，仅含写命令未自动自测（调用时仍需用户确认）`
-    const savedText = `已保存窗口 CLI 脚本：${id}（${verifiedText}；目录 ${dir}）\n注册命令：${manifestCommands.map(command => `${command.usage}（${command.risk}）`).join(' / ')}`
+      : `v${version}，仅含写命令未自动自测（调用时仍需用户确认${skippedWriteRun ? '，已忽略写命令的 run' : ''}）`
+    const preservedNote = preservedCommands.length
+      ? `\n已保留旧命令：${preservedCommands.map(command => command.name).join('、')}`
+      : ''
+    const savedText = `已保存窗口 CLI 脚本：${id}（${verifiedText}；目录 ${dir}）\n注册命令：${savedCommands.map(command => `${command.usage}（${command.risk}）`).join(' / ')}${preservedNote}`
     if (runResult) {
       return { text: capResult(`自测通过（${runResult.command}）结果：\n${runResult.text}\n\n${savedText}`), app: id, command: runResult.command }
     }
@@ -1022,6 +1081,8 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         if (!wanted) throw new WindowCliError('clickText 需要文本')
         const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
         const norm = value => String(value ?? '').trim().toLowerCase()
+        // 语音转写常把字母/词拆开（如「R W K V技术研发群」），匹配时忽略空白差异。
+        const compact = value => norm(value).replace(/\s+/g, '')
         const paneName = typeof opts.pane === 'string' ? opts.pane.trim() : ''
         const maxElements = Math.max(1, Math.min(3000, Math.trunc(Number(opts.max_elements) || 1600)))
         const maxDepth = Math.max(1, Math.min(40, Math.trunc(Number(opts.max_depth) || 34)))
@@ -1038,9 +1099,16 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
           const pool = pane ? pane.nodes : tree.all
           const textNodes = pool.filter(node => node.role === 'Text' && node.name)
           const exact = textNodes.filter(node => norm(node.name) === norm(wanted))
-          const partial = textNodes.filter(node => norm(node.name).includes(norm(wanted)))
-          const matches = exact.length ? exact : partial
-          if (!matches.length) throw new WindowCliError(`clickText 未找到包含「${wanted}」的文本节点`)
+          const compactExact = textNodes.filter(node => compact(node.name) === compact(wanted))
+          const partial = textNodes.filter(node => norm(node.name).includes(norm(wanted))
+            || compact(node.name).includes(compact(wanted)))
+          const matches = exact.length ? exact : (compactExact.length ? compactExact : partial)
+          if (!matches.length) {
+            const titles = [...new Set(textNodes.map(node => node.name.trim()).filter(Boolean))]
+            const tail = compact(wanted).slice(-3)
+            const hints = tail ? titles.filter(title => compact(title).includes(tail)).slice(0, 5) : []
+            throw new WindowCliError(`clickText 未找到包含「${wanted}」的文本节点${hints.length ? `（可能匹配：${hints.join('、')}）` : ''}`)
+          }
           if (matches.length > 1 && !exact.length) {
             throw new WindowCliError(`clickText 匹配到多个节点：${matches.slice(0, 8).map(node => node.name).join('、')}`)
           }
@@ -1075,7 +1143,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
           return tree.all.some(node => !paneNodes.has(node)
             && node.role === 'Button'
             && node.actions.includes('invoke')
-            && norm(node.name) === norm(wanted))
+            && (norm(node.name) === norm(wanted) || compact(node.name) === compact(wanted)))
         }
         const expectPane = typeof opts.expectPane === 'string' && opts.expectPane.trim() ? opts.expectPane.trim() : ''
         const hasPane = async name => Boolean(findPaneRange(await readRaw(), name))
@@ -1112,9 +1180,14 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         return { ...result, listPane, messagePane }
       },
     }
-    // 远端模型总结生成的 CLI 脚本命令：handler 对应 script 模块导出的函数。
+    // 远端模型总结生成的 CLI 脚本命令：handler 对应脚本模块导出的函数；
+    // 保留的旧命令通过 command.scriptFile 指向 history/ 里的旧脚本模块。
     const handlerName = commandSpec.handler || commandSpec.name
-    const scriptFn = app.script && typeof app.script[handlerName] === 'function' ? app.script[handlerName] : null
+    const commandScriptKey = typeof commandSpec.scriptFile === 'string' && commandSpec.scriptFile.trim()
+      ? commandSpec.scriptFile.trim().replace(/\\/g, '/')
+      : ''
+    const commandScript = (commandScriptKey && app.scripts instanceof Map && app.scripts.get(commandScriptKey)) || app.script
+    const scriptFn = commandScript && typeof commandScript[handlerName] === 'function' ? commandScript[handlerName] : null
     if (scriptFn) {
       let calls = 0
       let timedOut = false
@@ -1213,14 +1286,15 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     return [
       'Save or evolve the window-specific CLI script (persisted under DSH_HOME/window-cli/apps/<id>/ with version history; later sessions and the local small model reuse the verified version).',
       'Input: { pid, window_id, id?, name?, instruction?, windowClasses?, commands:[{name, risk?, description?, usage?, handler?, args?}], script, run:{command, args?} }.',
-      'SELF-TEST REQUIRED: if the script declares any read/navigate command you MUST pass run:{command,args} to execute it immediately. Save is atomic: only a passing self-test is written to disk (version increments, previous version is backed up to history/); a failing self-test saves nothing and keeps the previous working version. Write commands cannot be used for run.',
+      'SELF-TEST: if the script declares any read/navigate command you MUST pass run:{command,args} (targeting that read/navigate command). Save is atomic: only a passing self-test is written to disk (version increments, previous version backed up to history/); a failing self-test saves nothing and keeps the previous working version. Existing commands are PRESERVED automatically when a new script does not redefine them, so earlier verified commands never disappear. Write-only scripts cannot be self-tested: omit run (or run on a write command is ignored when there is no read/navigate command); they are saved as unverified and require user approval when invoked.',
       'Script contract (CommonJS, isolated vm with no require/process/fs): module.exports = { handlerName: async (args, ctx) => { ... } } returning a compact string or {text,isError}.',
       'ctx.callTool(name, args) calls cua-driver with pid/window_id auto-injected; allowed tools: get_window_state, verify_state, list_windows, list_apps, click, double_click, right_click, set_value, type_text, press_key, hotkey, scroll, drag, move_cursor. get_window_state results are sanitized (conversation-list previews removed, titles kept).',
       'Tree helpers: ctx.readTree(opts) calls get_window_state (screenshot-free, defaults max_elements 1600/max_depth 34); ctx.parseTree(text) -> {all, snapshotId, partial} nodes (index/role/name/actions/indent); ctx.tokenOf(node, snapshotId); ctx.findPaneRange(tree, paneName); ctx.sleep(ms) waits up to 3000ms.',
       'HIGH-LEVEL HELPERS (prefer these over hand-written filtering): ctx.openConversation(chat, {listPane?, messagePane?}) safely opens a conversation (skips clicking when it is already open, verifies the message pane appears, retries once) — USE THIS INSTEAD OF clickText for chat rows, because clicking an already-active QQ conversation toggles the right message panel closed; ctx.paneMessages(paneName, {limit=10}) returns the deepest text/image rows of a pane (message contents with `sender：text`, badges excluded) joined by newline; ctx.paneLines(paneName, {limit=20, skip?}) returns tail text lines of a pane; ctx.clickText(text, {pane?, expectPane?}) single-clicks the nearest clickable ancestor and skips if a same-name header Button shows it is already open. Missing panes report available pane names.',
       'OUTPUT CONTRACT: return ONLY compact target text (for a chat: the target message lines, usually <800 chars; mention [图片]/[表情] placeholders). Raw UIA tree output (5+ lines like `- [12] Text "..."`) is REJECTED at runtime, and whole trees/unrelated conversations trigger upstream content inspection 400 errors. Results are capped at 2600 chars (head+tail kept).',
       'Example chat reader: module.exports = { recentMessages: async (args, ctx) => { const chat = String(args.chat || "").trim(); if (!chat) throw new Error("缺少会话名 chat"); await ctx.openConversation(chat); return ctx.paneMessages("消息列表", { limit: args.limit || 5 }); } }; commands: [{ name:"recent-messages", handler:"recentMessages", risk:"read", args:[{name:"chat",type:"string",required:true},{name:"limit",type:"integer",default:5}], description:"读取指定会话最近 N 条消息" }].',
-      'Rules: never use screenshot or x/y coordinates; parameterize conversation/group/chat names and input text through args (no hardcoded names/message contents); only read/navigate actions unless the user explicitly asked for text input or sending; throw clear Chinese errors listing candidates when a target is missing; prefer one openConversation + one paneMessages/readTree per command; do not dedupe message rows (repeated text is a separate message).',
+      'Write-task guidance (sending/typing): save write commands WITHOUT run, then call them via window_cli (the host asks the user to approve each write command). For QQ-like chat windows: await ctx.openConversation(chat); read the tree via get_window_state (include_screenshot:false, max_elements 1600, max_depth 50); locate the Send button (role Button, name "发送"), then pick the nearest preceding input area node (the unnamed Group with actions including "text" just above it, or an Edit/TextBox element); click its element_token via ctx.callTool("click",{element_token}); await ctx.sleep(250); ctx.callTool("type_text",{text, delivery_mode:"foreground"}); await ctx.sleep(400); click the Send button token; await ctx.sleep(600); re-read ctx.paneMessages("消息列表",{limit:5}) and confirm the message appears before returning a compact success line. If no input node is found, return candidates instead of guessing.',
+      'Rules: never use screenshot or x/y coordinates; parameterize conversation/group/chat names and input text through args (no hardcoded names/message contents; conversation matching ignores whitespace so speech-spaced names like "R W K V技术研发群" match "RWKV技术研发群"); only read/navigate actions unless the user explicitly asked for text input or sending; throw clear Chinese errors listing candidates when a target is missing; prefer one openConversation + one paneMessages/readTree per command; do not dedupe message rows (repeated text is a separate message).',
       'Risk is inferred locally from script content (type_text/set_value/press_key/hotkey/drag/run_steps -> write requires approval; click/scroll -> navigate; else read).',
     ].join('\n')
   }

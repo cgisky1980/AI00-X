@@ -180,6 +180,13 @@ export function syncWindowCliOverrides(apps: WindowCliAppInfo[]): void {
   persistOverrides()
 }
 
+/** 命令是否已登记在当前窗口 CLI 目录中（本地小模型模式只允许调用已登记命令）。 */
+export function isKnownWindowCliCommand(command: string): boolean {
+  const wanted = (command ?? '').trim().toLowerCase()
+  if (!wanted) return false
+  return listWindowCliApps().some(app => app.commands.some(item => item.name.toLowerCase() === wanted))
+}
+
 /** 按进程名（+ 可选窗口类）匹配当前可用（含生成覆盖）的窗口 CLI 应用。 */
 export function findWindowCliApp(processName?: string, windowClass?: string): WindowCliAppInfo | undefined {
   const proc = normalizeProcess(processName)
@@ -216,6 +223,22 @@ function exampleArgsFor(command: WindowCliCommandInfo): Record<string, unknown> 
       else args[name] = trimmed
     } else {
       args[name] = `<${name}>`
+    }
+  }
+  if (Object.keys(args).length === 0) {
+    const brace = /\{[\s\S]*\}/.exec(rest)
+    if (brace) {
+      try {
+        const parsed = JSON.parse(brace[0]) as Record<string, unknown>
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [key, value] of Object.entries(parsed)) {
+            if (typeof value === 'number' || typeof value === 'boolean') args[key] = value
+            else args[key] = `<从用户指令提取${key}>`
+          }
+        }
+      } catch {
+        // 非 JSON 的参数占位说明：保持空 args，由模型按命令说明填写。
+      }
     }
   }
   return args
