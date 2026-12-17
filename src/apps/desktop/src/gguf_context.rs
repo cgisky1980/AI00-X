@@ -170,6 +170,21 @@ pub fn weights_bytes(path: &Path) -> u64 {
         .unwrap_or_else(|| std::fs::metadata(path).map(|md| md.len()).unwrap_or(0))
 }
 
+/// 配置键规范化：只统一路径分隔符（Windows 下把 `/` 换成 `\`），不做
+/// canonicalize——`models` 目录可能是 junction/软链，canonicalize 会换成另一套
+/// 前缀，导致与设置页保存的键不一致（如 `target\release\models` → `.ai00-x-dev\models`）。
+pub fn path_key(path: &Path) -> String {
+    let text = path.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    {
+        text.replace('/', "\\")
+    }
+    #[cfg(not(windows))]
+    {
+        text
+    }
+}
+
 /// 当前显卡总显存（字节）。
 pub fn total_vram_bytes() -> Option<u64> {
     crate::vram_monitor::query_vram(None).map(|m| m.total_bytes)
@@ -195,8 +210,8 @@ pub fn resolve_path(
     total_vram: Option<u64>,
 ) -> Result<ContextResolution, String> {
     let meta = crate::gguf_meta::read_llm_meta(path)?;
-    let key = path.to_string_lossy();
-    let raw = overrides.get(key.as_ref()).map(String::as_str);
+    let key = path_key(path);
+    let raw = overrides.get(&key).map(String::as_str);
     Ok(resolve(&meta, weights_bytes(path), total_vram, raw))
 }
 
@@ -260,16 +275,16 @@ pub async fn gguf_context_infos() -> Result<Vec<GgufContextRow>, String> {
     let mut seen = std::collections::HashSet::new();
     let mut rows = Vec::new();
     for (gguf_path, display) in entries {
-        if !seen.insert(gguf_path.clone()) {
+        let path = Path::new(&gguf_path);
+        let key = path_key(path);
+        if !seen.insert(key.clone()) {
             continue;
         }
-        let path = Path::new(&gguf_path);
         let Ok(meta) = crate::gguf_meta::read_llm_meta(path) else {
             continue;
         };
         let weight_bytes = weights_bytes(path);
-        let key = path.to_string_lossy();
-        let override_raw = overrides.get(key.as_ref()).cloned();
+        let override_raw = overrides.get(&key).cloned();
         let res = resolve(&meta, weight_bytes, total, override_raw.as_deref());
         let over_budget = total.is_some_and(|t| {
             res.estimated_vram_bytes
@@ -277,7 +292,7 @@ pub async fn gguf_context_infos() -> Result<Vec<GgufContextRow>, String> {
                 > t.saturating_mul(AUTO_BUDGET_PERCENT) / 100
         });
         rows.push(GgufContextRow {
-            gguf_path,
+            gguf_path: key,
             display,
             trained_context: res.trained_context,
             auto_context: res.auto_context,
