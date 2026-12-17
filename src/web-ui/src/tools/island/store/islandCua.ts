@@ -34,7 +34,10 @@ import {
   updateVisionInference,
   type CuaAppProfile, type CuaCase, type CuaGuide, type CuaLessonKind, type CuaSkill,
 } from './islandCuaPolicy'
-import { formatWindowCliNote, isKnownWindowCliCommand, syncWindowCliOverrides, type WindowCliAppInfo } from './windowCliCatalog'
+import {
+  findWindowCliApp, formatWindowCliNote, inferWindowCliIntent, isKnownWindowCliCommand, syncWindowCliOverrides,
+  type WindowCliAppInfo,
+} from './windowCliCatalog'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
 export { calculateWorkflowTimeout, isCuaStopCommand } from './islandCuaPolicy'
@@ -354,6 +357,8 @@ interface ExecutionTrace {
   remoteInspects?: number
   /** 远端脚本模式已尝试保存脚本次数（硬上限 3）。 */
   remoteSaves?: number
+  /** 本地脚本模式窗口 CLI 命令执行失败次数（达到 2 次 steer 停止交远端）。 */
+  localCommandFails?: number
   /** 回退远端时复用的启动上下文。 */
   cuaEntry?: PreparedCua
   /** 本轮脱敏工具调用序列（用于成功配方蒸馏与遥测 toolTrace）。 */
@@ -1345,9 +1350,11 @@ function markSubscribed(sessionId: string) {
  * 已订阅立即返回（0ms）；订阅回执迟到最多等 `timeoutMs`，超时也放行——
  * 宁可晚一点看到首轮事件，也不因回执慢而卡住派发。
  */
-function waitMuxSubscribed(sessionId: string, timeoutMs = 5000): Promise<number> {
+function waitMuxSubscribed(sessionId: string, timeoutMs = 20000): Promise<number> {
   const started = performance.now()
   ensureMux()
+  // 主动发起 follow（幂等）：不依赖 api-session/added 事件何时到达，避免快照迟到导致早期事件丢失。
+  mux?.follow(sessionId)
   if (subscribed.has(sessionId)) return Promise.resolve(0)
   return new Promise(resolve => {
     const waiters = subscriptionWaiters.get(sessionId) ?? new Set<() => void>()
@@ -1358,7 +1365,10 @@ function waitMuxSubscribed(sessionId: string, timeoutMs = 5000): Promise<number>
       if (!waiters.size) subscriptionWaiters.delete(sessionId)
       resolve(Math.round(performance.now() - started))
     }
-    state.timer = setTimeout(finish, timeoutMs)
+    state.timer = setTimeout(() => {
+      if (!subscribed.has(sessionId)) log.warn('mux subscribe timeout', { sessionId, timeoutMs })
+      finish()
+    }, timeoutMs)
     waiters.add(finish)
     subscriptionWaiters.set(sessionId, waiters)
   })
@@ -1644,6 +1654,12 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     trace.callLog.push(...sampleToolCalls(trace, tool, call.args, !failed))
     const errorText = envelope?.error?.message ?? value.trim().slice(0, 180) ?? '失败'
     if (failed) {
+      if (trace.localTextOnly && /(?:^|__)window_cli(?:_save_script)?$/i.test(tool)) {
+        trace.localCommandFails = (trace.localCommandFails ?? 0) + 1
+        if (trace.localCommandFails >= 2) {
+          void dshSession.prompt(sessionId, '窗口 CLI 命令已失败 2 次：请立即停止，不要再重试或换命令，直接在回复里说明卡点，由远端模型接管。', { mode: 'steer' }).catch(() => {})
+        }
+      }
       const hintText = `${value}\n${errorText}`
       const okSteps = runStepsOkCount(value)
       if (isDeliveryHint(hintText)) {
@@ -2115,7 +2131,7 @@ async function resolveIslandCuaRemoteModel(): Promise<string> {
  *   · 已有远端经验 → 本地带经验试跑（失败自动交回远端接管，见 fallbackToRemoteIfPossible）；
  * - 其余走远端优先模型。
  */
-async function resolveIslandCuaModel(processName?: string, windowClass?: string): Promise<string | undefined> {
+async function resolveIslandCuaModel(processName?: string, windowClass?: string, instruction = ''): Promise<string | undefined> {
   const explicit = islandCuaModel()
   if (explicit === 'local') return 'local'
   if (explicit && !isLocalEngineModel(explicit)) return explicit
@@ -2135,6 +2151,18 @@ async function resolveIslandCuaModel(processName?: string, windowClass?: string)
               ? 'local-consecutive-fails'
               : profile.needsVision ? 'needs-vision' : 'remote-preferred'
         log.info(`cua backend routing -> remote (${reason}): ${target}`)
+        return resolveIslandCuaRemoteModel()
+      }
+      // 本地小模型只能复用已有窗口 CLI 脚本：没有脚本可复用、或写任务缺少写命令时，
+      // 先交给远端模型学习/补齐脚本，避免本地模型空转或拿只读结果凑答案。
+      await syncWindowCliCatalogFromDisk()
+      const cliApp = findWindowCliApp(processName, windowClass)
+      if (!cliApp) {
+        log.info(`cua backend routing -> remote (no-window-cli-script): ${target}`)
+        return resolveIslandCuaRemoteModel()
+      }
+      if (inferWindowCliIntent(instruction) === 'write' && !cliApp.commands.some(command => command.risk === 'write')) {
+        log.info(`cua backend routing -> remote (no-write-cli-command): ${target}`)
         return resolveIslandCuaRemoteModel()
       }
       log.info(`cua backend routing -> local (experience trial): ${target}`)
@@ -2655,7 +2683,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   }
   const cuaModel = options.fallbackFromLocal
     ? await resolveIslandCuaRemoteModel()
-    : await resolveIslandCuaModel(context.processName, context.className)
+    : await resolveIslandCuaModel(context.processName, context.className, text)
   const localTextOnly = cuaModel === 'local'
   log.info(`cua run ${ticketId} model=${cuaModel ?? 'default'} localTextOnly=${localTextOnly}${options.fallbackFromLocal ? ' fallbackFromLocal=true' : ''}${options.takeover ? ' takeover=true' : ''}`)
   const createStarted = performance.now()
@@ -2774,6 +2802,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     context.className,
     context.processId,
     Number(context.windowId),
+    text,
   )
   // 窗口 CLI 已可用时不再注入旧的手动 UIA 指南/案例（会误导本地小模型去 inspect/手写步骤）。
   const appProfileNote = windowCliNote ? '' : formatAppProfileNote(windowProfile, text)
@@ -2781,7 +2810,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     + `目标窗口 pid=${context.processId}、window_id=${Number(context.windowId)}。`
     + `需要观察界面时先调用 window_cli({ command:"inspect", args:{ query? 或 pane?, max_elements?, max_depth? }, pid, window_id }) 读取聚焦 UIA 文本（必须带 query 或 pane；会话列表只返回标题）。`
   const modeNote = localTextOnly
-    ? '本地小模型模式：不要写脚本，不要调用 window_cli_save_script/inspect 或其他未列出的命令；直接调用上面列出的第一个匹配的 window_cli 命令一次，args 必填参数必须从用户指令提取填好（禁止传空 {}），pid/window_id 用上面的值。拿到返回文字立即结束并逐字引用为最终证据（单独一行「已核验：…」）；返回缺少参数就修正参数重试一次，连续两次失败或没有合适命令就立即停止并说明卡点，交给远端模型接管。'
+    ? '本地小模型模式：不要写脚本，不要调用 window_cli_save_script/inspect 或其他未列出的命令；优先调用上面标注「★ 推荐命令」的 window_cli 命令一次（写命令会请用户确认），args 必填参数必须从用户指令提取填好（禁止传空 {}），pid/window_id 用上面的值。拿到返回文字立即结束并逐字引用为最终证据（单独一行「已核验：…」）；返回缺少参数就修正参数重试一次，连续两次失败或标记「没有写命令」/没有合适命令就立即停止并说明卡点，交给远端模型接管。'
     : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击、会话名忽略空格匹配）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。'
   const brief = [
     `用户指令：${text}`,
@@ -2799,6 +2828,9 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
         : '本地可能只做过只读观察或被超时中止：请先重新观察当前窗口状态，再继续完成用户指令。')
       + (options.takeover.actions.length
         ? `\n本地已执行动作记录（脱敏，仅供判断当前状态）：\n${options.takeover.actions.map((line, index) => `${index + 1}. ${line}`).join('\n')}`
+        : '')
+      + (windowCliNote
+        ? '\n修复优先：已有命令若失败/过时，优先修复并保存同名命令的新版本（自测通过后版本递增，未重定义的旧命令会自动保留），不要另起新脚本或丢弃已有命令；写任务缺少写命令时，用 ctx.sendChatMessage(chat,text) 写一行写命令脚本（不传 run，保存后调用一次并请用户确认）。全程最少步骤：最多 1 次 inspect → 1 次保存 → 1 次调用。'
         : ''),
     ] : []),
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),

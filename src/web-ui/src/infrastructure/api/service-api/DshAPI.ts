@@ -1127,6 +1127,8 @@ export interface DshMuxConnection {
   restart: () => void;
   /** 最近一次收到帧的时间戳（ms）；调用方据此判断事件流是否已静默。 */
   lastActivity: () => number;
+  /** 幂等跟随一个会话（新会话可在 api-session/added 事件到达前主动订阅，避免漏早期事件）。 */
+  follow: (sessionId: string) => void;
 }
 
 /** mux 逻辑流注册表条目。 */
@@ -1688,6 +1690,7 @@ export function connectMux(
       open();
     },
     lastActivity: () => lastFrameAt,
+    follow: (sessionId: string) => followSession(sessionId),
   };
 }
 

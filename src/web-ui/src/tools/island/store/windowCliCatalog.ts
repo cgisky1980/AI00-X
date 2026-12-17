@@ -26,6 +26,64 @@ export interface WindowCliStats {
   ok: number
   fails: number
   lastCommand?: string
+  lastError?: string
+}
+
+export type WindowCliIntent = 'write' | 'read' | 'unknown'
+
+const WRITE_INTENT_RE = /发送|发出|发条|发个|发给|发一句|回复|输入|填入|打字|提交|发布|留言|评论|上传|删除|撤回/
+const READ_INTENT_RE = /查看|读取|看看|看一下|看下|找一下|找到|消息|聊天记录|未读|内容|列表|最近|最新|说了什么|聊了/
+
+/** 粗判用户指令是否需要写操作（发送/输入/提交等），用于写任务路由与命令推荐。 */
+export function inferWindowCliIntent(instruction: string): WindowCliIntent {
+  const text = (instruction ?? '').trim()
+  if (!text) return 'unknown'
+  // 先剔除「只读/不要发送/别输入」等否定约束，避免「只读，不要发送任何消息」被误判成写任务。
+  const cleaned = text
+    .replace(/只读/g, ' ')
+    .replace(/(?:不要|别|不用|禁止|勿)\s*(?:发送|发出|发消息|回复|输入|填入|提交|发布|上传|删除|撤回)[^，。；,;.\n]*/g, ' ')
+  if (WRITE_INTENT_RE.test(cleaned)) return 'write'
+  if (READ_INTENT_RE.test(cleaned) || /只读/.test(text)) return 'read'
+  return 'unknown'
+}
+
+function pickWindowCliCommand(app: WindowCliAppInfo, instruction: string): WindowCliCommandInfo | undefined {
+  if (!app.commands.length) return undefined
+  const intent = inferWindowCliIntent(instruction)
+  // 写任务但窗口 CLI 还没有写命令：不要推荐只读命令凑答案（没有 return 让调用方走写脚本模板）。
+  if (intent === 'write' && !app.commands.some(command => command.risk === 'write')) return undefined
+  const lower = (instruction ?? '').toLowerCase()
+  let best = app.commands[0]
+  let bestScore = -Infinity
+  for (const command of app.commands) {
+    const text = `${command.name} ${command.description} ${command.usage}`.toLowerCase()
+    let score = 0
+    if (intent === 'write') {
+      if (command.risk === 'write') score += 100
+      else score -= 20
+      if (/send|发送|发消息|输入|type|write|reply|回复/.test(text)) score += 30
+    } else if (intent === 'read') {
+      if (command.risk === 'read') score += 20
+      if (command.risk === 'write') score -= 5
+      if (/read|读取|查看|消息|最近|recent|list|会话|chat/.test(text)) score += 30
+    }
+    for (const token of ['消息', '最近', '最新', '会话', '群', '聊天', '未读', '历史']) {
+      if (lower.includes(token) && text.includes(token)) score += 12
+    }
+    if (intent === 'write') {
+      for (const token of ['发送', '回复', '输入', '感叹号', '文字']) {
+        if (lower.includes(token) && text.includes(token)) score += 8
+      }
+    }
+    for (const token of command.name.toLowerCase().split(/[-_]+/).filter(Boolean)) {
+      if (token.length >= 2 && lower.includes(token)) score += 8
+    }
+    if (score > bestScore) {
+      best = command
+      bestScore = score
+    }
+  }
+  return best
 }
 
 export interface WindowCliAppInfo {
@@ -163,6 +221,8 @@ export function syncWindowCliOverrides(apps: WindowCliAppInfo[]): void {
           fails: Number(app.stats.fails) || 0,
           ...(typeof app.stats.lastCommand === 'string' && app.stats.lastCommand.trim()
             ? { lastCommand: app.stats.lastCommand.trim() } : {}),
+          ...(typeof app.stats.lastError === 'string' && app.stats.lastError.trim()
+            ? { lastError: app.stats.lastError.trim().slice(0, 200) } : {}),
         }
       : undefined
     next[app.id] = {
@@ -250,28 +310,53 @@ export function formatWindowCliNote(
   windowClass: string | undefined,
   pid: number | string,
   windowId: number | string,
+  instruction = '',
 ): string {
   const app = findWindowCliApp(processName, windowClass)
   if (!app) return ''
+  const intent = inferWindowCliIntent(instruction)
+  const recommended = pickWindowCliCommand(app, instruction)
+  const ordered = recommended
+    ? [recommended, ...app.commands.filter(command => command.name !== recommended.name)]
+    : [...app.commands]
   const version = app.version ? ` v${app.version}` : ''
   const verified = app.verified ? '，已通过自测' : ''
-  const usageStats = app.stats?.ok ? `，成功调用 ${app.stats.ok} 次` : ''
-  const first = app.commands[0]
-  const exampleArgs = first ? exampleArgsFor(first) : {}
+  const stats = app.stats
+  const usageStats = stats
+    ? `，成功调用 ${stats.ok} 次${stats.fails > 0
+      ? `，失败 ${stats.fails} 次${stats.lastError ? `（最近错误：${clip(stats.lastError, 60)}）` : ''}`
+      : ''}`
+    : ''
+  const hasWriteCommand = app.commands.some(command => command.risk === 'write')
+  const needsWriteScript = intent === 'write' && !hasWriteCommand
+  const exampleCommand = recommended ?? (needsWriteScript ? undefined : ordered[0])
+  const exampleArgs = exampleCommand ? exampleArgsFor(exampleCommand) : {}
   const lines = [
     `🪟 窗口专用 CLI（优先使用）：mcp__cua_driver__window_cli 已为当前窗口注册 ${app.name}${version}${verified}${usageStats}；`
       + `调用时传 pid=${pid}、window_id=${windowId}（可省略，代理会按已注册窗口自动匹配）。`,
-    ...app.commands.map(command => {
+    ...ordered.map(command => {
       const usage = command.usage.toLowerCase().startsWith(command.name.toLowerCase())
         ? command.usage
         : `${command.name} ${command.usage}`.trim()
-      return `- ${usage}（${RISK_LABEL[command.risk]}）：${command.description}`
+      const star = recommended && command.name === recommended.name ? '★ ' : ''
+      return `- ${star}${usage}（${RISK_LABEL[command.risk]}）：${command.description}`
     }),
-    `调用示例：mcp__cua_driver__window_cli({ command: "${first?.name ?? 'recent-messages'}", args: ${JSON.stringify(exampleArgs)}, pid: ${pid}, window_id: ${windowId} })。`,
-    '第一次调用就必须填好 args（必填参数从用户指令提取，例如会话名/群名；不能传空 {}）；脚本内部已安全处理「已打开的会话不重复点击」，无需手动再点。',
-    '这些命令是已验证的窗口脚本，一次调用即完成读取/定位/核验，返回文字就是最终证据；'
-      + '命令失败时按返回的错误提示调整参数一次（例如换完整会话名）；本地小模型遇到缺少参数或失败最多重试一次，仍失败就立即停止并说明卡点，交给远端模型接管。',
-  ]
+    recommended
+      ? `推荐命令：${recommended.name}（按当前用户指令匹配${recommended.risk === 'write' ? '；写操作，调用会请求用户确认' : ''}）。`
+      : '',
+    needsWriteScript
+      ? '⚠ 当前窗口没有可完成发送/输入任务的写命令：本地小模型不要调用只读命令凑答案，直接停止并说明卡点交给远端模型。'
+        + '\n写脚本模板（远端模型一次保存即可，不传 run）：module.exports = { sendChat: async (args, ctx) => ctx.sendChatMessage(String(args.chat || "").trim(), String(args.text || "")) }；'
+        + ' commands:[{name:"send-chat", handler:"sendChat", risk:"write", args:[{name:"chat",type:"string",required:true},{name:"text",type:"string",required:true}], description:"向指定会话发送文本"}]；保存后调用 send-chat 一次（会请用户确认）。'
+      : `调用示例：mcp__cua_driver__window_cli({ command: "${exampleCommand?.name ?? 'recent-messages'}", args: ${JSON.stringify(exampleArgs)}, pid: ${pid}, window_id: ${windowId} })。`,
+    needsWriteScript
+      ? ''
+      : '第一次调用就必须填好 args（必填参数从用户指令提取，例如会话名/接收人/发送内容；不能传空 {}）；脚本内部已安全处理「已打开的会话不重复点击」，无需手动再点。',
+    intent === 'write' && hasWriteCommand
+      ? '写任务：直接调用★推荐写命令一次并等待用户确认；拿到返回文字立即结束并逐字引用为最终证据。'
+      : '这些命令是已验证的窗口脚本，一次调用即完成读取/定位/核验，返回文字就是最终证据；'
+        + '命令失败时按返回的错误提示调整参数一次（例如换完整会话名）；本地小模型遇到缺少参数或失败最多重试一次，仍失败就立即停止并说明卡点，交给远端模型接管。',
+  ].filter(Boolean)
   return lines.join('\n')
 }
 

@@ -1037,6 +1037,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
           if (node.role === 'Image') return node.name && node.name !== '图片' ? `[图片：${node.name}]` : '[图片]'
           return `[${node.name}]`
         }
+        const isMetaLike = text => /^(?:新消息|\d{1,2}:\d{2}(?::\d{2})?|昨天.*|今天.*|前天.*|\d{4}\/\d{1,2}\/\d{1,2}.*|\d{1,2}月\d{1,2}日.*)$/.test(String(text ?? '').trim())
         // 行缩进：Pane 内最浅一层若只有 1~2 个容器节点（滚动容器/尾部占位）则下探到下一层作为行。
         const indents = [...new Set(nodes.map(node => node.indent))].sort((a, b) => a - b)
         const countAt = indent => nodes.filter(node => node.indent === indent).length
@@ -1060,7 +1061,15 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         const withSender = opts.withSender !== false
         const lines = []
         for (const row of rows) {
-          const contents = row.filter(node => node.indent === deepest && eligible.includes(node))
+          const rowEligible = row.filter(node => eligible.includes(node))
+          if (!rowEligible.length) continue
+          // 每条消息行内：最浅层是时间/等级/昵称等元数据，正文（含卡片嵌套文本）都在更深层；
+          // 没有更深层节点时（无元数据的纯文本行）才回退到浅层内容，并过滤时间/分隔符。
+          const shallow = Math.min(...rowEligible.map(node => node.indent))
+          let contents = rowEligible.filter(node => node.indent > shallow)
+          if (!contents.length) {
+            contents = rowEligible.filter(node => node.role !== 'Text' || !isMetaLike(node.name))
+          }
           if (!contents.length) continue
           const text = contents.map(contentOf).join(' ').trim()
           if (!text) continue
@@ -1218,11 +1227,32 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         if (!inputNode) throw new WindowCliError(`未找到「${sendLabel}」按钮前的输入区（无名文本 Group 或 Edit/TextBox）`)
         await helperCallTool('click', { element_token: tokenOf(inputNode, tree.snapshotId) })
         await sleep(250)
-        await helperCallTool('type_text', { text: content, delivery_mode: opts.delivery_mode || 'foreground' })
+        const typeText = async (attempt = 1) => {
+          try {
+            await helperCallTool('type_text', { text: content, delivery_mode: opts.delivery_mode || 'foreground' })
+          } catch (error) {
+            const message = String(error?.message || error)
+            if (/foreground_unavailable/i.test(message) && attempt === 1) {
+              await sleep(700)
+              return typeText(2)
+            }
+            if (/foreground_unavailable/i.test(message)) {
+              throw new WindowCliError(
+                '目标窗口被其他前台/全屏窗口遮挡，系统拒绝切换前台输入文字（foreground_unavailable）。'
+                + `请先让目标窗口可见或退出全屏占用后重试；脚本已保存，可直接调用当前命令重试，无需重写。原始错误：${clip(message, 160)}`,
+              )
+            }
+            throw error
+          }
+        }
+        await typeText()
         await sleep(400)
         tree = await readRaw()
         sendNode = findSend(tree)
         if (!sendNode) throw new WindowCliError(`输入后未找到「${sendLabel}」按钮`)
+        if (sendNode.line.includes('enabled=false')) {
+          throw new WindowCliError(`文字未能进入输入框（「${sendLabel}」按钮仍为禁用），未发送消息。请检查窗口焦点后重试。`)
+        }
         await helperCallTool('click', { element_token: tokenOf(sendNode, tree.snapshotId) })
         await sleep(700)
         const tail = await ctx.paneMessages(messagePane, { limit: Math.max(2, Math.min(20, Math.trunc(Number(opts.verifyLimit) || 8))) })

@@ -410,6 +410,8 @@ pub struct WindowCliStats {
     pub fails: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -564,6 +566,10 @@ pub async fn window_cli_list_apps() -> Result<Vec<WindowCliAppInfo>, String> {
                     .unwrap_or(0),
                 last_command: stats
                     .get("lastCommand")
+                    .and_then(|item| item.as_str())
+                    .map(|text| text.to_string()),
+                last_error: stats
+                    .get("lastError")
                     .and_then(|item| item.as_str())
                     .map(|text| text.to_string()),
             });
