@@ -227,6 +227,7 @@ def collect_resource_files(resources_dir: Path) -> dict[str, int]:
             p.name in RESOURCE_FILES
             or is_manifest
             or (p.name.startswith("runtime-") and p.name.endswith(".zip"))
+            or (p.name.startswith("cua-driver-") and p.name.endswith(".zip"))
         ):
             files[f"resources/{p.name}"] = p.stat().st_size
     return files

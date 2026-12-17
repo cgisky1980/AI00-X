@@ -1,0 +1,32 @@
+{
+  "comment": "cua-driver 官方发布包固定版本与校验。客户端不跟随上游最新版；仅在人工验证后升级此锁文件并随客户端发版，由发布清单下发。",
+  "version": "0.76.6",
+  "tag": "cua-driver-rs-v0.76.6",
+  "verified_at": "2026-12-17",
+  "archives": {
+    "windows-x86_64": {
+      "file": "cua-driver-rs-0.76.6-windows-x86_64.zip",
+      "sha256": "b1a98d172c558e377162ecbd0d1bc86e099b73a2eed80e40c6e4c6d029fe7b3f"
+    },
+    "windows-arm64": {
+      "file": "cua-driver-rs-0.76.6-windows-arm64.zip",
+      "sha256": "496ca7ab417240e22e956ddad25803dd9146f07ba32faa1a66444d4ea17f0d9f"
+    },
+    "darwin-arm64": {
+      "file": "cua-driver-rs-0.76.6-darwin-arm64.tar.gz",
+      "sha256": "22d40b61a787c614450462a698cccf1a6e985937693c83cd7a2afebc16f10d64"
+    },
+    "darwin-x86_64": {
+      "file": "cua-driver-rs-0.76.6-darwin-x86_64.tar.gz",
+      "sha256": "553d93cd9c0182e9e4e0755904bf6c25c889aa38d9be6deee4ef0bfa30488839"
+    },
+    "linux-x86_64": {
+      "file": "cua-driver-rs-0.76.6-linux-x86_64.tar.gz",
+      "sha256": "0a20687c59b5c64b1efb486332545d51d1124c9f80cc4c8921c7fd716cdd6ba9"
+    },
+    "linux-arm64": {
+      "file": "cua-driver-rs-0.76.6-linux-arm64.tar.gz",
+      "sha256": "782cba3a4e23d33589b883902cc554aebbf0290f085e728e3164c106ff032af1"
+    }
+  }
+}

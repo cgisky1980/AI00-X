@@ -309,6 +309,7 @@ jobs:
             dist/main.zip
             dist/underlay.zip
             dist/sounds.zip
+            dist/cua-driver-*.zip
             dist/runtime-*.zip
             dist/resources-manifest-*.json
             dist/latest-*.json

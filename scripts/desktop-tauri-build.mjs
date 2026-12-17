@@ -191,6 +191,18 @@ async function buildResourceArtifacts() {
     mkdirSync(dist, { recursive: true });
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8'));
 
+    // 0. cua-driver：按锁文件固定版本下载/校验/打包（客户端只随我们的发布清单更新）
+    const cuaLock = JSON.parse(readFileSync(join(ROOT, 'cua-driver.lock.json'), 'utf-8'));
+    const cuaPack = spawnSync(process.execPath, [join(__dirname, 'pack-cua-driver.mjs')], {
+      cwd: ROOT,
+      stdio: 'inherit',
+    });
+    if (cuaPack.error || cuaPack.status !== 0) {
+      const err = new Error(`pack-cua-driver failed (${cuaPack.error?.message ?? `exit ${cuaPack.status}`})`);
+      err.fatal = true;
+      throw err;
+    }
+
     // 1. sounds → dist/sounds.zip (was bundled with the exe before the split)
     const soundsSrc = join(ROOT, 'src', 'apps', 'desktop', 'sounds');
     if (existsSync(soundsSrc)) {
@@ -206,6 +218,7 @@ async function buildResourceArtifacts() {
     const entries = [
       { key: 'main', file: 'main.zip', kind: 'zip', version: pkg.version },
       { key: 'underlay', file: 'underlay.zip', kind: 'zip', version: pkg.version },
+      { key: 'cua-driver', file: `cua-driver-${platformId()}.zip`, kind: 'extract:cua-driver', version: String(cuaLock.version) },
     ];
     if (existsSync(join(dist, 'sounds.zip'))) {
       entries.push({ key: 'sounds', file: 'sounds.zip', kind: 'extract:sounds', version: pkg.version });
@@ -279,6 +292,7 @@ async function buildResourceArtifacts() {
     await buildUpdaterManifest(dist, pkg);
   } catch (e) {
     console.warn('[resources] artifact build failed:', e.message);
+    if (e.fatal) throw e;
   }
 }
 

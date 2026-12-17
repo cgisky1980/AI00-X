@@ -1707,14 +1707,42 @@ fn resolve_command(name: &str) -> Option<String> {
     None
 }
 
-/// Cua Driver 可执行文件：`AI00X_CUA_DRIVER` 显式覆盖 → PATH 里的 `cua-driver`
-/// → 官方安装器标准路径（Windows `%LOCALAPPDATA%\Programs\Cua\cua-driver\bin\cua-driver.exe`）。
+/// Cua Driver 可执行文件：`AI00X_CUA_DRIVER` 显式覆盖 → 客户端内置资源
+/// （`<exe_dir>/cua-driver/bin/cua-driver(.exe)`，由资源管理器按已发布清单下载/更新）
+/// → PATH 里的 `cua-driver` → 官方安装器标准路径
+/// （Windows `%LOCALAPPDATA%\Programs\Cua\cua-driver\bin\cua-driver.exe`）。
+///
+/// 内置优先保证用户无需自行安装；客户端只更新 `cua-driver.lock.json` 验证并随发布
+/// 清单下发的固定版本，不直接跟随上游最新版。
+fn bundled_cua_driver_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    let bin_name = if cfg!(windows) {
+        "cua-driver.exe"
+    } else {
+        "cua-driver"
+    };
+    [
+        exe_dir.join("cua-driver").join("bin").join(bin_name),
+        exe_dir
+            .join("resources")
+            .join("cua-driver")
+            .join("bin")
+            .join(bin_name),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+}
+
 fn resolve_cua_driver() -> Option<String> {
     if let Ok(path) = std::env::var("AI00X_CUA_DRIVER") {
         let path = path.trim();
         if !path.is_empty() && Path::new(path).is_file() {
             return Some(path.to_string());
         }
+    }
+    if let Some(bundled) = bundled_cua_driver_path() {
+        return Some(bundled.to_string_lossy().to_string());
     }
     if let Some(command) = resolve_command("cua-driver") {
         return Some(command);
