@@ -351,6 +351,33 @@ export interface CuaSkill {
   lastVerifiedAt: number
   misses?: number
 }
+/**
+ * 远端总结给本地纯文本模型的执行指南（不存输入原文/截图）：
+ * 远端验收成功后由远端模型根据真实轨迹总结；本地失败后远端接管并复盘改进。
+ * 与机械编译的 CuaSkill 互补：指南是短句提示/避坑/推荐查询词，不替代真实动作轨迹。
+ */
+export interface CuaGuide {
+  /** 适用意图关键词（小写/截短，最多 12 个） */
+  keywords: string[]
+  /** 执行提示（短句，最多 6 条，role/name 语义定位，输入用占位符） */
+  tips: string[]
+  /** 避坑点（最多 4 条） */
+  pitfalls: string[]
+  /** 推荐 UIA 查询词（最多 4 个） */
+  queries: string[]
+  /** 来源：远端成功执行总结 / 本地失败复盘改进 */
+  source: 'remote' | 'review'
+  /** 是否已被本地验收成功验证过 */
+  verified: boolean
+  /** 本地带该指南验收成功的次数 */
+  hits: number
+  /** 本地带该指南仍失败的次数（达到阈值后检索跳过；复盘更新会重置） */
+  misses?: number
+  createdAt: number
+  updatedAt: number
+  /** 最近一次远端验证/复盘更新（或本地复验）的时间，用于新鲜度判断。 */
+  lastVerifiedAt: number
+}
 export type CuaBackendPreference = 'local' | 'remote' | 'auto'
 export interface CuaAppProfile {
   processName: string
@@ -360,7 +387,7 @@ export interface CuaAppProfile {
   lessons: CuaProfileLesson[]
   runs: CuaProfileRun[]
   /** 本地纯文本（无截图）UIA-only 试行统计：用来判断以后能否只靠 UIA 树完成。 */
-  localUia?: { attempts: number; ok: number; fallback: number; weak?: number }
+  localUia?: { attempts: number; ok: number; fallback: number; weak?: number; consecutiveFails?: number }
   /** 远端（含截图/多模态）模型操作统计：与本地对比推导路由偏好。 */
   remote?: { attempts: number; ok: number }
   /** 自动蒸馏的成功配方（最多 3 条）。 */
@@ -373,6 +400,8 @@ export interface CuaAppProfile {
   cases?: CuaCase[]
   /** 稳定成功轨迹编译的技能 playbook（最多 4 条，hits>=2 才注入）。 */
   skills?: CuaSkill[]
+  /** 远端经验总结给本地模型的执行指南（最多 4 条，按指令关键词匹配注入）。 */
+  guides?: CuaGuide[]
 }
 
 const PROFILE_LESSON_LIMIT = 8
@@ -425,6 +454,10 @@ const QUERY_HINT_LIMIT = 4
 const CASE_LIMIT = 8
 const SKILL_LIMIT = 4
 const SKILL_PROMOTE_HITS = 2
+const GUIDE_LIMIT = 4
+const GUIDE_MAX_MISSES = 3
+/** 本地连续失败达到该次数后暂时改回远端先行（远端成功刷新经验后再给本地机会）。 */
+export const LOCAL_TRIAL_FAIL_LIMIT = 2
 const CASE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const CASE_MAX_MISSES = 3
 const INTENT_KEYWORD_LIMIT = 12
@@ -621,27 +654,31 @@ export function mergeRecipe(
   }
 }
 
+/** 该窗口是否已有可参考的远端验证经验（远端成功过，或有未过期的远端总结指南）。 */
+export function hasCuaExperience(profile: CuaAppProfile | undefined, now = Date.now()): boolean {
+  if (!profile) return false
+  if ((profile.remote?.ok ?? 0) >= 1) return true
+  return (profile.guides ?? []).some(guide =>
+    now - guide.lastVerifiedAt <= CASE_TTL_MS && (guide.misses ?? 0) < GUIDE_MAX_MISSES)
+}
+
 /**
- * 后端路由偏好（根据软件档案统计自动学习）：
- * - 本地 UIA-only 屡败/回退且远端有成功，或已推断 needsVision → 远端优先；
- * - 本地 UIA-only 成功 ≥2 且成功率 ≥70% → 本地优先；
- * - 其余 auto（按主模型选择走）。
+ * 后端路由偏好（新流程：远端先建立经验 → 有经验后本地试用 → 连续失败暂时远端）：
+ * - 本地 UIA-only 稳定成功（≥2 次且成功率 ≥70%）→ 本地优先；
+ * - 本地连续失败 ≥ LOCAL_TRIAL_FAIL_LIMIT 或已推断 needsVision → 远端优先；
+ * - 已有远端验证经验 → 本地带经验试跑（local）；
+ * - 无档案/无经验 → 远端先行（remote），不再让本地盲试。
  */
-export function cuaBackendPreference(profile: CuaAppProfile | undefined): CuaBackendPreference {
-  if (!profile) return 'auto'
-  if (profile.needsVision) return 'remote'
+export function cuaBackendPreference(profile: CuaAppProfile | undefined, now = Date.now()): CuaBackendPreference {
+  if (!profile) return 'remote'
   const local = profile.localUia
-  if (!local) return 'auto'
-  const remoteOk = profile.remote?.ok ?? 0
-  if (local.attempts >= 2) {
-    const rate = local.ok / local.attempts
-    if (local.ok === 0 && (local.fallback >= 1 || (local.weak ?? 0) >= 1) && (remoteOk >= 1 || local.fallback >= 2)) {
-      return 'remote'
-    }
-    if (local.attempts >= 3 && rate < 0.4 && remoteOk >= 1) return 'remote'
-    if (local.ok >= 2 && rate >= 0.7) return 'local'
-  }
-  return 'auto'
+  const attempts = local?.attempts ?? 0
+  const rate = attempts > 0 ? (local?.ok ?? 0) / attempts : 0
+  if ((local?.ok ?? 0) >= 2 && rate >= 0.7) return 'local'
+  if ((local?.consecutiveFails ?? 0) >= LOCAL_TRIAL_FAIL_LIMIT) return 'remote'
+  if (profile.needsVision) return 'remote'
+  if (hasCuaExperience(profile, now)) return 'local'
+  return 'remote'
 }
 
 /** 根据本地/远端统计刷新 needsVision 推断（本地屡败+远端成功 → 需要视觉；本地稳定成功 → 不需要）。 */
@@ -649,7 +686,9 @@ export function updateVisionInference(profile: CuaAppProfile): CuaAppProfile {
   const local = profile.localUia
   if (!local || local.attempts < 2) return profile
   const remoteOk = profile.remote?.ok ?? 0
-  if (local.ok === 0 && (local.fallback >= 1 || (local.weak ?? 0) >= 1) && remoteOk >= 1) {
+  if (local.ok === 0
+    && (local.fallback >= 1 || (local.weak ?? 0) >= 1 || (local.consecutiveFails ?? 0) >= LOCAL_TRIAL_FAIL_LIMIT)
+    && remoteOk >= 1) {
     return profile.needsVision ? profile : { ...profile, needsVision: true }
   }
   if (local.ok >= 2 && local.ok / local.attempts >= 0.7) {
@@ -770,6 +809,125 @@ export function bumpCuaSkillMisses(profile: CuaAppProfile, matched: CuaSkill[], 
   }
 }
 
+const guideSignature = (guide: Pick<CuaGuide, 'keywords'>) => [...guide.keywords].sort().join(',')
+
+const cleanGuideLines = (values: string[] | undefined, limit: number, maxLength: number) => [...new Set((values ?? [])
+  .map(value => clipText(value, maxLength))
+  // 本地纯文本模型不能看截图：含坐标的提示直接过滤，避免引导坐标点击。
+  .filter(value => value.length >= 2 && !/[（(]?\s*[xy]\s*[:=]\s*\d+/i.test(value)))].slice(0, limit)
+
+/**
+ * 合并一条远端总结的执行指南（同关键词签名视为同一任务类型，用最新总结覆盖并刷新新鲜度）。
+ * - 内容有变化时退回候选（verified=false），等本地验收成功再确认有效；
+ * - 复盘更新会清零 misses，重新给本地机会。
+ */
+export function mergeCuaGuide(
+  profile: CuaAppProfile,
+  input: { keywords: string[]; tips: string[]; pitfalls?: string[]; queries?: string[]; source: 'remote' | 'review' },
+  now: number,
+): CuaAppProfile {
+  const keywords = [...new Set(input.keywords.map(keyword => clipText(keyword, 24).toLowerCase()).filter(keyword => keyword.length >= 2))]
+    .slice(0, INTENT_KEYWORD_LIMIT)
+  const tips = cleanGuideLines(input.tips, 6, 120)
+  const pitfalls = cleanGuideLines(input.pitfalls, 4, 90)
+  if (!keywords.length || (!tips.length && !pitfalls.length)) return profile
+  const queries = [...new Set((input.queries ?? []).map(clipQuery).filter(query => query.length >= 2))].slice(0, 4)
+  const fresh = (profile.guides ?? []).filter(item =>
+    now - item.lastVerifiedAt <= CASE_TTL_MS && (item.misses ?? 0) < GUIDE_MAX_MISSES)
+  const existing = fresh.find(item => guideSignature(item) === guideSignature({ keywords }))
+  const changed = !existing
+    || JSON.stringify([existing.tips, existing.pitfalls, existing.queries]) !== JSON.stringify([tips, pitfalls, queries])
+  const updated: CuaGuide = existing
+    ? {
+      ...existing,
+      keywords,
+      tips,
+      pitfalls,
+      queries,
+      source: input.source,
+      verified: changed ? false : existing.verified,
+      hits: existing.hits,
+      misses: 0,
+      updatedAt: now,
+      lastVerifiedAt: now,
+    }
+    : {
+      keywords,
+      tips,
+      pitfalls,
+      queries,
+      source: input.source,
+      verified: false,
+      hits: 0,
+      misses: 0,
+      createdAt: now,
+      updatedAt: now,
+      lastVerifiedAt: now,
+    }
+  const next = existing ? fresh.map(item => item === existing ? updated : item) : [...fresh, updated]
+  return {
+    ...profile,
+    updatedAt: now,
+    guides: [...next]
+      .sort((a, b) => Number(b.verified) - Number(a.verified) || b.lastVerifiedAt - a.lastVerifiedAt)
+      .slice(0, GUIDE_LIMIT),
+  }
+}
+
+/** 检索与当前指令最匹配的远端经验指南（关键词相关度优先，其次已本地复验与新鲜度）。 */
+export function findSimilarCuaGuide(
+  profile: CuaAppProfile | undefined,
+  instruction: string,
+  now = Date.now(),
+): CuaGuide | undefined {
+  if (!profile?.guides?.length) return undefined
+  const keywords = extractIntentKeywords(instruction)
+  if (!keywords.length) return undefined
+  return profile.guides
+    .filter(item => now - item.lastVerifiedAt <= CASE_TTL_MS && (item.misses ?? 0) < GUIDE_MAX_MISSES)
+    .map(item => {
+      const keywordScore = keywordOverlapScore(item.keywords, keywords)
+      return keywordScore > 0
+        ? { item, score: keywordScore + (item.verified ? 1 : 0) }
+        : undefined
+    })
+    .filter((entry): entry is { item: CuaGuide; score: number } => Boolean(entry))
+    .sort((a, b) => b.score - a.score || b.item.lastVerifiedAt - a.item.lastVerifiedAt)[0]?.item
+}
+
+/** 本地带指南验收成功：确认指南有效并累加命中。 */
+export function confirmCuaGuide(profile: CuaAppProfile, guide: CuaGuide | undefined, now: number): CuaAppProfile {
+  if (!guide || !profile.guides?.length) return profile
+  const signature = guideSignature(guide)
+  let matched = false
+  const guides = profile.guides.map(item => {
+    if (guideSignature(item) !== signature) return item
+    matched = true
+    return {
+      ...item,
+      verified: true,
+      hits: item.hits + 1,
+      misses: 0,
+      updatedAt: now,
+      lastVerifiedAt: now,
+    }
+  })
+  return matched ? { ...profile, updatedAt: now, guides } : profile
+}
+
+/** 本地带指南仍失败：累加 miss，达到阈值后检索跳过（远端复盘更新会重置）。 */
+export function bumpCuaGuideMisses(profile: CuaAppProfile, guide: CuaGuide | undefined, now: number): CuaAppProfile {
+  if (!guide || !profile.guides?.length) return profile
+  const signature = guideSignature(guide)
+  let matched = false
+  const guides = profile.guides.map(item => {
+    if (guideSignature(item) !== signature) return item
+    matched = true
+    return { ...item, misses: (item.misses ?? 0) + 1, updatedAt: now }
+  })
+  return matched ? { ...profile, updatedAt: now, guides } : profile
+}
+
 function formatSkillStep(step: CuaSkillStep): string {
   if (step.tool === 'press_key') {
     return `press_key(key=${JSON.stringify(step.key ?? '')}${step.delivery ? ', delivery_mode:"foreground"' : ''})`
@@ -804,6 +962,7 @@ export function formatAppProfileNote(profile: CuaAppProfile | undefined, instruc
   const runs = [...profile.runs].sort((a, b) => b.at - a.at).slice(0, 2)
   const matchedCases = instruction ? findSimilarCuaCases(profile, instruction, 2, now) : []
   const matchedSkills = instruction ? findSimilarCuaSkills(profile, instruction, 1, now) : []
+  const matchedGuide = instruction ? findSimilarCuaGuide(profile, instruction, now) : undefined
   const hasLearningData = Boolean(
     profile.recipes?.length
     || profile.queryHints?.length
@@ -811,20 +970,34 @@ export function formatAppProfileNote(profile: CuaAppProfile | undefined, instruc
     || profile.remote?.attempts
     || profile.needsVision
     || matchedCases.length
-    || matchedSkills.length,
+    || matchedSkills.length
+    || matchedGuide,
   )
   if (!lessons.length && !runs.length && !hasLearningData) return ''
   const target = [profile.processName, profile.windowClass].filter(Boolean).join(' · ')
   const parts = [`软件操作档案（${target}，按窗口类型独立沉淀并持续更新，类似该软件的操作 Skill；仅供参考，与当前界面不符时以当前观察为准；若其中记录某个事件不支持后台投递，则直接按记录走前台，优先于默认「先试后台」规则）：`]
   if (lessons.length) parts.push(...lessons.map(item => `- ${item.text}${item.hits > 1 ? `（已确认 ${item.hits} 次）` : ''}`))
-  const preference = cuaBackendPreference(profile)
-  if (preference !== 'auto') {
-    parts.push(`后端路由建议：${preference === 'remote'
-      ? '优先远端模型（该窗口学习到需要视觉/本地 UIA-only 成功率低）'
-      : '优先本地文本模型（仅 UIA 树已验证可完成）'}`)
-  }
+  const preference = cuaBackendPreference(profile, now)
+  const experienced = hasCuaExperience(profile, now)
+  const localStat = profile.localUia
+  const localAttempts = localStat?.attempts ?? 0
+  const localProven = (localStat?.ok ?? 0) >= 2 && localAttempts > 0 && (localStat?.ok ?? 0) / localAttempts >= 0.7
+  parts.push(`后端路由建议：${preference === 'remote'
+    ? `优先远端模型（${experienced
+      ? '该窗口学习到需要视觉或本地 UIA-only 成功率低，先由远端执行'
+      : '该窗口尚无验证经验，先由远端执行并总结沉淀经验'}）`
+    : `优先本地文本模型（${localProven
+      ? '仅 UIA 树已验证可完成'
+      : '该窗口已有远端经验，带经验试跑；失败会自动交回远端接管并改进经验'}）`}`)
   if (profile.needsVision) {
     parts.push('视觉依赖：该窗口此前仅靠 UIA 文本树未完成成功操作，需要截图/远端多模态。')
+  }
+  if (matchedGuide) {
+    parts.push(`🧭 本地执行指南（${matchedGuide.source === 'review' ? '远端复盘本地失败后改进' : '远端成功经验总结'}，${matchedGuide.verified ? '本地已复验' : '候选待本地验证'}）：`)
+    for (const tip of matchedGuide.tips) parts.push(`- ${tip}`)
+    if (matchedGuide.pitfalls.length) parts.push(`避坑：${matchedGuide.pitfalls.join('；')}`)
+    if (matchedGuide.queries.length) parts.push(`推荐查询词：${matchedGuide.queries.join(' / ')}`)
+    parts.push('指南只作提示：必须先按当前 UIA 树确认控件与界面匹配；不匹配或守卫失败立即放弃指南并回到正常探索；不给截图坐标。')
   }
   if (matchedSkills.length) {
     for (const skill of matchedSkills) {

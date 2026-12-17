@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
-  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, bumpCuaSkillMisses, calculateToolTimeout,
-  calculateWorkflowTimeout, compileCuaSkill, cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice,
-  extractIntentKeywords, findSimilarCuaCases, findSimilarCuaSkills, formatAppProfileNote, friendlyTool,
-  isCuaStopCommand, isDeliveryHint, mergeCuaCase, mergeCuaSkill, mergeProfileLesson, mergeProfileRun,
-  mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, parsedSteps, requiresApproval, runStepsOkCount,
-  toolActionLabel, toolNarration, toolSummary, updateVisionInference,
+  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, bumpCuaGuideMisses,
+  bumpCuaSkillMisses, calculateToolTimeout, calculateWorkflowTimeout, compileCuaSkill, confirmCuaGuide,
+  cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords, findSimilarCuaCases,
+  findSimilarCuaGuide, findSimilarCuaSkills, formatAppProfileNote, friendlyTool, hasCuaExperience, isCuaStopCommand,
+  isDeliveryHint, mergeCuaCase, mergeCuaGuide, mergeCuaSkill, mergeProfileLesson, mergeProfileRun, mergeQueryHint,
+  mergeRecipe, parseArgs, parseDeliveryHint, parsedSteps, requiresApproval, runStepsOkCount, toolActionLabel,
+  toolNarration, toolSummary, updateVisionInference,
   type CuaAppProfile,
 } from './islandCuaPolicy'
 
@@ -437,5 +438,89 @@ describe('CUA 已验证技能 playbook（带守卫的可复用技能宏）', () 
     expect(steps[0].args).toMatchObject({ role: 'Button', name: '发送' })
     expect(steps[1].args).toMatchObject({ role: 'Edit', name: '输入框' })
     expect(steps[2].args).toMatchObject({ key: 'Enter' })
+  })
+})
+
+describe('CUA 远端先行与本地经验试用（新流程）', () => {
+  const instruction = '到QQ里给RWKV研发群发送消息'
+  const keywords = extractIntentKeywords(instruction)
+
+  it('无档案/无远端经验 → 远端先行；有经验 → 本地试用；连续失败 2 次 → 暂回远端', () => {
+    expect(cuaBackendPreference(undefined)).toBe('remote')
+    const cold: CuaAppProfile = { processName: 'QQ.exe', windowClass: 'Chrome_WidgetWin_1', updatedAt: 1, lessons: [], runs: [] }
+    expect(hasCuaExperience(cold)).toBe(false)
+    expect(cuaBackendPreference(cold)).toBe('remote')
+    const experienced: CuaAppProfile = { ...cold, remote: { attempts: 1, ok: 1 } }
+    expect(hasCuaExperience(experienced)).toBe(true)
+    expect(cuaBackendPreference(experienced)).toBe('local')
+    expect(formatAppProfileNote(experienced, instruction, 100)).toContain('带经验试跑')
+    const failing: CuaAppProfile = {
+      ...experienced,
+      localUia: { attempts: 2, ok: 0, fallback: 0, weak: 0, consecutiveFails: LOCAL_TRIAL_FAIL_LIMIT },
+    }
+    expect(cuaBackendPreference(failing)).toBe('remote')
+    expect(formatAppProfileNote(failing, instruction, 100)).toContain('优先远端模型')
+  })
+
+  it('远端总结指南合并、按关键词注入、本地复验与 miss 降权', () => {
+    let profile: CuaAppProfile = { processName: 'QQ.exe', windowClass: 'Chrome_WidgetWin_1', updatedAt: 1, lessons: [], runs: [] }
+    profile = mergeCuaGuide(profile, {
+      keywords,
+      tips: ['先点 role=Edit name=输入框，再输入 <按当前指令填写>', '点击 role=Button name=发送', 'click x=100, y=200 坐标'],
+      pitfalls: ['后台输入不可用，直接 delivery_mode:"foreground"'],
+      queries: ['发送', '输入框'],
+      source: 'remote',
+    }, 100)
+    expect(profile.guides).toHaveLength(1)
+    const guide = profile.guides?.[0]
+    expect(guide?.verified).toBe(false)
+    expect(guide?.tips).toHaveLength(2)
+    expect(guide?.tips.join(' ')).not.toContain('x=100')
+    expect(findSimilarCuaGuide(profile, '在QQ里给RWKV研发群发一条消息', 200)).toBeDefined()
+    expect(findSimilarCuaGuide(profile, '把计算器打开算乘法', 200)).toBeUndefined()
+    const note = formatAppProfileNote(profile, '在QQ里给RWKV研发群发一条消息', 200)
+    expect(note).toContain('🧭 本地执行指南')
+    expect(note).toContain('候选待本地验证')
+    expect(note).toContain('role=Edit name=输入框')
+    expect(note).toContain('避坑：后台输入不可用')
+    expect(note).toContain('推荐查询词：发送 / 输入框')
+    profile = confirmCuaGuide(profile, findSimilarCuaGuide(profile, instruction, 200), 300)
+    expect(profile.guides?.[0].verified).toBe(true)
+    expect(profile.guides?.[0].hits).toBe(1)
+    expect(formatAppProfileNote(profile, instruction, 300)).toContain('本地已复验')
+    const matched = findSimilarCuaGuide(profile, instruction, 300)
+    for (let index = 0; index < 3; index++) profile = bumpCuaGuideMisses(profile, matched, 300 + index)
+    expect(profile.guides?.[0].misses).toBe(3)
+    expect(findSimilarCuaGuide(profile, instruction, 400)).toBeUndefined()
+    expect(formatAppProfileNote(profile, instruction, 400)).not.toContain('🧭 本地执行指南')
+  })
+
+  it('本地失败复盘更新指南：重置 miss、退回候选并改进提示', () => {
+    let profile: CuaAppProfile = { processName: 'QQ.exe', windowClass: 'Chrome_WidgetWin_1', updatedAt: 1, lessons: [], runs: [] }
+    profile = mergeCuaGuide(profile, {
+      keywords,
+      tips: ['点击 role=Button name=发送'],
+      pitfalls: ['后台输入不可用'],
+      queries: ['发送'],
+      source: 'remote',
+    }, 100)
+    profile = confirmCuaGuide(profile, findSimilarCuaGuide(profile, instruction, 150), 150)
+    profile = bumpCuaGuideMisses(profile, findSimilarCuaGuide(profile, instruction, 160), 160)
+    expect(profile.guides?.[0].misses).toBe(1)
+    profile = mergeCuaGuide(profile, {
+      keywords,
+      tips: ['改进提示：先查 query=发送 再点 role=Button name=发送'],
+      pitfalls: ['等待 300ms 再读树'],
+      queries: ['发送'],
+      source: 'review',
+    }, 500)
+    expect(profile.guides).toHaveLength(1)
+    expect(profile.guides?.[0].source).toBe('review')
+    expect(profile.guides?.[0].verified).toBe(false)
+    expect(profile.guides?.[0].misses).toBe(0)
+    expect(profile.guides?.[0].tips[0]).toContain('改进提示')
+    const note = formatAppProfileNote(profile, instruction, 600)
+    expect(note).toContain('远端复盘本地失败后改进')
+    expect(note).toContain('改进提示')
   })
 })

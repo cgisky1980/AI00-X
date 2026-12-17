@@ -4,6 +4,7 @@ import type { DshMuxFrame } from '../src/infrastructure/api/service-api/DshAPI'
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(), prompt: vi.fn(), create: vi.fn(), list: vi.fn(), models: vi.fn(), verify: vi.fn(), appendMessage: vi.fn(), ticket: {} as Ticket,
+  cuaModel: undefined as string | undefined,
   frame: undefined as unknown as (frame: DshMuxFrame, rpc: string) => Promise<void>,
 }))
 const storage = vi.hoisted(() => {
@@ -42,7 +43,7 @@ vi.mock('@/infrastructure/config/services/ConfigManager', () => ({
 vi.mock('../src/tools/island/store/islandDispatch', () => ({
   islandModel: () => 'primary',
   islandComplete: (request: unknown) => mocks.verify(request),
-  islandCuaModel: () => undefined,
+  islandCuaModel: () => mocks.cuaModel,
   isLocalEngineModel: () => false,
   takeDecisionLatency: () => undefined,
 }))
@@ -62,6 +63,7 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', storage)
   mocks.prompt.mockResolvedValue(undefined)
   mocks.models.mockResolvedValue({ groups: [] })
+  mocks.cuaModel = undefined
   mocks.verify.mockRejectedValue(Error())
   mocks.ticket = { id: 't', notes: [] } as unknown as Ticket
   mocks.invoke.mockImplementation(async command => command === 'island_list_windows' ? [] : command === 'island_cua_workspace' ? 'C:/island' :
@@ -375,4 +377,29 @@ it('新任务任务书按窗口类型注入进化操作档案，直接提示走�
   expect(brief).toContain('delivery_mode:"foreground"')
   expect(brief).toContain('已确认 2 次')
   expect(brief).toContain('最近操作记录')
+})
+
+it('本地已执行写操作后失败也会自动交回远端接管，并在任务书说明本地动作与当前状态', async () => {
+  mocks.cuaModel = 'local'
+  mocks.models.mockResolvedValue({ groups: [{ models: [{ id: 'ai00s:qwen4-35b-a3b' }] }] })
+  const qq = { windowId: '0x1096C', title: 'QQ', processName: 'QQ.exe', processId: 17672, className: 'Chrome_WidgetWin_1', rect: { left: 0, top: 0, width: 1923, height: 1633 } }
+  mocks.invoke.mockImplementation(async command => command === 'island_list_windows' ? [] : command === 'island_cua_workspace' ? 'C:/island' : qq)
+  expect(await startIslandCua('t', '看看群里在聊什么')).toBe('started')
+  expect(mocks.create).toHaveBeenLastCalledWith(expect.anything(), 'island-cua', 'local', expect.anything())
+  await tool('mcp__cua_driver__click', 'write', 'ok')
+  await event('tool/call', { name: 'mcp__cua_driver__get_window_state', callId: 'bad' })
+  await event('tool/result', { error: 'failed', message: { source: { callId: 'bad' }, isError: true, content: [{ type: 'text', text: 'Error: window not found', isError: true }] } })
+  await event('turn/end', {})
+  expect(mocks.create).toHaveBeenCalledTimes(2)
+  expect(mocks.create).toHaveBeenLastCalledWith(expect.anything(), 'island-cua', 'ai00s:qwen4-35b-a3b', expect.anything())
+  const takeoverBrief = String(mocks.prompt.mock.calls.at(-1)?.[1] ?? '')
+  expect(takeoverBrief).toContain('接管说明')
+  expect(takeoverBrief).toContain('本地可能已执行过部分写操作')
+  expect(takeoverBrief).toContain('click(元素)')
+  const parsed = JSON.parse(storage.getItem('ai00-x:island-cua-app-profiles') ?? '{}') as {
+    profiles: Record<string, { localUia?: { attempts: number; ok: number; consecutiveFails?: number } }>
+  }
+  const profile = parsed.profiles['qq.exe|chrome_widgetwin_1']
+  expect(profile.localUia?.attempts).toBe(1)
+  expect(profile.localUia?.consecutiveFails).toBe(1)
 })
