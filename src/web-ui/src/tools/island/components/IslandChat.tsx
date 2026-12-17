@@ -66,6 +66,7 @@ import { getIslandAskQueue, type IslandAsk } from './IslandQuestion'
 import {
   answerIslandCua,
   isCuaStopCommand,
+  respondCuaApproval,
   startIslandCua,
   stopIslandCua,
   subscribeIslandCuaNarration,
@@ -360,8 +361,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   const ticket = tasks.find(item => item.id === target)
   /** 进行中的界面操作（工作/排队/待确认）：用于显示紧急停止按钮与「按说话即停」。 */
   const activeCuaTicket = desk.tickets.find(item =>
-    item.cua && !item.dismissed && !['done', 'failed', 'stopped', 'stopping'].includes(item.phase))
-  const cuaRunning = Boolean(activeCuaTicket && (activeCuaTicket.phase === 'working' || activeCuaTicket.phase === 'queued'))
+    item.cua && !item.dismissed && !['done', 'failed', 'stopped'].includes(item.phase))
+  const cuaRunning = Boolean(activeCuaTicket && ['working', 'queued', 'changing', 'stopping'].includes(activeCuaTicket.phase))
+  /** 等待确认的操作：可按录音键直接停，也可点允许/拒绝按钮（不再依赖语音口令）。 */
+  const cuaApprovalPending = Boolean(activeCuaTicket?.cua?.approval)
+  const talkStopsCua = cuaRunning || cuaApprovalPending
   // finish() 在 hook 之前定义，流式播报通过这个 ref 取到最新的 voice。
   const voiceRef = useRef<ReturnType<typeof useIslandVoice> | null>(null)
   const [tabPage, setTabPage] = useState(0)
@@ -2380,10 +2384,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   function startRecording() {
     recordingRecipient.current = openAskKey ? 'ask:' + openAskKey : undefined
     recordingTask.current = target
-    // 界面代理正在工作时，按说话/停止键立刻停掉它，不再等录音与转写；
-    // 待确认（question）阶段仍正常录音，方便说「允许」「拒绝」或补充窗口。
+    // 界面代理执行中（或等待确认）时，按下录音键直接停止，不录音、不做口令识别；
+    // 只有询问窗口/目录这类需要你补充信息的阶段才进入录音。
     const running = useConcierge.getState().desk.tickets.find(item =>
-      item.cua && (item.phase === 'working' || item.phase === 'queued') && !item.dismissed)
+      item.cua && !item.dismissed && (['working', 'queued', 'changing', 'stopping'].includes(item.phase) || Boolean(item.cua.approval)))
     if (running) {
       stopActiveCua(running.id)
       return
@@ -2404,7 +2408,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
   }, [desk.tickets])
   const notice = ticket?.cua && (ticket.phase === 'stopped' ? undefined : ticket.cua.approval
-    ? `下一步需要确认：${ticket.cua.approval.reason ?? ticket.cua.approval.toolName}。你可以说允许或拒绝。`
+    ? `下一步需要确认：${ticket.cua.approval.reason ?? ticket.cua.approval.toolName}。点「允许」或「拒绝」继续，或按录音键停止。`
     : ticket.phase === 'done' ? ticket.result?.trim()
     : ticket.phase === 'failed' ? ticket.notes.at(-1) : undefined)
   const recordedNotice = useRef('')
@@ -2823,7 +2827,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       : recipientTask
         ? t('islandTasks.to', { title: recipientTask.title })
         : t('islandTasks.chat')
-  const talkLabel = cuaRunning ? '停止界面操作' : listening ? '松开发送' : '按住说话'
+  const talkLabel = talkStopsCua ? '停止界面操作' : listening ? '松开发送' : '按住说话'
 
   function openKeyboard() {
     setKeyboard(true)
@@ -3405,7 +3409,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           onChange={e => { directedTicket.current = undefined; setDraft(e.target.value) }} onKeyDown={e => {
             if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) e.preventDefault()
           }} />
-      </form> : <Tooltip content={talkLabel} placement="top" disabled={voice.mode !== 'idle'}><button className="island-chat__talk" type="button" aria-pressed={listening} aria-label={talkLabel}
+      </form> : <Tooltip content={talkLabel} placement="top" disabled={!talkStopsCua && voice.mode !== 'idle'}><button className="island-chat__talk" type="button" aria-pressed={listening} aria-label={talkLabel}
+        data-stop={talkStopsCua ? 'true' : undefined}
         onKeyDown={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (!e.repeat) startRecording() } }}
         onKeyUp={e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); voice.release() } }}
         onContextMenu={e => e.preventDefault()}
@@ -3413,14 +3418,18 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         onPointerUp={e => { if (e.isPrimary) { pointerHeld.current = false; voice.release() } }} onPointerCancel={() => { pointerHeld.current = false; voice.cancel() }}
         onBlur={() => { if (voice.mode === 'listening' && !pointerHeld.current) voice.cancel() }}>
         <span className="island-chat__halo" aria-hidden="true" style={{ transform: `scale(${1 + (listening ? voice.level * .48 : 0)})` }} />
-        <Mic aria-hidden="true" />
+        {talkStopsCua ? <Square aria-hidden="true" /> : <Mic aria-hidden="true" />}
       </button></Tooltip>}
-      {activeCuaTicket && <Tooltip content="停止界面操作" placement="top">
+      {activeCuaTicket && !talkStopsCua && <Tooltip content="停止界面操作" placement="top">
         <button type="button" className="island-chat__stop" aria-label="停止界面操作" title="停止界面操作"
           onPointerDown={e => e.stopPropagation()} onClick={() => stopActiveCua(activeCuaTicket.id)}>
           <Square size={16} aria-hidden="true" />
         </button>
       </Tooltip>}
+      {cuaApprovalPending && activeCuaTicket && <>
+        <button type="button" className="island-chat__approve" onClick={() => void respondCuaApproval(activeCuaTicket.id, true)}>允许</button>
+        <button type="button" className="island-chat__deny" onClick={() => void respondCuaApproval(activeCuaTicket.id, false)}>拒绝</button>
+      </>}
       <button type="button" className="island-chat__keyboard" aria-pressed={keyboard}
         title={keyboard ? '返回按住说话' : '键盘输入'} aria-label={keyboard ? '返回按住说话' : '键盘输入'}
         onClick={() => keyboard ? setKeyboard(false) : openKeyboard()}>
