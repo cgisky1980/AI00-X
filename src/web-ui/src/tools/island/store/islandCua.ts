@@ -195,6 +195,16 @@ interface ExecutionTrace {
   deliverySteers: Set<string>
   /** 本轮已经写入软件档案的经验键（避免同一轮把确认次数刷高）。 */
   profileLessons: Set<string>
+  /** 本轮 CUA 模型引用（'local' 或远端模型 id），写入遥测便于比较本地 UIA-only 成功率。 */
+  model?: string
+  /** 是否为本地纯文本模型尝试（无截图，强制 include_screenshot:false）。 */
+  localTextOnly?: boolean
+  /** 是否已从本地回退到远端（防止循环回退）。 */
+  fallbackAttempted?: boolean
+  /** 本轮是否为本地失败后的远端回退尝试。 */
+  fallbackFromLocal?: boolean
+  /** 回退远端时复用的启动上下文。 */
+  cuaEntry?: PreparedCua
 }
 
 /**
@@ -271,6 +281,60 @@ function recordAppLessonOnce(
 function recordAppRun(processName: string | undefined, windowClass: string | undefined, run: { ok: boolean; instruction: string; outcome: string }) {
   if (!processName?.trim() || !windowClass?.trim()) return
   withAppProfile(processName, windowClass, profile => mergeProfileRun(profile, run, Date.now()))
+}
+/** 记录一次「本地纯文本（无截图）UIA-only」尝试的结果，累积到软件档案供后续判断可行性。 */
+function recordLocalUiaAttempt(processName: string | undefined, windowClass: string | undefined, result: 'ok' | 'fail' | 'fallback') {
+  if (!processName?.trim() || !windowClass?.trim()) return
+  withAppProfile(processName, windowClass, profile => {
+    const stat = profile.localUia ?? { attempts: 0, ok: 0, fallback: 0 }
+    return {
+      ...profile,
+      localUia: {
+        attempts: stat.attempts + 1,
+        ok: stat.ok + (result === 'ok' ? 1 : 0),
+        fallback: stat.fallback + (result === 'fallback' ? 1 : 0),
+      },
+      updatedAt: Date.now(),
+    }
+  })
+}
+
+/** 本轮是否已经执行过写操作（只读观察类工具不算）。 */
+function localActionTaken(trace: ExecutionTrace | undefined): boolean {
+  return Boolean(trace?.tools.some(item => !observeTool.test(item.tool)))
+}
+
+/**
+ * 本地纯文本（无截图）UIA-only 尝试失败后的远端回退：
+ * - 仅当还没有执行任何写操作时通过（避免本地已经点过/输入过导致远端重放二次副作用）；
+ * - 记录经验（软件档案 lesson + 试行统计 + run 记录）；
+ * - 同一票据只回退一次（trace.fallbackAttempted）。
+ */
+async function fallbackToRemoteIfPossible(ticket: Ticket, trace: ExecutionTrace, reason: string): Promise<boolean> {
+  if (!trace.localTextOnly || trace.fallbackAttempted) return false
+  if (localActionTaken(trace)) return false
+  const entry = trace.cuaEntry
+  if (!entry?.context || !entry.projectDir || !entry.instruction.trim()) return false
+  const current = useConcierge.getState().desk.tickets.find(t => t.id === ticket.id)
+  if (!current || current.phase === 'stopped') return false
+  trace.fallbackAttempted = true
+  const processName = trace.processName ?? current.cua?.processName
+  const windowClass = trace.windowClass
+  const shortReason = String(reason).replace(/\s+/g, ' ').trim().slice(0, 80)
+  recordAppLesson(processName, windowClass, {
+    key: 'local-uia:fallback',
+    kind: 'capability',
+    text: '本地纯文本模型（无截图）仅靠 UIA 树未完成且未执行写操作：已自动回退远端模型重试',
+  })
+  recordLocalUiaAttempt(processName, windowClass, 'fallback')
+  recordAppRun(processName, windowClass, {
+    ok: false,
+    instruction: current.cua?.instruction ?? current.request ?? entry.instruction,
+    outcome: `本地 UIA-only 未完成，回退远端：${shortReason}`,
+  })
+  log.info(`cua run ${ticket.id} local UIA-only failed, fallback to remote: ${shortReason}`)
+  await runIslandCua(ticket.id, entry, { fallbackFromLocal: true })
+  return true
 }
 /** 工具名 + 参数对应的事件类型（用于把「前台成功」记成可复用经验）。 */
 function deliveryEventKindsOf(tool: string, args: Record<string, unknown>): string[] {
@@ -410,9 +474,18 @@ function monitor(sessionId: string, ticket: Ticket) {
     const reason = trace.error || trace.timeouts.at(-1) || '执行器长时间没有返回可核验的结果'
     const message = '目标尚未核验：' + reason
     reportTelemetry(trace, 'timeout')
-    updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
-    publish(ticket, message, 'chat')
-    narrate('等了好久还没结果，我先停下来了。' + reason, { interrupt: true })
+    const finishTimeout = () => {
+      updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
+      publish(ticket, message, 'chat')
+      narrate('等了好久还没结果，我先停下来了。' + reason, { interrupt: true })
+    }
+    if (trace.localTextOnly && !trace.fallbackAttempted && !localActionTaken(trace)) {
+      void fallbackToRemoteIfPossible(ticket, trace, reason)
+        .then(switched => { if (!switched) finishTimeout() })
+        .catch(() => finishTimeout())
+      return
+    }
+    finishTimeout()
   }, remainingMs)
 }
 
@@ -426,13 +499,22 @@ function stopLoopingSession(sessionId: string, ticket: Ticket, trace: ExecutionT
   abortBrowserSession(sessionId)
   const message = `操作步骤超过 ${MAX_CUA_TOOL_CALLS} 步，疑似陷入重复操作，已停止。`
   reportTelemetry(trace, 'loop-guard')
-  updateTicket(ticket.id, t => transition({
-    ...t,
-    waiting: undefined,
-    notes: [...t.notes, message].slice(-20),
-  }, 'failed'))
-  publish(ticket, message, 'chat')
-  narrate(`操作已经超过 ${MAX_CUA_TOOL_CALLS} 步了，感觉一直在原地打转，我先停下来了。`, { interrupt: true })
+  const finishLoop = () => {
+    updateTicket(ticket.id, t => transition({
+      ...t,
+      waiting: undefined,
+      notes: [...t.notes, message].slice(-20),
+    }, 'failed'))
+    publish(ticket, message, 'chat')
+    narrate(`操作已经超过 ${MAX_CUA_TOOL_CALLS} 步了，感觉一直在原地打转，我先停下来了。`, { interrupt: true })
+  }
+  if (trace.localTextOnly && !trace.fallbackAttempted && !localActionTaken(trace)) {
+    void fallbackToRemoteIfPossible(ticket, trace, 'loop-guard')
+      .then(switched => { if (!switched) finishLoop() })
+      .catch(() => finishLoop())
+    return
+  }
+  finishLoop()
 }
 
 /**
@@ -458,6 +540,9 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     at: new Date().toISOString(),
     ticketId: trace.ticketId,
     outcome,
+    model: trace.model ?? null,
+    localTextOnly: trace.localTextOnly ?? false,
+    fallbackFromLocal: trace.fallbackFromLocal ?? false,
     workflowTimeoutMs: trace.timeoutMs,
     ...normalizeSpans(spans),
     toolCount: trace.tools.length,
@@ -1090,6 +1175,14 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     const report = readableReport(output)
     const evidenceText = typeof evidence === 'string' ? evidence : ''
     const failureNote = blocked || handoffFailure
+    const processName = trace?.processName ?? ticket.cua?.processName
+    const windowClass = trace?.windowClass
+    // 本地纯文本模型（无截图 UIA-only）失败且尚未执行写操作 → 自动回退远端一次并记录经验；
+    // 已执行过写操作时不自动重放，避免二次点击/输入等副作用。
+    if (failureNote && trace?.localTextOnly && !acted) {
+      const switched = await fallbackToRemoteIfPossible(ticket, trace, String(failureNote))
+      if (switched) return
+    }
     const checkNote = '界面操作已执行完，请你核对一下结果。'
     const softResult = report ? `${checkNote}\n${report}` : checkNote
     const verifiedResult = report || evidenceText
@@ -1132,11 +1225,22 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       { interrupt: true, maxChars: 500 },
     )
     // 本轮成败记入该软件的操作档案（下次任务注入，逐步沉淀为类似 Skill 的经验）。
-    recordAppRun(trace?.processName ?? ticket.cua?.processName, trace?.windowClass, {
+    recordAppRun(processName, windowClass, {
       ok: !failureNote,
       instruction: ticket.cua?.instruction ?? ticket.goal?.request ?? ticket.request ?? '',
       outcome: failureNote ? String(failureNote) : softDone ? softResult : (report || evidenceText || '已完成'),
     })
+    if (trace?.localTextOnly) {
+      const ok = !failureNote
+      recordLocalUiaAttempt(processName, windowClass, ok ? 'ok' : 'fail')
+      recordAppLesson(processName, windowClass, {
+        key: ok ? 'local-uia:ok' : 'local-uia:fail',
+        kind: ok ? 'success' : 'capability',
+        text: ok
+          ? '本地纯文本模型（无截图）仅靠 UIA 树完成了该窗口操作，可继续优先尝试本地 UIA-only'
+          : `本地纯文本模型（无截图）在该窗口未完成：${String(failureNote ?? '未核验').replace(/\s+/g, ' ').trim().slice(0, 80)}`,
+      })
+    }
   }
 }
 
@@ -1314,23 +1418,10 @@ function captureErrorReason(error: unknown): string {
 const CUA_PREFERRED_MODELS = ['ai00s:qwen4-35b-a3b', 'ai00s:deepseek-v4.1-flash-1214']
 
 /**
- * 岛内 CUA 操作员模型解析：
- * 显式岛内模型（`local` 或非本地）→ 主模型为逻辑 `local` 时走统一本地模型试用
- * → 引擎目录里的远端优先模型（千问4 35B 优先）→ 主模型（若非本地）
- * → 引擎目录首个云端模型 → ai00-api。
- * 本地为纯文本模型时，任务书会强制 include_screenshot:false（见 startIslandCua）。
+ * 远端 CUA 操作员模型解析（本地失败回退 / 显式远端时使用）：
+ * 引擎目录里的优先模型（千问4 35B 优先）→ 主模型（若非本地）→ 首个远端目录模型 → ai00-api。
  */
-async function resolveIslandCuaModel(): Promise<string | undefined> {
-  const explicit = islandCuaModel()
-  if (explicit === 'local') return 'local'
-  if (explicit && !isLocalEngineModel(explicit)) return explicit
-  try {
-    const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models')
-    const primary = (defaults?.primary ?? '').trim()
-    if (primary === 'local') return 'local'
-  } catch {
-    // 配置读取失败：继续按引擎目录/远端模型回退
-  }
+async function resolveIslandCuaRemoteModel(): Promise<string> {
   let catalog: string[] = []
   try {
     const { groups } = await dshSession.models('island-cua')
@@ -1352,6 +1443,25 @@ async function resolveIslandCuaModel(): Promise<string | undefined> {
   const remote = catalog.find(id => id.startsWith('ai00s:') || id === 'ai00-api')
   if (remote) return remote
   return 'ai00-api'
+}
+
+/**
+ * 岛内 CUA 操作员模型解析：
+ * 显式岛内模型（`local` 或非本地）→ 主模型为逻辑 `local` 时先试统一本地模型（无截图 UIA-only，
+ * 失败自动回退远端，见 fallbackToRemoteIfPossible）→ 远端优先模型兜底。
+ */
+async function resolveIslandCuaModel(): Promise<string | undefined> {
+  const explicit = islandCuaModel()
+  if (explicit === 'local') return 'local'
+  if (explicit && !isLocalEngineModel(explicit)) return explicit
+  try {
+    const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models')
+    const primary = (defaults?.primary ?? '').trim()
+    if (primary === 'local') return 'local'
+  } catch {
+    // 配置读取失败：继续按引擎目录/远端模型回退
+  }
+  return resolveIslandCuaRemoteModel()
 }
 
 /** 有目标窗口和工作目录时直接执行。 */
@@ -1763,7 +1873,7 @@ export async function aimIslandCuaWindow(ticketId: string): Promise<WindowContex
 }
 
 /** 门禁已通过：建会话、发任务书，进度只写回岛上票据。 */
-async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void> {
+async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fallbackFromLocal?: boolean } = {}): Promise<void> {
   const context = entry.context
   const projectDir = entry.projectDir
   if (!context || !projectDir) {
@@ -1778,7 +1888,10 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
   const text = entry.instruction
   updateTicket(ticketId, t => transition({
     ...t,
-    waiting: '正在启动界面代理…',
+    waiting: options.fallbackFromLocal ? '本地模型没做成，改用远端模型重试…' : '正在启动界面代理…',
+    notes: options.fallbackFromLocal
+      ? [...t.notes, '本地 UIA-only 未完成，自动改用远端模型重试'].slice(-20)
+      : t.notes,
     cua: t.cua ? {
       ...t.cua,
       windowTitle: context.title,
@@ -1791,7 +1904,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       scope: undefined,
     } : t.cua,
   }, 'working'))
-  narrate('好，我先准备一下界面代理')
+  if (options.fallbackFromLocal) narrate('本地模型没做成，我换远端模型再试一次', { interrupt: true })
+  else narrate('好，我先准备一下界面代理')
 
   // 引擎就绪等待必须有时限：宿主 dsh_ensure_ready = 环境自检/安装 + spawn + 180s
   // 健康等待，三段都没有总超时。引擎起不来时票据会永远停在「正在启动界面代理…」，
@@ -1853,9 +1967,11 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     }
     throw Error('等待代理启动超时，未找到本次请求的会话。')
   }
-  const cuaModel = await resolveIslandCuaModel()
+  const cuaModel = options.fallbackFromLocal
+    ? await resolveIslandCuaRemoteModel()
+    : await resolveIslandCuaModel()
   const localTextOnly = cuaModel === 'local'
-  log.info(`cua run ${ticketId} model=${cuaModel ?? 'default'} localTextOnly=${localTextOnly}`)
+  log.info(`cua run ${ticketId} model=${cuaModel ?? 'default'} localTextOnly=${localTextOnly}${options.fallbackFromLocal ? ' fallbackFromLocal=true' : ''}`)
   const createStarted = performance.now()
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
@@ -1911,6 +2027,10 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
     ticketId,
     processName: context.processName,
     windowClass: context.className,
+    model: cuaModel,
+    localTextOnly,
+    fallbackFromLocal: options.fallbackFromLocal ?? false,
+    cuaEntry: entry,
     deliverySteers: new Set(),
     profileLessons: new Set(),
     firstResponseSeen: false,
@@ -1978,6 +2098,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua): Promise<void>
       + '所有 mcp__cua_driver__get_window_state / verify_state / run_steps 的 observe 必须传 include_screenshot:false；'
       + '禁止调用 get_desktop_state 或依赖截图坐标。只能依据 UIA 树和 element_token 操作；'
       + '若 UIA 树里找不到目标、elements=0 或需要视觉判断，立即停止并说明「本地文本模型无法通过截图定位」，不要猜坐标。',
+      'UIA 树逐步精简：同一窗口重复整树读取时 max_elements/max_depth 会自动逐次收紧；'
+      + '优先传 query 关键词聚焦目标，或 since:"latest" 只看变化；看到 PARTIAL TREE 就用更具体的 query 缩小范围，不要反复全量重读。',
     ] : []),
     '操作过程：先看最新截图/界面确认要找什么和位置；每步只做一个动作并立即复读新截图/状态核验。同一位置、同一动作或相近坐标连续两次没有可见变化，必须换方法（元素标识与截图坐标互换、前台输入、快捷键、滚动、等待、关闭遮挡弹窗）；三次仍找不到或操作无效就停止并说明卡点，不要反复尝试。UIA 树 elements=0 或超时的窗口（微信/QQ 等自绘界面）直接按截图操作，不要换 timeout_ms 反复重读树；两次无变化就换方式或停止。确认目标完成后立即结束，不要继续操作。',
     '弹层与桌面坐标：若动作后主窗口截图无变化但可能打开了独立弹层（表情面板、右键菜单、下拉列表或系统对话框），不要继续重复点主窗口：调用 get_desktop_state 查看全屏弹层；点击弹层里的元素必须使用 scope:"desktop" 和全屏截图自身的像素坐标（宽高见回执 Screenshot size，如 1568×662 对应 5120×2160 屏幕），不能混用主窗口截图坐标；完成后复读主窗口确认。',

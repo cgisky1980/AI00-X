@@ -302,6 +302,8 @@ export interface CuaAppProfile {
   updatedAt: number
   lessons: CuaProfileLesson[]
   runs: CuaProfileRun[]
+  /** 本地纯文本（无截图）UIA-only 试行统计：用来判断以后能否只靠 UIA 树完成。 */
+  localUia?: { attempts: number; ok: number; fallback: number }
 }
 
 const PROFILE_LESSON_LIMIT = 8
@@ -365,6 +367,10 @@ export function formatAppProfileNote(profile: CuaAppProfile | undefined): string
   const target = [profile.processName, profile.windowClass].filter(Boolean).join(' · ')
   const parts = [`软件操作档案（${target}，按窗口类型独立沉淀并持续更新，类似该软件的操作 Skill；仅供参考，与当前界面不符时以当前观察为准；若其中记录某个事件不支持后台投递，则直接按记录走前台，优先于默认「先试后台」规则）：`]
   if (lessons.length) parts.push(...lessons.map(item => `- ${item.text}${item.hits > 1 ? `（已确认 ${item.hits} 次）` : ''}`))
+  if (profile.localUia && profile.localUia.attempts > 0) {
+    const stat = profile.localUia
+    parts.push(`本地文本模型（无截图）UIA-only 试行统计：尝试 ${stat.attempts} 次，成功 ${stat.ok} 次，回退远端 ${stat.fallback} 次`)
+  }
   if (runs.length) {
     parts.push('最近操作记录：')
     for (const run of runs) parts.push(`- ${run.ok ? '成功' : '未成功'}：${run.instruction}${run.outcome ? ` → ${run.outcome}` : ''}`)

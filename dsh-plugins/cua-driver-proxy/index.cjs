@@ -47,7 +47,7 @@ const WHITELIST = new Set([
 const SHORT = {
   list_windows: 'List top-level windows (optional app filter). Returns pid and window_id.',
   list_apps: 'List running apps with pids and window counts.',
-  get_window_state: 'Read one window: UIA element tree (element_token = <snapshot_id>:N) plus screenshot image (visible to you; pass include_screenshot:false on routine re-reads to save context). Pass pid + window_id (or target, never both). New snapshot invalidates old tokens; since:"latest" gives a cheap diff. If the tree lacks the target control, use the screenshot to locate it.',
+  get_window_state: 'Read one window: UIA element tree (element_token = <snapshot_id>:N) plus optional screenshot image (pass include_screenshot:false when you cannot read images). Pass pid + window_id (or target, never both). New snapshot invalidates old tokens; since:"latest" gives a cheap diff. Repeated full reads auto-tighten max_elements/max_depth; pass query to focus or full_output:true for the full tree. If the tree lacks the target control, use the screenshot to locate it.',
   verify_state: 'Verify window/element predicates against pid + window_id; returns satisfied/unsatisfied/unknown.',
   click: 'Left-click a control by element_token (preferred) or screenshot pixel x/y when the UIA tree lacks the target. Screenshot is scaled to long edge 1568 — use its pixel coords, never physical window pixels. Background delivery by default.',
   double_click: 'Double-click by element_token or screenshot pixel x/y (scaled long edge 1568, not physical window pixels).',
@@ -128,8 +128,77 @@ function annotateScreenshots(message) {
   return message
 }
 
+/**
+ * 逐步精简 UIA 树：同一窗口连续整树读取时，自动递减 max_elements / max_depth；
+ * 传 query / since / full_output:true 时跳过（这些本来就是定向或完整读取）。
+ */
+const UIA_READ_TIERS = [
+  { max_elements: 200, max_depth: 16 },
+  { max_elements: 120, max_depth: 12 },
+  { max_elements: 80, max_depth: 9 },
+  { max_elements: 50, max_depth: 7 },
+]
+const windowReads = new Map()
+
+function readKey(args) {
+  const target = args && args.target && typeof args.target === 'object' ? args.target : undefined
+  return `${args?.pid ?? target?.pid ?? ''}|${args?.window_id ?? target?.window_id ?? ''}`
+}
+
+function tightenReadArgs(args, key) {
+  if (!args || typeof args !== 'object') return false
+  if (args.full_output === true || typeof args.since === 'string' || typeof args.query === 'string'
+    || args.include_accessibility_tree === false) return false
+  const reads = windowReads.get(key) ?? 0
+  windowReads.set(key, reads + 1)
+  const tier = UIA_READ_TIERS[Math.min(reads, UIA_READ_TIERS.length - 1)]
+  const capInt = (value, cap) => {
+    const num = Number(value)
+    if (!Number.isFinite(num) || num <= 0) return cap
+    return Math.min(Math.trunc(num), cap)
+  }
+  args.max_elements = capInt(args.max_elements, tier.max_elements)
+  args.max_depth = capInt(args.max_depth, tier.max_depth)
+  return true
+}
+
+function shapeToolCall(msg) {
+  const { name, arguments: args } = msg.params
+  if (name === 'get_window_state') {
+    tightenReadArgs(args, readKey(args || {}))
+  } else if (name === 'run_steps' && args && typeof args === 'object') {
+    const observe = args.observe
+    if (observe && typeof observe === 'object' && !Array.isArray(observe)) {
+      const nextObserve = { ...observe }
+      if (tightenReadArgs(nextObserve, readKey({ ...args, ...nextObserve }))) {
+        args.observe = nextObserve
+      }
+    }
+  }
+}
+
+/** 单行超过 400 字符的 UIA/UID 文本截断（保留行首 element_token 与缩进），避免长名称撑爆上下文。 */
+const TEXT_LINE_MAX = 400
+function compactToolResult(msg, call) {
+  if (!call || !['get_window_state', 'verify_state', 'run_steps', 'list_windows', 'list_apps'].includes(call.name)) return msg
+  const content = msg?.result?.content
+  if (!Array.isArray(content)) return msg
+  for (let i = 0; i < content.length; i++) {
+    const item = content[i]
+    if (!item || item.type !== 'text' || typeof item.text !== 'string') continue
+    const lines = item.text.split('\n')
+    if (!lines.some(line => line.length > TEXT_LINE_MAX)) continue
+    content[i] = {
+      ...item,
+      text: lines.map(line => (line.length > TEXT_LINE_MAX ? `${line.slice(0, TEXT_LINE_MAX - 1)}…` : line)).join('\n'),
+    }
+  }
+  return msg
+}
+
 const child = spawn(driver, driverArgs, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
 let pendingToolsList = new Set()
+let pendingCalls = new Map()
 let inputBuffer = ''
 let outputBuffer = ''
 
@@ -141,23 +210,28 @@ process.stdin.on('data', chunk => {
     const line = inputBuffer.slice(0, idx).trim()
     inputBuffer = inputBuffer.slice(idx + 1)
     if (!line) continue
+    let forwardLine = line
     try {
       const msg = JSON.parse(line)
       if (msg && msg.method === 'tools/list' && msg.id != null) {
         pendingToolsList.add(msg.id)
-      } else if (msg && msg.method === 'tools/call' && msg.id != null
-        && msg.params && !WHITELIST.has(msg.params.name)) {
-        writeOut({
-          jsonrpc: '2.0',
-          id: msg.id,
-          error: { code: -32602, message: `tool ${String(msg.params.name)} is not available in this session` },
-        })
-        continue
+      } else if (msg && msg.method === 'tools/call' && msg.id != null && msg.params) {
+        if (!WHITELIST.has(msg.params.name)) {
+          writeOut({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32602, message: `tool ${String(msg.params.name)} is not available in this session` },
+          })
+          continue
+        }
+        shapeToolCall(msg)
+        pendingCalls.set(msg.id, { name: msg.params.name })
+        forwardLine = JSON.stringify(msg)
       }
     } catch {
       // 非 JSON 行原样转发给上游
     }
-    if (!child.stdin.destroyed) child.stdin.write(line + '\n')
+    if (!child.stdin.destroyed) child.stdin.write(forwardLine + '\n')
   }
 })
 process.stdin.on('end', () => {
@@ -186,7 +260,16 @@ child.stdout.on('data', chunk => {
         msg.result = { ...msg.result, tools: shapeTools(msg.result.tools) }
       }
     }
-    if (msg && msg.result) annotateScreenshots(msg)
+    if (msg && msg.result) {
+      if (msg.id != null && pendingCalls.has(msg.id)) {
+        const call = pendingCalls.get(msg.id)
+        pendingCalls.delete(msg.id)
+        compactToolResult(msg, call)
+      }
+      annotateScreenshots(msg)
+    } else if (msg && msg.id != null && pendingCalls.has(msg.id)) {
+      pendingCalls.delete(msg.id)
+    }
     writeOut(msg)
   }
 })
