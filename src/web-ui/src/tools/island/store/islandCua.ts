@@ -25,9 +25,10 @@ import { islandCuaModel, isLocalEngineModel, takeDecisionLatency } from './islan
 import { matchWindowsByMention, mentionedAppLabel, pickBestWindow } from './islandDispatchRules'
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import {
-  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, deliveryEventLabel,
-  deliveryForegroundAdvice, formatAppProfileNote, friendlyTool, isCuaStopCommand, isDeliveryHint, mergeProfileLesson,
-  mergeProfileRun, parseArgs, parseDeliveryHint, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary,
+  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, cuaBackendPreference,
+  deliveryEventLabel, deliveryForegroundAdvice, formatAppProfileNote, friendlyTool, isCuaStopCommand, isDeliveryHint,
+  mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, requiresApproval,
+  runStepsOkCount, toolActionLabel, toolNarration, toolSummary, updateVisionInference,
   type CuaAppProfile, type CuaLessonKind,
 } from './islandCuaPolicy'
 
@@ -152,6 +153,48 @@ interface ToolCallTracker {
   resolved: boolean
 }
 
+/** 脱敏工具调用样本：仅用于自动蒸馏成功配方与遥测（不存输入文本/截图内容）。 */
+interface TraceCallSample {
+  tool: string
+  ok: boolean
+  delivery?: string
+  query?: string
+  via?: 'element' | 'coords' | 'observe'
+  includeScreenshot?: boolean
+}
+
+function shortToolName(tool: string): string {
+  return tool.split('__').at(-1) ?? tool
+}
+
+function sampleToolCall(tool: string, args: Record<string, unknown>, ok: boolean): TraceCallSample {
+  const name = shortToolName(tool)
+  const sample: TraceCallSample = { tool: name, ok }
+  const delivery = typeof args.delivery_mode === 'string' ? args.delivery_mode : undefined
+  if (delivery === 'foreground' || args.foreground_fallback === true) sample.delivery = 'foreground'
+  if (typeof args.query === 'string' && args.query.trim()) {
+    sample.query = Array.from(args.query.trim()).slice(0, 24).join('')
+  }
+  if (typeof args.element_token === 'string') sample.via = 'element'
+  else if (typeof args.x === 'number' || typeof args.y === 'number') sample.via = 'coords'
+  if (name === 'get_window_state' || name === 'verify_state' || name === 'run_steps') {
+    const observe = args.observe && typeof args.observe === 'object' && !Array.isArray(args.observe)
+      ? args.observe as Record<string, unknown>
+      : undefined
+    if (observe) {
+      if (!sample.query && typeof observe.query === 'string' && observe.query.trim()) {
+        sample.query = Array.from(observe.query.trim()).slice(0, 24).join('')
+      }
+      if (typeof observe.element_token === 'string') sample.via = 'element'
+      if (typeof observe.x === 'number' || typeof observe.y === 'number') sample.via = 'coords'
+    }
+    if (name === 'get_window_state') sample.includeScreenshot = args.include_screenshot !== false
+    else if (name === 'verify_state') sample.includeScreenshot = args.include_screenshot === true
+    else sample.includeScreenshot = Boolean(observe && observe.include_screenshot === true)
+  }
+  return sample
+}
+
 interface ExecutionTrace {
   calls: Map<string, ToolCallTracker>
   revision: number
@@ -205,6 +248,8 @@ interface ExecutionTrace {
   fallbackFromLocal?: boolean
   /** 回退远端时复用的启动上下文。 */
   cuaEntry?: PreparedCua
+  /** 本轮脱敏工具调用序列（用于成功配方蒸馏与遥测 toolTrace）。 */
+  callLog: TraceCallSample[]
 }
 
 /**
@@ -282,20 +327,54 @@ function recordAppRun(processName: string | undefined, windowClass: string | und
   if (!processName?.trim() || !windowClass?.trim()) return
   withAppProfile(processName, windowClass, profile => mergeProfileRun(profile, run, Date.now()))
 }
-/** 记录一次「本地纯文本（无截图）UIA-only」尝试的结果，累积到软件档案供后续判断可行性。 */
-function recordLocalUiaAttempt(processName: string | undefined, windowClass: string | undefined, result: 'ok' | 'fail' | 'fallback') {
+/** 记录一次「本地纯文本（无截图）UIA-only」尝试的结果，累积到软件档案供路由自学习。 */
+function recordLocalUiaAttempt(processName: string | undefined, windowClass: string | undefined, result: 'ok' | 'weak' | 'fail' | 'fallback') {
   if (!processName?.trim() || !windowClass?.trim()) return
   withAppProfile(processName, windowClass, profile => {
     const stat = profile.localUia ?? { attempts: 0, ok: 0, fallback: 0 }
-    return {
+    const next = {
       ...profile,
       localUia: {
         attempts: stat.attempts + 1,
         ok: stat.ok + (result === 'ok' ? 1 : 0),
         fallback: stat.fallback + (result === 'fallback' ? 1 : 0),
+        weak: (stat.weak ?? 0) + (result === 'weak' ? 1 : 0),
       },
       updatedAt: Date.now(),
     }
+    return updateVisionInference(next)
+  })
+}
+
+/** 记录一次远端（视觉/多模态）尝试结果，用于与本地 UIA-only 对比推导路由。 */
+function recordRemoteAttempt(processName: string | undefined, windowClass: string | undefined, ok: boolean) {
+  if (!processName?.trim() || !windowClass?.trim()) return
+  withAppProfile(processName, windowClass, profile => {
+    const stat = profile.remote ?? { attempts: 0, ok: 0 }
+    return updateVisionInference({
+      ...profile,
+      remote: { attempts: stat.attempts + 1, ok: stat.ok + (ok ? 1 : 0) },
+      updatedAt: Date.now(),
+    })
+  })
+}
+
+/** 从验收成功的轮次自动蒸馏配方（脱敏）：工具序列 + 查询词 + 投递 + 是否用截图。 */
+function recordVerifiedRecipe(trace: ExecutionTrace, processName: string | undefined, windowClass: string | undefined) {
+  if (!processName?.trim() || !windowClass?.trim()) return
+  const samples = trace.callLog.filter(item => item.ok)
+  if (!samples.length) return
+  const steps = [...new Set(samples.map(item => item.tool))].slice(0, 8)
+  const queries = [...new Set(samples.map(item => item.query).filter((value): value is string => Boolean(value)))].slice(0, 2)
+  const delivery = [...new Set(samples
+    .filter(item => item.delivery)
+    .map(item => `${item.tool}:${item.delivery}`))].slice(0, 3)
+  const usedScreenshot = samples.some(item => item.includeScreenshot === true)
+  const now = Date.now()
+  withAppProfile(processName, windowClass, profile => {
+    let next = mergeRecipe(profile, { steps, queries, delivery, usedScreenshot }, now)
+    for (const query of queries) next = mergeQueryHint(next, query, now)
+    return next
   })
 }
 
@@ -475,6 +554,9 @@ function monitor(sessionId: string, ticket: Ticket) {
     const message = '目标尚未核验：' + reason
     reportTelemetry(trace, 'timeout')
     const finishTimeout = () => {
+      const processName = trace.processName ?? ticket.cua?.processName
+      if (trace.localTextOnly) recordLocalUiaAttempt(processName, trace.windowClass, 'fail')
+      else recordRemoteAttempt(processName, trace.windowClass, false)
       updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
       publish(ticket, message, 'chat')
       narrate('等了好久还没结果，我先停下来了。' + reason, { interrupt: true })
@@ -500,6 +582,9 @@ function stopLoopingSession(sessionId: string, ticket: Ticket, trace: ExecutionT
   const message = `操作步骤超过 ${MAX_CUA_TOOL_CALLS} 步，疑似陷入重复操作，已停止。`
   reportTelemetry(trace, 'loop-guard')
   const finishLoop = () => {
+    const processName = trace.processName ?? ticket.cua?.processName
+    if (trace.localTextOnly) recordLocalUiaAttempt(processName, trace.windowClass, 'fail')
+    else recordRemoteAttempt(processName, trace.windowClass, false)
     updateTicket(ticket.id, t => transition({
       ...t,
       waiting: undefined,
@@ -543,6 +628,14 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     model: trace.model ?? null,
     localTextOnly: trace.localTextOnly ?? false,
     fallbackFromLocal: trace.fallbackFromLocal ?? false,
+    toolTrace: trace.callLog.slice(-24).map(item => ({
+      tool: item.tool,
+      ok: item.ok,
+      ...(item.delivery ? { delivery: item.delivery } : {}),
+      ...(item.via ? { via: item.via } : {}),
+      ...(item.includeScreenshot !== undefined ? { includeScreenshot: item.includeScreenshot } : {}),
+      hasQuery: Boolean(item.query),
+    })),
     workflowTimeoutMs: trace.timeoutMs,
     ...normalizeSpans(spans),
     toolCount: trace.tools.length,
@@ -1022,6 +1115,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     trace.tools.push({ tool, durationMs })
     const engineFailed = Boolean(data.error) || msg?.isError === true || msg?.content?.some(c => c.isError) === true
     const failed = envelope ? !envelope.success : engineFailed
+    trace.callLog.push(sampleToolCall(tool, call.args, !failed))
     const errorText = envelope?.error?.message ?? value.trim().slice(0, 180) ?? '失败'
     if (failed) {
       const hintText = `${value}\n${errorText}`
@@ -1230,16 +1324,26 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       instruction: ticket.cua?.instruction ?? ticket.goal?.request ?? ticket.request ?? '',
       outcome: failureNote ? String(failureNote) : softDone ? softResult : (report || evidenceText || '已完成'),
     })
+    const verifiedSuccess = Boolean(evidence) && !failureNote && !error
+    const weakSuccess = softDone && !failureNote && !verifiedSuccess
+    if (trace && !trace.localTextOnly) {
+      recordRemoteAttempt(processName, windowClass, verifiedSuccess)
+    }
     if (trace?.localTextOnly) {
-      const ok = !failureNote
-      recordLocalUiaAttempt(processName, windowClass, ok ? 'ok' : 'fail')
-      recordAppLesson(processName, windowClass, {
-        key: ok ? 'local-uia:ok' : 'local-uia:fail',
-        kind: ok ? 'success' : 'capability',
-        text: ok
-          ? '本地纯文本模型（无截图）仅靠 UIA 树完成了该窗口操作，可继续优先尝试本地 UIA-only'
-          : `本地纯文本模型（无截图）在该窗口未完成：${String(failureNote ?? '未核验').replace(/\s+/g, ' ').trim().slice(0, 80)}`,
-      })
+      const result = verifiedSuccess ? 'ok' : weakSuccess ? 'weak' : 'fail'
+      recordLocalUiaAttempt(processName, windowClass, result)
+      if (result !== 'weak') {
+        recordAppLesson(processName, windowClass, {
+          key: result === 'ok' ? 'local-uia:ok' : 'local-uia:fail',
+          kind: result === 'ok' ? 'success' : 'capability',
+          text: result === 'ok'
+            ? '本地纯文本模型（无截图）仅靠 UIA 树完成了该窗口操作，可继续优先尝试本地 UIA-only'
+            : `本地纯文本模型（无截图）在该窗口未完成：${String(failureNote ?? '未核验').replace(/\s+/g, ' ').trim().slice(0, 80)}`,
+        })
+      }
+    }
+    if (verifiedSuccess && trace) {
+      recordVerifiedRecipe(trace, processName, windowClass)
     }
   }
 }
@@ -1450,14 +1554,21 @@ async function resolveIslandCuaRemoteModel(): Promise<string> {
  * 显式岛内模型（`local` 或非本地）→ 主模型为逻辑 `local` 时先试统一本地模型（无截图 UIA-only，
  * 失败自动回退远端，见 fallbackToRemoteIfPossible）→ 远端优先模型兜底。
  */
-async function resolveIslandCuaModel(): Promise<string | undefined> {
+async function resolveIslandCuaModel(processName?: string, windowClass?: string): Promise<string | undefined> {
   const explicit = islandCuaModel()
   if (explicit === 'local') return 'local'
   if (explicit && !isLocalEngineModel(explicit)) return explicit
   try {
     const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models')
     const primary = (defaults?.primary ?? '').trim()
-    if (primary === 'local') return 'local'
+    if (primary === 'local') {
+      const profile = readAppProfile(processName, windowClass)
+      if (cuaBackendPreference(profile) === 'remote') {
+        log.info(`cua backend routing -> remote from learned profile: ${processName ?? '?'}/${windowClass ?? '?'}`)
+        return resolveIslandCuaRemoteModel()
+      }
+      return 'local'
+    }
   } catch {
     // 配置读取失败：继续按引擎目录/远端模型回退
   }
@@ -1969,7 +2080,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   }
   const cuaModel = options.fallbackFromLocal
     ? await resolveIslandCuaRemoteModel()
-    : await resolveIslandCuaModel()
+    : await resolveIslandCuaModel(context.processName, context.className)
   const localTextOnly = cuaModel === 'local'
   log.info(`cua run ${ticketId} model=${cuaModel ?? 'default'} localTextOnly=${localTextOnly}${options.fallbackFromLocal ? ' fallbackFromLocal=true' : ''}`)
   const createStarted = performance.now()
@@ -2031,6 +2142,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     localTextOnly,
     fallbackFromLocal: options.fallbackFromLocal ?? false,
     cuaEntry: entry,
+    callLog: [],
     deliverySteers: new Set(),
     profileLessons: new Set(),
     firstResponseSeen: false,

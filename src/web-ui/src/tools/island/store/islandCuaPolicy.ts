@@ -295,6 +295,20 @@ export interface CuaProfileRun {
   instruction: string
   outcome: string
 }
+/** 自动蒸馏的成功操作配方（脱敏：只存工具序列/查询词/投递方式，不存输入文本与截图）。 */
+export interface CuaRecipe {
+  /** 工具短名序列，例如 get_window_state → click → type_text */
+  steps: string[]
+  /** 成功时使用的 UIA 查询关键词（截短，最多 2 个） */
+  queries: string[]
+  /** 成功轮是否使用了截图（纯 UIA 为 false） */
+  usedScreenshot?: boolean
+  /** 需要/成功使用的前台投递模式，例如 type_text:foreground */
+  delivery?: string[]
+  hits: number
+  updatedAt: number
+}
+export type CuaBackendPreference = 'local' | 'remote' | 'auto'
 export interface CuaAppProfile {
   processName: string
   /** 窗口类名：与进程名一起唯一确定一种「窗口类型」档案（QQ.exe 与微信互不混用）。 */
@@ -303,7 +317,15 @@ export interface CuaAppProfile {
   lessons: CuaProfileLesson[]
   runs: CuaProfileRun[]
   /** 本地纯文本（无截图）UIA-only 试行统计：用来判断以后能否只靠 UIA 树完成。 */
-  localUia?: { attempts: number; ok: number; fallback: number }
+  localUia?: { attempts: number; ok: number; fallback: number; weak?: number }
+  /** 远端（含截图/多模态）模型操作统计：与本地对比推导路由偏好。 */
+  remote?: { attempts: number; ok: number }
+  /** 自动蒸馏的成功配方（最多 3 条）。 */
+  recipes?: CuaRecipe[]
+  /** 高置信 UIA 查询关键词（最多 4 个）。 */
+  queryHints?: Array<{ query: string; hits: number; updatedAt: number }>
+  /** 自动推断：该窗口是否需要视觉/截图（本地 UIA-only 屡败 + 远端成功 → true）。 */
+  needsVision?: boolean
 }
 
 const PROFILE_LESSON_LIMIT = 8
@@ -351,6 +373,94 @@ export function mergeProfileRun(
   }
 }
 
+const RECIPE_LIMIT = 3
+const QUERY_HINT_LIMIT = 4
+const clipQuery = (raw: string) => Array.from(raw.replace(/\s+/g, ' ').trim()).slice(0, 24).join('')
+
+/** 合并一条 UIA 查询词提示（同词累加命中次数）。 */
+export function mergeQueryHint(profile: CuaAppProfile, rawQuery: string, now: number): CuaAppProfile {
+  const query = clipQuery(rawQuery)
+  if (query.length < 2) return profile
+  const existing = profile.queryHints ?? []
+  const hit = existing.find(item => item.query.toLowerCase() === query.toLowerCase())
+  const next = hit
+    ? existing.map(item => item === hit ? { ...item, hits: item.hits + 1, updatedAt: now } : item)
+    : [...existing, { query, hits: 1, updatedAt: now }]
+  return {
+    ...profile,
+    updatedAt: now,
+    queryHints: [...next].sort((a, b) => b.hits - a.hits || b.updatedAt - a.updatedAt).slice(0, QUERY_HINT_LIMIT),
+  }
+}
+
+/** 合并一条自动蒸馏的成功配方（同工具序列/查询词/是否用截图 视为同一配方，累加成功次数）。 */
+export function mergeRecipe(
+  profile: CuaAppProfile,
+  recipe: { steps: string[]; queries: string[]; usedScreenshot?: boolean; delivery?: string[] },
+  now: number,
+): CuaAppProfile {
+  const steps = recipe.steps.map(step => step.trim()).filter(Boolean).slice(0, 10)
+  if (!steps.length) return profile
+  const queries = [...new Set(recipe.queries.map(clipQuery).filter(query => query.length >= 2))].slice(0, 2)
+  const delivery = [...new Set((recipe.delivery ?? []).filter(Boolean))].slice(0, 3)
+  const sig = `${steps.join('>')}|${queries.join(',')}|${recipe.usedScreenshot ? 's' : 't'}`
+  const existing = profile.recipes ?? []
+  const hit = existing.find(item =>
+    `${item.steps.join('>')}|${item.queries.join(',')}|${item.usedScreenshot ? 's' : 't'}` === sig)
+  const next = hit
+    ? existing.map(item => item === hit ? { ...item, hits: item.hits + 1, updatedAt: now } : item)
+    : [...existing, {
+      steps,
+      queries,
+      ...(recipe.delivery?.length ? { delivery } : {}),
+      ...(recipe.usedScreenshot !== undefined ? { usedScreenshot: recipe.usedScreenshot } : {}),
+      hits: 1,
+      updatedAt: now,
+    }]
+  return {
+    ...profile,
+    updatedAt: now,
+    recipes: [...next].sort((a, b) => b.hits - a.hits || b.updatedAt - a.updatedAt).slice(0, RECIPE_LIMIT),
+  }
+}
+
+/**
+ * 后端路由偏好（根据软件档案统计自动学习）：
+ * - 本地 UIA-only 屡败/回退且远端有成功，或已推断 needsVision → 远端优先；
+ * - 本地 UIA-only 成功 ≥2 且成功率 ≥70% → 本地优先；
+ * - 其余 auto（按主模型选择走）。
+ */
+export function cuaBackendPreference(profile: CuaAppProfile | undefined): CuaBackendPreference {
+  if (!profile) return 'auto'
+  if (profile.needsVision) return 'remote'
+  const local = profile.localUia
+  if (!local) return 'auto'
+  const remoteOk = profile.remote?.ok ?? 0
+  if (local.attempts >= 2) {
+    const rate = local.ok / local.attempts
+    if (local.ok === 0 && (local.fallback >= 1 || (local.weak ?? 0) >= 1) && (remoteOk >= 1 || local.fallback >= 2)) {
+      return 'remote'
+    }
+    if (local.attempts >= 3 && rate < 0.4 && remoteOk >= 1) return 'remote'
+    if (local.ok >= 2 && rate >= 0.7) return 'local'
+  }
+  return 'auto'
+}
+
+/** 根据本地/远端统计刷新 needsVision 推断（本地屡败+远端成功 → 需要视觉；本地稳定成功 → 不需要）。 */
+export function updateVisionInference(profile: CuaAppProfile): CuaAppProfile {
+  const local = profile.localUia
+  if (!local || local.attempts < 2) return profile
+  const remoteOk = profile.remote?.ok ?? 0
+  if (local.ok === 0 && (local.fallback >= 1 || (local.weak ?? 0) >= 1) && remoteOk >= 1) {
+    return profile.needsVision ? profile : { ...profile, needsVision: true }
+  }
+  if (local.ok >= 2 && local.ok / local.attempts >= 0.7) {
+    return profile.needsVision === false ? profile : { ...profile, needsVision: false }
+  }
+  return profile
+}
+
 /**
  * 把某软件的操作档案压成任务书里的一段「类似 Skill 的经验」。
  *
@@ -363,13 +473,47 @@ export function formatAppProfileNote(profile: CuaAppProfile | undefined): string
     .sort((a, b) => LESSON_WEIGHT[a.kind] - LESSON_WEIGHT[b.kind] || b.hits - a.hits || b.updatedAt - a.updatedAt)
     .slice(0, PROFILE_LESSON_LIMIT)
   const runs = [...profile.runs].sort((a, b) => b.at - a.at).slice(0, 2)
-  if (!lessons.length && !runs.length) return ''
+  const hasLearningData = Boolean(
+    profile.recipes?.length
+    || profile.queryHints?.length
+    || profile.localUia?.attempts
+    || profile.remote?.attempts
+    || profile.needsVision,
+  )
+  if (!lessons.length && !runs.length && !hasLearningData) return ''
   const target = [profile.processName, profile.windowClass].filter(Boolean).join(' · ')
   const parts = [`软件操作档案（${target}，按窗口类型独立沉淀并持续更新，类似该软件的操作 Skill；仅供参考，与当前界面不符时以当前观察为准；若其中记录某个事件不支持后台投递，则直接按记录走前台，优先于默认「先试后台」规则）：`]
   if (lessons.length) parts.push(...lessons.map(item => `- ${item.text}${item.hits > 1 ? `（已确认 ${item.hits} 次）` : ''}`))
+  const preference = cuaBackendPreference(profile)
+  if (preference !== 'auto') {
+    parts.push(`后端路由建议：${preference === 'remote'
+      ? '优先远端模型（该窗口学习到需要视觉/本地 UIA-only 成功率低）'
+      : '优先本地文本模型（仅 UIA 树已验证可完成）'}`)
+  }
+  if (profile.needsVision) {
+    parts.push('视觉依赖：该窗口此前仅靠 UIA 文本树未完成成功操作，需要截图/远端多模态。')
+  }
+  const recipes = [...(profile.recipes ?? [])].sort((a, b) => b.hits - a.hits || b.updatedAt - a.updatedAt).slice(0, 2)
+  if (recipes.length) {
+    parts.push('已验证成功配方（自动蒸馏，可参考；界面变化时以当前观察为准）：')
+    for (const recipe of recipes) {
+      const bits = [`工具序列 ${recipe.steps.join(' → ')}`]
+      if (recipe.queries.length) bits.push(`常用查询词 ${recipe.queries.join(' / ')}`)
+      if (recipe.delivery?.length) bits.push(`投递 ${recipe.delivery.join(' / ')}`)
+      if (recipe.usedScreenshot !== undefined) bits.push(recipe.usedScreenshot ? '使用了截图' : '未用截图（纯 UIA）')
+      parts.push(`- ${bits.join('；')}${recipe.hits > 1 ? `（已成功 ${recipe.hits} 次）` : ''}`)
+    }
+  }
+  const queryHints = [...(profile.queryHints ?? [])].slice(0, 3)
+  if (queryHints.length) {
+    parts.push(`常用 UIA 查询词：${queryHints.map(item => item.query).join(' / ')}`)
+  }
   if (profile.localUia && profile.localUia.attempts > 0) {
     const stat = profile.localUia
-    parts.push(`本地文本模型（无截图）UIA-only 试行统计：尝试 ${stat.attempts} 次，成功 ${stat.ok} 次，回退远端 ${stat.fallback} 次`)
+    parts.push(`本地文本模型（无截图）UIA-only 试行统计：尝试 ${stat.attempts} 次，验证成功 ${stat.ok} 次，回退远端 ${stat.fallback} 次${stat.weak ? `，未核验 ${stat.weak} 次` : ''}`)
+  }
+  if (profile.remote && profile.remote.attempts > 0) {
+    parts.push(`远端模型操作统计：尝试 ${profile.remote.attempts} 次，验收通过 ${profile.remote.ok} 次`)
   }
   if (runs.length) {
     parts.push('最近操作记录：')

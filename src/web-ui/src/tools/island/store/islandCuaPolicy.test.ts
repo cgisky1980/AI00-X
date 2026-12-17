@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout,
-  deliveryEventLabel, deliveryForegroundAdvice, formatAppProfileNote, friendlyTool, isCuaStopCommand, isDeliveryHint,
-  mergeProfileLesson, mergeProfileRun, parseArgs, parseDeliveryHint, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary,
+  cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice, formatAppProfileNote, friendlyTool,
+  isCuaStopCommand, isDeliveryHint, mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs,
+  parseDeliveryHint, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary, updateVisionInference,
+  type CuaAppProfile,
 } from './islandCuaPolicy'
 
 describe('P2.2 工作流总超时表', () => {
@@ -239,5 +241,51 @@ describe('软件操作档案（类似 Skill 的经验沉淀）', () => {
     expect(note).toContain('成功')
     expect(note).toContain('未成功')
     expect(formatAppProfileNote(undefined)).toBe('')
+  })
+})
+
+describe('CUA 本地/远端路由自学习与配方蒸馏', () => {
+  it('本地 UIA-only 屡败且远端成功 → 路由远端并推断需要视觉', () => {
+    let profile: CuaAppProfile = {
+      processName: 'Weixin.exe', windowClass: 'Qt51514QWindowIcon', updatedAt: 1, lessons: [], runs: [],
+      localUia: { attempts: 2, ok: 0, fallback: 2, weak: 0 },
+      remote: { attempts: 1, ok: 1 },
+    }
+    profile = updateVisionInference(profile)
+    expect(profile.needsVision).toBe(true)
+    expect(cuaBackendPreference(profile)).toBe('remote')
+    const note = formatAppProfileNote(profile)
+    expect(note).toContain('后端路由建议：优先远端模型')
+    expect(note).toContain('视觉依赖')
+  })
+
+  it('本地 UIA-only 稳定成功 → 路由本地并取消视觉依赖', () => {
+    let profile: CuaAppProfile = {
+      processName: 'notepad.exe', windowClass: 'Notepad', updatedAt: 1, lessons: [], runs: [], needsVision: true,
+      localUia: { attempts: 3, ok: 3, fallback: 0, weak: 0 },
+    }
+    profile = updateVisionInference(profile)
+    expect(profile.needsVision).toBe(false)
+    expect(cuaBackendPreference(profile)).toBe('local')
+    expect(formatAppProfileNote(profile)).toContain('后端路由建议：优先本地文本模型')
+  })
+
+  it('成功配方与查询词去重累加并注入任务书', () => {
+    let profile: CuaAppProfile = { processName: 'QQ.exe', windowClass: 'Chrome_WidgetWin_1', updatedAt: 1, lessons: [], runs: [] }
+    profile = mergeRecipe(profile, {
+      steps: ['get_window_state', 'click', 'type_text'], queries: ['发送'], usedScreenshot: false, delivery: ['type_text:foreground'],
+    }, 10)
+    profile = mergeQueryHint(profile, '发送', 10)
+    profile = mergeRecipe(profile, {
+      steps: ['get_window_state', 'click', 'type_text'], queries: ['发送'], usedScreenshot: false, delivery: ['type_text:foreground'],
+    }, 20)
+    profile = mergeQueryHint(profile, '发送', 20)
+    expect(profile.recipes?.[0].hits).toBe(2)
+    expect(profile.queryHints?.[0].hits).toBe(2)
+    const note = formatAppProfileNote(profile)
+    expect(note).toContain('已验证成功配方')
+    expect(note).toContain('get_window_state → click → type_text')
+    expect(note).toContain('未用截图')
+    expect(note).toContain('常用 UIA 查询词：发送')
   })
 })
