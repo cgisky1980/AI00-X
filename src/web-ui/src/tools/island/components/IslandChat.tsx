@@ -1659,15 +1659,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         : Promise.resolve(false),
     ])
     let facets = rawFacets
-    // 本地规则已明确是界面操作（uiTask）时，不让小模型 facets 的误判（实测 1.7B 会把
-    // 「…并保存」判成验收指令、「只看最近几条消息」判成网页总结）抢先拦在 CUA 门外。
-    if (facets !== emptyFacets && (
-      facets.control !== 'none' || facets.pageSummary || facets.weatherCity || facets.freshFacts
-      || facets.preference !== 'none' || facets.askChoice !== 'none' || facets.clockQuestion || facets.codeSnippet
-    )) {
-      const localUiRoute = await routeIslandInput(text, intent).catch(() => undefined)
-      if (localUiRoute?.kind === 'uiTask') facets = emptyFacets
-    }
     currentFacets.current = facets
     if (!dest?.startsWith('ask:')) {
       const slot = preferenceQuestion(text)
@@ -1921,6 +1912,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const targetUrl = (pending?.kind === 'navigate' || (!pending && !answering && !materials.length))
       ? navigationUrl(text.trim(), '')
       : undefined
+    // 先在本地 JEV 语义头取意图；若语义指向桌面操作/委托/导航，小模型 facets 的
+    // pageSummary 属于误判（例如「到QQ窗口打开群看最新消息」实测被判网页总结），
+    // 不在宿主短路成「读不到当前网页正文」，交给后续决策模型按桌面操作处理。
+    const guess = targetUrl ? undefined : await classifyIslandText(routedText, currentLanguage)
+    const semanticAction = ['desktop', 'delegate', 'navigate'].includes(guess?.semantic?.label ?? '')
+    const pageSummary = facets.pageSummary && !semanticAction
+    if (facets.pageSummary && semanticAction) {
+      currentFacets.current = { ...currentFacets.current, pageSummary: false }
+    }
     // 天气问题直接查数据源：网页检索对海外/小城市天气常常只有栏目页（实测墨尔本）。
     if (facets.weatherCity && !materials.length && !targetUrl) {
       appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在查询天气：${facets.weatherCity}` })
@@ -1942,7 +1942,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 城市名不认识/数据源失败：继续走常规检索，不直接判死。
     }
     // 「总结当前网页/页面」：宿主直接走网页总结路径，不让决策模型改写成追问网址。
-    if (facets.pageSummary && !materials.length && !targetUrl) {
+    if (pageSummary && !materials.length && !targetUrl) {
       const chosen: IntentGuess = { kind: 'qa', label: '网页总结', source: 'text', confidence: 1, probabilities: {} }
       const outcome = submit(baseDesk, text, source, { request: requestId, intent: chosen, semantic: true })
       const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, false, materials, history)
@@ -1976,7 +1976,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const rawEarlyRoute = !pending && (!materials.length || Boolean(attachedWindow)) && !answering && !targetUrl
       ? await routeIslandInput(text, intent)
       : undefined
-    const earlyRoute = attachedWindow && rawEarlyRoute && rawEarlyRoute.kind !== 'uiTask' ? undefined : rawEarlyRoute
+    // 旧规则路由仅保留「已命中本地程序目录的启动/叫法/明确否定」与「带启动目标的界面操作」快速通道；
+    // 自由语义的界面操作/未找到目标一律不交给词表路由裁决，交后续 JEV/决策模型按语义判断。
+    const usableEarlyRoute = rawEarlyRoute && (
+      rawEarlyRoute.kind === 'launch' || rawEarlyRoute.kind === 'aliasSaved' || rawEarlyRoute.kind === 'notLaunch'
+      || (rawEarlyRoute.kind === 'uiTask' && Boolean(rawEarlyRoute.launch))
+    ) ? rawEarlyRoute : undefined
+    const earlyRoute = attachedWindow && usableEarlyRoute && usableEarlyRoute.kind !== 'uiTask' ? undefined : usableEarlyRoute
     const directRoute = isDirectLocalRoute(text, earlyRoute)
     if (directRoute && earlyRoute) {
       if (source === '语音') {
@@ -1992,10 +1998,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     let decision: Decision | undefined = targetUrl ? { kind: 'navigate', url: targetUrl, steps: [] } : undefined
     // 追问发生时 JEV 给出的原始 hint：补充句要按原请求的家族重新决策。
     let resolvedHint: string | undefined
-    const guess = decision ? undefined : await classifyIslandText(routedText, currentLanguage)
     let route = earlyRoute
     let decidedByModel = false
-    const freshFactsSearch = facets.freshFacts && !facets.clockQuestion && !materials.length && !facets.pageSummary && !pending
+    const freshFactsSearch = facets.freshFacts && !facets.clockQuestion && !materials.length && !pageSummary && !pending
     if (!decision) {
       if (!useTodoStore.getState().loaded) await useTodoStore.getState().load()
       const linkedTaskIds = useIslandTopicStore.getState().getTopic(turn.topicId)?.linkedTaskIds ?? []
@@ -2017,9 +2022,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         showAskCard(turn.topicId, text, question)
         return { ...clarify(question, turn.topicId), speak: true }
       }
-      if (hint === 'desktop' && !route) route = await routeIslandInput(text, intent)
-      // 本地路由已给出明确结果（含带附件时的启动/歧义/未找到）时不再问决策模型；
-      // 尤其是「打开百度」这类 navigate 不在本地启动分支里，交给导航模型。
+      // 本地路由仅保留已解析到程序目录的启动/明确否定等直接结果；桌面语义交给决策模型判定。
       const keepLocalRoute = hint === 'desktop' && isLocalRouteResult(text, route)
       // 时间/日期类问题已在上下文给出答案：直接问答，不问决策模型。
       // 实测 JEV 路由头会把「现在几点了」判成 delegate，本地决策再按家族校验拒绝、
@@ -2055,7 +2058,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       if (!decision && !answering && hint === 'search' && !pending && !keepLocalRoute) {
         decision = { kind: 'search', steps: [], query: text.trim() }
       } else if (!decision && !answering && hint === 'model' && intent?.label === 'chat' && !freshFactsSearch && !pending && !keepLocalRoute
-        && !materials.length && !facets.pageSummary && !facets.longForm && !facets.clockQuestion) {
+        && !materials.length && !pageSummary && !facets.longForm && !facets.clockQuestion) {
         // 粗路由头也认为这是聊天（chat），且没有实时事实/网页/附件/长文信号：按普通问答处理。
         // 动作类（action/tool/workbench）仍交给决策模型，保留订票追问这类缺参澄清。
         decision = { kind: 'qa', steps: [] }
@@ -2127,7 +2130,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         } else if (hint === 'projects' || hint === 'tasks') {
           decision = { kind: hint, steps: [] }
         } else if (hint === 'desktop') {
-          if (!fullLaunch(text, route) && route?.kind !== 'aliasSaved' && route?.kind !== 'uiStop') {
+          if (!fullLaunch(text, route) && route?.kind !== 'aliasSaved') {
             route = undefined
             decision = { kind: 'desktop', steps: [] }
           }
@@ -2166,7 +2169,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 已让决策模型判过时尊重其结果（search/clarify/qa），仅在模型失败回退时兜底检索。
     // 语义头判成 cancel（「订机票」这类行动请求会被它误标）时不强制检索：
     // 订票缺参数应由聊天追问补齐，检索一条「订机票」既慢又答不了。
-    if (facets.freshFacts && !facets.clockQuestion && !decidedByModel && guess?.semantic?.label !== 'cancel' && (!decision || decision.kind === 'qa') && !materials.length && !facets.pageSummary) {
+    if (facets.freshFacts && !facets.clockQuestion && !decidedByModel && guess?.semantic?.label !== 'cancel' && (!decision || decision.kind === 'qa') && !materials.length && !pageSummary) {
       decision = { kind: 'search', steps: [], query: text.trim() }
     }
     if (decision?.kind === 'search') {
@@ -2271,15 +2274,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       useTodoStore.getState().updateTask(task.id, { notes: [task.notes, text].filter(Boolean).join('\n') })
       return clarify(t('islandTasks.saved', { title: task.title }), turn.topicId)
     }
-    if (route?.kind === 'uiStop') {
+    if ((route?.kind as string | undefined) === 'uiStop') {
       const activeCua = baseDesk.tickets.find(item => item.cua && item.phase !== 'stopped' && item.phase !== 'failed' && item.phase !== 'done')
       if (activeCua) {
         await stopIslandCua(activeCua.id)
         return clarify('已停止当前界面操作；任务没有停。', turn.topicId)
       }
-      return clarify(route.message || t('islandTasks.pick'), turn.topicId)
+      return clarify((route as { message?: string } | undefined)?.message || t('islandTasks.pick'), turn.topicId)
     }
-    if (route && route.kind !== 'none') {
+    if (route && !(route.kind === 'launch' && !fullLaunch(text, route))) {
       if (source === '语音') {
         const local = localIntent(route)
         recordIslandIntent({

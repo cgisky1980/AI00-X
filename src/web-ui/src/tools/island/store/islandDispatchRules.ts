@@ -145,7 +145,13 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     return confident(confidence, chinese ? 0.90 : 0.80) ? { hint: label, reason: 'semantic-search' }
       : { hint: 'qa', reason: 'uncertain-search' }
   }
-  if (label === 'projects' || label === 'tasks' || label === 'desktop' || label === 'navigate') {
+  if (label === 'desktop') {
+    // 粗路由已判 action 且语义头 desktop 明显领先时（实测「到QQ窗口，打开群看消息？」0.66），
+    // 放宽到 0.60 交桌面操作；其余仍按 0.70。
+    const threshold = guess.label === 'action' ? 0.60 : 0.70
+    return confident(confidence, threshold) ? { hint: label, reason: 'semantic-action' } : unsure
+  }
+  if (label === 'projects' || label === 'tasks' || label === 'navigate') {
     return confident(confidence, 0.70) ? { hint: label, reason: 'semantic-action' } : unsure
   }
   if (label !== 'delegate' && label !== 'followup') return unsure
