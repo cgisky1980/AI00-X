@@ -3,7 +3,7 @@ import type { Ticket } from '../src/tools/island/store/concierge'
 import type { DshMuxFrame } from '../src/infrastructure/api/service-api/DshAPI'
 
 const mocks = vi.hoisted(() => ({
-  invoke: vi.fn(), prompt: vi.fn(), create: vi.fn(), list: vi.fn(), verify: vi.fn(), appendMessage: vi.fn(), ticket: {} as Ticket,
+  invoke: vi.fn(), prompt: vi.fn(), create: vi.fn(), list: vi.fn(), models: vi.fn(), verify: vi.fn(), appendMessage: vi.fn(), ticket: {} as Ticket,
   frame: undefined as unknown as (frame: DshMuxFrame, rpc: string) => Promise<void>,
 }))
 const storage = vi.hoisted(() => {
@@ -31,7 +31,7 @@ vi.mock('@/infrastructure/api/service-api/DshAPI', () => ({
   dshEngine: { onPhase: vi.fn().mockResolvedValue(() => {}) },
   dshSession: {
     prompt: mocks.prompt, list: mocks.list, cancel: vi.fn().mockResolvedValue(undefined),
-    models: vi.fn().mockResolvedValue({ groups: [] }),
+    models: mocks.models,
   }, dshApproval: {},
 }))
 vi.mock('@/infrastructure/plugins/workbenchRegistry', () => ({ getWorkbenchById: vi.fn() }))
@@ -61,6 +61,7 @@ beforeEach(() => {
   storage.clear()
   vi.stubGlobal('localStorage', storage)
   mocks.prompt.mockResolvedValue(undefined)
+  mocks.models.mockResolvedValue({ groups: [] })
   mocks.verify.mockRejectedValue(Error())
   mocks.ticket = { id: 't', notes: [] } as unknown as Ticket
   mocks.invoke.mockImplementation(async command => command === 'island_list_windows' ? [] : command === 'island_cua_workspace' ? 'C:/island' :
@@ -73,6 +74,11 @@ it('当前窗口已知时直接把原话交给执行器', async () => {
   expect(await startIslandCua('t', text)).toBe('started')
   expect(mocks.prompt).toHaveBeenCalledWith('session', expect.stringContaining(text), { requestId: 't' })
   expect(mocks.ticket.cua?.scope).toBeUndefined()
+})
+it('CUA 默认优先使用千问4 35B 模型', async () => {
+  mocks.models.mockResolvedValue({ groups: [{ models: [{ id: 'ai00s:deepseek-v4.1-flash-1214' }, { id: 'ai00s:qwen4-35b-a3b' }] }] })
+  expect(await startIslandCua('t', '打开当前页的第二篇文章')).toBe('started')
+  expect(mocks.create).toHaveBeenCalledWith(expect.anything(), 'island-cua', 'ai00s:qwen4-35b-a3b', expect.anything())
 })
 it('准备引擎期间停止后不会创建会话', async () => {
   const invoke = mocks.invoke.getMockImplementation()!

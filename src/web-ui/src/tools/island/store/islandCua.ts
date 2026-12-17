@@ -1310,13 +1310,27 @@ function captureErrorReason(error: unknown): string {
   return typeof value?.reason === 'string' ? value.reason : String(error)
 }
 
+/** CUA 操作员优先模型：千问4 35B 为首选，其次 DeepSeek V4.1 Flash（仍限远端强模型）。 */
+const CUA_PREFERRED_MODELS = ['ai00s:qwen4-35b-a3b', 'ai00s:deepseek-v4.1-flash-1214']
+
 /**
  * 岛内 CUA 操作员固定用远端模型（本地 Spark/RWKV 只有 32k 上下文且不适合操控桌面）：
- * 显式岛内模型（非本地）→ 主模型（若非本地）→ 引擎目录首个云端模型 → ai00-api。
+ * 显式岛内模型（非本地）→ 引擎目录里的优先模型（千问4 35B 优先）→ 主模型（若非本地）
+ * → 引擎目录首个云端模型 → ai00-api。
  */
 async function resolveIslandCuaModel(): Promise<string | undefined> {
   const explicit = islandCuaModel()
   if (explicit && !isLocalEngineModel(explicit)) return explicit
+  let catalog: string[] = []
+  try {
+    const { groups } = await dshSession.models('island-cua')
+    catalog = groups.flatMap(group => group.models.map(model => model.id))
+    for (const preferred of CUA_PREFERRED_MODELS) {
+      if (catalog.includes(preferred)) return preferred
+    }
+  } catch {
+    // 模型目录暂不可用：继续按主配置/网关入口回退
+  }
   try {
     const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models')
     const primary = (defaults?.primary ?? '').trim()
@@ -1325,17 +1339,8 @@ async function resolveIslandCuaModel(): Promise<string | undefined> {
   } catch {
     // 配置读取失败：继续按引擎目录挑云端模型
   }
-  try {
-    const { groups } = await dshSession.models('island-cua')
-    const ids = groups.flatMap(group => group.models.map(model => model.id))
-    for (const preferred of ['ai00s:deepseek-v4.1-flash-1214', 'ai00s:qwen4-35b-a3b']) {
-      if (ids.includes(preferred)) return preferred
-    }
-    const remote = ids.find(id => id.startsWith('ai00s:') || id === 'ai00-api')
-    if (remote) return remote
-  } catch {
-    // 模型目录暂不可用：回退远端网关入口
-  }
+  const remote = catalog.find(id => id.startsWith('ai00s:') || id === 'ai00-api')
+  if (remote) return remote
   return 'ai00-api'
 }
 
