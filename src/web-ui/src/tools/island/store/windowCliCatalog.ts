@@ -260,8 +260,51 @@ export function findWindowCliApp(processName?: string, windowClass?: string): Wi
   })
 }
 
+const CN_COUNT_NUMERALS: Record<string, number> = {
+  一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
+}
+
+/** 解析阿拉伯数字或「一~九十九」中文数字；无法解析返回 undefined。 */
+function parseCountToken(token: string): number | undefined {
+  const normalized = token
+    .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .trim()
+  if (/^\d+$/.test(normalized)) {
+    const value = Number(normalized)
+    return value > 0 ? value : undefined
+  }
+  if (normalized === '十') return 10
+  if (/^十[一二三四五六七八九]$/.test(normalized)) return 10 + (CN_COUNT_NUMERALS[normalized[1]] ?? 0)
+  if (/^[一二两三四五六七八九]十$/.test(normalized)) return (CN_COUNT_NUMERALS[normalized[0]] ?? 0) * 10
+  if (/^[一二两三四五六七八九]十[一二三四五六七八九]$/.test(normalized)) {
+    return (CN_COUNT_NUMERALS[normalized[0]] ?? 0) * 10 + (CN_COUNT_NUMERALS[normalized[2]] ?? 0)
+  }
+  if (normalized.length === 1 && CN_COUNT_NUMERALS[normalized] !== undefined) return CN_COUNT_NUMERALS[normalized]
+  return undefined
+}
+
+/**
+ * 从语音转写指令里提取「最近 N 条」的数量：任务书示例 args 需要覆盖脚本默认值
+ * （例如指令说「最近 2 条」时不能沿用 readGroup 默认的 limit=10）。
+ */
+export function extractRequestedMessageCount(instruction: string): number | undefined {
+  const text = (instruction ?? '').replace(/\s+/g, '')
+  if (!text) return undefined
+  const patterns = [
+    /(?:最近|最新|前)\s*([0-9０-９一二两三四五六七八九十]+)\s*(?:条|个|则|封|句)/,
+    /([0-9０-９一二两三四五六七八九十]+)\s*(?:条|则|封)\s*(?:最新|最近)?\s*(?:消息|聊天|记录)/,
+    /(?:读取|读|查看|看看|看下|看一下|看|取|列|拉)\s*(?:最近|最新)?\s*([0-9０-９一二两三四五六七八九十]+)\s*(?:条|则|封)/,
+  ]
+  for (const pattern of patterns) {
+    const match = pattern.exec(text)
+    const value = match ? parseCountToken(match[1]) : undefined
+    if (value !== undefined && value >= 1 && value <= 50) return value
+  }
+  return undefined
+}
+
 /** 从命令 usage（`recent-messages <chat> [limit=3]`）生成带占位符的示例 args，避免任务书给空 args 误导本地小模型。 */
-function exampleArgsFor(command: WindowCliCommandInfo): Record<string, unknown> {
+function exampleArgsFor(command: WindowCliCommandInfo, instruction = ''): Record<string, unknown> {
   const usage = command.usage.toLowerCase().startsWith(command.name.toLowerCase())
     ? command.usage
     : `${command.name} ${command.usage}`.trim()
@@ -301,6 +344,12 @@ function exampleArgsFor(command: WindowCliCommandInfo): Record<string, unknown> 
       }
     }
   }
+  const requested = extractRequestedMessageCount(instruction)
+  if (requested !== undefined) {
+    for (const key of ['limit', 'count', 'size']) {
+      if (key in args) args[key] = requested
+    }
+  }
   return args
 }
 
@@ -330,7 +379,8 @@ export function formatWindowCliNote(
   const hasWriteCommand = app.commands.some(command => command.risk === 'write')
   const needsWriteScript = intent === 'write' && !hasWriteCommand
   const exampleCommand = recommended ?? (needsWriteScript ? undefined : ordered[0])
-  const exampleArgs = exampleCommand ? exampleArgsFor(exampleCommand) : {}
+  const exampleArgs = exampleCommand ? exampleArgsFor(exampleCommand, instruction) : {}
+  const requestedCount = extractRequestedMessageCount(instruction)
   const lines = [
     `🪟 窗口专用 CLI（优先使用）：mcp__cua_driver__window_cli 已为当前窗口注册 ${app.name}${version}${verified}${usageStats}；`
       + `调用时传 pid=${pid}、window_id=${windowId}（可省略，代理会按已注册窗口自动匹配）。`,
@@ -349,13 +399,17 @@ export function formatWindowCliNote(
         + '\n写脚本模板（远端模型一次保存即可，不传 run）：module.exports = { sendChat: async (args, ctx) => ctx.sendChatMessage(String(args.chat || "").trim(), String(args.text || "")) }；'
         + ' commands:[{name:"send-chat", handler:"sendChat", risk:"write", args:[{name:"chat",type:"string",required:true},{name:"text",type:"string",required:true}], description:"向指定会话发送文本"}]；保存后调用 send-chat 一次（会请用户确认）。'
       : `调用示例：mcp__cua_driver__window_cli({ command: "${exampleCommand?.name ?? 'recent-messages'}", args: ${JSON.stringify(exampleArgs)}, pid: ${pid}, window_id: ${windowId} })。`,
+    requestedCount !== undefined
+      ? `用户指令要求 ${requestedCount} 条：示例 args 的 limit/count 已按 ${requestedCount} 给出，直接用，不要沿用脚本默认值；如果你改过参数重试，最终答复只能引用最后一次返回的文字。`
+      : '',
     needsWriteScript
       ? ''
       : '第一次调用就必须填好 args（必填参数从用户指令提取，例如会话名/接收人/发送内容；不能传空 {}）；脚本内部已安全处理「已打开的会话不重复点击」，无需手动再点。',
+    '语音识别（ASR）名称提示：用户指令来自语音转写，群名/联系人名可能有同音错字、漏字、多空格或口头语。把指令中的名称按原样填入 chat 即可；若脚本返回「未找到/多个相近」并列出候选标题，请用你的语言理解判断哪个最像用户说的目标，把 chat 换成候选原名重试一次；若多个候选都像或拿不准，写操作（发送/输入）必须先向用户确认，不要硬猜。',
     intent === 'write' && hasWriteCommand
       ? '写任务：直接调用★推荐写命令一次并等待用户确认；拿到返回文字立即结束并逐字引用为最终证据。'
       : '这些命令是已验证的窗口脚本，一次调用即完成读取/定位/核验，返回文字就是最终证据；'
-        + '命令失败时按返回的错误提示调整参数一次（例如换完整会话名）；本地小模型遇到缺少参数或失败最多重试一次，仍失败就立即停止并说明卡点，交给远端模型接管。',
+        + '命令失败时按返回的错误提示调整参数一次（例如从候选里换完整会话名）；本地小模型遇到缺少参数或失败最多重试一次，仍失败就立即停止并说明卡点，交给远端模型接管。',
   ].filter(Boolean)
   return lines.join('\n')
 }

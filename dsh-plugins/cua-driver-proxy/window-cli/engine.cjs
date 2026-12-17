@@ -1115,9 +1115,10 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
           const matches = exact.length ? exact : (compactExact.length ? compactExact : partial)
           if (!matches.length) {
             const titles = [...new Set(textNodes.map(node => node.name.trim()).filter(Boolean))]
-            const tail = compact(wanted).slice(-3)
-            const hints = tail ? titles.filter(title => compact(title).includes(tail)).slice(0, 5) : []
-            throw new WindowCliError(`clickText 未找到包含「${wanted}」的文本节点${hints.length ? `（可能匹配：${hints.join('、')}）` : ''}`)
+            const tail = compact(wanted).slice(-2)
+            const suggested = tail ? titles.filter(title => compact(title).includes(tail)).slice(0, 8) : []
+            const candidates = suggested.length ? suggested : titles.slice(0, 8)
+            throw new WindowCliError(`clickText 未找到包含「${wanted}」的文本节点${candidates.length ? `（当前候选：${candidates.join('、')}；指令可能来自语音识别，请用语言理解选最相似的原名作为 chat 重试）` : ''}`)
           }
           if (matches.length > 1 && !exact.length) {
             throw new WindowCliError(`clickText 匹配到多个节点：${matches.slice(0, 8).map(node => node.name).join('、')}`)

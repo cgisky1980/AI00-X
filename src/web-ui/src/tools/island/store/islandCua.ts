@@ -165,6 +165,8 @@ interface LocalTakeoverContext {
   reason: string
   actions: string[]
   acted: boolean
+  /** 本地模型最后答复摘录（仅截断文本，用于远端定位引用错结果等失败原因）。 */
+  localReply?: string
 }
 
 /** 脱敏工具调用样本：仅用于自动蒸馏成功配方/技能与遥测（不存输入文本/截图内容）。 */
@@ -182,6 +184,38 @@ interface TraceCallSample {
   key?: string
   /** type_text/set_value 的值不落盘，仅标记需要按当前指令填写。 */
   needsText?: boolean
+  /** window_cli/window_cli_save_script 调用摘要（命令名+脱敏参数，仅用于接管复盘，不进遥测）。 */
+  windowCli?: string
+}
+
+/** 把 window_cli 调用压成脱敏摘要：命令名 + 参数（文本类参数替换为 <文本>，不记录输入原文）。 */
+function summarizeWindowCliCall(name: string, args: Record<string, unknown>): string {
+  if (/window_cli_save_script$/i.test(name)) {
+    const rawCommands = Array.isArray(args.commands) ? args.commands : []
+    const names = rawCommands
+      .map(item => (item && typeof item === 'object' ? (item as { name?: unknown }).name : undefined))
+      .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
+    const runCommand = args.run && typeof args.run === 'object' && !Array.isArray(args.run)
+      ? (args.run as { command?: unknown }).command
+      : undefined
+    return `window_cli_save_script${names.length ? ` commands=[${names.join(',')}]` : ''}`
+      + `${typeof runCommand === 'string' && runCommand.trim() ? ` run=${runCommand.trim()}` : ''}`
+  }
+  const command = typeof args.command === 'string' ? args.command.trim() : ''
+  const inner = args.args && typeof args.args === 'object' && !Array.isArray(args.args)
+    ? args.args as Record<string, unknown>
+    : {}
+  const parts: string[] = []
+  for (const [key, value] of Object.entries(inner)) {
+    if (value === undefined || value === null) continue
+    if (typeof value === 'number' || typeof value === 'boolean') {
+      parts.push(`${key}=${value}`)
+    } else if (typeof value === 'string') {
+      const textArg = /^(text|message|content|input|body|reply|msg)$/i.test(key)
+      parts.push(`${key}=${textArg ? '<文本>' : clipTraceText(value, 24)}`)
+    }
+  }
+  return `window_cli ${command || '?'}${parts.length ? ` {${parts.join(' ')}}` : ''}`
 }
 
 function shortToolName(tool: string): string {
@@ -222,6 +256,9 @@ function locatorFromToken(trace: ExecutionTrace, token: string): { role?: string
 function sampleAction(trace: ExecutionTrace, tool: string, args: Record<string, unknown>, ok: boolean): TraceCallSample {
   const name = shortToolName(tool)
   const sample: TraceCallSample = { tool: name, ok }
+  if (name === 'window_cli' || name === 'window_cli_save_script') {
+    sample.windowCli = summarizeWindowCliCall(name, args)
+  }
   const delivery = typeof args.delivery_mode === 'string' ? args.delivery_mode : undefined
   if (delivery === 'foreground' || args.foreground_fallback === true) sample.delivery = 'foreground'
   if (typeof args.query === 'string' && args.query.trim()) sample.query = clipTraceText(args.query, 24)
@@ -357,6 +394,12 @@ interface ExecutionTrace {
   remoteInspects?: number
   /** 远端脚本模式已尝试保存脚本次数（硬上限 3）。 */
   remoteSaves?: number
+  /** 远端脚本模式已成功保存脚本次数（接管轮检测是否已复盘加固）。 */
+  savesOk?: number
+  /** 本轮可用窗口 CLI 应用 id（接管成功未保存时用于追加加固轮）。 */
+  windowCliAppId?: string
+  /** 接管成功后是否已调度「补一轮只保存加固」的跟随轮（防重复）。 */
+  hardeningScheduled?: boolean
   /** 本地脚本模式窗口 CLI 命令执行失败次数（达到 2 次 steer 停止交远端）。 */
   localCommandFails?: number
   /** 回退远端时复用的启动上下文。 */
@@ -755,6 +798,141 @@ async function syncWindowCliCatalogFromDisk(): Promise<void> {
   }
 }
 
+/** 接管加固跟随轮的任务书：只允许保存一次加固脚本，不重复执行业务命令。 */
+function formatHardeningBrief(
+  trace: ExecutionTrace,
+  app: WindowCliAppInfo,
+  instruction: string,
+  pid: string | number,
+  windowId: number,
+): string {
+  const ops = app.commands.map(command => `${command.name}（${command.usage}，${command.risk}）`).join('；')
+  const failure = trace.takeover
+  return [
+    '【接管复盘加固（只保存脚本，唯一任务）】',
+    `你刚才已接管并完成任务，但还没有把本次本地小模型失败复盘写回窗口 CLI 脚本。现在只调用一次 mcp__cua_driver__window_cli_save_script（pid=${pid}, window_id=${windowId}，id="${app.id}"）保存加固版本，让下次本地模型一次成功。`,
+    `当前脚本：${app.name}${app.version ? ` v${app.version}` : ''}；现有命令：${ops || '无'}。`,
+    `用户指令（语音识别 ASR）：${instruction}`,
+    failure ? `本地失败原因：${failure.reason}` : '',
+    failure?.actions.length
+      ? `本地已执行动作（脱敏）：\n${failure.actions.map((line, index) => `${index + 1}. ${line}`).join('\n')}`
+      : '',
+    failure?.localReply ? `本地模型最后答复摘录：${failure.localReply}` : '',
+    '加固要求：',
+    '① 同名命令重定义即覆盖并递增版本，未重定义的旧命令自动保留；优先修同名命令，不要丢弃或另起无关命令；',
+    '② 针对本地失败点改：更新 usage/description/args 默认值与校验、给返回文本加明确标题（含会话名与条数）、补中文错误提示；必要时新增更简单命令；',
+    '③ 用户指令来自语音识别（ASR），会话名可能不精确：脚本不要把名字写死或要求完全相等；名称找不到/多个相近时抛出列出候选标题的中文错误，由模型（本地或远端）用语言理解选最像的原名重试，不要写同音字表或相似度规则自动猜；',
+    '④ 只读/导航命令必须带 run:{command,args} 自测通过才落盘（自测失败不落盘并保留上一版，最多修正一次）；仅写命令不传 run；',
+    '⑤ 本轮只保存加固脚本：不要再调用 window_cli 执行业务命令，不要再次发送消息或输入文字；',
+    '保存成功后直接简短结束，不要重复用户结果、不要输出界面原文。',
+  ].filter(Boolean).join('\n')
+}
+
+function finishHardeningTurn(sessionId: string, reason: string) {
+  const state = hardeningTurns.get(sessionId)
+  if (!state) return
+  clearTimeout(state.timer)
+  hardeningTurns.delete(sessionId)
+  const ticket = useConcierge.getState().desk.tickets.find(t => t.id === state.ticketId)
+  if (state.saved) {
+    log.info(`cua takeover hardening done: ${state.appId} reason=${reason} ${state.saveText ?? ''}`.trim())
+    if (ticket) publish(ticket, `已复盘本地失败并加固窗口脚本：${state.saveText ?? '已保存新版本'}`, 'progress')
+    return
+  }
+  log.warn(`cua takeover hardening missing: ${state.appId} reason=${reason}`)
+  if (reason === 'timeout') void dshSession.cancel(sessionId).catch(() => {})
+  if (ticket && (reason === 'timeout' || reason === 'turn-end')) {
+    publish(ticket, '已复盘本地失败经验；本次未能自动改写窗口脚本，下次接管会继续改进。', 'progress')
+  }
+}
+
+/**
+ * 接管成功后远端未顺手保存脚本时的兜底：
+ * 在同一会话追加一个「只保存加固脚本」的短轮（最多一次），把本地失败复盘写回窗口 CLI。
+ * 不阻塞已完成的用户回执，也不允许在该轮重复执行业务命令/发送消息。
+ */
+function scheduleTakeoverHardening(sessionId: string, ticket: Ticket, trace: ExecutionTrace, instruction: string) {
+  if (trace.hardeningScheduled) return
+  const app = findWindowCliApp(trace.processName, trace.windowClass)
+  if (!app) return
+  trace.hardeningScheduled = true
+  const context = trace.cuaEntry?.context
+  const pid = context?.processId ?? ''
+  const windowId = context ? Number(context.windowId) : 0
+  const state: HardeningTurnState = {
+    ticketId: ticket.id,
+    appId: app.id,
+    startedAt: Date.now(),
+    timer: setTimeout(() => finishHardeningTurn(sessionId, 'timeout'), 45_000),
+    saves: 0,
+    saved: false,
+  }
+  hardeningTurns.set(sessionId, state)
+  publish(ticket, '正在复盘本地失败并加固窗口脚本…')
+  log.info(`cua takeover hardening scheduled: ticket=${ticket.id} app=${app.id} session=${sessionId}`)
+  void dshSession.prompt(sessionId, formatHardeningBrief(trace, app, instruction, pid, windowId), { mode: 'queue' })
+    .catch(error => {
+      if (hardeningTurns.get(sessionId) !== state) return
+      finishHardeningTurn(sessionId, `prompt-failed: ${String(error)}`)
+    })
+}
+
+/** 加固跟随轮的帧处理：只放行 window_cli_save_script，其它业务命令拒绝并 steer。 */
+function handleHardeningFrame(sessionId: string, frame: DshMuxFrame, rpcId: string) {
+  const state = hardeningTurns.get(sessionId)
+  if (!state) return
+  if (frame.type === 'approval/requested') {
+    if (/(?:^|__)window_cli_save_script$/i.test(frame.toolName)) {
+      state.saves += 1
+      if (state.saves > 2) {
+        void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
+        void dshSession.prompt(sessionId, '加固轮最多保存两次（含一次修正）；请直接简短结束。', { mode: 'steer' }).catch(() => {})
+        return
+      }
+      void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'allowed-once')
+      return
+    }
+    void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
+    void dshSession.prompt(
+      sessionId,
+      '现在只允许调用一次 window_cli_save_script 保存加固脚本；不要再次执行业务命令或发送消息。保存后直接简短结束。',
+      { mode: 'steer' },
+    ).catch(() => {})
+    return
+  }
+  if (frame.type !== 'session/event') return
+  const event = frame.event
+  if (event.type === 'tool/call') {
+    const name = String((event.data as { name?: string } | undefined)?.name ?? '')
+    if (name && /(?:^|__)window_cli$/i.test(name)) {
+      void dshSession.prompt(
+        sessionId,
+        '现在只允许调用一次 window_cli_save_script 保存加固脚本，不要再调用 window_cli 执行业务命令；保存后直接简短结束。',
+        { mode: 'steer' },
+      ).catch(() => {})
+    }
+    return
+  }
+  if (event.type === 'tool/result') {
+    const data = event.data as {
+      error?: unknown
+      message?: { content?: Array<{ type?: string; text?: string; isError?: boolean }> }
+    }
+    const msg = data?.message
+    const value = (msg?.content ?? []).filter(c => c?.type === 'text').map(c => c?.text ?? '').join('\n')
+    const failed = Boolean(data?.error) || msg?.content?.some(c => c?.isError === true)
+    if (!failed && /已保存窗口 CLI 脚本：/.test(value)) {
+      state.saved = true
+      const saved = /已保存窗口 CLI 脚本：([^\n]+)/.exec(value)?.[1]?.trim()
+      state.saveText = saved ? clipTraceText(saved, 160) : undefined
+      log.info(`cua takeover hardening saved: ${state.appId}`)
+      void syncWindowCliCatalogFromDisk()
+    }
+    return
+  }
+  if (event.type === 'turn/end') finishHardeningTurn(sessionId, 'turn-end')
+}
+
 /** 常被模型误当成 window_cli 命令的脚本内 helper 名（实际只能在脚本里用 ctx.xxx 调用）。 */
 const HELPER_COMMAND_NAMES = new Set([
   'panemessages', 'panelines', 'clicktext', 'openconversation', 'sendchatmessage',
@@ -773,6 +951,10 @@ function localActionTaken(trace: ExecutionTrace | undefined): boolean {
 function formatLocalAttemptActions(trace: ExecutionTrace): string[] {
   const lines: string[] = []
   for (const sample of trace.callLog.slice(-16)) {
+    if (sample.windowCli) {
+      lines.push(`${sample.windowCli}${sample.ok ? '' : ' 失败'}`)
+      continue
+    }
     if (sample.tool === 'run_steps') {
       if (sample.query) lines.push(`run_steps(observe query=${sample.query})`)
       continue
@@ -829,9 +1011,15 @@ async function fallbackToRemoteIfPossible(ticket: Ticket, trace: ExecutionTrace,
     outcome: `本地 UIA-only 未完成，交回远端接管：${shortReason.slice(0, 70)}`,
   })
   log.info(`cua run ${ticket.id} local UIA-only failed, remote takeover: acted=${acted} reason=${shortReason}`)
+  const localReply = clipTraceText(current.cua?.liveText ?? '', 240)
   await runIslandCua(ticket.id, entry, {
     fallbackFromLocal: true,
-    takeover: { reason: shortReason, actions: formatLocalAttemptActions(trace), acted },
+    takeover: {
+      reason: shortReason,
+      actions: formatLocalAttemptActions(trace),
+      acted,
+      ...(localReply ? { localReply } : {}),
+    },
   })
   return true
 }
@@ -879,6 +1067,21 @@ interface CuaSpans {
   total_ms?: number
 }
 const traces = new Map<string, ExecutionTrace>()
+
+/**
+ * 接管成功后远端没有顺手保存脚本时的「加固跟随轮」状态。
+ * 跟随轮复用同一会话，只允许调用一次 window_cli_save_script，不改写已完成的票据结果。
+ */
+interface HardeningTurnState {
+  ticketId: string
+  appId: string
+  startedAt: number
+  timer: ReturnType<typeof setTimeout>
+  saves: number
+  saved: boolean
+  saveText?: string
+}
+const hardeningTurns = new Map<string, HardeningTurnState>()
 /** P1.5：验收观察窗保留条数。 */
 const OBSERVATION_KEEP = 8
 /** 较早观察的单边保留长度（头 + 尾各这么多）。 */
@@ -942,6 +1145,11 @@ function resumeCalls(sessionId: string, ticket: Ticket, trace: ExecutionTrace | 
  */
 function forgetSession(id: string, outcome = 'stopped') {
   watched.delete(id)
+  const hardening = hardeningTurns.get(id)
+  if (hardening) {
+    clearTimeout(hardening.timer)
+    hardeningTurns.delete(id)
+  }
   const trace = traces.get(id)
   clearTimeout(trace?.timer)
   clearCallTimers(trace)
@@ -1445,6 +1653,10 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     markSubscribed(sessionId)
     return
   }
+  if (hardeningTurns.has(sessionId)) {
+    handleHardeningFrame(sessionId, frame, rpcId)
+    return
+  }
   if (!watched.has(sessionId)) return
   const ticket = ticketOf(sessionId)
   if (!ticket) return
@@ -1731,6 +1943,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       // 工具回执即时回显：waiting 写当前动作，progressSteps 留最近 8 步。
       const summary = envelope?.summary?.trim() || toolSummary(tool, call.args)
       if (/(?:^|__)window_cli_save_script$/i.test(tool)) {
+        trace.savesOk = (trace.savesOk ?? 0) + 1
         const evolved = /已保存窗口 CLI 脚本：([^\s（(]+)(?:（([^）]*)）)?/.exec(value)
         log.info(`cua window cli evolved: ${evolved ? `${evolved[1]} ${evolved[2] ?? ''}`.trim() : 'script saved'}`)
       }
@@ -1918,9 +2131,12 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     if (verifiedSuccess && trace) {
       recordVerifiedRecipe(trace, processName, windowClass, instruction, evidenceText)
       // 远端验收成功（含本地失败后的远端接管）→ 后台让远端总结/复盘经验，供下次本地带经验试跑；
-      // 窗口 CLI 脚本由远端模型在执行过程中通过 window_cli_save_script 直接写盘（已验收的脚本即最终版）。
+      // 接管轮若远端没有顺手保存加固脚本，再追加一个「只保存加固」的跟随轮（不阻塞回执）。
       if (!trace.localTextOnly) {
         scheduleRemoteExperienceSummary(trace, processName, windowClass, instruction, evidenceText)
+        if (trace.fallbackFromLocal && trace.takeover && !(trace.savesOk ?? 0) && trace.windowCliAppId) {
+          scheduleTakeoverHardening(sessionId, ticket, trace, instruction)
+        }
       }
     } else if (weakExperience && trace && !trace.localTextOnly) {
       // 验收超时/不可用但执行无报错：沉淀弱经验（查询词/配方/案例/技能，不写证据、不触发远端总结）。
@@ -2818,14 +3034,16 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     Number(context.windowId),
     text,
   )
+  const cliApp = windowCliNote ? findWindowCliApp(context.processName, context.className) : undefined
+  if (cliApp) trace.windowCliAppId = cliApp.id
   // 窗口 CLI 已可用时不再注入旧的手动 UIA 指南/案例（会误导本地小模型去 inspect/手写步骤）。
   const appProfileNote = windowCliNote ? '' : formatAppProfileNote(windowProfile, text)
   const cliNote = windowCliNote || `🪟 窗口专用 CLI：本会话只提供 mcp__cua_driver__window_cli 与 mcp__cua_driver__window_cli_save_script；`
     + `目标窗口 pid=${context.processId}、window_id=${Number(context.windowId)}。`
     + `需要观察界面时先调用 window_cli({ command:"inspect", args:{ query? 或 pane?, max_elements?, max_depth? }, pid, window_id }) 读取聚焦 UIA 文本（必须带 query 或 pane；会话列表只返回标题）。`
   const modeNote = localTextOnly
-    ? '本地小模型模式：不要写脚本，不要调用 window_cli_save_script/inspect 或其他未列出的命令；优先调用上面标注「★ 推荐命令」的 window_cli 命令一次（写命令会请用户确认），args 必填参数必须从用户指令提取填好（禁止传空 {}），pid/window_id 用上面的值。拿到返回文字立即结束并逐字引用为最终证据（单独一行「已核验：…」）；返回缺少参数就修正参数重试一次，连续两次失败或标记「没有写命令」/没有合适命令就立即停止并说明卡点，交给远端模型接管。'
-    : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击、会话名忽略空格匹配）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。'
+    ? '本地小模型模式：不要写脚本，不要调用 window_cli_save_script/inspect 或其他未列出的命令；优先调用上面标注「★ 推荐命令」的 window_cli 命令一次（写命令会请用户确认），args 必填参数必须从用户指令提取填好（禁止传空 {}），pid/window_id 用上面的值。拿到返回文字立即结束并逐字引用为最终证据（单独一行「已核验：…」）；返回缺少参数就修正参数重试一次，连续两次失败或标记「没有写命令」/没有合适命令就立即停止并说明卡点，交给远端模型接管。用户指令来自语音识别（ASR），群名/人名可能有同音错字、漏字、多空格或口头语：把指令里的名称按原样填入 chat，若命令报未找到/多个相近并列出候选标题，用你的语言理解判断哪个最像用户说的目标，把 chat 换成候选原名重试一次；多个候选都像或拿不准时（尤其写操作）先停止并向用户确认，不要硬猜。若你调用过多次命令，最终答复只能引用最后一次返回的文字，绝不能引用更早一次的结果。'
+    : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击、会话名忽略空格匹配）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。用户指令来自语音识别（ASR），群名/联系人名可能有同音错字、漏字、多空格或口头语：需要定位会话时，用你的语言理解把指令里的名称与界面真实标题（可 inspect({pane:"会话列表"}) 查看）对应起来；拿不准时列候选或向用户确认，写操作绝不在歧义时硬猜。脚本不要把会话名写死，把 args.chat 传给 ctx.openConversation/ctx.sendChatMessage；不要自己写同音字表或相似度规则去猜名称，名称无法匹配时让脚本抛出列出候选标题的中文错误，由模型判断选择。若任务书含「接管说明」，本轮预算放宽到 ≤5 步：完成用户任务并核验后，必须再调用 1 次 window_cli_save_script 按接管说明加固脚本（只读/导航带 run 自测，仅写命令不传 run，保存后不要再执行写命令）。'
   const brief = [
     `用户指令：${text}`,
     ...(ticket.handoff ? ['本轮仅负责获取材料，最终交付由后续工作台处理。请在回复中完整给出读取的材料。'] : []),
@@ -2843,8 +3061,17 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
       + (options.takeover.actions.length
         ? `\n本地已执行动作记录（脱敏，仅供判断当前状态）：\n${options.takeover.actions.map((line, index) => `${index + 1}. ${line}`).join('\n')}`
         : '')
+      + (options.takeover.localReply
+        ? `\n本地模型最后答复摘录（仅供定位失败，勿当作事实）：${options.takeover.localReply}`
+        : '')
       + (windowCliNote
-        ? '\n修复优先：已有命令若失败/过时，优先修复并保存同名命令的新版本（自测通过后版本递增，未重定义的旧命令会自动保留），不要另起新脚本或丢弃已有命令；写任务缺少写命令时，用 ctx.sendChatMessage(chat,text) 写一行写命令脚本（不传 run，保存后调用一次并请用户确认）。全程最少步骤：最多 1 次 inspect → 1 次保存 → 1 次调用。'
+        ? '\n接管硬性收尾（必须执行）：完成并核验用户任务后，必须调用一次 mcp__cua_driver__window_cli_save_script 复盘加固窗口 CLI 脚本，让下次本地小模型更容易一次成功。'
+          + '要求：① 针对上面的本地失败原因/动作记录修正：把指令里的数量写入 usage 与 args 默认值、返回文本加明确标题（含会话名与条数，避免本地混用不同参数的旧结果）、补参数校验与中文错误提示、必要时新增更简单命令；'
+          + '② 用户指令来自语音识别（ASR），脚本不要把会话名写死或要求完全相等：名称不匹配时抛出列出候选标题的中文错误，由模型（本地或远端）用语言理解选择最像的原名重试，不要写同音字表/相似度规则去自动猜；'
+          + '③ 同名命令重定义即覆盖并递增版本，未重定义的旧命令自动保留（备份到 history/），不要重写无关命令；'
+          + '④ 只读/导航命令必须带 run:{command,args} 自测通过才落盘（自测失败保留上一版，最多修正重写一次）；仅写命令不传 run；写任务缺少写命令时先用 ctx.sendChatMessage(chat,text) 写一行写命令脚本（不传 run），保存后调用一次并请用户确认；'
+          + '⑤ 若本次执行过写操作（发送/输入），保存加固脚本后不要再次调用写命令，避免重复发送。'
+          + '\n步骤预算（接管轮 ≤5 次工具调用）：已有命令能完成就直接调用一次完成任务，随后 1 次 window_cli_save_script 加固，再给最终答复；缺少命令时最多 1 次 inspect → 1 次保存（如创建写命令）→ 1 次调用并请用户确认 → 1 次加固保存。'
         : ''),
     ] : []),
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),
