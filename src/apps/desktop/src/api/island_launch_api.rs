@@ -404,12 +404,27 @@ pub struct WindowCliCommandInfo {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WindowCliStats {
+    pub calls: u64,
+    pub ok: u64,
+    pub fails: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_command: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WindowCliAppInfo {
     pub id: String,
     pub name: String,
     pub processes: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub window_classes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    pub verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stats: Option<WindowCliStats>,
     pub commands: Vec<WindowCliCommandInfo>,
 }
 
@@ -470,11 +485,45 @@ pub async fn window_cli_list_apps() -> Result<Vec<WindowCliAppInfo>, String> {
                             .and_then(|item| item.as_str())
                             .unwrap_or("read")
                             .to_lowercase();
-                        let usage = cmd
+                        let mut signature_parts = Vec::new();
+                        if let Some(args) = cmd.get("args").and_then(|item| item.as_array()) {
+                            for arg in args {
+                                let Some(arg_name) = arg.get("name").and_then(|item| item.as_str())
+                                else {
+                                    continue;
+                                };
+                                let required = arg
+                                    .get("required")
+                                    .and_then(|item| item.as_bool())
+                                    .unwrap_or(false);
+                                if required {
+                                    signature_parts.push(format!("<{arg_name}>"));
+                                } else if let Some(default) = arg.get("default") {
+                                    let default_text = default
+                                        .as_str()
+                                        .map(|text| text.to_string())
+                                        .unwrap_or_else(|| default.to_string());
+                                    signature_parts.push(format!("[{arg_name}={default_text}]"));
+                                } else {
+                                    signature_parts.push(format!("[{arg_name}]"));
+                                }
+                            }
+                        }
+                        let canonical = if signature_parts.is_empty() {
+                            name.clone()
+                        } else {
+                            format!("{name} {}", signature_parts.join(" "))
+                        };
+                        let raw_usage = cmd
                             .get("usage")
                             .and_then(|item| item.as_str())
-                            .unwrap_or(&name)
-                            .to_string();
+                            .map(|text| text.trim())
+                            .unwrap_or("");
+                        let usage = if raw_usage.to_lowercase().starts_with(&name.to_lowercase()) {
+                            raw_usage.to_string()
+                        } else {
+                            canonical
+                        };
                         let description = cmd
                             .get("description")
                             .and_then(|item| item.as_str())
@@ -493,11 +542,39 @@ pub async fn window_cli_list_apps() -> Result<Vec<WindowCliAppInfo>, String> {
         if commands.is_empty() || processes.is_empty() {
             continue;
         }
+        let version = value
+            .pointer("/source/version")
+            .and_then(|item| item.as_u64());
+        let verified = value
+            .pointer("/source/verified")
+            .and_then(|item| item.as_bool())
+            .unwrap_or(false);
+        let stats = std::fs::read_to_string(entry.path().join("stats.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .map(|stats| WindowCliStats {
+                calls: stats
+                    .get("calls")
+                    .and_then(|item| item.as_u64())
+                    .unwrap_or(0),
+                ok: stats.get("ok").and_then(|item| item.as_u64()).unwrap_or(0),
+                fails: stats
+                    .get("fails")
+                    .and_then(|item| item.as_u64())
+                    .unwrap_or(0),
+                last_command: stats
+                    .get("lastCommand")
+                    .and_then(|item| item.as_str())
+                    .map(|text| text.to_string()),
+            });
         out.push(WindowCliAppInfo {
             id: id.to_string(),
             name,
             processes,
             window_classes,
+            version,
+            verified,
+            stats,
             commands,
         });
     }

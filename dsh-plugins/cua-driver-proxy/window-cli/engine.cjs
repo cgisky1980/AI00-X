@@ -130,23 +130,92 @@ function scriptRisk(declared, script) {
   return 'read'
 }
 
-/** 去掉 QQ 等聊天窗口的「会话列表」子树，避免无关会话预览泄露给模型/触发上游内容检查。 */
-function stripConversationPane(text) {
+/** 聊天窗口「会话列表」Pane 的识别（QQ 等）；只保留会话标题，剥离消息预览避免泄露/触发上游内容检查。 */
+const CONVERSATION_PANE = /会话列表|conversation\s*list|chat\s*list/i
+
+function paneNames(tree) {
+  return [...new Set(tree.all.filter(node => node.role === 'Pane' && node.name).map(node => node.name))]
+}
+
+function requirePane(tree, paneName) {
+  const range = findPaneRange(tree, paneName)
+  if (range) return range
+  const names = paneNames(tree)
+  throw new WindowCliError(`未找到 Pane「${paneName}」${names.length ? `（可用 Pane：${names.join('、')}）` : ''}`)
+}
+
+function escapeTreeName(text) {
+  return String(text ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+}
+
+/**
+ * 压缩会话列表：把每个会话行折叠成 `- Text "会话名"`，去掉时间、未读数与消息预览。
+ * 输出仍是合法的 UIA 文本行，模型/脚本用 parseTree + paneLines("会话列表") 可继续按名查找。
+ */
+function compactConversationPane(text) {
   const source = String(text ?? '')
+  if (!CONVERSATION_PANE.test(source)) return source
   const lines = source.split(/\r?\n/)
-  const start = lines.findIndex(line => /^\s*-\s+Pane\s+"会话列表"/.test(line))
-  if (start < 0) return source
-  const indent = (lines[start].match(/^\s*/) || [''])[0].length
+  const paneIndex = lines.findIndex(line => {
+    const match = /^\s*-\s+(?:\[\d+\]\s+)?Pane\s+"([^"]+)"/.exec(line)
+    return Boolean(match && CONVERSATION_PANE.test(match[1]))
+  })
+  if (paneIndex < 0) return source
+  const paneIndent = (lines[paneIndex].match(/^\s*/) || [''])[0].length
   let end = lines.length
-  for (let i = start + 1; i < lines.length; i++) {
+  for (let i = paneIndex + 1; i < lines.length; i++) {
     if (!lines[i].trim()) continue
     const lineIndent = (lines[i].match(/^\s*/) || [''])[0].length
-    if (lineIndent <= indent) {
+    if (lineIndent <= paneIndent) {
       end = i
       break
     }
   }
-  return [...lines.slice(0, start + 1), ...lines.slice(end)].join('\n')
+  const blockTree = parseTree(lines.slice(paneIndex, end).join('\n'))
+  const paneNode = blockTree.all.find(node => node.role === 'Pane' && CONVERSATION_PANE.test(node.name))
+  if (!paneNode) return source
+  const nodes = blockTree.all.slice(blockTree.all.indexOf(paneNode) + 1)
+  if (!nodes.length) return source
+  const indents = [...new Set(nodes.map(node => node.indent))].sort((a, b) => a - b)
+  let rowIndent = indents[0]
+  if (nodes.filter(node => node.indent === rowIndent).length === 1 && indents.length > 1) rowIndent = indents[1]
+  const titles = []
+  let current = []
+  const flush = () => {
+    if (!current.length) return
+    const firstText = current.find(node => node.role === 'Text' && node.name.trim())
+    if (firstText) titles.push(firstText.name.trim())
+    current = []
+  }
+  for (const node of nodes) {
+    if (node.indent === rowIndent) {
+      flush()
+      current.push(node)
+    } else if (node.indent > rowIndent) {
+      current.push(node)
+    } else {
+      flush()
+    }
+  }
+  flush()
+  if (!titles.length) return source
+  const childIndent = ' '.repeat(paneIndent + 2)
+  const summary = titles.map(title => `${childIndent}- Text "${escapeTreeName(title)}"`)
+  return [...lines.slice(0, paneIndex + 1), ...summary, ...lines.slice(end)].join('\n')
+}
+
+/** 脚本结果里出现原始 UIA 树时拒绝返回（会带出无关内容并触发上游内容检查 400）。 */
+const RAW_TREE_LINE = /^\s*-\s+(?:\[\d+\]\s+)?[A-Za-z][\w-]*\s+"/
+function guardScriptOutput(text) {
+  const value = String(text ?? '')
+  const lines = value.split(/\r?\n/)
+  if (lines.length >= 6 && lines.filter(line => RAW_TREE_LINE.test(line)).length >= 5) {
+    throw new WindowCliError(
+      '脚本输出包含原始 UIA 树（会泄露无关内容并触发上游内容检查 400）。'
+      + '请只返回目标会话/控件的紧凑文本，例如用 ctx.paneMessages("消息列表", {limit}) 或 ctx.paneLines("列表", {limit}) 取尾部后再返回。',
+    )
+  }
+  return value
 }
 
 function sanitizeScriptArg(raw) {
@@ -390,6 +459,55 @@ function matchWindowApp(apps, windowAppName) {
   return null
 }
 
+/** 脚本调用统计（DSH_HOME/window-cli/apps/<id>/stats.json）：给前端/自进化判断命中与失败。 */
+function readStats(dir) {
+  try {
+    const file = path.join(dir, 'stats.json')
+    if (!fs.existsSync(file)) return null
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (!parsed || typeof parsed !== 'object') return null
+    return {
+      version: Number(parsed.version) || 0,
+      calls: Number(parsed.calls) || 0,
+      ok: Number(parsed.ok) || 0,
+      fails: Number(parsed.fails) || 0,
+      ...(typeof parsed.lastCommand === 'string' ? { lastCommand: parsed.lastCommand } : {}),
+      ...(typeof parsed.lastError === 'string' ? { lastError: parsed.lastError } : {}),
+      ...(Number(parsed.lastAt) ? { lastAt: Number(parsed.lastAt) } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeStats(dir, stats) {
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'stats.json'), JSON.stringify(stats, null, 2))
+  } catch {
+    // 统计只用于展示/自进化参考，写失败不影响命令执行。
+  }
+}
+
+function recordScriptStats(app, commandName, ok, errorMessage) {
+  // 保存前自测（pendingSave）不写盘，避免未通过自测的草稿留下目录/统计。
+  if (!app?.dir || app.pendingSave === true) return
+  if (!fs.existsSync(app.dir)) return
+  const stats = readStats(app.dir) ?? { version: 0, calls: 0, ok: 0, fails: 0 }
+  stats.calls += 1
+  if (ok) {
+    stats.ok += 1
+    delete stats.lastError
+  } else {
+    stats.fails += 1
+    if (errorMessage) stats.lastError = clip(errorMessage, 200)
+  }
+  stats.lastCommand = commandName
+  stats.lastAt = Date.now()
+  stats.version = Number(app.manifest?.source?.version) || stats.version || 0
+  writeStats(app.dir, stats)
+}
+
 function createWindowCli({ baseDir, callUpstream, env = process.env }) {
   const { apps, warnings } = loadApps(baseDir, env)
   for (const warning of warnings) process.stderr.write(`cua-driver-proxy window-cli: ${warning}\n`)
@@ -402,7 +520,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     const lines = [
       'Run a registered per-window CLI command (script or macro over the target window UIA tree: read + locate + act + verify in one call).',
       'Args: { command, args?, pid?, window_id?, app? }. pid/window_id identify the target window; app (manifest id or process name) is auto-detected from pid when omitted.',
-      'Built-in command for any window: inspect (args: query? OR pane?, max_elements=800, max_depth=30) returns a focused slice of the window UIA text tree (read-only, no screenshot); pass query to match rows or pane:"PaneName" for that pane subtree. Bare inspect without query/pane is rejected.',
+      'Built-in command for any window: inspect (args: query? OR pane?, max_elements=800, max_depth=30) returns a focused slice of the window UIA text tree (read-only, no screenshot); pass query to match rows or pane:"PaneName" for that pane subtree (conversation-list panes are compacted to titles only). Bare inspect without query/pane is rejected.',
       'Raw cua-driver tools are NOT exposed directly; all desktop actions go through window_cli commands. read/navigate commands are auto-approved; write commands need user approval.',
     ]
     if (apps.size) {
@@ -411,7 +529,9 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         const commands = [...app.commands.values()]
           .map(command => `${command.name}(${command.args?.map(arg => `${arg.name}${arg.required ? '*' : (arg.default !== undefined ? `=${arg.default}` : '?')}`).join(',') || ''})=${command.risk}`)
           .join(' | ')
-        lines.push(`- ${app.id} [${app.processes.join(',')}]: ${commands}`)
+        const version = Number(app.manifest?.source?.version) || 0
+        const tag = version ? ` v${version}${app.manifest?.source?.verified ? ' 已自测' : ''}` : ''
+        lines.push(`- ${app.id}${tag} [${app.processes.join(',')}]: ${commands}`)
       }
     } else {
       lines.push('Registered: none')
@@ -537,7 +657,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     const requestedId = typeof request.id === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/i.test(request.id.trim())
       ? request.id.trim().toLowerCase()
       : ''
-    let base = processApp || (requestedId ? [...apps.values()].find(item => item.id === requestedId) || null : null)
+    const base = processApp || (requestedId ? [...apps.values()].find(item => item.id === requestedId) || null : null)
     const processId = processName ? processName.replace(/\.exe$/i, '').replace(/[^a-z0-9_-]/g, '') : ''
     const id = processApp?.id || requestedId || processId
     if (!id) throw new WindowCliError('无法确定窗口 CLI 应用 id（请传 id 或确保目标窗口可被 list_windows 列出）')
@@ -570,9 +690,12 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       const description = typeof rawCommand.description === 'string' && rawCommand.description.trim()
         ? rawCommand.description.trim().slice(0, 160)
         : name
-      const usage = typeof rawCommand.usage === 'string' && rawCommand.usage.trim()
-        ? rawCommand.usage.trim().slice(0, 120)
-        : `${name}${args.length ? ' ' + args.map(item => `${item.name}${item.required ? ` <${item.name}>` : ''}`).join(' ') : ''}`
+      const signature = args
+        .map(item => (item.required ? `<${item.name}>` : (item.default !== undefined ? `[${item.name}=${item.default}]` : `[${item.name}]`)))
+        .join(' ')
+      const canonicalUsage = signature ? `${name} ${signature}` : name
+      const rawUsage = typeof rawCommand.usage === 'string' ? rawCommand.usage.trim() : ''
+      const usage = (rawUsage.toLowerCase().startsWith(name.toLowerCase()) ? rawUsage : canonicalUsage).slice(0, 120)
       manifestCommands.push({ name, risk, description, usage, args, handler })
     }
     if (!manifestCommands.length) {
@@ -594,6 +717,78 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     const appName = typeof request.name === 'string' && request.name.trim()
       ? request.name.trim().slice(0, 40)
       : (base?.manifest?.name || id.toUpperCase())
+    const dir = path.join(windowCliDataDir(env), 'apps', id)
+    let prevVersion = Number(base?.manifest?.source?.version) || 0
+    try {
+      const prevManifestPath = path.join(dir, 'manifest.json')
+      if (fs.existsSync(prevManifestPath)) {
+        const prevManifest = JSON.parse(fs.readFileSync(prevManifestPath, 'utf8'))
+        prevVersion = Math.max(prevVersion, Number(prevManifest?.source?.version) || 0)
+      }
+    } catch {
+      // 旧清单损坏时按 0 计，新版本覆盖。
+    }
+    const version = prevVersion + 1
+    // 与磁盘加载同构：保留内置声明式命令，新脚本同名命令覆盖；脚本命令只保留本脚本实现的。
+    const mergedCommands = new Map(
+      base ? [...base.commands].filter(([, command]) => Array.isArray(command.steps) && command.steps.length > 0) : [],
+    )
+    for (const command of manifestCommands) mergedCommands.set(command.name, command)
+    const candidate = {
+      id,
+      dir,
+      manifest: {
+        ...(base?.manifest ?? {}),
+        id,
+        name: appName,
+        match: { process: processes, ...(windowClasses.length ? { windowClass: windowClasses } : {}) },
+        script: 'script.cjs',
+        commands: manifestCommands,
+      },
+      processes,
+      commands: mergedCommands,
+      helper: { ...(base?.helper ?? {}) },
+      script: scriptModule,
+      pendingSave: true,
+    }
+    // 保存契约：脚本含只读/导航命令时必须带 run 立即自测；未通过自测不落盘并保留上一版可用脚本。
+    let rawRun = request.run
+    if (typeof rawRun === 'string') {
+      try {
+        rawRun = rawRun.trim() ? JSON.parse(rawRun) : null
+      } catch {
+        rawRun = null
+      }
+    }
+    const runRequest = rawRun && typeof rawRun === 'object' && !Array.isArray(rawRun) ? rawRun : null
+    const runCommandName = typeof runRequest?.command === 'string' ? runRequest.command.trim() : ''
+    const runSpec = runCommandName ? manifestCommands.find(command => command.name === runCommandName) : null
+    if (runCommandName && !runSpec) {
+      throw new WindowCliError(`run.command「${runCommandName}」不在本次保存的命令中（可用：${manifestCommands.map(command => command.name).join('、')}）`)
+    }
+    if (runSpec && runSpec.risk === 'write') {
+      throw new WindowCliError('写命令不能用 run 自动自测（会真实修改界面）；请改用只读/导航命令自测，或不传 run 保存（写命令调用时仍需用户确认）')
+    }
+    const autoTestable = manifestCommands.find(command => command.risk !== 'write')
+    if (!runRequest && autoTestable) {
+      throw new WindowCliError(`保存脚本必须带 run:{command,args} 立即执行自测（未通过自测的脚本不会保存）。请传 run:{command:"${autoTestable.name}",args:{...}}`)
+    }
+    const previousApp = apps.get(id)
+    apps.set(id, candidate)
+    let runResult = null
+    let lastRun = null
+    try {
+      if (runSpec) {
+        const startedAt = Date.now()
+        runResult = await run({ command: runSpec.name, args: runRequest?.args, pid, window_id: windowId })
+        lastRun = { command: runSpec.name, at: Date.now(), ms: Date.now() - startedAt }
+      }
+    } catch (error) {
+      if (previousApp) apps.set(id, previousApp)
+      else apps.delete(id)
+      const keepNote = previousApp ? `已保留上一版可用脚本（v${prevVersion}）` : '未保存脚本'
+      throw new WindowCliError(`自测失败，${keepNote}：${error instanceof Error ? error.message : String(error)}`)
+    }
     const manifest = {
       id,
       name: appName,
@@ -601,49 +796,53 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       script: 'script.cjs',
       source: {
         kind: 'remote-script',
+        version,
         generatedAt: Date.now(),
+        verified: Boolean(runSpec),
         ...(typeof request.instruction === 'string' && request.instruction.trim()
           ? { task: request.instruction.trim().replace(/\s+/g, ' ').slice(0, 120) }
           : {}),
+        ...(lastRun ? { lastRunAt: lastRun.at, lastCommand: lastRun.command, lastRunMs: lastRun.ms } : {}),
       },
       commands: manifestCommands,
     }
-    const dir = path.join(windowCliDataDir(env), 'apps', id)
+    // 自测通过后才写盘：先把上一版备份到 history/，再先脚本后清单写入（读侧始终一致）。
     try {
       fs.mkdirSync(dir, { recursive: true })
-      fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2))
+      if (prevVersion > 0) {
+        const historyDir = path.join(dir, 'history')
+        fs.mkdirSync(historyDir, { recursive: true })
+        for (const [fileName, ext] of [['script.cjs', 'cjs'], ['manifest.json', 'json']]) {
+          const sourceFile = path.join(dir, fileName)
+          if (!fs.existsSync(sourceFile)) continue
+          const target = path.join(historyDir, `v${prevVersion}.${ext}`)
+          if (!fs.existsSync(target)) fs.copyFileSync(sourceFile, target)
+        }
+      }
       fs.writeFileSync(path.join(dir, 'script.cjs'), script)
+      fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2))
     } catch (error) {
+      if (previousApp) apps.set(id, previousApp)
+      else apps.delete(id)
       throw new WindowCliError(`保存窗口 CLI 脚本失败：${error?.message || String(error)}`)
     }
-    // 与磁盘加载同构：保留内置声明式命令，新脚本同名命令覆盖；脚本命令只保留本脚本实现的。
-    const mergedCommands = new Map(
-      base ? [...base.commands].filter(([, command]) => Array.isArray(command.steps) && command.steps.length > 0) : [],
-    )
-    for (const command of manifestCommands) mergedCommands.set(command.name, command)
-    apps.set(id, {
-      id,
-      dir,
-      manifest: {
-        ...(base?.manifest ?? {}),
-        ...manifest,
-        match: { process: processes, ...(windowClasses.length ? { windowClass: windowClasses } : {}) },
-      },
-      processes,
-      commands: mergedCommands,
-      helper: { ...(base?.helper ?? {}) },
-      script: scriptModule,
-    })
-    const savedText = `已保存窗口 CLI 脚本：${id}（${dir}）\n注册命令：${manifestCommands.map(command => `${command.usage}（${command.risk}）`).join(' / ')}`
-    if (request.run && typeof request.run === 'object' && typeof request.run.command === 'string' && request.run.command.trim()) {
-      const runResult = await run({
-        command: request.run.command.trim(),
-        args: request.run.args,
-        pid,
-        window_id: windowId,
-      })
-      const combined = `${savedText}\n\n执行 ${runResult.command} 结果：\n${runResult.text}`
-      return { text: capResult(combined), app: id, command: runResult.command }
+    delete candidate.pendingSave
+    candidate.manifest = { ...(base?.manifest ?? {}), ...manifest }
+    const prevStats = readStats(dir)
+    const stats = {
+      version,
+      calls: (prevStats?.calls ?? 0) + (runSpec ? 1 : 0),
+      ok: (prevStats?.ok ?? 0) + (runSpec ? 1 : 0),
+      fails: prevStats?.fails ?? 0,
+      ...(runSpec ? { lastCommand: runSpec.name, lastAt: Date.now() } : {}),
+    }
+    writeStats(dir, stats)
+    const verifiedText = runSpec
+      ? `v${version}，已通过自测命令 ${runSpec.name}，可被后续会话和本地小模型直接复用`
+      : `v${version}，仅含写命令未自动自测（调用时仍需用户确认）`
+    const savedText = `已保存窗口 CLI 脚本：${id}（${verifiedText}；目录 ${dir}）\n注册命令：${manifestCommands.map(command => `${command.usage}（${command.risk}）`).join(' / ')}`
+    if (runResult) {
+      return { text: capResult(`自测通过（${runResult.command}）结果：\n${runResult.text}\n\n${savedText}`), app: id, command: runResult.command }
     }
     return { text: savedText, app: id, command: 'save-script' }
   }
@@ -679,10 +878,9 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
           max_depth: Math.max(1, Math.min(40, Math.trunc(Number(args.max_depth) || 30))),
         })
         const tree = parseTree(full)
-        const range = findPaneRange(tree, args.pane.trim())
-        if (!range) throw new WindowCliError(`inspect 未找到 Pane「${args.pane.trim()}」`)
+        const range = requirePane(tree, args.pane.trim())
         const lines = [tree.all[range.start].line, ...range.nodes.map(node => node.line)]
-        const out = lines.join('\n')
+        const out = compactConversationPane(lines.join('\n'))
         return { text: capResult(out, 3000), app: 'inspect', command: 'inspect' }
       }
       const payload = {
@@ -696,7 +894,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       if (typeof args.since === 'string' && args.since.trim()) payload.since = args.since.trim().slice(0, 64)
       if (args.full_output === true) payload.full_output = true
       const text = await upstreamText('get_window_state', payload)
-      return { text: capResult(text, 3000), app: 'inspect', command: 'inspect' }
+      return { text: capResult(compactConversationPane(text), 3000), app: 'inspect', command: 'inspect' }
     }
     const { app, commandSpec, pid, windowId } = await resolveAppAndTarget(request)
     const args = coerceArgs(commandSpec, request.args)
@@ -707,6 +905,22 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       if (payload.pid == null) payload.pid = target.pid
       if (payload.window_id == null) payload.window_id = target.window_id
       return upstreamText(name, payload)
+    }
+    const readTreeSanitized = async options => {
+      const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
+      return compactConversationPane(await helperCallTool('get_window_state', {
+        ...opts,
+        pid: target.pid,
+        window_id: target.window_id,
+        include_screenshot: false,
+        max_elements: Math.max(1, Math.min(3000, Math.trunc(Number(opts.max_elements) || 1600))),
+        max_depth: Math.max(1, Math.min(40, Math.trunc(Number(opts.max_depth) || 34))),
+      }))
+    }
+    const clampLimit = (value, fallback, max) => {
+      const num = Math.trunc(Number(value))
+      if (!Number.isFinite(num) || num <= 0) return fallback
+      return Math.min(num, max)
     }
     const ctx = {
       app,
@@ -720,75 +934,182 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       tokenOf,
       findPaneRange,
       sleep: ms => sleep(Math.max(0, Math.min(Number(ms) || 0, 3000))),
-      readTree: async options => {
+      readTree: readTreeSanitized,
+      /** 取 Pane 内全部文本行（保留原顺序），默认返回最后 20 行；skip 可为 RegExp 或正则字符串。 */
+      paneLines: async (paneName, options) => {
+        const name = String(paneName ?? '').trim()
+        if (!name) throw new WindowCliError('paneLines 需要 paneName')
         const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
-        return stripConversationPane(await helperCallTool('get_window_state', {
-          ...opts,
-          pid: target.pid,
-          window_id: target.window_id,
-          include_screenshot: false,
-          max_elements: Math.max(1, Math.min(3000, Math.trunc(Number(opts.max_elements) || 800))),
-          max_depth: Math.max(1, Math.min(40, Math.trunc(Number(opts.max_depth) || 30))),
-        }))
+        const tree = parseTree(await readTreeSanitized({ max_elements: opts.max_elements, max_depth: opts.max_depth }))
+        const range = requirePane(tree, name)
+        let lines = range.nodes.filter(node => node.role === 'Text' && node.name.trim()).map(node => node.name.trim())
+        const skip = opts.skip
+        if (skip && typeof skip.test === 'function') lines = lines.filter(line => !skip.test(line))
+        else if (typeof skip === 'string' && skip.trim()) {
+          const pattern = new RegExp(skip.trim())
+          lines = lines.filter(line => !pattern.test(line))
+        }
+        lines = lines.slice(-clampLimit(opts.limit, 20, 60))
+        if (!lines.length) throw new WindowCliError(`Pane「${name}」没有可返回的文本行`)
+        return lines.join('\n')
+      },
+      /**
+       * 取聊天/消息类 Pane 的最新消息正文：按行缩进切分消息行，只取行内最深文本层的
+       * 文本/图片/表情，排除昵称徽章、等级、时间等元数据；能识别发送者时输出 `发送者：正文`。
+       * 默认返回最后 10 条；opts.withSender=false 可关闭发送者前缀。
+       */
+      paneMessages: async (paneName, options) => {
+        const name = String(paneName ?? '').trim()
+        if (!name) throw new WindowCliError('paneMessages 需要 paneName')
+        const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
+        const tree = parseTree(await readTreeSanitized({ max_elements: opts.max_elements, max_depth: opts.max_depth }))
+        const range = requirePane(tree, name)
+        const nodes = range.nodes
+        const eligible = nodes.filter(node => (
+          (node.role === 'Text' && node.name.trim())
+          || node.role === 'Image'
+          || (node.role === 'Group' && node.name === '表情')
+        ))
+        if (!eligible.length) throw new WindowCliError(`Pane「${name}」没有可读的消息内容`)
+        const deepest = Math.max(...eligible.map(node => node.indent))
+        const contentOf = node => {
+          if (node.role === 'Text') return node.name.trim()
+          if (node.role === 'Image') return node.name && node.name !== '图片' ? `[图片：${node.name}]` : '[图片]'
+          return `[${node.name}]`
+        }
+        // 行缩进：Pane 内最浅一层若只有 1~2 个容器节点（滚动容器/尾部占位）则下探到下一层作为行。
+        const indents = [...new Set(nodes.map(node => node.indent))].sort((a, b) => a - b)
+        const countAt = indent => nodes.filter(node => node.indent === indent).length
+        let rowIndent = indents[0]
+        if (indents.length > 1 && countAt(rowIndent) <= 2 && countAt(indents[1]) >= 2) rowIndent = indents[1]
+        const rows = []
+        let current = []
+        const flush = () => {
+          if (current.length) rows.push(current)
+          current = []
+        }
+        for (const node of nodes) {
+          if (node.indent <= rowIndent) {
+            flush()
+            if (node.indent === rowIndent) current.push(node)
+          } else {
+            current.push(node)
+          }
+        }
+        flush()
+        const withSender = opts.withSender !== false
+        const lines = []
+        for (const row of rows) {
+          const contents = row.filter(node => node.indent === deepest && eligible.includes(node))
+          if (!contents.length) continue
+          const text = contents.map(contentOf).join(' ').trim()
+          if (!text) continue
+          const senderNode = withSender
+            ? row.find(node => node.role === 'Group' && node.name.trim() && node.name.trim() !== '表情')
+            : null
+          const sender = senderNode ? senderNode.name.trim() : ''
+          lines.push(sender ? `${sender}：${text}` : text)
+        }
+        if (!lines.length) {
+          for (const node of eligible.filter(node => node.indent === deepest)) lines.push(contentOf(node))
+        }
+        const picked = lines.slice(-clampLimit(opts.limit, 10, 40))
+        if (!picked.length) throw new WindowCliError(`Pane「${name}」没有可读的消息内容`)
+        return picked.join('\n')
       },
       clickText: async (text, options) => {
         const wanted = String(text ?? '').trim()
         if (!wanted) throw new WindowCliError('clickText 需要文本')
         const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
-        const raw = await helperCallTool('get_window_state', {
+        const norm = value => String(value ?? '').trim().toLowerCase()
+        const paneName = typeof opts.pane === 'string' ? opts.pane.trim() : ''
+        const maxElements = Math.max(1, Math.min(3000, Math.trunc(Number(opts.max_elements) || 1600)))
+        const maxDepth = Math.max(1, Math.min(40, Math.trunc(Number(opts.max_depth) || 34)))
+        const readRaw = async () => parseTree(await helperCallTool('get_window_state', {
           pid: target.pid,
           window_id: target.window_id,
           include_screenshot: false,
-          query: wanted.slice(0, 60),
-          max_elements: Math.max(1, Math.min(3000, Math.trunc(Number(opts.max_elements) || 800))),
-          max_depth: Math.max(1, Math.min(40, Math.trunc(Number(opts.max_depth) || 30))),
-        })
-        const tree = parseTree(raw)
-        if (!tree.snapshotId) throw new WindowCliError('clickText 读取窗口状态失败（缺少 snapshot_id）')
-        const norm = value => String(value ?? '').trim().toLowerCase()
-        let pane = null
-        if (typeof opts.pane === 'string' && opts.pane.trim()) {
-          pane = findPaneRange(tree, opts.pane.trim())
-          if (!pane) throw new WindowCliError(`clickText 未找到 Pane「${opts.pane.trim()}」`)
+          max_elements: maxElements,
+          max_depth: maxDepth,
+        }))
+        const locate = tree => {
+          if (!tree.snapshotId) throw new WindowCliError('clickText 读取窗口状态失败（缺少 snapshot_id）')
+          const pane = paneName ? requirePane(tree, paneName) : null
+          const pool = pane ? pane.nodes : tree.all
+          const textNodes = pool.filter(node => node.role === 'Text' && node.name)
+          const exact = textNodes.filter(node => norm(node.name) === norm(wanted))
+          const partial = textNodes.filter(node => norm(node.name).includes(norm(wanted)))
+          const matches = exact.length ? exact : partial
+          if (!matches.length) throw new WindowCliError(`clickText 未找到包含「${wanted}」的文本节点`)
+          if (matches.length > 1 && !exact.length) {
+            throw new WindowCliError(`clickText 匹配到多个节点：${matches.slice(0, 8).map(node => node.name).join('、')}`)
+          }
+          const hit = matches[0]
+          const list = pool.includes(hit) ? pool : tree.all
+          let clickable = null
+          for (let index = list.indexOf(hit) - 1; index >= 0; index--) {
+            const node = list[index]
+            if (node.indent >= hit.indent) continue
+            if (node.index != null && node.actions.includes('invoke')) {
+              clickable = node
+              break
+            }
+          }
+          if (!clickable) {
+            clickable = list.find(node => node.index != null
+              && node.actions.includes('invoke')
+              && ['Button', 'ListItem', 'TreeItem'].includes(node.role)
+              && norm(node.name) === norm(wanted)) || null
+          }
+          if (!clickable) throw new WindowCliError(`clickText 未找到「${hit.name}」的可点击容器`)
+          const token = tokenOf(clickable, tree.snapshotId)
+          if (!token) throw new WindowCliError('clickText 无法生成 element_token')
+          return { hit, token }
         }
-        const pool = pane ? pane.nodes : tree.all
-        const textNodes = pool.filter(node => node.role === 'Text' && node.name)
-        const exact = textNodes.filter(node => norm(node.name) === norm(wanted))
-        const partial = textNodes.filter(node => norm(node.name).includes(norm(wanted)))
-        const matches = exact.length ? exact : partial
-        if (!matches.length) throw new WindowCliError(`clickText 未找到包含「${wanted}」的文本节点`)
-        if (matches.length > 1 && !exact.length) {
-          throw new WindowCliError(`clickText 匹配到多个节点：${matches.slice(0, 8).map(node => node.name).join('、')}`)
+        // 已打开的目标会话在列表之外的标题区会以同名 Button 出现；QQ 对已选中会话再点一次会折叠消息面板，
+        // 因此检测到已打开就跳过点击，避免把右侧消息列表点没。
+        const isAlreadyOpen = tree => {
+          if (!paneName) return false
+          const pane = findPaneRange(tree, paneName)
+          const paneNodes = new Set(pane ? pane.nodes : [])
+          return tree.all.some(node => !paneNodes.has(node)
+            && node.role === 'Button'
+            && node.actions.includes('invoke')
+            && norm(node.name) === norm(wanted))
         }
-        const hit = matches[0]
-        const list = pool.includes(hit) ? pool : tree.all
-        const pos = list.indexOf(hit)
-        let clickable = null
-        for (let index = pos - 1; index >= 0; index--) {
-          const node = list[index]
-          if (node.indent >= hit.indent) continue
-          if (node.index != null && node.actions.includes('invoke')) {
-            clickable = node
-            break
+        const expectPane = typeof opts.expectPane === 'string' && opts.expectPane.trim() ? opts.expectPane.trim() : ''
+        const hasPane = async name => Boolean(findPaneRange(await readRaw(), name))
+        let tree = await readRaw()
+        if (isAlreadyOpen(tree)) {
+          const { hit, token } = locate(tree)
+          await sleep(120)
+          return { ok: true, token, matched: hit.name, snapshot: tree.snapshotId, alreadyOpen: true }
+        }
+        let { hit, token } = locate(tree)
+        let clickResult = await helperCallTool('click', { element_token: token })
+        await sleep(expectPane ? 700 : 900)
+        if (expectPane && !(await hasPane(expectPane))) {
+          // 点击未生效时按最新快照再点一次；已验证打开就立刻返回，不再重复点击。
+          tree = await readRaw()
+          if (isAlreadyOpen(tree) && await hasPane(expectPane)) {
+            const again = locate(tree)
+            return { ok: true, token: again.token, matched: again.hit.name, snapshot: tree.snapshotId, alreadyOpen: true }
+          }
+          ;({ hit, token } = locate(tree))
+          clickResult = await helperCallTool('click', { element_token: token })
+          await sleep(800)
+          if (!(await hasPane(expectPane))) {
+            throw new WindowCliError(`clickText 点击「${hit.name}」后未出现 Pane「${expectPane}」`)
           }
         }
-        if (!clickable) {
-          clickable = list.find(node => node.index != null
-            && node.actions.includes('invoke')
-            && ['Button', 'ListItem', 'TreeItem'].includes(node.role)
-            && norm(node.name) === norm(wanted)) || null
-        }
-        if (!clickable) throw new WindowCliError(`clickText 未找到「${hit.name}」的可点击容器`)
-        const token = tokenOf(clickable, tree.snapshotId)
-        if (!token) throw new WindowCliError('clickText 无法生成 element_token')
-        const clickTextResult = await helperCallTool('click', { element_token: token })
-        await sleep(350)
-        // 后台点击回执是 effect not verified；界面切换常需 0.8~1.5s，必要时补点一次并等待。
-        if (/effect not verified/i.test(clickTextResult)) {
-          await helperCallTool('click', { element_token: token })
-        }
-        await sleep(800)
-        return { ok: true, token, matched: hit.name, snapshot: tree.snapshotId, click: clip(clickTextResult, 200) }
+        return { ok: true, token, matched: hit.name, snapshot: tree.snapshotId, click: clip(clickResult, 200) }
+      },
+      openConversation: async (chat, options) => {
+        const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
+        const listPane = typeof opts.listPane === 'string' && opts.listPane.trim() ? opts.listPane.trim() : '会话列表'
+        const messagePane = typeof opts.messagePane === 'string' && opts.messagePane.trim() ? opts.messagePane.trim() : '消息列表'
+        const result = await ctx.clickText(chat, { pane: listPane, expectPane: messagePane })
+        return { ...result, listPane, messagePane }
       },
     }
     // 远端模型总结生成的 CLI 脚本命令：handler 对应 script 模块导出的函数。
@@ -808,32 +1129,40 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
             throw new WindowCliError(`脚本调用 cua-driver 次数超过上限（${MAX_SCRIPT_CALLS}）`)
           }
           const result = await helperCallTool(toolName, callArgs)
-          return toolName === 'get_window_state' ? stripConversationPane(result) : result
+          return toolName === 'get_window_state' ? compactConversationPane(result) : result
         },
       }
-      let result
       try {
-        result = await Promise.race([
-          Promise.resolve().then(() => scriptFn({ ...args }, scriptCtx)),
-          sleep(SCRIPT_TIMEOUT_MS).then(() => {
-            timedOut = true
-            return { text: `脚本执行超过 ${SCRIPT_TIMEOUT_MS / 1000} 秒`, isError: true }
-          }),
-        ])
+        let result
+        try {
+          result = await Promise.race([
+            Promise.resolve().then(() => scriptFn({ ...args }, scriptCtx)),
+            sleep(SCRIPT_TIMEOUT_MS).then(() => {
+              timedOut = true
+              return { text: `脚本执行超过 ${SCRIPT_TIMEOUT_MS / 1000} 秒`, isError: true }
+            }),
+          ])
+        } catch (error) {
+          throw new WindowCliError(error?.message || String(error))
+        }
+        if (timedOut) throw new WindowCliError(`脚本执行超过 ${SCRIPT_TIMEOUT_MS / 1000} 秒`)
+        if (result && typeof result === 'object' && result.isError === true) {
+          throw new WindowCliError(typeof result.text === 'string' ? result.text : '脚本返回错误')
+        }
+        let text = typeof result === 'string'
+          ? result
+          : result && typeof result === 'object' && typeof result.text === 'string'
+            ? result.text
+            : JSON.stringify(result ?? '')
+        if (typeof text !== 'string') text = String(text)
+        guardScriptOutput(text)
+        recordScriptStats(app, commandSpec.name, true)
+        return { text: capResult(text), app: app.id, command: commandSpec.name }
       } catch (error) {
-        throw new WindowCliError(error?.message || String(error))
+        const wrapped = error instanceof WindowCliError ? error : new WindowCliError(error?.message || String(error))
+        recordScriptStats(app, commandSpec.name, false, wrapped.message)
+        throw wrapped
       }
-      if (timedOut) throw new WindowCliError(`脚本执行超过 ${SCRIPT_TIMEOUT_MS / 1000} 秒`)
-      if (result && typeof result === 'object' && result.isError === true) {
-        throw new WindowCliError(typeof result.text === 'string' ? result.text : '脚本返回错误')
-      }
-      let text = typeof result === 'string'
-        ? result
-        : result && typeof result === 'object' && typeof result.text === 'string'
-          ? result.text
-          : JSON.stringify(result ?? '')
-      if (typeof text !== 'string') text = String(text)
-      return { text: capResult(text), app: app.id, command: commandSpec.name }
     }
     if (!Array.isArray(commandSpec.steps)) {
       throw new WindowCliError(`命令 ${app.id}.${commandSpec.name} 缺少可执行实现（脚本函数 ${handlerName} 不存在）`)
@@ -882,15 +1211,16 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
 
   function describeSaveTool() {
     return [
-      'Save or update the window-specific CLI script (persisted under DSH_HOME/window-cli/apps/<id>/ and loaded immediately; later sessions and the local small model reuse it).',
-      'Input: { pid, window_id, id?, name?, windowClasses?, commands:[{name, risk?, description?, usage?, handler?, args?}], script, run?:{command, args?} }. Pass `run` to execute a saved command immediately and see its output.',
-      'Script contract (CommonJS, runs in isolated vm without require/process/fs): module.exports = { handlerName: async (args, ctx) => { ... } } returning a compact string or {text,isError}.',
-      'ctx.callTool(name, args) calls cua-driver with pid/window_id auto-injected; allowed tools: get_window_state, verify_state, list_windows, list_apps, click, double_click, right_click, set_value, type_text, press_key, hotkey, scroll, drag, move_cursor.',
-      'ctx.parseTree(text) parses get_window_state markdown into {all, snapshotId, partial} nodes (index/role/name/actions/indent); ctx.tokenOf(node, snapshotId) -> element_token; ctx.findPaneRange(tree, paneName) -> {pane,start,end,nodes}; ctx.sleep(ms) waits up to 3000ms.',
-      'High-level helpers: ctx.readTree(opts) calls get_window_state (screenshot-free, defaults max_elements 800/max_depth 30); ctx.clickText(text, {pane?}) finds the matching text node in the latest UIA tree, clicks its nearest clickable ancestor, waits 250ms and returns {ok,token,matched}.',
-      'IMPORTANT: Never return an entire UIA tree or unrelated conversations to the model (large raw trees trigger upstream content inspection 400 errors and waste context; results are capped at 1600 chars). Return only compact target text (for a chat: the target message lines, usually <800 chars).',
-      'Example: module.exports = { readChat: async (args, ctx) => { await ctx.clickText(args.chat, { pane: "会话列表" }); const text = await ctx.readTree({ max_elements: 1800, max_depth: 40 }); const tree = ctx.parseTree(text); const pane = ctx.findPaneRange(tree, "消息列表"); const rows = pane ? pane.nodes.filter(n => n.role === "Text" && n.name) : []; return rows.slice(-Math.max(1, (args.limit || 5) * 3)).join(" "); } }',
-      'Rules: get_window_state must pass include_screenshot:false and numeric max_elements/max_depth; never use screenshot or x/y coordinates. Parameterize conversation/group/chat names and input text through args; never hardcode specific names or message contents. Only read/navigate actions unless the user explicitly asked for text input or sending. After click/navigation sleep briefly and re-read to verify; throw clear Chinese errors listing candidates when a target is missing.',
+      'Save or evolve the window-specific CLI script (persisted under DSH_HOME/window-cli/apps/<id>/ with version history; later sessions and the local small model reuse the verified version).',
+      'Input: { pid, window_id, id?, name?, instruction?, windowClasses?, commands:[{name, risk?, description?, usage?, handler?, args?}], script, run:{command, args?} }.',
+      'SELF-TEST REQUIRED: if the script declares any read/navigate command you MUST pass run:{command,args} to execute it immediately. Save is atomic: only a passing self-test is written to disk (version increments, previous version is backed up to history/); a failing self-test saves nothing and keeps the previous working version. Write commands cannot be used for run.',
+      'Script contract (CommonJS, isolated vm with no require/process/fs): module.exports = { handlerName: async (args, ctx) => { ... } } returning a compact string or {text,isError}.',
+      'ctx.callTool(name, args) calls cua-driver with pid/window_id auto-injected; allowed tools: get_window_state, verify_state, list_windows, list_apps, click, double_click, right_click, set_value, type_text, press_key, hotkey, scroll, drag, move_cursor. get_window_state results are sanitized (conversation-list previews removed, titles kept).',
+      'Tree helpers: ctx.readTree(opts) calls get_window_state (screenshot-free, defaults max_elements 1600/max_depth 34); ctx.parseTree(text) -> {all, snapshotId, partial} nodes (index/role/name/actions/indent); ctx.tokenOf(node, snapshotId); ctx.findPaneRange(tree, paneName); ctx.sleep(ms) waits up to 3000ms.',
+      'HIGH-LEVEL HELPERS (prefer these over hand-written filtering): ctx.openConversation(chat, {listPane?, messagePane?}) safely opens a conversation (skips clicking when it is already open, verifies the message pane appears, retries once) — USE THIS INSTEAD OF clickText for chat rows, because clicking an already-active QQ conversation toggles the right message panel closed; ctx.paneMessages(paneName, {limit=10}) returns the deepest text/image rows of a pane (message contents with `sender：text`, badges excluded) joined by newline; ctx.paneLines(paneName, {limit=20, skip?}) returns tail text lines of a pane; ctx.clickText(text, {pane?, expectPane?}) single-clicks the nearest clickable ancestor and skips if a same-name header Button shows it is already open. Missing panes report available pane names.',
+      'OUTPUT CONTRACT: return ONLY compact target text (for a chat: the target message lines, usually <800 chars; mention [图片]/[表情] placeholders). Raw UIA tree output (5+ lines like `- [12] Text "..."`) is REJECTED at runtime, and whole trees/unrelated conversations trigger upstream content inspection 400 errors. Results are capped at 2600 chars (head+tail kept).',
+      'Example chat reader: module.exports = { recentMessages: async (args, ctx) => { const chat = String(args.chat || "").trim(); if (!chat) throw new Error("缺少会话名 chat"); await ctx.openConversation(chat); return ctx.paneMessages("消息列表", { limit: args.limit || 5 }); } }; commands: [{ name:"recent-messages", handler:"recentMessages", risk:"read", args:[{name:"chat",type:"string",required:true},{name:"limit",type:"integer",default:5}], description:"读取指定会话最近 N 条消息" }].',
+      'Rules: never use screenshot or x/y coordinates; parameterize conversation/group/chat names and input text through args (no hardcoded names/message contents); only read/navigate actions unless the user explicitly asked for text input or sending; throw clear Chinese errors listing candidates when a target is missing; prefer one openConversation + one paneMessages/readTree per command; do not dedupe message rows (repeated text is a separate message).',
       'Risk is inferred locally from script content (type_text/set_value/press_key/hotkey/drag/run_steps -> write requires approval; click/scroll -> navigate; else read).',
     ].join('\n')
   }

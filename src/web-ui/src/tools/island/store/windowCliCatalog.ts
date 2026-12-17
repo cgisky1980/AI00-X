@@ -21,11 +21,21 @@ export interface WindowCliCommandInfo {
   description: string
 }
 
+export interface WindowCliStats {
+  calls: number
+  ok: number
+  fails: number
+  lastCommand?: string
+}
+
 export interface WindowCliAppInfo {
   id: string
   name: string
   processes: string[]
   windowClasses?: string[]
+  version?: number
+  verified?: boolean
+  stats?: WindowCliStats
   commands: WindowCliCommandInfo[]
 }
 
@@ -89,6 +99,9 @@ function mergeApps(base: WindowCliAppInfo | undefined, override: WindowCliAppInf
     name: override.name || base?.name || override.id,
     processes,
     ...(windowClasses.length ? { windowClasses } : {}),
+    ...(override.version !== undefined ? { version: override.version } : {}),
+    ...(override.verified !== undefined ? { verified: override.verified } : {}),
+    ...(override.stats ? { stats: override.stats } : {}),
     commands: mergeCommands(base?.commands ?? [], override.commands ?? []),
   }
 }
@@ -143,11 +156,23 @@ export function syncWindowCliOverrides(apps: WindowCliAppInfo[]): void {
         description: typeof command.description === 'string' ? command.description.trim().slice(0, 160) : '',
       }))
     if (!commands.length) continue
+    const stats = app.stats && typeof app.stats === 'object'
+      ? {
+          calls: Number(app.stats.calls) || 0,
+          ok: Number(app.stats.ok) || 0,
+          fails: Number(app.stats.fails) || 0,
+          ...(typeof app.stats.lastCommand === 'string' && app.stats.lastCommand.trim()
+            ? { lastCommand: app.stats.lastCommand.trim() } : {}),
+        }
+      : undefined
     next[app.id] = {
       id: app.id,
       name: typeof app.name === 'string' && app.name.trim() ? app.name.trim() : app.id,
       processes,
       ...(windowClasses.length ? { windowClasses } : {}),
+      ...(Number.isFinite(Number(app.version)) && Number(app.version) > 0 ? { version: Number(app.version) } : {}),
+      ...(app.verified !== undefined ? { verified: app.verified === true } : {}),
+      ...(stats ? { stats } : {}),
       commands,
     }
   }
@@ -168,6 +193,34 @@ export function findWindowCliApp(processName?: string, windowClass?: string): Wi
   })
 }
 
+/** 从命令 usage（`recent-messages <chat> [limit=3]`）生成带占位符的示例 args，避免任务书给空 args 误导本地小模型。 */
+function exampleArgsFor(command: WindowCliCommandInfo): Record<string, unknown> {
+  const usage = command.usage.toLowerCase().startsWith(command.name.toLowerCase())
+    ? command.usage
+    : `${command.name} ${command.usage}`.trim()
+  const rest = usage.startsWith(command.name) ? usage.slice(command.name.length).trim() : usage
+  const args: Record<string, unknown> = {}
+  const pattern = /<([A-Za-z_][\w]*)>|\[([A-Za-z_][\w]*)(?:=([^\]]*))?\]/g
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(rest))) {
+    if (match[1]) {
+      args[match[1]] = `<从用户指令提取${match[1]}>`
+      continue
+    }
+    const name = match[2]
+    const fallback = match[3]
+    if (fallback !== undefined) {
+      const trimmed = fallback.trim()
+      if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) args[name] = Number(trimmed)
+      else if (trimmed === 'true' || trimmed === 'false') args[name] = trimmed === 'true'
+      else args[name] = trimmed
+    } else {
+      args[name] = `<${name}>`
+    }
+  }
+  return args
+}
+
 /** 任务书里的窗口专用 CLI 说明；当前窗口没有登记应用时返回空串。 */
 export function formatWindowCliNote(
   processName: string | undefined,
@@ -177,13 +230,24 @@ export function formatWindowCliNote(
 ): string {
   const app = findWindowCliApp(processName, windowClass)
   if (!app) return ''
+  const version = app.version ? ` v${app.version}` : ''
+  const verified = app.verified ? '，已通过自测' : ''
+  const usageStats = app.stats?.ok ? `，成功调用 ${app.stats.ok} 次` : ''
+  const first = app.commands[0]
+  const exampleArgs = first ? exampleArgsFor(first) : {}
   const lines = [
-    `🪟 窗口专用 CLI（优先使用）：mcp__cua_driver__window_cli 已为当前窗口注册 ${app.name} 命令；`
+    `🪟 窗口专用 CLI（优先使用）：mcp__cua_driver__window_cli 已为当前窗口注册 ${app.name}${version}${verified}${usageStats}；`
       + `调用时传 pid=${pid}、window_id=${windowId}（可省略，代理会按已注册窗口自动匹配）。`,
-    ...app.commands.map(command => `- ${command.usage}（${RISK_LABEL[command.risk]}）：${command.description}`),
-    `调用示例：mcp__cua_driver__window_cli({ command: "${app.commands[0]?.name ?? 'list-chats'}", args: {}, pid: ${pid}, window_id: ${windowId} })。`,
-    '这些命令内部封装了读取 UIA 树、定位元素、点击与核验，比手动多次 get_window_state/click 更稳、更省步数；'
-      + '能用窗口 CLI 完成时优先用 CLI；命令失败时按返回的错误提示调整（例如换完整会话名）或回退到普通观察。',
+    ...app.commands.map(command => {
+      const usage = command.usage.toLowerCase().startsWith(command.name.toLowerCase())
+        ? command.usage
+        : `${command.name} ${command.usage}`.trim()
+      return `- ${usage}（${RISK_LABEL[command.risk]}）：${command.description}`
+    }),
+    `调用示例：mcp__cua_driver__window_cli({ command: "${first?.name ?? 'recent-messages'}", args: ${JSON.stringify(exampleArgs)}, pid: ${pid}, window_id: ${windowId} })。`,
+    '第一次调用就必须填好 args（必填参数从用户指令提取，例如会话名/群名；不能传空 {}）；脚本内部已安全处理「已打开的会话不重复点击」，无需手动再点。',
+    '这些命令是已验证的窗口脚本，一次调用即完成读取/定位/核验，返回文字就是最终证据；'
+      + '命令失败时按返回的错误提示调整参数一次（例如换完整会话名）；本地小模型遇到缺少参数或失败最多重试一次，仍失败就立即停止并说明卡点，交给远端模型接管。',
   ]
   return lines.join('\n')
 }
@@ -257,8 +321,8 @@ export function windowCliActionText(args: Record<string, unknown>): string {
     : {}
   const chat = typeof inner.chat === 'string' ? clip(inner.chat) : ''
   if (/^inspect$/i.test(command)) return '查看窗口内容'
-  if (/open-chat/i.test(command)) return chat ? `打开会话「${chat}」` : '打开会话'
-  if (/read-recent/i.test(command)) return chat ? `读取「${chat}」最近消息` : '读取最近消息'
-  if (/list-chats/i.test(command)) return '列出会话列表'
+  if (/open[-_]?chat|open[-_]?conversation/i.test(command)) return chat ? `打开会话「${chat}」` : '打开会话'
+  if (/read[-_]?recent|recent[-_]?messages?|read[-_]?messages?/i.test(command)) return chat ? `读取「${chat}」最近消息` : '读取最近消息'
+  if (/list[-_]?chats?|list[-_]?conversations?/i.test(command)) return '列出会话列表'
   return command ? `执行窗口命令 ${clip(command)}` : '执行窗口命令'
 }

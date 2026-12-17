@@ -42,6 +42,8 @@ export function calculateWorkflowTimeout(instruction: string, processName: strin
 
 /** 单个工具的超时预算：观察类 15s、交互类 10s、命令类 30s、导航类 20s。 */
 export function calculateToolTimeout(name: string): number {
+  // 窗口 CLI 脚本内部可串行多次 cua 调用（引擎上限 25 秒），预算需覆盖完整脚本执行。
+  if (/window_cli(?:_save_script)?$/i.test(name)) return 30_000
   if (/get_window_state|verify_state|get_desktop_state|snapshot|screenshot|read_document/i.test(name)) return 15_000
   if (/click|type|fill|scroll|move|shortcut|hotkey|press_key|drag|set_value/i.test(name)) return 10_000
   if (/run_steps/i.test(name)) return 20_000

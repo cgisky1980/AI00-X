@@ -1172,7 +1172,7 @@ function parseVerifyVerdict(text: string): VerifyVerdict | undefined {
 }
 
 /** 验收请求里早期观察（非最终状态）的压缩长度：只留头尾作上下文，减小提示词、避免远端超时。 */
-const EARLY_OBSERVATION_SLICE = 1500
+const EARLY_OBSERVATION_SLICE = 800
 
 /** 引文比对归一化：忽略空白、全半角标点与引号，避免界面多空格导致逐字引用被判失败。 */
 function canonicalEvidence(text: string) {
@@ -1205,7 +1205,8 @@ async function verifyModelCandidates(): Promise<string[]> {
 
 async function verifyGoal(ticket: Ticket, observations: Observation[], finalRevision: number): Promise<VerifyOutcome> {
   if (!observations.length) return { kind: 'unavailable', reason: 'no observations' }
-  const annotated = observations.map(o => {
+  // 只送最近的观察（最新在末尾）：早期探索文本既非证据，也容易把无关内容带进上游内容检查。
+  const annotated = observations.slice(-6).map(o => {
     const final = o.revision === finalRevision
     const text = !final && o.text.length > EARLY_OBSERVATION_SLICE * 2
       ? o.text.slice(0, EARLY_OBSERVATION_SLICE) + '\n…\n' + o.text.slice(-EARLY_OBSERVATION_SLICE)
@@ -1635,6 +1636,10 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       monitor(sessionId, ticket)
       // 工具回执即时回显：waiting 写当前动作，progressSteps 留最近 8 步。
       const summary = envelope?.summary?.trim() || toolSummary(tool, call.args)
+      if (/(?:^|__)window_cli_save_script$/i.test(tool)) {
+        const evolved = /已保存窗口 CLI 脚本：([^\s（(]+)(?:（([^）]*)）)?/.exec(value)
+        log.info(`cua window cli evolved: ${evolved ? `${evolved[1]} ${evolved[2] ?? ''}`.trim() : 'script saved'}`)
+      }
       // 成功经验沉淀：空/截断的 UIA 树、前台投递成功都记进该软件档案。
       const appProcess = trace.processName ?? ticket.cua?.processName
       if (/elements=0\b/i.test(value)) {
@@ -2693,19 +2698,20 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   // 窗口 CLI 脚本专用模式：先同步磁盘上的最新命令目录（远端模型可能已通过
   // window_cli_save_script 保存/更新脚本），再把当前可用命令与模式写入任务书。
   await syncWindowCliCatalogFromDisk()
-  const appProfileNote = formatAppProfileNote(windowProfile, text)
   const windowCliNote = formatWindowCliNote(
     context.processName,
     context.className,
     context.processId,
     Number(context.windowId),
   )
+  // 窗口 CLI 已可用时不再注入旧的手动 UIA 指南/案例（会误导本地小模型去 inspect/手写步骤）。
+  const appProfileNote = windowCliNote ? '' : formatAppProfileNote(windowProfile, text)
   const cliNote = windowCliNote || `🪟 窗口专用 CLI：本会话只提供 mcp__cua_driver__window_cli 与 mcp__cua_driver__window_cli_save_script；`
     + `目标窗口 pid=${context.processId}、window_id=${Number(context.windowId)}。`
-    + `需要观察界面时先调用 window_cli({ command:"inspect", args:{ query?, max_elements?, max_depth? }, pid, window_id }) 读取 UIA 文本树。`
+    + `需要观察界面时先调用 window_cli({ command:"inspect", args:{ query? 或 pane?, max_elements?, max_depth? }, pid, window_id }) 读取聚焦 UIA 文本（必须带 query 或 pane；会话列表只返回标题）。`
   const modeNote = localTextOnly
-    ? '本地小模型模式：不要写脚本，也不要调用 window_cli_save_script；只调用上面列出的 window_cli 命令（参数从用户指令提取，pid/window_id 用上面的值），拿到结果即结束并引用返回文字；没有合适命令或命令失败两次就立即停止并说明卡点，交给远端模型接管。'
-    : '远端脚本模式：本会话只暴露窗口 CLI 工具，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。优先直接调用上面列出的命令；没有合适命令或命令失败时，用 window_cli 的 inspect（必须带 query 或 pane）查看聚焦的 UIA 文本，再用 window_cli_save_script 编写/更新参数化的 CommonJS 脚本并传 run:{command,args} 立即执行验证。编写脚本时直接使用 ctx.clickText(文本, {pane:"会话列表"}) 打开会话（它会自动找可点击祖先并等待切换），用 ctx.parseTree/ctx.findPaneRange 解析树；不要手写元素索引或正则。只把目标会话的紧凑结果返回给模型（通常 <1500 字），严禁返回整棵 UIA 树或无关会话预览（会触发上游内容检查 400 并浪费上下文）。get_window_state 必须 include_screenshot:false、禁止坐标；会话名/群名/输入作为 args 传入，不硬编码具体值；只读任务只生成只读命令。反复迭代直到目标完成并核验，最终保存的脚本应是通过验证、可被后续会话和本地小模型直接复用的版本。'
+    ? '本地小模型模式：不要写脚本，不要调用 window_cli_save_script/inspect 或其他未列出的命令；直接调用上面列出的第一个匹配的 window_cli 命令一次，args 必填参数必须从用户指令提取填好（禁止传空 {}），pid/window_id 用上面的值。拿到返回文字立即结束并逐字引用为最终证据（单独一行「已核验：…」）；返回缺少参数就修正参数重试一次，连续两次失败或没有合适命令就立即停止并说明卡点，交给远端模型接管。'
+    : '远端脚本模式：本会话只暴露窗口 CLI 工具，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。优先直接调用上面列出的命令；没有合适命令、命令失败或需要界面结构时，用 window_cli 的 inspect（必须带 query 或 pane，会话列表只返回标题）查看聚焦 UIA 文本，再用 window_cli_save_script 编写/更新参数化 CommonJS 脚本并必须传 run:{command,args} 立即自测：自测通过才会保存并递增版本（失败不落盘、保留上一版），保存后可被后续会话与本地小模型直接复用。编写脚本优先用高层 helper：ctx.openConversation(会话名) 安全打开会话（已打开的会话会跳过点击——QQ 对已选中会话再点一次会折叠右侧消息列表；并会校验消息面板出现）；ctx.paneMessages("消息列表",{limit}) 直接取最新消息正文（自动带发送者、排除徽章/时间，含 [图片]/[表情]）；ctx.paneLines(pane,{limit,skip}) 取列表/菜单文本；不要手写下标过滤或用 Set 去重消息行。只返回目标会话的紧凑文本（通常 <1500 字）；输出原始 UIA 树（5 行以上 `- [N] Role "..."`）会被运行时拒绝，整树/无关会话预览还会触发上游内容检查 400。get_window_state 必须 include_screenshot:false、禁止坐标；会话名/群名/输入作为 args 传入，不硬编码具体值；只读任务只生成只读命令。反复迭代直到自测输出正确且核验通过。'
   const brief = [
     `用户指令：${text}`,
     ...(ticket.handoff ? ['本轮仅负责获取材料，最终交付由后续工作台处理。请在回复中完整给出读取的材料。'] : []),
