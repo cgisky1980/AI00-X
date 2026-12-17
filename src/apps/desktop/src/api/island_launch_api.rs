@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::island_cua::{self, CaptureError, WindowBrief, WindowContext};
@@ -347,6 +347,162 @@ pub async fn island_cua_workspace(request_id: String) -> Result<String, String> 
         .join(name);
     std::fs::create_dir_all(&dir).map_err(|error| format!("创建岛内 CUA 工作目录失败：{error}"))?;
     Ok(dir.to_string_lossy().to_string())
+}
+
+/// 保存远端模型总结生成的窗口专用 CLI（manifest + 脚本）到
+/// `DSH_HOME/window-cli/apps/<id>/`；cua-driver-proxy 下次启动时加载，
+/// 同名命令覆盖内置清单，实现窗口 CLI 的自动进化。
+#[tauri::command]
+pub async fn window_cli_save_app(
+    app_id: String,
+    manifest_json: String,
+    script: String,
+) -> Result<String, String> {
+    let id: String = app_id
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+        .take(40)
+        .collect();
+    if id.is_empty() || id != app_id {
+        return Err(format!("非法窗口 CLI 应用 id：{app_id}"));
+    }
+    if manifest_json.len() > 64 * 1024 {
+        return Err("窗口 CLI 清单过大（上限 64KB）".to_string());
+    }
+    if script.len() > 64 * 1024 {
+        return Err("窗口 CLI 脚本过大（上限 64KB）".to_string());
+    }
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_json)
+        .map_err(|error| format!("窗口 CLI 清单不是合法 JSON：{error}"))?;
+    if manifest.get("id").and_then(|value| value.as_str()) != Some(id.as_str()) {
+        return Err("窗口 CLI 清单 id 与 app_id 不一致".to_string());
+    }
+    if manifest.get("script").and_then(|value| value.as_str()) != Some("script.cjs") {
+        return Err("窗口 CLI 清单 script 字段必须为 script.cjs".to_string());
+    }
+    let dir = crate::dsh_manager::dsh_home()
+        .join("window-cli")
+        .join("apps")
+        .join(&id);
+    std::fs::create_dir_all(&dir).map_err(|error| format!("创建窗口 CLI 目录失败：{error}"))?;
+    std::fs::write(dir.join("manifest.json"), manifest_json.as_bytes())
+        .map_err(|error| format!("写入窗口 CLI 清单失败：{error}"))?;
+    std::fs::write(dir.join("script.cjs"), script.as_bytes())
+        .map_err(|error| format!("写入窗口 CLI 脚本失败：{error}"))?;
+    log::info!("[window-cli] saved evolved app {} to {}", id, dir.display());
+    Ok(dir.to_string_lossy().to_string())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowCliCommandInfo {
+    pub name: String,
+    pub risk: String,
+    pub usage: String,
+    pub description: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowCliAppInfo {
+    pub id: String,
+    pub name: String,
+    pub processes: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub window_classes: Vec<String>,
+    pub commands: Vec<WindowCliCommandInfo>,
+}
+
+/// 列出远端模型已保存的窗口 CLI 清单（DSH_HOME/window-cli/apps/*/manifest.json），
+/// 供前端同步命令目录与审批风险；与代理写盘位置一致。
+#[tauri::command]
+pub async fn window_cli_list_apps() -> Result<Vec<WindowCliAppInfo>, String> {
+    let apps_dir = crate::dsh_manager::dsh_home()
+        .join("window-cli")
+        .join("apps");
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&apps_dir) else {
+        return Ok(out);
+    };
+    for entry in entries.flatten() {
+        let manifest_path = entry.path().join("manifest.json");
+        let Ok(text) = std::fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let Some(id) = value.get("id").and_then(|item| item.as_str()) else {
+            continue;
+        };
+        let name = value
+            .get("name")
+            .and_then(|item| item.as_str())
+            .unwrap_or(id)
+            .to_string();
+        let processes = value
+            .pointer("/match/process")
+            .and_then(|item| item.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(|text| text.to_lowercase()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let window_classes = value
+            .pointer("/match/windowClass")
+            .and_then(|item| item.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str().map(|text| text.to_lowercase()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let commands = value
+            .get("commands")
+            .and_then(|item| item.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|cmd| {
+                        let name = cmd.get("name").and_then(|item| item.as_str())?.to_string();
+                        let risk = cmd
+                            .get("risk")
+                            .and_then(|item| item.as_str())
+                            .unwrap_or("read")
+                            .to_lowercase();
+                        let usage = cmd
+                            .get("usage")
+                            .and_then(|item| item.as_str())
+                            .unwrap_or(&name)
+                            .to_string();
+                        let description = cmd
+                            .get("description")
+                            .and_then(|item| item.as_str())
+                            .unwrap_or(&name)
+                            .to_string();
+                        Some(WindowCliCommandInfo {
+                            name,
+                            risk,
+                            usage,
+                            description,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if commands.is_empty() || processes.is_empty() {
+            continue;
+        }
+        out.push(WindowCliAppInfo {
+            id: id.to_string(),
+            name,
+            processes,
+            window_classes,
+            commands,
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
 }
 
 #[tauri::command]

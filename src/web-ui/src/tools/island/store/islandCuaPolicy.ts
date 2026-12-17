@@ -5,6 +5,8 @@
  * 不碰 Tauri、不碰 dsh。这样超时表与审批分级可以被单测直接钉住，不依赖运行时。
  */
 
+import { windowCliActionText, windowCliApproval } from './windowCliCatalog'
+
 /** 单个调用占用工作流的上限（P2.1：任何工具都不得超过 30s）。 */
 export const TOOL_OCCUPANCY_CAP_MS = 30_000
 
@@ -83,6 +85,8 @@ function shorten(text: string, max = 24): string {
 /** 把一次工具调用翻成岛上一句话（只取关键参数，不回显长文本）。 */
 export function toolSummary(name: string, args: Record<string, unknown>): string {
   const tool = name.split('__').at(-1) ?? name
+  if (/(?:^|__)window_cli_save_script$/i.test(tool)) return '已保存窗口 CLI 脚本'
+  if (/(?:^|__)window_cli$/i.test(tool)) return `已${windowCliActionText(args)}`
   if (/screenshot|get_desktop_state/i.test(tool)) return '已截图'
   if (/get_window_state|verify_state|snapshot|read_document/i.test(tool)) return '已读取界面内容'
   if (/list_windows/i.test(tool)) return '已列出窗口'
@@ -164,6 +168,8 @@ function joinStepPhrases(parts: string[]): string {
  */
 export function toolActionLabel(name: string, args: Record<string, unknown>): string {
   const tool = name.split('__').at(-1) ?? name
+  if (/(?:^|__)window_cli_save_script$/i.test(tool)) return '编写窗口脚本'
+  if (/(?:^|__)window_cli$/i.test(tool)) return windowCliActionText(args)
   if (/run_steps/i.test(tool)) {
     return joinStepPhrases(parsedSteps(args).map(step => toolActionLabel(step.tool, step.args)).filter(Boolean))
   }
@@ -1102,6 +1108,13 @@ export function requiresApproval(
   args: Record<string, unknown>,
   reason?: string,
 ): { required: boolean; reason?: string } {
+  if (/(?:^|__)window_cli_save_script$/i.test(toolName)) return { required: false }
+  if (/(?:^|__)window_cli$/i.test(toolName)) {
+    return windowCliApproval(
+      pickText(args, ['command']),
+      pickText(args, ['app']) || undefined,
+    )
+  }
   if (SAFE_TOOL.test(toolName)) return { required: false }
   if (HIGH_RISK_TOOL.test(toolName)) {
     return { required: true, reason: reason || `${friendlyTool(toolName)} 可能修改系统` }

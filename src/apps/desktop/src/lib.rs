@@ -557,6 +557,8 @@ pub async fn run() {
             island_summon::island_read_image,
             island_summon::island_read_document,
             island_cua_workspace,
+            window_cli_save_app,
+            window_cli_list_apps,
             island_telemetry::island_cua_telemetry,
             browser_state::island_browser_state_bind,
             browser_state::island_browser_state_save,

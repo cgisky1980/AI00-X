@@ -14,6 +14,8 @@
  * 用法：node index.cjs <cua-driver 可执行文件> [cua-driver args...]
  */
 const { spawn } = require('node:child_process')
+const path = require('node:path')
+const { createWindowCli } = require('./window-cli/engine.cjs')
 
 const driver = process.argv[2]
 const driverArgs = process.argv.slice(3)
@@ -83,14 +85,57 @@ function sanitize(schema) {
   return out
 }
 
-function shapeTools(tools) {
-  return (tools || [])
-    .filter(tool => WHITELIST.has(tool.name))
-    .map(tool => ({
-      name: tool.name,
-      description: SHORT[tool.name] || tool.name,
-      inputSchema: sanitize(tool.inputSchema || { type: 'object', properties: {} }),
-    }))
+/** 合成工具：窗口专用 CLI（由 window-cli 引擎执行，不转发给 cua-driver）。 */
+const WINDOW_CLI_TOOL = 'window_cli'
+const WINDOW_CLI_SAVE_TOOL = 'window_cli_save_script'
+let windowCli = null
+
+function windowCliTool() {
+  return {
+    name: WINDOW_CLI_TOOL,
+    description: windowCli
+      ? windowCli.describeTool()
+      : 'Window-specific CLI (unavailable: manifest loader failed).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        args: { type: 'object', additionalProperties: true },
+        pid: { type: 'integer' },
+        window_id: { type: 'integer' },
+        app: { type: 'string' },
+      },
+      required: ['command'],
+    },
+  }
+}
+
+function windowCliSaveTool() {
+  return {
+    name: WINDOW_CLI_SAVE_TOOL,
+    description: windowCli
+      ? windowCli.describeSaveTool()
+      : 'Save window CLI script (unavailable: manifest loader failed).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pid: { type: 'integer' },
+        window_id: { type: 'integer' },
+        id: { type: 'string' },
+        name: { type: 'string' },
+        windowClasses: { type: 'array', items: { type: 'string' } },
+        commands: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        script: { type: 'string' },
+        run: { type: 'object', additionalProperties: true },
+      },
+      required: ['commands', 'script'],
+    },
+  }
+}
+
+// 脚本专用模式：不向模型暴露 cua-driver 原始工具，桌面操作只能经 window_cli 命令脚本完成。
+function shapeTools() {
+  return [windowCliTool(), windowCliSaveTool()]
 }
 
 function writeOut(message) {
@@ -202,6 +247,107 @@ let pendingCalls = new Map()
 let inputBuffer = ''
 let outputBuffer = ''
 
+// 窗口专用 CLI：代理内部向 cua-driver 发起合成 JSON-RPC 请求（独立 id 区间，不转发回宿主）。
+const SYNTHETIC_ID_BASE = 1500000000
+let syntheticSeq = 0
+const syntheticPending = new Map()
+
+function collectResultText(result) {
+  const content = result?.content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter(item => item && item.type === 'text' && typeof item.text === 'string')
+    .map(item => item.text)
+    .join('\n')
+}
+
+// 2026-07-28 协议要求在每次请求 params._meta 携带协议/客户端信封；代理内部合成请求
+// 复用引擎最近一次请求的 _meta（去掉进度令牌等单次调用字段），否则 cua-driver 拒绝。
+let upstreamRequestMeta = undefined
+function envelopeMeta() {
+  if (!upstreamRequestMeta || typeof upstreamRequestMeta !== 'object') return undefined
+  const meta = { ...upstreamRequestMeta }
+  delete meta.progressToken
+  return meta
+}
+
+function callUpstream(name, args) {
+  return new Promise((resolve, reject) => {
+    if (child.stdin.destroyed) {
+      reject(new Error('cua-driver 连接已关闭'))
+      return
+    }
+    const id = SYNTHETIC_ID_BASE + (++syntheticSeq)
+    const timer = setTimeout(() => {
+      if (!syntheticPending.has(id)) return
+      syntheticPending.delete(id)
+      reject(new Error(`cua-driver ${name} 超时（30 秒）`))
+    }, 30000)
+    syntheticPending.set(id, {
+      resolve: result => resolve({
+        text: collectResultText(result),
+        isError: Boolean(result?.isError) || (Array.isArray(result?.content) && result.content.some(item => item?.isError === true)),
+      }),
+      reject,
+      timer,
+    })
+    const meta = envelopeMeta()
+    child.stdin.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) },
+    }) + '\n')
+  })
+}
+
+windowCli = createWindowCli({
+  baseDir: path.join(__dirname, 'window-cli'),
+  callUpstream,
+})
+
+async function handleWindowCliMessage(msg) {
+  try {
+    const result = await windowCli.run(msg.params.arguments || {})
+    writeOut({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { resultType: 'complete', content: [{ type: 'text', text: result.text }] },
+    })
+  } catch (error) {
+    writeOut({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        resultType: 'complete',
+        content: [{ type: 'text', text: `window_cli 失败：${error?.message || String(error)}` }],
+        isError: true,
+      },
+    })
+  }
+}
+
+async function handleWindowCliSaveMessage(msg) {
+  try {
+    const result = await windowCli.saveScript(msg.params.arguments || {})
+    writeOut({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { resultType: 'complete', content: [{ type: 'text', text: result.text }] },
+    })
+  } catch (error) {
+    writeOut({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        resultType: 'complete',
+        content: [{ type: 'text', text: `window_cli_save_script 失败：${error?.message || String(error)}` }],
+        isError: true,
+      },
+    })
+  }
+}
+
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', chunk => {
   inputBuffer += chunk
@@ -213,20 +359,30 @@ process.stdin.on('data', chunk => {
     let forwardLine = line
     try {
       const msg = JSON.parse(line)
+      if (msg && msg.params && typeof msg.params === 'object' && msg.params._meta && typeof msg.params._meta === 'object') {
+        upstreamRequestMeta = msg.params._meta
+      }
       if (msg && msg.method === 'tools/list' && msg.id != null) {
         pendingToolsList.add(msg.id)
       } else if (msg && msg.method === 'tools/call' && msg.id != null && msg.params) {
-        if (!WHITELIST.has(msg.params.name)) {
-          writeOut({
-            jsonrpc: '2.0',
-            id: msg.id,
-            error: { code: -32602, message: `tool ${String(msg.params.name)} is not available in this session` },
-          })
+        if (msg.params.name === WINDOW_CLI_TOOL) {
+          void handleWindowCliMessage(msg)
           continue
         }
-        shapeToolCall(msg)
-        pendingCalls.set(msg.id, { name: msg.params.name })
-        forwardLine = JSON.stringify(msg)
+        if (msg.params.name === WINDOW_CLI_SAVE_TOOL) {
+          void handleWindowCliSaveMessage(msg)
+          continue
+        }
+        // 脚本专用模式：拒绝直接调用 cua-driver 原始工具。
+        writeOut({
+          jsonrpc: '2.0',
+          id: msg.id,
+          error: {
+            code: -32602,
+            message: `tool ${String(msg.params.name)} is not available; use window_cli / window_cli_save_script (scripts only)`,
+          },
+        })
+        continue
       }
     } catch {
       // 非 JSON 行原样转发给上游
@@ -252,6 +408,14 @@ child.stdout.on('data', chunk => {
       msg = JSON.parse(line)
     } catch {
       process.stdout.write(line + '\n')
+      continue
+    }
+    if (msg && msg.id != null && syntheticPending.has(msg.id)) {
+      const pending = syntheticPending.get(msg.id)
+      syntheticPending.delete(msg.id)
+      clearTimeout(pending.timer)
+      if (msg.error) pending.reject(new Error(msg.error.message || 'cua-driver JSON-RPC 错误'))
+      else pending.resolve(msg.result)
       continue
     }
     if (msg && msg.id != null && pendingToolsList.has(msg.id)) {

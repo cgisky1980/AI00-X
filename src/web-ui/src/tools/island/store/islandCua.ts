@@ -34,6 +34,7 @@ import {
   updateVisionInference,
   type CuaAppProfile, type CuaCase, type CuaGuide, type CuaLessonKind, type CuaSkill,
 } from './islandCuaPolicy'
+import { formatWindowCliNote, syncWindowCliOverrides, type WindowCliAppInfo } from './windowCliCatalog'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
 export { calculateWorkflowTimeout, isCuaStopCommand } from './islandCuaPolicy'
@@ -735,8 +736,18 @@ function scheduleRemoteExperienceSummary(trace: ExecutionTrace, processName: str
   }).catch(error => log.debug('cua remote experience summary failed', { error: String(error) }))
 }
 
+/** 从磁盘同步远端模型保存的窗口 CLI 清单到前端目录（任务书与审批风险共用）。 */
+async function syncWindowCliCatalogFromDisk(): Promise<void> {
+  try {
+    const apps = await invoke<WindowCliAppInfo[]>('window_cli_list_apps')
+    syncWindowCliOverrides(Array.isArray(apps) ? apps : [])
+  } catch {
+    // 非 Tauri 环境或命令不可用时保持现有目录。
+  }
+}
+
 /** 只读观察类工具：不计入重复写操作统计。 */
-const observeTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|get_desktop_state|screenshot|list_windows|list_apps|list_processes)$/i
+const observeTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|get_desktop_state|screenshot|list_windows|list_apps|list_processes|window_cli(?:_save_script)?)$/i
 
 /** 本轮是否已经执行过写操作（只读观察类工具不算）。 */
 function localActionTaken(trace: ExecutionTrace | undefined): boolean {
@@ -866,9 +877,9 @@ function clipObservation(text: string): string {
     : text
 }
 
-const readTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document)$/i
+const readTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|window_cli(?:_save_script)?)$/i
 /** 只读/幂等工具：超时后可以放心让执行器换方式重试。 */
-const idempotentTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_apps|list_processes)$/i
+const idempotentTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browser_snapshot|read_document|screenshot|list_windows|list_apps|list_processes|window_cli(?:_save_script)?)$/i
 
 /**
  * 记录一条可供验收引用的界面观察。
@@ -1176,18 +1187,19 @@ type VerifyOutcome =
   | { kind: 'rejected' }
   | { kind: 'unavailable'; reason: string }
 
-/** 验收模型候选：首选岛内模型；失败/超时时改用远端 CUA 优先模型兜底。 */
+/** 验收模型候选：首选远端 CUA 模型（DeepSeek），失败/超时时再用岛内模型/ fast 兜底。 */
 async function verifyModelCandidates(): Promise<string[]> {
-  const primary = islandModel()
-  let fallback = 'fast'
+  let remote = 'fast'
   try {
-    fallback = await resolveIslandCuaRemoteModel()
+    remote = await resolveIslandCuaRemoteModel()
   } catch {
-    fallback = 'fast'
+    remote = 'fast'
   }
-  const models = [primary]
-  if (fallback && !models.includes(fallback)) models.push(fallback)
-  else if (!models.includes('fast')) models.push('fast')
+  const models: string[] = []
+  if (remote) models.push(remote)
+  const primary = islandModel()
+  if (primary && !models.includes(primary)) models.push(primary)
+  if (!models.includes('fast')) models.push('fast')
   return models
 }
 
@@ -1322,7 +1334,7 @@ function markSubscribed(sessionId: string) {
  * 已订阅立即返回（0ms）；订阅回执迟到最多等 `timeoutMs`，超时也放行——
  * 宁可晚一点看到首轮事件，也不因回执慢而卡住派发。
  */
-function waitMuxSubscribed(sessionId: string, timeoutMs = 1200): Promise<number> {
+function waitMuxSubscribed(sessionId: string, timeoutMs = 5000): Promise<number> {
   const started = performance.now()
   ensureMux()
   if (subscribed.has(sessionId)) return Promise.resolve(0)
@@ -1433,7 +1445,19 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
 
   if (frame.type === 'approval/requested') {
     const call = frame.callId ? trace?.calls.get(frame.callId) : undefined
-    const args = call?.args ?? (trace?.lastCall?.name === frame.toolName ? trace.lastCall.args : {})
+    let args = call?.args ?? (trace?.lastCall?.name === frame.toolName ? trace.lastCall.args : {})
+    if (/(?:^|__)window_cli$/i.test(frame.toolName)) {
+      await syncWindowCliCatalogFromDisk()
+      // tool/call 帧可能晚于审批帧到达：短暂等待参数落入 trace，避免把命令误判成「未知命令」。
+      for (let attempt = 0; attempt < 6; attempt++) {
+        if (typeof args.command === 'string' && args.command.trim()) break
+        await new Promise(resolve => setTimeout(resolve, 50))
+        const latest = trace?.lastCall
+        if (latest?.name === frame.toolName) args = latest.args
+        const pendingCall = frame.callId ? trace?.calls.get(frame.callId) : undefined
+        if (pendingCall) args = pendingCall.args
+      }
+    }
     const decision = requiresApproval(frame.toolName, args, frame.reason)
     if (decision.required) {
       clearTimeout(trace?.timer)
@@ -1504,8 +1528,8 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       // 并行度量：上一个调用还没回执就又来一个 = 引擎确实并发派发。
       if ([...trace.calls.values()].some(call => !call.resolved)) trace.parallelOverlaps += 1
       // 只读观察工具（含 get_desktop_state 截图）不改变界面状态，不递增修订号；
-      // 否则动作后复读一次桌面截图会把刚拿到的最终观察判成过期，造成误判失败。
-      if (!observeTool.test(name)) {
+      // 窗口 CLI 的每次调用回执本身就是「动作后的最新观察」，递增修订号让验收只采信它。
+      if (!observeTool.test(name) || /(?:^|__)window_cli(?:_save_script)?$/i.test(name)) {
         trace.revision++
       }
       const timeoutMs = calculateToolTimeout(name)
@@ -1675,6 +1699,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     if (trace) {
       trace.verifyMs = Math.round(performance.now() - verifyStarted)
       reportTelemetry(trace, evidence ? 'verified' : error ? 'turn-error' : 'unverified')
+      void syncWindowCliCatalogFromDisk()
     }
     if (ticketOf(sessionId)?.phase === 'stopped' || !ticketOf(sessionId)) return
     const hardFailure = error || trace?.error || trace?.timeouts.at(-1)
@@ -1792,7 +1817,8 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     }
     if (verifiedSuccess && trace) {
       recordVerifiedRecipe(trace, processName, windowClass, instruction, evidenceText)
-      // 远端验收成功（含本地失败后的远端接管）→ 后台让远端总结/复盘经验，供下次本地带经验试跑。
+      // 远端验收成功（含本地失败后的远端接管）→ 后台让远端总结/复盘经验，供下次本地带经验试跑；
+      // 窗口 CLI 脚本由远端模型在执行过程中通过 window_cli_save_script 直接写盘（已验收的脚本即最终版）。
       if (!trace.localTextOnly) {
         scheduleRemoteExperienceSummary(trace, processName, windowClass, instruction, evidenceText)
       }
@@ -1973,12 +1999,12 @@ function captureErrorReason(error: unknown): string {
   return typeof value?.reason === 'string' ? value.reason : String(error)
 }
 
-/** CUA 操作员优先模型：千问4 35B 为首选，其次 DeepSeek V4.1 Flash（远端强模型兜底）。 */
-const CUA_PREFERRED_MODELS = ['ai00s:qwen4-35b-a3b', 'ai00s:deepseek-v4.1-flash-1214']
+/** CUA 操作员优先模型：DeepSeek V4.1 Flash 为首选，其次千问4 35B（远端强模型兜底）。 */
+const CUA_PREFERRED_MODELS = ['ai00s:deepseek-v4.1-flash-1214', 'ai00s:qwen4-35b-a3b']
 
 /**
  * 远端 CUA 操作员模型解析（本地失败回退 / 显式远端时使用）：
- * 引擎目录里的优先模型（千问4 35B 优先）→ 主模型（若非本地）→ 首个远端目录模型 → ai00-api。
+ * 引擎目录里的优先模型（DeepSeek V4.1 Flash 优先）→ 主模型（若非本地）→ 首个远端目录模型 → ai00-api。
  */
 async function resolveIslandCuaRemoteModel(): Promise<string> {
   let catalog: string[] = []
@@ -2664,49 +2690,42 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   }))
   narrate(`找到「${context.title}」窗口啦，我们来看看界面`)
 
-  // CUA 的 get_window_state 截图按长边约 1568 缩放（与窗口物理尺寸不同）。
-  // 不在任务书里写清截图坐标空间时，模型会拿上面的物理尺寸（如 1828×1700）换算，
-  // click x/y 系统性偏大 10%~16%，正好落到目标行的下方/右方。
+  // 窗口 CLI 脚本专用模式：先同步磁盘上的最新命令目录（远端模型可能已通过
+  // window_cli_save_script 保存/更新脚本），再把当前可用命令与模式写入任务书。
+  await syncWindowCliCatalogFromDisk()
   const appProfileNote = formatAppProfileNote(windowProfile, text)
+  const windowCliNote = formatWindowCliNote(
+    context.processName,
+    context.className,
+    context.processId,
+    Number(context.windowId),
+  )
+  const cliNote = windowCliNote || `🪟 窗口专用 CLI：本会话只提供 mcp__cua_driver__window_cli 与 mcp__cua_driver__window_cli_save_script；`
+    + `目标窗口 pid=${context.processId}、window_id=${Number(context.windowId)}。`
+    + `需要观察界面时先调用 window_cli({ command:"inspect", args:{ query?, max_elements?, max_depth? }, pid, window_id }) 读取 UIA 文本树。`
+  const modeNote = localTextOnly
+    ? '本地小模型模式：不要写脚本，也不要调用 window_cli_save_script；只调用上面列出的 window_cli 命令（参数从用户指令提取，pid/window_id 用上面的值），拿到结果即结束并引用返回文字；没有合适命令或命令失败两次就立即停止并说明卡点，交给远端模型接管。'
+    : '远端脚本模式：本会话只暴露窗口 CLI 工具，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。优先直接调用上面列出的命令；没有合适命令或命令失败时，用 window_cli 的 inspect（必须带 query 或 pane）查看聚焦的 UIA 文本，再用 window_cli_save_script 编写/更新参数化的 CommonJS 脚本并传 run:{command,args} 立即执行验证。编写脚本时直接使用 ctx.clickText(文本, {pane:"会话列表"}) 打开会话（它会自动找可点击祖先并等待切换），用 ctx.parseTree/ctx.findPaneRange 解析树；不要手写元素索引或正则。只把目标会话的紧凑结果返回给模型（通常 <1500 字），严禁返回整棵 UIA 树或无关会话预览（会触发上游内容检查 400 并浪费上下文）。get_window_state 必须 include_screenshot:false、禁止坐标；会话名/群名/输入作为 args 传入，不硬编码具体值；只读任务只生成只读命令。反复迭代直到目标完成并核验，最终保存的脚本应是通过验证、可被后续会话和本地小模型直接复用的版本。'
   const brief = [
     `用户指令：${text}`,
     ...(ticket.handoff ? ['本轮仅负责获取材料，最终交付由后续工作台处理。请在回复中完整给出读取的材料。'] : []),
     `本次操作的窗口「${context.title}」（进程 ${context.processName}，HWND ${context.windowId}，`
       + `${context.rect.width}×${context.rect.height} @ ${context.rect.left},${context.rect.top}）；`
       + `工作目录：${projectDir}${entry.projectId || entry.dirPicked ? '' : '（岛内工作区）'}。只能操作这个窗口、只能写这个目录。`,
+    cliNote,
+    modeNote,
     ...(appProfileNote ? [appProfileNote] : []),
     ...(options.takeover ? [
-      `接管说明：上一轮本地纯文本模型（无截图）尝试失败，现由你接手。失败原因：${options.takeover.reason}。`
+      `接管说明：上一轮本地纯文本模型尝试失败，现由你接手。失败原因：${options.takeover.reason}。`
       + (options.takeover.acted
-        ? '本地可能已执行过部分写操作，界面状态可能已改变：请先重新观察当前窗口状态（截图 / get_window_state）确认现状，再基于当前状态继续完成或修正，不要从头盲目重放已完成步骤。'
-        : '本地可能只做过只读观察或被超时中止（请先观察确认当前界面状态），再基于当前状态继续完成用户指令。')
+        ? '本地可能已执行过部分写操作，界面状态可能已改变：请先用 window_cli 已有命令或 inspect 重新观察当前窗口状态，再基于当前状态继续完成或修正，不要从头盲目重放已完成步骤。'
+        : '本地可能只做过只读观察或被超时中止：请先重新观察当前窗口状态，再继续完成用户指令。')
       + (options.takeover.actions.length
         ? `\n本地已执行动作记录（脱敏，仅供判断当前状态）：\n${options.takeover.actions.map((line, index) => `${index + 1}. ${line}`).join('\n')}`
         : ''),
     ] : []),
-    `截图坐标空间：mcp__cua_driver__get_window_state 返回的截图长边约 1568 像素，精确宽高以工具回执里的「Screenshot size: WxH px」为准（微信等窗口常见 1568×1465）。`
-      + `click / double_click / right_click / drag / scroll 的 x/y 必须使用这张截图自身的像素坐标（左上角 0,0），`
-      + `不要用窗口物理尺寸 ${context.rect.width}×${context.rect.height} 或屏幕坐标换算。`
-      + `坐标要取目标控件渲染像素的中心：底部工具栏、发送按钮等贴底控件从图片底边反推（如 H=1465 时工具栏图标中心 y≈1415~1425），不要凭感觉往上偏；点偏后按实际落点修正差值，不要重复同一坐标。`,
-    context.screenshotPath
-      ? `目标窗口截图：${context.screenshotPath}`
-      : '窗口截图：未采集到；请先调用 mcp__cua_driver__get_window_state 观察。',
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),
-    ...(localTextOnly ? [
-      '本地文本模型模式：当前运行的是纯文本本地模型，无法读取任何截图图像。'
-      + '所有 mcp__cua_driver__get_window_state / verify_state / run_steps 的 observe 必须传 include_screenshot:false；'
-      + '禁止调用 get_desktop_state 或依赖截图坐标。只能依据 UIA 树和 element_token 操作；'
-      + '若 UIA 树里找不到目标、elements=0 或需要视觉判断，立即停止并说明「本地文本模型无法通过截图定位」，不要猜坐标。',
-      'UIA 树逐步精简：同一窗口重复整树读取时 max_elements/max_depth 会自动逐次收紧；'
-      + '优先传 query 关键词聚焦目标，或 since:"latest" 只看变化；看到 PARTIAL TREE 就用更具体的 query 缩小范围，不要反复全量重读。',
-    ] : []),
-    '操作过程：先看最新截图/界面确认要找什么和位置；每步只做一个动作并立即复读新截图/状态核验。同一位置、同一动作或相近坐标连续两次没有可见变化，必须换方法（元素标识与截图坐标互换、前台输入、快捷键、滚动、等待、关闭遮挡弹窗）；三次仍找不到或操作无效就停止并说明卡点，不要反复尝试。UIA 树 elements=0 或超时的窗口（微信/QQ 等自绘界面）直接按截图操作，不要换 timeout_ms 反复重读树；两次无变化就换方式或停止。确认目标完成后立即结束，不要继续操作。',
-    '弹层与桌面坐标：若动作后主窗口截图无变化但可能打开了独立弹层（表情面板、右键菜单、下拉列表或系统对话框），不要继续重复点主窗口：调用 get_desktop_state 查看全屏弹层；点击弹层里的元素必须使用 scope:"desktop" 和全屏截图自身的像素坐标（宽高见回执 Screenshot size，如 1568×662 对应 5120×2160 屏幕），不能混用主窗口截图坐标；完成后复读主窗口确认。',
-    // P1.7：静态操作规则已下沉到 island-cua preset 的 persona（编译期常量，每轮只发一次），
-    // 这里只留本次的窗口定位参数与完成标准，减少每步重发的输入 token。
-    `首选 mcp__cua_driver__get_window_state，以 pid=${context.processId}、window_id=${Number(context.windowId)} 直接读取指定窗口；超时后改用目标窗口截图。`,
-    '最终核验必须用 get_window_state（可用 include_screenshot:false 和 query 缩小范围）或 run_steps 的 observe 复读目标窗口文字作为证据；不要只靠 get_desktop_state 截图，验收端只看文字证据。',
-    '完成标准：按用户指令完成操作，最后复读目标窗口保留可核验的文字。',
+    '完成标准：按用户指令完成操作并核验；最终回答必须引用 window_cli 返回的实际文字作为证据，成功时单独一行「已核验：…」，失败时说明卡点。只读任务禁止发送消息或输入文字。',
   ].join('\n\n')
 
   // 等 mux 的 follow 订阅确认（事件驱动），避免漏掉首轮事件又不必固定等待。
