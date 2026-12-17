@@ -32,6 +32,8 @@ export interface IslandTopicMessage {
   links?: IslandMessageLink[]
   /** 由模型判断的任务建议：不同类型的结果建成不同类型的任务，不统一叫学习计划。 */
   suggestion?: IslandTaskSuggestion
+  /** 界面操作总耗时（ms）：从「正在准备界面操作」到操作完成，仅挂在完成回执上。 */
+  durationMs?: number
   id: string
   role: IslandMessageRole
   source: IslandMessageSource

@@ -117,6 +117,15 @@ const conversationText = (message: IslandTopicMessage) => message.role === 'assi
   ? stripIslandToolCalls(message.text) || '这条回复未完成，请重试。'
   : message.text
 
+/** 操作总耗时文案：一分钟内保留一位小数，超过一分钟显示「分 秒」。 */
+function formatOperationDuration(ms: number): string {
+  const seconds = Math.max(0, ms) / 1000
+  if (seconds < 60) return `${seconds.toFixed(1)} 秒`
+  const minutes = Math.floor(seconds / 60)
+  const rest = Math.round(seconds % 60)
+  return `${minutes} 分 ${String(rest).padStart(2, '0')} 秒`
+}
+
 /** 截图区域前隐藏灵岛自身（含侧栏/气泡/附件浮层），避免把岛截进窗口图里。 */
 async function captureRegionHidden(rect: IslandScreenRect): Promise<string> {
   const shell = document.querySelector('.island-shell')
@@ -3221,6 +3230,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             </button>
           )}
         </span> : null}
+        {message.durationMs != null && (
+          <small className="island-history__duration">操作耗时 {formatOperationDuration(message.durationMs)}</small>
+        )}
       </p>) : <p className="island-history__empty">{t('islandTasks.noHistory')}</p>}
     </div>
     {askCard && askCard.topicId === currentTopic?.id && (

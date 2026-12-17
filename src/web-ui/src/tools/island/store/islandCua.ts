@@ -950,9 +950,16 @@ function forgetSession(id: string, outcome = 'stopped') {
   abortBrowserSession(id)
 }
 
-function publish(ticket: Ticket, message: string, kind: IslandMessageKind = 'progress') {
+/** 操作总耗时（ms）：从「正在准备界面操作」开始到当前完成时刻。 */
+function elapsedSince(ticket: Ticket): number | undefined {
+  const startedAt = ticket.cua?.startedAt
+  return startedAt ? Math.max(0, Date.now() - startedAt) : undefined
+}
+
+function publish(ticket: Ticket, message: string, kind: IslandMessageKind = 'progress', durationMs?: number) {
   if (ticket.goal?.topicId) useIslandTopicStore.getState().appendMessage(ticket.goal.topicId, {
     id: crypto.randomUUID(), role: 'assistant', source: '系统', kind, text: message, at: Date.now(),
+    ...(durationMs != null ? { durationMs } : {}),
   })
 }
 
@@ -979,7 +986,7 @@ function monitor(sessionId: string, ticket: Ticket) {
       recordSkillMisses(processName, trace.windowClass, trace.matchedSkills)
       recordGuideMiss(processName, trace.windowClass, trace.matchedGuide)
       updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
-      publish(ticket, message, 'chat')
+      publish(ticket, message, 'chat', elapsedSince(ticket))
       narrate('等了好久还没结果，我先停下来了。' + reason, { interrupt: true })
     }
     if (trace.localTextOnly && !trace.fallbackAttempted) {
@@ -1014,7 +1021,7 @@ function stopLoopingSession(sessionId: string, ticket: Ticket, trace: ExecutionT
       waiting: undefined,
       notes: [...t.notes, message].slice(-20),
     }, 'failed'))
-    publish(ticket, message, 'chat')
+    publish(ticket, message, 'chat', elapsedSince(ticket))
     narrate(`操作已经超过 ${MAX_CUA_TOOL_CALLS} 步了，感觉一直在原地打转，我先停下来了。`, { interrupt: true })
   }
   if (trace.localTextOnly && !trace.fallbackAttempted) {
@@ -1864,6 +1871,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         : softDone ? softResult
           : taskId ? handedResult : verifiedResult,
       'chat',
+      elapsedSince(ticket),
     )
     narrate(
       failureNote ? '这次没做成：' + failureNote
@@ -2187,6 +2195,11 @@ export async function startIslandCua(
 ): Promise<'started' | 'confirm' | 'failed'> {
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   if (!ticket || ticket.phase === 'stopped') return 'failed'
+  // 记录操作起点（「正在准备界面操作」时刻）；本地失败转远端接管后仍沿用同一时间。
+  updateTicket(ticketId, t => ({
+    ...t,
+    cua: { ...(t.cua ?? { instruction: text }), startedAt: t.cua?.startedAt ?? Date.now() },
+  }))
   // 换窗口重发：先停掉旧会话，避免两个界面代理同时操作桌面。
   if (ticket.agentSessionId) {
     forgetSession(ticket.agentSessionId, 'replaced')
@@ -2310,6 +2323,7 @@ export async function startIslandCua(
       ? [...t.notes, `口语指代：${refs.reasons.map(item => `「${item}」`).join('、')}`].slice(-20)
       : t.notes,
     cua: {
+      ...t.cua,
       instruction: text,
       ...(projectId ? { projectId } : {}),
       ...(context ? {

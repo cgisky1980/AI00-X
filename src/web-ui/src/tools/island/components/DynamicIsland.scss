@@ -639,6 +639,13 @@ html[data-theme-type='light'] {
   background: transparent;
   color: var(--color-text-muted);
 }
+.island-history__duration {
+  display: block;
+  margin-top: var(--size-gap-1);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
 .island-history [role=log] > p.island-history__focus-hint,
 .island-history [role=log] > p.island-history__empty {
   align-self: center;

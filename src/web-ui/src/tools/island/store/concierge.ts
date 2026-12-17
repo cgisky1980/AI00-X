@@ -65,6 +65,8 @@ export interface Ticket {
   cua?: {
     /** 原始用户指令，供「换窗口」重发时复用。 */
     instruction: string
+    /** 本轮界面操作开始时间（「正在准备界面操作」时刻），用于对话记录展示总耗时。 */
+    startedAt?: number
     projectId?: string
     windowTitle?: string
     windowId?: string
