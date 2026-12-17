@@ -308,6 +308,27 @@ export interface CuaRecipe {
   hits: number
   updatedAt: number
 }
+/** 相似任务成功案例（脱敏）：按任务意图关键词检索，只存动作骨架、定位提示与验收证据摘要。 */
+export interface CuaCase {
+  /** 任务意图关键词（小写/截短，最多 12 个，来自用户指令的轻量分词，不存原文） */
+  keywords: string[]
+  /** 动作骨架，例如 get_window_state → click(element) → type_text(element,前台) */
+  steps: string[]
+  /** 成功时使用的 UIA 查询词（≤24 字，最多 2 个） */
+  queries: string[]
+  /** 成功轮是否使用了截图（纯 UIA 为 false） */
+  usedScreenshot?: boolean
+  /** 高频前台投递标记，例如 type_text:foreground */
+  delivery?: string[]
+  /** 验收证据摘要（截短 60 字，脱敏后仅本地保存） */
+  evidence?: string
+  hits: number
+  createdAt: number
+  updatedAt: number
+  lastVerifiedAt: number
+  /** 注入后仍失败的次数；达到阈值后检索时跳过，避免旧配方持续误导。 */
+  misses?: number
+}
 export type CuaBackendPreference = 'local' | 'remote' | 'auto'
 export interface CuaAppProfile {
   processName: string
@@ -326,6 +347,8 @@ export interface CuaAppProfile {
   queryHints?: Array<{ query: string; hits: number; updatedAt: number }>
   /** 自动推断：该窗口是否需要视觉/截图（本地 UIA-only 屡败 + 远端成功 → true）。 */
   needsVision?: boolean
+  /** 按任务意图检索的相似成功案例（最多 8 条，带过期与 miss 降权）。 */
+  cases?: CuaCase[]
 }
 
 const PROFILE_LESSON_LIMIT = 8
@@ -375,7 +398,151 @@ export function mergeProfileRun(
 
 const RECIPE_LIMIT = 3
 const QUERY_HINT_LIMIT = 4
+const CASE_LIMIT = 8
+const CASE_TTL_MS = 30 * 24 * 60 * 60 * 1000
+const CASE_MAX_MISSES = 3
+const INTENT_KEYWORD_LIMIT = 12
 const clipQuery = (raw: string) => Array.from(raw.replace(/\s+/g, ' ').trim()).slice(0, 24).join('')
+const clipText = (raw: string, limit: number) => Array.from(raw.replace(/\s+/g, ' ').trim()).slice(0, limit).join('')
+
+const INTENT_STOP_WORDS = new Set([
+  '帮我', '一下', '这个', '那个', '这里', '那里', '然后', '并且', '可以', '请把', '我们', '你们',
+  'the', 'and', 'for', 'with', 'this', 'that', 'from', 'into', 'please', 'then',
+])
+
+/**
+ * 从用户指令抽取轻量意图关键词（不依赖分词/向量）：
+ * ASCII 词 + 中文 2-gram（短中文段保留整词），过滤常见虚词，最多 12 个。
+ */
+export function extractIntentKeywords(text: string, limit = INTENT_KEYWORD_LIMIT): string[] {
+  const lowered = (text ?? '').toLowerCase()
+  const tokens: string[] = []
+  const push = (token: string) => {
+    const value = token.trim()
+    if (value.length < 2 || INTENT_STOP_WORDS.has(value) || tokens.includes(value)) return
+    tokens.push(value)
+  }
+  for (const match of lowered.matchAll(/[a-z0-9][a-z0-9_#.+/-]*/g)) {
+    if (match[0].length >= 2) push(match[0])
+  }
+  for (const run of lowered.match(/[\u4e00-\u9fff]+/g) ?? []) {
+    const chars = Array.from(run)
+    if (chars.length >= 2 && chars.length <= 4) push(run)
+    for (let index = 0; index + 2 <= chars.length; index++) {
+      push(chars.slice(index, index + 2).join(''))
+    }
+  }
+  return tokens.slice(0, limit)
+}
+
+/** 计算案例与当前指令关键词的相关度（相同词权重 2，部分包含权重 1）。 */
+export function scoreCuaCase(item: CuaCase, keywords: string[]): number {
+  if (!keywords.length || !item.keywords.length) return 0
+  let score = 0
+  for (const keyword of keywords) {
+    for (const caseKeyword of item.keywords) {
+      if (caseKeyword === keyword) score += 2
+      else if (caseKeyword.includes(keyword) || keyword.includes(caseKeyword)) score += 1
+    }
+  }
+  return score
+}
+
+/** 检索当前窗口档案里与指令最相似的 top-k 成功案例（过滤过期与 miss 过多的旧配方）。 */
+export function findSimilarCuaCases(
+  profile: CuaAppProfile | undefined,
+  instruction: string,
+  limit = 2,
+  now = Date.now(),
+): CuaCase[] {
+  if (!profile?.cases?.length) return []
+  const keywords = extractIntentKeywords(instruction)
+  if (!keywords.length) return []
+  return profile.cases
+    .filter(item => now - item.lastVerifiedAt <= CASE_TTL_MS && (item.misses ?? 0) < CASE_MAX_MISSES)
+    .map(item => {
+      const keywordScore = scoreCuaCase(item, keywords)
+      return keywordScore > 0
+        ? { item, score: keywordScore + Math.min(item.hits, 3) * 0.25 }
+        : undefined
+    })
+    .filter((entry): entry is { item: CuaCase; score: number } => Boolean(entry))
+    .sort((a, b) => b.score - a.score || b.item.lastVerifiedAt - a.item.lastVerifiedAt)
+    .slice(0, limit)
+    .map(entry => entry.item)
+}
+
+const caseSignature = (item: CuaCase) => `${[...item.keywords].sort().join(',')}|${item.steps.join('>')}`
+
+/** 合并一条成功案例（同关键词+动作骨架累加 hits、刷新验证时间；过期/超限自动裁剪）。 */
+export function mergeCuaCase(
+  profile: CuaAppProfile,
+  input: {
+    keywords: string[]
+    steps: string[]
+    queries: string[]
+    usedScreenshot?: boolean
+    delivery?: string[]
+    evidence?: string
+  },
+  now: number,
+): CuaAppProfile {
+  const keywords = [...new Set(input.keywords.map(keyword => clipText(keyword, 24).toLowerCase()).filter(keyword => keyword.length >= 2))]
+    .slice(0, INTENT_KEYWORD_LIMIT)
+  const steps = input.steps.map(step => step.trim()).filter(Boolean).slice(0, 10)
+  if (!keywords.length || !steps.length) return profile
+  const queries = [...new Set(input.queries.map(clipQuery).filter(query => query.length >= 2))].slice(0, 2)
+  const delivery = [...new Set((input.delivery ?? []).filter(Boolean))].slice(0, 3)
+  const evidence = input.evidence ? clipText(input.evidence, 60) : undefined
+  const fresh = (profile.cases ?? []).filter(item =>
+    now - item.lastVerifiedAt <= CASE_TTL_MS && (item.misses ?? 0) < CASE_MAX_MISSES)
+  const existing = fresh.find(item =>
+    [...item.keywords].sort().join(',') === [...keywords].sort().join(',') && item.steps.join('>') === steps.join('>'))
+  const updated: CuaCase = existing
+    ? {
+      ...existing,
+      steps,
+      queries,
+      ...(input.delivery?.length ? { delivery } : {}),
+      ...(input.usedScreenshot !== undefined ? { usedScreenshot: input.usedScreenshot } : {}),
+      ...(evidence ? { evidence } : {}),
+      hits: existing.hits + 1,
+      updatedAt: now,
+      lastVerifiedAt: now,
+      misses: 0,
+    }
+    : {
+      keywords,
+      steps,
+      queries,
+      ...(delivery.length ? { delivery } : {}),
+      ...(input.usedScreenshot !== undefined ? { usedScreenshot: input.usedScreenshot } : {}),
+      ...(evidence ? { evidence } : {}),
+      hits: 1,
+      createdAt: now,
+      updatedAt: now,
+      lastVerifiedAt: now,
+    }
+  const next = existing ? fresh.map(item => item === existing ? updated : item) : [...fresh, updated]
+  return {
+    ...profile,
+    updatedAt: now,
+    cases: [...next].sort((a, b) => b.hits - a.hits || b.lastVerifiedAt - a.lastVerifiedAt).slice(0, CASE_LIMIT),
+  }
+}
+
+/** 把注入后仍失败的相似案例记一次 miss（达到阈值后检索自动跳过）。 */
+export function bumpCuaCaseMisses(profile: CuaAppProfile, matched: CuaCase[], now: number): CuaAppProfile {
+  if (!matched.length || !profile.cases?.length) return profile
+  const signatures = new Set(matched.map(caseSignature))
+  return {
+    ...profile,
+    updatedAt: now,
+    cases: profile.cases.map(item => signatures.has(caseSignature(item))
+      ? { ...item, misses: (item.misses ?? 0) + 1, updatedAt: now }
+      : item),
+  }
+}
 
 /** 合并一条 UIA 查询词提示（同词累加命中次数）。 */
 export function mergeQueryHint(profile: CuaAppProfile, rawQuery: string, now: number): CuaAppProfile {
@@ -467,18 +634,20 @@ export function updateVisionInference(profile: CuaAppProfile): CuaAppProfile {
  * 只注入已经沉淀下来的结论与最近成败记录，让界面代理下一次避开已知坑、
  * 复用已验证做法；没有档案时返回空串（任务书不出现这一段）。
  */
-export function formatAppProfileNote(profile: CuaAppProfile | undefined): string {
+export function formatAppProfileNote(profile: CuaAppProfile | undefined, instruction?: string, now = Date.now()): string {
   if (!profile) return ''
   const lessons = [...profile.lessons]
     .sort((a, b) => LESSON_WEIGHT[a.kind] - LESSON_WEIGHT[b.kind] || b.hits - a.hits || b.updatedAt - a.updatedAt)
     .slice(0, PROFILE_LESSON_LIMIT)
   const runs = [...profile.runs].sort((a, b) => b.at - a.at).slice(0, 2)
+  const matchedCases = instruction ? findSimilarCuaCases(profile, instruction, 2, now) : []
   const hasLearningData = Boolean(
     profile.recipes?.length
     || profile.queryHints?.length
     || profile.localUia?.attempts
     || profile.remote?.attempts
-    || profile.needsVision,
+    || profile.needsVision
+    || matchedCases.length,
   )
   if (!lessons.length && !runs.length && !hasLearningData) return ''
   const target = [profile.processName, profile.windowClass].filter(Boolean).join(' · ')
@@ -492,6 +661,17 @@ export function formatAppProfileNote(profile: CuaAppProfile | undefined): string
   }
   if (profile.needsVision) {
     parts.push('视觉依赖：该窗口此前仅靠 UIA 文本树未完成成功操作，需要截图/远端多模态。')
+  }
+  if (matchedCases.length) {
+    parts.push('相似任务成功案例（按当前指令 + 窗口类型检索的脱敏摘要，可参考；界面变化或控件不匹配时以当前观察为准）：')
+    for (const item of matchedCases) {
+      const bits = [`工具序列 ${item.steps.join(' → ')}`]
+      if (item.queries.length) bits.push(`查询词 ${item.queries.join(' / ')}`)
+      if (item.delivery?.length) bits.push(`投递 ${item.delivery.join(' / ')}`)
+      if (item.usedScreenshot !== undefined) bits.push(item.usedScreenshot ? '用了截图' : '纯 UIA')
+      if (item.evidence) bits.push(`验收证据「${item.evidence}」`)
+      parts.push(`- ${bits.join('；')}${item.hits > 1 ? `（已成功 ${item.hits} 次）` : ''}`)
+    }
   }
   const recipes = [...(profile.recipes ?? [])].sort((a, b) => b.hits - a.hits || b.updatedAt - a.updatedAt).slice(0, 2)
   if (recipes.length) {

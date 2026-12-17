@@ -25,11 +25,12 @@ import { islandCuaModel, isLocalEngineModel, takeDecisionLatency } from './islan
 import { matchWindowsByMention, mentionedAppLabel, pickBestWindow } from './islandDispatchRules'
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import {
-  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout, cuaBackendPreference,
-  deliveryEventLabel, deliveryForegroundAdvice, formatAppProfileNote, friendlyTool, isCuaStopCommand, isDeliveryHint,
-  mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, requiresApproval,
-  runStepsOkCount, toolActionLabel, toolNarration, toolSummary, updateVisionInference,
-  type CuaAppProfile, type CuaLessonKind,
+  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, calculateToolTimeout, calculateWorkflowTimeout,
+  cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords, findSimilarCuaCases,
+  formatAppProfileNote, friendlyTool, isCuaStopCommand, isDeliveryHint, mergeCuaCase, mergeProfileLesson,
+  mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, requiresApproval, runStepsOkCount,
+  toolActionLabel, toolNarration, toolSummary, updateVisionInference,
+  type CuaAppProfile, type CuaCase, type CuaLessonKind,
 } from './islandCuaPolicy'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -250,6 +251,8 @@ interface ExecutionTrace {
   cuaEntry?: PreparedCua
   /** 本轮脱敏工具调用序列（用于成功配方蒸馏与遥测 toolTrace）。 */
   callLog: TraceCallSample[]
+  /** 任务书注入的相似成功案例（用于失败时累加 miss 降权）。 */
+  matchedCases?: CuaCase[]
 }
 
 /**
@@ -359,8 +362,47 @@ function recordRemoteAttempt(processName: string | undefined, windowClass: strin
   })
 }
 
-/** 从验收成功的轮次自动蒸馏配方（脱敏）：工具序列 + 查询词 + 投递 + 是否用截图。 */
-function recordVerifiedRecipe(trace: ExecutionTrace, processName: string | undefined, windowClass: string | undefined) {
+/** 构造脱敏动作骨架：压缩连续重复动作，标注 element/坐标/前台/无截图。 */
+function buildCaseSteps(samples: TraceCallSample[]): string[] {
+  const raw = samples.map(sample => {
+    const tags: string[] = []
+    if (['click', 'double_click', 'right_click', 'drag', 'scroll', 'set_value', 'type_text'].includes(sample.tool)) {
+      if (sample.via === 'element') tags.push('element')
+      else if (sample.via === 'coords') tags.push('坐标')
+    }
+    if (sample.delivery === 'foreground') tags.push('前台')
+    if ((sample.tool === 'get_window_state' || sample.tool === 'verify_state' || sample.tool === 'run_steps')
+      && sample.includeScreenshot === false) {
+      tags.push('无截图')
+    }
+    return tags.length ? `${sample.tool}(${tags.join(',')})` : sample.tool
+  })
+  const collapsed: string[] = []
+  for (const step of raw) {
+    const last = collapsed.pop()
+    if (!last) {
+      collapsed.push(step)
+      continue
+    }
+    const match = /^(.*)×(\d+)$/.exec(last)
+    if ((match ? match[1] : last) === step) {
+      const count = match ? Number(match[2]) + 1 : 2
+      collapsed.push(`${step}×${count}`)
+    } else {
+      collapsed.push(last, step)
+    }
+  }
+  return collapsed.slice(0, 10)
+}
+
+/** 从验收成功的轮次自动蒸馏配方与相似案例（脱敏）：工具序列 + 查询词 + 投递 + 是否用截图 + 证据摘要。 */
+function recordVerifiedRecipe(
+  trace: ExecutionTrace,
+  processName: string | undefined,
+  windowClass: string | undefined,
+  instruction: string,
+  evidenceText: string,
+) {
   if (!processName?.trim() || !windowClass?.trim()) return
   const samples = trace.callLog.filter(item => item.ok)
   if (!samples.length) return
@@ -370,12 +412,31 @@ function recordVerifiedRecipe(trace: ExecutionTrace, processName: string | undef
     .filter(item => item.delivery)
     .map(item => `${item.tool}:${item.delivery}`))].slice(0, 3)
   const usedScreenshot = samples.some(item => item.includeScreenshot === true)
+  const keywords = extractIntentKeywords(instruction)
+  const caseSteps = buildCaseSteps(samples)
+  const evidence = evidenceText.replace(/\s+/g, ' ').trim().slice(0, 60)
   const now = Date.now()
   withAppProfile(processName, windowClass, profile => {
     let next = mergeRecipe(profile, { steps, queries, delivery, usedScreenshot }, now)
     for (const query of queries) next = mergeQueryHint(next, query, now)
+    if (keywords.length && caseSteps.length) {
+      next = mergeCuaCase(next, {
+        keywords,
+        steps: caseSteps,
+        queries,
+        usedScreenshot,
+        delivery,
+        ...(evidence ? { evidence } : {}),
+      }, now)
+    }
     return next
   })
+}
+
+/** 注入过的相似案例本轮仍失败：累加 miss，达到阈值后检索自动跳过。 */
+function recordCaseMisses(processName: string | undefined, windowClass: string | undefined, cases: CuaCase[] | undefined) {
+  if (!cases?.length || !processName?.trim() || !windowClass?.trim()) return
+  withAppProfile(processName, windowClass, profile => bumpCuaCaseMisses(profile, cases, Date.now()))
 }
 
 /** 本轮是否已经执行过写操作（只读观察类工具不算）。 */
@@ -406,6 +467,7 @@ async function fallbackToRemoteIfPossible(ticket: Ticket, trace: ExecutionTrace,
     text: '本地纯文本模型（无截图）仅靠 UIA 树未完成且未执行写操作：已自动回退远端模型重试',
   })
   recordLocalUiaAttempt(processName, windowClass, 'fallback')
+  recordCaseMisses(processName, windowClass, trace.matchedCases)
   recordAppRun(processName, windowClass, {
     ok: false,
     instruction: current.cua?.instruction ?? current.request ?? entry.instruction,
@@ -557,6 +619,7 @@ function monitor(sessionId: string, ticket: Ticket) {
       const processName = trace.processName ?? ticket.cua?.processName
       if (trace.localTextOnly) recordLocalUiaAttempt(processName, trace.windowClass, 'fail')
       else recordRemoteAttempt(processName, trace.windowClass, false)
+      recordCaseMisses(processName, trace.windowClass, trace.matchedCases)
       updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
       publish(ticket, message, 'chat')
       narrate('等了好久还没结果，我先停下来了。' + reason, { interrupt: true })
@@ -585,6 +648,7 @@ function stopLoopingSession(sessionId: string, ticket: Ticket, trace: ExecutionT
     const processName = trace.processName ?? ticket.cua?.processName
     if (trace.localTextOnly) recordLocalUiaAttempt(processName, trace.windowClass, 'fail')
     else recordRemoteAttempt(processName, trace.windowClass, false)
+    recordCaseMisses(processName, trace.windowClass, trace.matchedCases)
     updateTicket(ticket.id, t => transition({
       ...t,
       waiting: undefined,
@@ -1342,8 +1406,17 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         })
       }
     }
+    if (!verifiedSuccess) {
+      recordCaseMisses(processName, windowClass, trace?.matchedCases)
+    }
     if (verifiedSuccess && trace) {
-      recordVerifiedRecipe(trace, processName, windowClass)
+      recordVerifiedRecipe(
+        trace,
+        processName,
+        windowClass,
+        ticket.cua?.instruction ?? ticket.goal?.request ?? ticket.request ?? '',
+        evidenceText,
+      )
     }
   }
 }
@@ -1997,6 +2070,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   if (!ticket) return
   const text = entry.instruction
+  const windowProfile = readAppProfile(context.processName, context.className)
+  const matchedCases = findSimilarCuaCases(windowProfile, text)
   updateTicket(ticketId, t => transition({
     ...t,
     waiting: options.fallbackFromLocal ? '本地模型没做成，改用远端模型重试…' : '正在启动界面代理…',
@@ -2143,6 +2218,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     fallbackFromLocal: options.fallbackFromLocal ?? false,
     cuaEntry: entry,
     callLog: [],
+    matchedCases,
     deliverySteers: new Set(),
     profileLessons: new Set(),
     firstResponseSeen: false,
@@ -2189,7 +2265,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   // CUA 的 get_window_state 截图按长边约 1568 缩放（与窗口物理尺寸不同）。
   // 不在任务书里写清截图坐标空间时，模型会拿上面的物理尺寸（如 1828×1700）换算，
   // click x/y 系统性偏大 10%~16%，正好落到目标行的下方/右方。
-  const appProfileNote = formatAppProfileNote(readAppProfile(context.processName, context.className))
+  const appProfileNote = formatAppProfileNote(windowProfile, text)
   const brief = [
     `用户指令：${text}`,
     ...(ticket.handoff ? ['本轮仅负责获取材料，最终交付由后续工作台处理。请在回复中完整给出读取的材料。'] : []),

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
-  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, calculateToolTimeout, calculateWorkflowTimeout,
-  cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice, formatAppProfileNote, friendlyTool,
-  isCuaStopCommand, isDeliveryHint, mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs,
-  parseDeliveryHint, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary, updateVisionInference,
+  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, calculateToolTimeout, calculateWorkflowTimeout,
+  cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords, findSimilarCuaCases,
+  formatAppProfileNote, friendlyTool, isCuaStopCommand, isDeliveryHint, mergeCuaCase, mergeProfileLesson,
+  mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, requiresApproval, runStepsOkCount,
+  toolActionLabel, toolNarration, toolSummary, updateVisionInference,
   type CuaAppProfile,
 } from './islandCuaPolicy'
 
@@ -287,5 +288,63 @@ describe('CUA 本地/远端路由自学习与配方蒸馏', () => {
     expect(note).toContain('get_window_state → click → type_text')
     expect(note).toContain('未用截图')
     expect(note).toContain('常用 UIA 查询词：发送')
+  })
+})
+
+describe('CUA 相似任务案例检索（playbook）', () => {
+  const queryInstruction = '到QQ里给RWKV研发群发送消息'
+
+  it('抽取中英文意图关键词并过滤虚词', () => {
+    const keywords = extractIntentKeywords('帮我打开 QQ 并发送消息 hello')
+    expect(keywords).toContain('qq')
+    expect(keywords).toContain('hello')
+    expect(keywords.some(keyword => keyword.includes('发送') || keyword.includes('消息'))).toBe(true)
+    expect(keywords).not.toContain('帮我')
+  })
+
+  it('成功案例按关键词检索并注入任务书，无关指令不命中', () => {
+    let profile: CuaAppProfile = { processName: 'QQ.exe', windowClass: 'Chrome_WidgetWin_1', updatedAt: 1, lessons: [], runs: [] }
+    const keywords = extractIntentKeywords(queryInstruction)
+    profile = mergeCuaCase(profile, {
+      keywords,
+      steps: ['get_window_state(无截图)', 'click(element)', 'type_text(element,前台)', 'click(element)'],
+      queries: ['发送'],
+      usedScreenshot: false,
+      delivery: ['type_text:foreground'],
+      evidence: '消息已出现在聊天区',
+    }, 100)
+    profile = mergeCuaCase(profile, {
+      keywords,
+      steps: ['get_window_state(无截图)', 'click(element)', 'type_text(element,前台)', 'click(element)'],
+      queries: ['发送'],
+      usedScreenshot: false,
+      delivery: ['type_text:foreground'],
+    }, 110)
+    expect(profile.cases?.[0].hits).toBe(2)
+    const matched = findSimilarCuaCases(profile, '在QQ里给RWKV研发群发一条消息', 2, 200)
+    expect(matched.length).toBeGreaterThan(0)
+    expect(matched[0].steps.join(' ')).toContain('type_text(element,前台)')
+    expect(findSimilarCuaCases(profile, '把计算器打开算乘法', 2, 200)).toHaveLength(0)
+    const note = formatAppProfileNote(profile, '在QQ里给RWKV研发群发一条消息', 200)
+    expect(note).toContain('相似任务成功案例')
+    expect(note).toContain('type_text(element,前台)')
+    expect(note).toContain('验收证据「消息已出现在聊天区」')
+    expect(note).toContain('已成功 2 次')
+    expect(findSimilarCuaCases(profile, '在QQ里给RWKV研发群发一条消息', 2, 100 + 31 * 24 * 3600 * 1000)).toHaveLength(0)
+  })
+
+  it('注入后仍失败的案例累加 miss，达到阈值后不再检索', () => {
+    let profile: CuaAppProfile = { processName: 'QQ.exe', windowClass: 'Chrome_WidgetWin_1', updatedAt: 1, lessons: [], runs: [] }
+    profile = mergeCuaCase(profile, {
+      keywords: extractIntentKeywords(queryInstruction),
+      steps: ['get_window_state(无截图)', 'click(element)'],
+      queries: ['发送'],
+      usedScreenshot: false,
+    }, 100)
+    const matched = findSimilarCuaCases(profile, queryInstruction, 2, 200)
+    expect(matched).toHaveLength(1)
+    for (let index = 0; index < 3; index++) profile = bumpCuaCaseMisses(profile, matched, 200 + index)
+    expect(profile.cases?.[0].misses).toBe(3)
+    expect(findSimilarCuaCases(profile, queryInstruction, 2, 300)).toHaveLength(0)
   })
 })
