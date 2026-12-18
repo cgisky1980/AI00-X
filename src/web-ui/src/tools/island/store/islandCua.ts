@@ -1376,6 +1376,11 @@ interface TeacherLesson {
   canonicalChat?: string
   header?: string
   uses: number
+  /** 快速验收命中次数（教师契约生效次数）。 */
+  fastHits?: number
+  /** 本地小模型成功复用次数：课程效果的直接反馈，检索时加权优先。 */
+  studentHits?: number
+  lastStudentAt?: number
   createdAt: number
   updatedAt: number
 }
@@ -1437,6 +1442,9 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
     ...(canonicalChat ? { canonicalChat } : {}),
     ...(sample.windowCliHeader ? { header: sample.windowCliHeader } : {}),
     uses: (previous?.uses ?? 0) + 1,
+    ...(previous?.fastHits ? { fastHits: previous.fastHits } : {}),
+    ...(previous?.studentHits ? { studentHits: previous.studentHits } : {}),
+    ...(previous?.lastStudentAt ? { lastStudentAt: previous.lastStudentAt } : {}),
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
   }
@@ -1445,6 +1453,22 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
   const sameApp = lessons.filter(item => item.appId === app.id).sort((a, b) => b.updatedAt - a.updatedAt)
   const kept = new Set(sameApp.slice(0, TEACHER_LESSON_MAX_PER_APP).map(item => item.id))
   writeTeacherLessons(lessons.filter(item => item.appId !== app.id || kept.has(item.id)))
+}
+
+/** 快速验收命中后回写课程效果；本地小模型成功命中权重更高。 */
+function markTeacherLessonHit(lessonId: string, student: boolean) {
+  const lessons = readTeacherLessons()
+  const index = lessons.findIndex(item => item.id === lessonId)
+  if (index < 0) return
+  const current = lessons[index]
+  lessons[index] = {
+    ...current,
+    fastHits: (current.fastHits ?? 0) + 1,
+    ...(student
+      ? { studentHits: (current.studentHits ?? 0) + 1, lastStudentAt: Date.now() }
+      : {}),
+  }
+  writeTeacherLessons(lessons)
 }
 
 /** 为任务书挑 2 条最相关的教师示范（零额外模型调用，纯本地检索）。 */
@@ -1456,7 +1480,8 @@ function formatTeacherLessonsNote(appId: string, instruction: string): string {
     .map(item => {
       const overlap = extractIntentKeywords(item.instruction)
         .reduce((count, token) => count + (keywords.has(token) ? 1 : 0), 0)
-      const score = overlap + Math.min(1, item.uses / 10)
+      const proven = Math.min(1, (item.studentHits ?? 0) * 0.5 + (item.fastHits ?? 0) * 0.1)
+      const score = overlap + Math.min(1, item.uses / 10) + proven
       return { item, score }
     })
     .sort((a, b) => b.score - a.score || b.item.updatedAt - a.item.updatedAt)
@@ -1922,13 +1947,15 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
     const confirmed = finalObs.text.split(/\r?\n/).map(line => line.trim())
       .find(line => line.includes(sent) && line.includes('：'))
     if (!confirmed) return undefined
-    log.info(`cua fast verify hit: app=${app.id} command=${command} kind=write`)
+    markTeacherLessonHit(lesson.id, Boolean(trace.localTextOnly))
+    log.info(`cua fast verify hit: app=${app.id} command=${command} kind=write student=${Boolean(trace.localTextOnly)}`)
     return { kind: 'verified', summary: confirmed.slice(0, 200) }
   }
   if (spec.risk !== 'read' && spec.risk !== 'navigate') return undefined
   const body = finalObs.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(1)
   if (!body.length) return undefined
-  log.info(`cua fast verify hit: app=${app.id} command=${command} kind=${spec.risk}`)
+  markTeacherLessonHit(lesson.id, Boolean(trace.localTextOnly))
+  log.info(`cua fast verify hit: app=${app.id} command=${command} kind=${spec.risk} student=${Boolean(trace.localTextOnly)}`)
   return { kind: 'verified', summary: parsed.header }
 }
 
@@ -3583,7 +3610,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     ].join('\n')
     : ''
   const cliNote = windowCliNote
-    ? `${windowCliNote}\n${visionNote}（仅当 inspect/命令显示 UIA 为空或 Pane 不存在时切换）`
+    ? (localTextOnly ? windowCliNote : `${windowCliNote}\n${visionNote}（仅当 inspect/命令显示 UIA 为空或 Pane 不存在时切换）`)
     : `🪟 窗口专用 CLI：本会话提供 mcp__cua_driver__window_cli（inspect/已保存命令）、mcp__cua_driver__window_cli_save_script 与 window_vision；`
       + `目标窗口 pid=${context.processId}、window_id=${Number(context.windowId)}。`
       + (uiaEmptyKnown
@@ -3591,7 +3618,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
         : '需要观察界面时先调用 window_cli({ command:"inspect", args:{ query? 或 pane?, max_elements?, max_depth? }, pid, window_id }) 读取聚焦 UIA 文本（必须带 query 或 pane；会话列表只返回标题）。若 inspect 返回 elements=0 或只有空 Pane（UIA 不可用，如微信 4.x Qt 窗口），立即改用 window_vision 视觉回退：先 screenshot，再按截图像素坐标操作、每步重新 screenshot 核验；不要保存基于空 UIA 的脚本。')
       + `\n${visionNote}`
   const modeNote = localTextOnly
-    ? '本地小模型模式：不要写脚本，不要调用 window_cli_save_script/inspect/window_vision 或其他未列出的命令；优先调用上面标注「★ 推荐命令」的 window_cli 命令一次（写命令会请用户确认），args 必填参数必须从用户指令提取填好（禁止传空 {}），pid/window_id 用上面的值。已保存命令内部会自动判断目标会话是否已打开（已打开直接读取、不重复查找/点击），直接调用一次即可。拿到返回文字立即结束并逐字引用为最终证据（单独一行「已核验：…」）；返回缺少参数就修正参数重试一次，连续两次失败或标记「没有写命令」/没有合适命令就立即停止并说明卡点，交给远端模型接管。用户指令来自语音识别（ASR），群名/人名可能有同音错字、漏字、多空格或口头语：把指令里的名称按原样填入 chat，若命令报未找到/多个相近并列出候选标题，用你的语言理解判断哪个最像用户说的目标，把 chat 换成候选原名重试一次；多个候选都像或拿不准时（尤其写操作）先停止并向用户确认，不要硬猜。若你调用过多次命令，最终答复只能引用最后一次返回的文字，绝不能引用更早一次的结果。'
+    ? '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli 命令（写命令会请用户确认），不要写脚本、不要调用 window_cli_save_script/inspect/window_vision 或其他未列出的命令。args 必填参数按用户指令原样提取填好（禁止空 {}），pid/window_id 用上面的值；已保存命令内部会自动处理会话是否已打开、复用快照。拿到返回立即结束并单独一行「已核验：…」逐字引用；返回缺参就修正重试一次，连续两次失败或没有合适命令就停止并说明卡点，交给远端模型接管。ASR 名称不严谨：chat 按指令原样填；命令报未找到/多个相近并列出候选标题时，用语言理解选最像的候选原名重试一次，不确定（尤其写操作）先停下问用户。若调用多次，最终只引用最后一次返回。'
     : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具和 window_vision 视觉回退，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击且与后续 paneMessages 共用同一次窗口快照，会话名忽略空格匹配；它返回对象，不要拼接/字符串化，直接 await 后用 ctx.paneMessages/ctx.sendChatMessage 取文本）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。已有命令能完成就直接用，不要重复保存同功能命令；保存自测必须用真实参数并返回真实紧凑内容（空结果或含 [object Object] 会被拒绝）。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。用户指令来自语音识别（ASR），群名/联系人名可能有同音错字、漏字、多空格或口头语：需要定位会话时，用你的语言理解把指令里的名称与界面真实标题（可 inspect({pane:"会话列表"}) 查看）对应起来；拿不准时列候选或向用户确认，写操作绝不在歧义时硬猜。脚本不要把会话名写死，把 args.chat 传给 ctx.openConversation/ctx.sendChatMessage；不要自己写同音字表或相似度规则去猜名称，名称无法匹配时让脚本抛出列出候选标题的中文错误，由模型判断选择。若任务书含「接管说明」，本轮预算放宽到 ≤5 步：完成用户任务并核验后，必须再调用 1 次 window_cli_save_script 按接管说明加固脚本（只读/导航带 run 自测，仅写命令不传 run，保存后不要再执行写命令）。窗口类型与 Pane 检查：默认会话 Pane「会话列表/消息列表」只适用于 QQ；其他应用写脚本前先 inspect 实际 Pane，发送/读取时给 ctx.openConversation/ctx.sendChatMessage 显式传 {listPane, messagePane}（例如微信实际 Pane 名）并验证存在；若当前窗口没有会话列表/聊天输入区（例如公众号文章、内置浏览器窗口），不要保存或运行聊天脚本，直接说明目标窗口不是聊天主窗口。视觉回退：仅当 UIA 为空/不可用（inspect 返回 elements=0 或只有空 Pane，典型是微信 4.x 这类 Qt 自定义绘制窗口）时，改用 mcp__cua_driver__window_vision：先 action:"screenshot" 看截图和像素尺寸，按截图像素坐标 click/type_text/press_key/hotkey/scroll/drag，每步后重新 screenshot 核验（不受上面 ≤3 步脚本预算限制，但禁止无脑重复点击）；如果 driver 报 background_unavailable 或确认没生效，改传 delivery_mode:"foreground" 重试一次。UIA 可用时必须继续走 window_cli 脚本，不要用视觉坐标替代脚本；视觉回退完成后不要调用 window_cli_save_script 保存视觉脚本。'
   const brief = [
     `用户指令：${text}`,
