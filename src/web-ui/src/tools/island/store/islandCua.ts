@@ -426,6 +426,10 @@ interface ExecutionTrace {
   savesOk?: number
   /** 本轮可用窗口 CLI 应用 id（接管成功未保存时用于追加加固轮）。 */
   windowCliAppId?: string
+  /** 本轮自动复用命中的教师示范卡 id（本地失败时记一次失败，避免反复自动切本地）。 */
+  teacherLessonId?: string
+  /** 是否已为本次失败记过教师卡失败标记（防重复累加）。 */
+  teacherFailMarked?: boolean
   /** 接管成功后是否已调度「补一轮只保存加固」的跟随轮（防重复）。 */
   hardeningScheduled?: boolean
   /** 本地脚本模式窗口 CLI 命令执行失败次数（达到 2 次 steer 停止交远端）。 */
@@ -878,6 +882,7 @@ function finishHardeningTurn(sessionId: string, reason: string) {
     if (state.saved) {
       const savedVersion = Number(/v(\d+)/.exec(state.saveText ?? '')?.[1]) || undefined
       finishScriptOptimizer(state.appId, state.appVersion ?? 0, 'saved', savedVersion)
+      clearTeacherLessonFails(state.appId)
       log.info(`cua script auto-optimize saved: ${state.appId} ${state.saveText ?? ''}`.trim())
       if (ticket) publish(ticket, `已自动复盘并优化窗口脚本：${state.saveText ?? '已保存新版本'}`, 'progress')
       return
@@ -893,6 +898,7 @@ function finishHardeningTurn(sessionId: string, reason: string) {
     return
   }
   if (state.saved) {
+    clearTeacherLessonFails(state.appId)
     log.info(`cua takeover hardening done: ${state.appId} reason=${reason} ${state.saveText ?? ''}`.trim())
     if (ticket) publish(ticket, `已复盘本地失败并加固窗口脚本：${state.saveText ?? '已保存新版本'}`, 'progress')
     return
@@ -1194,6 +1200,7 @@ async function fallbackToRemoteIfPossible(ticket: Ticket, trace: ExecutionTrace,
   const current = useConcierge.getState().desk.tickets.find(t => t.id === ticket.id)
   if (!current || current.phase === 'stopped') return false
   trace.fallbackAttempted = true
+  markTeacherLessonFail(trace)
   const processName = trace.processName ?? current.cua?.processName
   const windowClass = trace.windowClass
   const acted = localActionTaken(trace)
@@ -1382,6 +1389,9 @@ interface TeacherLesson {
   /** 本地小模型成功复用次数：课程效果的直接反馈，检索时加权优先。 */
   studentHits?: number
   lastStudentAt?: number
+  /** 本地小模型复用失败次数（最近一次失败时间晚于成功时暂停自动接手，等远端重新教/加固）。 */
+  studentFails?: number
+  lastStudentFailAt?: number
   createdAt: number
   updatedAt: number
 }
@@ -1445,7 +1455,10 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
     uses: (previous?.uses ?? 0) + 1,
     ...(previous?.fastHits ? { fastHits: previous.fastHits } : {}),
     ...(previous?.studentHits ? { studentHits: previous.studentHits } : {}),
+    ...(previous?.studentFails ? { studentFails: previous.studentFails } : {}),
     ...(previous?.lastStudentAt ? { lastStudentAt: previous.lastStudentAt } : {}),
+    // 最近失败时间保留：脚本未加固前暂停自动接手，等窗口脚本保存成功后再解除（clearTeacherLessonFails）。
+    ...(previous?.lastStudentFailAt ? { lastStudentFailAt: previous.lastStudentFailAt } : {}),
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
   }
@@ -1470,6 +1483,35 @@ function markTeacherLessonHit(lessonId: string, student: boolean) {
       : {}),
   }
   writeTeacherLessons(lessons)
+}
+
+/** 本地复用教师卡失败：记一次学生失败，路由暂停自动切本地，等远端重新教/加固后再试。 */
+function markTeacherLessonFail(trace: ExecutionTrace) {
+  if (!trace.teacherLessonId || trace.teacherFailMarked) return
+  trace.teacherFailMarked = true
+  const lessons = readTeacherLessons()
+  const index = lessons.findIndex(item => item.id === trace.teacherLessonId)
+  if (index < 0) return
+  const current = lessons[index]
+  const fails = (current.studentFails ?? 0) + 1
+  lessons[index] = { ...current, studentFails: fails, lastStudentFailAt: Date.now() }
+  writeTeacherLessons(lessons)
+  log.info(`cua teacher lesson student fail: app=${current.appId} command=${current.command} studentFails=${fails}`)
+}
+
+/** 窗口脚本被远端加固/优化保存后解除教师卡失败暂停：给本地小模型再次接手的机会。 */
+function clearTeacherLessonFails(appId?: string) {
+  if (!appId) return
+  const lessons = readTeacherLessons()
+  let changed = false
+  const next = lessons.map(item => {
+    if (item.appId !== appId || item.lastStudentFailAt === undefined) return item
+    changed = true
+    const copy = { ...item }
+    delete copy.lastStudentFailAt
+    return copy
+  })
+  if (changed) writeTeacherLessons(next)
 }
 
 /** 为任务书挑 2 条最相关的教师示范（零额外模型调用，纯本地检索）。 */
@@ -2508,6 +2550,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       const summary = envelope?.summary?.trim() || toolSummary(tool, call.args)
       if (/(?:^|__)window_cli_save_script$/i.test(tool)) {
         trace.savesOk = (trace.savesOk ?? 0) + 1
+        clearTeacherLessonFails(trace.windowCliAppId ?? findWindowCliApp(trace.processName, trace.windowClass)?.id)
         const evolved = /已保存窗口 CLI 脚本：([^\s（(]+)(?:（([^）]*)）)?/.exec(value)
         log.info(`cua window cli evolved: ${evolved ? `${evolved[1]} ${evolved[2] ?? ''}`.trim() : 'script saved'}`)
       }
@@ -2676,6 +2719,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     if (trace?.localTextOnly) {
       const result = verifiedSuccess ? 'ok' : weakSuccess ? 'weak' : 'fail'
       recordLocalUiaAttempt(processName, windowClass, result)
+      if (result !== 'ok') markTeacherLessonFail(trace)
       if (verifiedSuccess) {
         recordGuideConfirmed(processName, windowClass, trace.matchedGuide)
       }
@@ -2945,6 +2989,8 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   for (const lesson of lessons) {
     const spec = app.commands.find(item => item.name === lesson.command)
     if (!spec || spec.risk === 'write') continue
+    // 最近一次本地复用失败（晚于最近成功）：先交远端接管；待远端重新教/加固写入示范卡后再自动接手。
+    if ((lesson.lastStudentFailAt ?? 0) > (lesson.lastStudentAt ?? 0)) continue
     const names = [lesson.canonicalChat, typeof lesson.args.chat === 'string' ? lesson.args.chat : '']
       .map(value => (value ? canonicalEvidence(value) : ''))
       .filter(value => value.length >= 2)
@@ -2996,9 +3042,9 @@ async function resolveIslandCuaModel(
       await ensureCatalog()
       const cliApp = findWindowCliApp(processName, windowClass)
       const lesson = cliApp ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext) : undefined
-      // 小模型此前至少成功复用过一次（或课程已有学生命中）才自动接手；未证明前仍由远端先行。
-      if (cliApp && lesson && ((lesson.studentHits ?? 0) > 0 || (profile?.localUia?.ok ?? 0) > 0)) {
-        log.info(`cua backend routing -> local (teacher-lesson): ${target} app=${cliApp.id} command=${lesson.command} studentHits=${lesson.studentHits ?? 0}`)
+      // 新课程允许小模型试一次；失败会记入教师卡暂停自动接手，直到远端加固/优化脚本保存后解除。
+      if (cliApp && lesson) {
+        log.info(`cua backend routing -> local (teacher-lesson): ${target} app=${cliApp.id} command=${lesson.command} studentHits=${lesson.studentHits ?? 0} studentFails=${lesson.studentFails ?? 0}`)
         return 'local'
       }
     }
@@ -3731,6 +3777,10 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   )
   const cliApp = windowCliNote ? findWindowCliApp(context.processName, context.className) : undefined
   if (cliApp) trace.windowCliAppId = cliApp.id
+  if (cliApp && localTextOnly && !options.fallbackFromLocal) {
+    const lesson = findTeacherLessonForTask(cliApp, text, recentTopicContext)
+    if (lesson) trace.teacherLessonId = lesson.id
+  }
   const uiaEmptyKnown = Boolean(windowProfile?.lessons?.some(lesson => lesson.key === 'uia:empty' && (lesson.hits ?? 0) > 0))
   const visionNote = '视觉回退通道：mcp__cua_driver__window_vision（仅空 UIA 窗口使用）——先 action:"screenshot" 取窗口截图与截图像素尺寸，再用截图像素坐标执行 focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag（scroll 的 amount 是滚轮格数，默认 3、最多 20；坐标/输入动作会自动把目标窗口置前，若仍被遮挡可先 action:"focus"）；每步操作后必须重新 screenshot 核验；不要用视觉坐标替代正常 UIA 脚本，也不要保存视觉脚本。'
   // 窗口 CLI 已可用时不再注入旧的手动 UIA 指南/案例（会误导本地小模型去 inspect/手写步骤）。
