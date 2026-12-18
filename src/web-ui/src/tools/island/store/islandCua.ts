@@ -188,6 +188,12 @@ interface TraceCallSample {
   windowCli?: string
   /** 本次调用耗时（毫秒）：window_cli 脚本自动优化据此识别慢命令。 */
   ms?: number
+  /** window_cli 的结构化命令名与脱敏参数：供教师示范卡（大模型教小模型）与快速验收使用。 */
+  windowCliCommand?: string
+  windowCliArgs?: Record<string, string | number | boolean>
+  /** 从 window_cli 回执首行提取的实际会话标题（例如界面里的规范群名）。 */
+  windowCliCanonicalChat?: string
+  windowCliHeader?: string
 }
 
 /** 把 window_cli 调用压成脱敏摘要：命令名 + 参数（文本类参数替换为 <文本>，不记录输入原文）。 */
@@ -261,6 +267,22 @@ function sampleAction(trace: ExecutionTrace, tool: string, args: Record<string, 
   if (typeof durationMs === 'number' && Number.isFinite(durationMs)) sample.ms = Math.round(durationMs)
   if (name === 'window_cli' || name === 'window_cli_save_script') {
     sample.windowCli = summarizeWindowCliCall(name, args)
+  }
+  if (name === 'window_cli') {
+    const command = typeof args.command === 'string' ? args.command.trim() : ''
+    if (command) sample.windowCliCommand = command
+    const inner = args.args && typeof args.args === 'object' && !Array.isArray(args.args)
+      ? args.args as Record<string, unknown>
+      : {}
+    const sanitized: Record<string, string | number | boolean> = {}
+    for (const [key, value] of Object.entries(inner)) {
+      if (typeof value === 'number' || typeof value === 'boolean') sanitized[key] = value
+      else if (typeof value === 'string') {
+        const textArg = /^(?:text|message|content|input|body|reply|msg)$/i.test(key)
+        sanitized[key] = textArg ? '<文本>' : clipTraceText(value, 40)
+      }
+    }
+    if (Object.keys(sanitized).length) sample.windowCliArgs = sanitized
   }
   const delivery = typeof args.delivery_mode === 'string' ? args.delivery_mode : undefined
   if (delivery === 'foreground' || args.foreground_fallback === true) sample.delivery = 'foreground'
@@ -1337,6 +1359,122 @@ function finishScriptOptimizer(appId: string, version: number, outcome: 'saved' 
   }
   writeScriptOptimizerStates(states)
 }
+
+/**
+ * 教师示范卡（大模型教小模型）：
+ * 远端大模型成功完成窗口任务后，从轨迹里零额外成本地抽取一条「指令 → 实际命令+参数 → 返回首行」示范，
+ * 连同语音写法与界面规范标题的命名对应一起存下来；下次同类任务注入任务书当 few-shot，
+ * 并用同一契约做本地快速验收，让大模型只教一次、小模型直接复用。
+ */
+interface TeacherLesson {
+  id: string
+  appId: string
+  command: string
+  risk: 'read' | 'navigate' | 'write'
+  instruction: string
+  args: Record<string, string | number | boolean>
+  canonicalChat?: string
+  header?: string
+  uses: number
+  createdAt: number
+  updatedAt: number
+}
+const TEACHER_LESSONS_KEY = 'ai00-x:cua-teacher-lessons'
+const TEACHER_LESSON_MAX_PER_APP = 12
+
+function readTeacherLessons(): TeacherLesson[] {
+  try {
+    if (typeof localStorage === 'undefined') return []
+    const raw = localStorage.getItem(TEACHER_LESSONS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as { lessons?: unknown }
+    if (!Array.isArray(parsed?.lessons)) return []
+    return (parsed.lessons as TeacherLesson[]).filter(item =>
+      item && typeof item.id === 'string' && typeof item.appId === 'string' && typeof item.command === 'string')
+  } catch {
+    return []
+  }
+}
+
+function writeTeacherLessons(lessons: TeacherLesson[]) {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(TEACHER_LESSONS_KEY, JSON.stringify({ version: 1, lessons }))
+  } catch {
+    // localStorage 不可用时只在本次运行内生效。
+  }
+}
+
+/** 解析 window_cli 回执首行：取「」里的实际会话标题作为规范名（各脚本返回约定首行带标题）。 */
+function parseWindowCliHeader(text: string): { header: string; canonicalChat?: string } {
+  const header = (String(text ?? '').split(/\r?\n/).find(line => line.trim()) ?? '').trim().slice(0, 160)
+  const match = /「([^」]{1,80})」/.exec(header)
+  return {
+    header,
+    ...(match?.[1]?.trim() ? { canonicalChat: match[1].trim() } : {}),
+  }
+}
+
+function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, instruction: string) {
+  const command = sample.windowCliCommand
+  if (!command || sample.tool !== 'window_cli' || !sample.ok) return
+  const spec = app.commands.find(item => item.name === command)
+  if (!spec) return
+  const args = sample.windowCliArgs ?? {}
+  const canonicalChat = sample.windowCliCanonicalChat
+  const id = `${app.id}|${command}|${canonicalChat ?? ''}|${typeof args.limit === 'number' ? args.limit : ''}`
+  const lessons = readTeacherLessons()
+  const existingIndex = lessons.findIndex(item => item.id === id)
+  const now = Date.now()
+  const previous = existingIndex >= 0 ? lessons[existingIndex] : undefined
+  const next: TeacherLesson = {
+    id,
+    appId: app.id,
+    command,
+    risk: spec.risk,
+    instruction: clipTraceText(instruction, 100),
+    args,
+    ...(canonicalChat ? { canonicalChat } : {}),
+    ...(sample.windowCliHeader ? { header: sample.windowCliHeader } : {}),
+    uses: (previous?.uses ?? 0) + 1,
+    createdAt: previous?.createdAt ?? now,
+    updatedAt: now,
+  }
+  if (existingIndex >= 0) lessons[existingIndex] = next
+  else lessons.push(next)
+  const sameApp = lessons.filter(item => item.appId === app.id).sort((a, b) => b.updatedAt - a.updatedAt)
+  const kept = new Set(sameApp.slice(0, TEACHER_LESSON_MAX_PER_APP).map(item => item.id))
+  writeTeacherLessons(lessons.filter(item => item.appId !== app.id || kept.has(item.id)))
+}
+
+/** 为任务书挑 2 条最相关的教师示范（零额外模型调用，纯本地检索）。 */
+function formatTeacherLessonsNote(appId: string, instruction: string): string {
+  const lessons = readTeacherLessons().filter(item => item.appId === appId)
+  if (!lessons.length) return ''
+  const keywords = new Set(extractIntentKeywords(instruction))
+  const picked = lessons
+    .map(item => {
+      const overlap = extractIntentKeywords(item.instruction)
+        .reduce((count, token) => count + (keywords.has(token) ? 1 : 0), 0)
+      const score = overlap + Math.min(1, item.uses / 10)
+      return { item, score }
+    })
+    .sort((a, b) => b.score - a.score || b.item.updatedAt - a.item.updatedAt)
+    .slice(0, 2)
+    .map(entry => entry.item)
+  if (!picked.length) return ''
+  const lines = picked.map(item => {
+    const args = JSON.stringify(item.args)
+    const alias = item.canonicalChat
+      && typeof item.args.chat === 'string'
+      && item.args.chat !== '<文本>'
+      && canonicalEvidence(item.args.chat) !== canonicalEvidence(item.canonicalChat)
+      ? `（口令写法「${item.args.chat}」→ 界面实际标题「${item.canonicalChat}」；仅作命名差异示例，不要写死映射）`
+      : ''
+    return `- 指令「${item.instruction}」→ window_cli({command:"${item.command}", args:${args}, pid, window_id}) → 返回首行「${item.header ?? ''}」${alias}`
+  })
+  return `🎓 教师示范（大模型此前在该应用做成的真实调用；学习调用格式、参数提取与命名对应，不要照抄示例里的具体会话名/文本）：\n${lines.join('\n')}`
+}
 /** P1.5：验收观察窗保留条数。 */
 const OBSERVATION_KEEP = 8
 /** 较早观察的单边保留长度（头 + 尾各这么多）。 */
@@ -1748,6 +1886,51 @@ async function verifyGoal(ticket: Ticket, observations: Observation[], finalRevi
   return { kind: 'unavailable', reason: lastReason }
 }
 
+/**
+ * 教师契约快速验收（大模型教一次，小模型/后续直接复用）：
+ * 当窗口应用脚本已被自测、且教师示范卡证明该命令返回约定首行时，只读/写回执直接本地核验，
+ * 省掉远端验收模型往返；任何一项不满足就返回 undefined 交回原验收模型兜底。
+ */
+function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalRevision: number, trace: ExecutionTrace): VerifyOutcome | undefined {
+  if (!trace.windowCliAppId) return undefined
+  const finalObs = [...observations].reverse().find(item => item.revision === finalRevision)
+  if (!finalObs || !/window_cli$/i.test(finalObs.tool)) return undefined
+  const last = trace.lastCall
+  if (!last || !/window_cli$/i.test(last.name)) return undefined
+  const args = last.args && typeof last.args === 'object' && !Array.isArray(last.args)
+    ? last.args as Record<string, unknown>
+    : {}
+  const command = typeof args.command === 'string' ? args.command.trim() : ''
+  if (!command) return undefined
+  const app = findWindowCliApp(trace.processName, trace.windowClass)
+  if (!app || app.id !== trace.windowCliAppId) return undefined
+  const spec = app.commands.find(item => item.name === command)
+  const lesson = readTeacherLessons().find(item => item.appId === app.id && item.command === command)
+  if (!spec || !lesson) return undefined
+  const parsed = parseWindowCliHeader(finalObs.text)
+  if (!parsed.canonicalChat) return undefined
+  const goalText = [ticket.goal?.request, ...(ticket.goal?.criteria ?? []), ticket.goal?.context, ticket.cua?.instruction]
+    .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
+    .join('\n')
+  if (!canonicalEvidence(goalText).includes(canonicalEvidence(parsed.canonicalChat))) return undefined
+  if (spec.risk === 'write') {
+    const inner = args.args && typeof args.args === 'object' && !Array.isArray(args.args)
+      ? args.args as Record<string, unknown>
+      : {}
+    const sent = typeof inner.text === 'string' ? inner.text.trim() : ''
+    if (!sent || !finalObs.text.includes(sent)) return undefined
+    const confirmed = finalObs.text.split(/\r?\n/).map(line => line.trim())
+      .find(line => line.includes(sent) && line.includes('：'))
+    if (!confirmed) return undefined
+    log.info(`cua fast verify hit: app=${app.id} command=${command} kind=write`)
+    return { kind: 'verified', summary: confirmed.slice(0, 200) }
+  }
+  if (spec.risk !== 'read' && spec.risk !== 'navigate') return undefined
+  const body = finalObs.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(1)
+  if (!body.length) return undefined
+  log.info(`cua fast verify hit: app=${app.id} command=${command} kind=${spec.risk}`)
+  return { kind: 'verified', summary: parsed.header }
+}
 
 function ensureMux() {
   if (!mux) mux = connectMux(handleFrame)
@@ -2137,7 +2320,18 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     const engineFailed = Boolean(data.error) || msg?.isError === true || msg?.content?.some(c => c.isError) === true
     const failed = envelope ? !envelope.success : engineFailed
     rememberSnapshotRows(trace, value)
-    trace.callLog.push(...sampleToolCalls(trace, tool, call.args, !failed, durationMs))
+    const addedSamples = sampleToolCalls(trace, tool, call.args, !failed, durationMs)
+    if (!failed && /window_cli$/i.test(tool)) {
+      const parsedHeader = parseWindowCliHeader(value)
+      if (parsedHeader.canonicalChat) {
+        for (const sample of addedSamples) {
+          if (sample.tool !== 'window_cli') continue
+          sample.windowCliCanonicalChat = parsedHeader.canonicalChat
+          if (parsedHeader.header) sample.windowCliHeader = parsedHeader.header
+        }
+      }
+    }
+    trace.callLog.push(...addedSamples)
     const errorText = envelope?.error?.message ?? value.trim().slice(0, 180) ?? '失败'
     if (failed) {
       if (trace.localTextOnly && /(?:^|__)window_cli(?:_save_script)?$/i.test(tool)) {
@@ -2271,7 +2465,8 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     let verificationAttempted = false
     if (!error && !trace?.calls.size && hasFinalObservation) {
       verificationAttempted = true
-      verifyOutcome = await verifyGoal(ticket, trace?.observations ?? [], trace?.revision ?? 0)
+      const fastVerdict = trace ? fastVerifyWindowCli(ticket, trace.observations, trace.revision, trace) : undefined
+      verifyOutcome = fastVerdict ?? await verifyGoal(ticket, trace?.observations ?? [], trace?.revision ?? 0)
         .catch((verifyError: unknown) => ({ kind: 'unavailable' as const, reason: String(verifyError) }))
     }
     const evidence = verifyOutcome.kind === 'verified' ? verifyOutcome.summary : undefined
@@ -2401,6 +2596,17 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       // 接管轮若远端没有顺手保存加固脚本，再追加一个「只保存加固」的跟随轮（不阻塞回执）。
       if (!trace.localTextOnly) {
         recordGuideConfirmed(processName, windowClass, trace.matchedGuide)
+        // 大模型教小模型：把本轮窗口 CLI 成功调用抽成教师示范卡（零额外模型调用）。
+        const cliApp = findWindowCliApp(processName, windowClass)
+        if (cliApp) {
+          let recorded = 0
+          for (const sample of trace.callLog) {
+            if (sample.tool !== 'window_cli' || !sample.ok || !sample.windowCliCanonicalChat) continue
+            recordTeacherLesson(sample, cliApp, instruction)
+            recorded += 1
+          }
+          if (recorded) log.info(`cua teacher lessons recorded: app=${cliApp.id} count=${recorded}`)
+        }
         scheduleRemoteExperienceSummary(trace, processName, windowClass, instruction, evidenceText)
         if (trace.fallbackFromLocal && trace.takeover && !(trace.savesOk ?? 0) && trace.windowCliAppId) {
           scheduleTakeoverHardening(sessionId, ticket, trace, instruction)
@@ -3368,6 +3574,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const visionNote = '视觉回退通道：mcp__cua_driver__window_vision（仅空 UIA 窗口使用）——先 action:"screenshot" 取窗口截图与截图像素尺寸，再用截图像素坐标执行 focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag（scroll 的 amount 是滚轮格数，默认 3、最多 20；坐标/输入动作会自动把目标窗口置前，若仍被遮挡可先 action:"focus"）；每步操作后必须重新 screenshot 核验；不要用视觉坐标替代正常 UIA 脚本，也不要保存视觉脚本。'
   // 窗口 CLI 已可用时不再注入旧的手动 UIA 指南/案例（会误导本地小模型去 inspect/手写步骤）。
   const appProfileNote = windowCliNote ? '' : formatAppProfileNote(windowProfile, text)
+  const teacherLessonNote = cliApp ? formatTeacherLessonsNote(cliApp.id, text) : ''
   const cliGuideNote = windowCliNote && matchedGuide && (matchedGuide.tips.length || matchedGuide.pitfalls.length)
     ? [
       `🧭 窗口 CLI 经验提示（${matchedGuide.verified ? '已复验' : '候选，待本地/远端验证'}；仅供参考，以当前命令返回和界面为准）：`,
@@ -3400,6 +3607,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
       + `工作目录：${projectDir}${entry.projectId || entry.dirPicked ? '' : '（岛内工作区）'}。只能操作这个窗口、只能写这个目录。`,
     cliNote,
     modeNote,
+    ...(teacherLessonNote ? [teacherLessonNote] : []),
     ...(cliGuideNote ? [cliGuideNote] : []),
     ...(appProfileNote ? [appProfileNote] : []),
     ...(options.takeover ? [
