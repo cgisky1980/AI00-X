@@ -227,11 +227,19 @@ export const CANCEL_INSPECTOR_SCRIPT =
  * native opener path (and its ACL errors) entirely. Re-injected after every
  * page load since full navigations destroy JS state.
  */
-export const BLANK_TARGET_INTERCEPT_SCRIPT = `(function(){
+export function blankTargetInterceptScript(taskView = false) {
+  return `(function(){
   if(window['__ai00-x_blank_intercept']){return;}
   window['__ai00-x_blank_intercept']=true;
+  var TASK_VIEW=${taskView ? 'true' : 'false'};
   function emit(url){
     if(!url||!/^https?:/i.test(url))return false;
+    // 任务视图没有标签栏：点击 target=_blank / window.open 必须在当前任务页同页跳转，
+    // 否则任务模型观察到的仍是旧页面，会不停点下一个卡片直到步数上限。
+    if(TASK_VIEW){
+      try{location.href=url;}catch(e){return false;}
+      return true;
+    }
     try{
       var internals=window.__TAURI_INTERNALS__;
       if(!internals||typeof internals.invoke!=='function')return false;
@@ -268,3 +276,6 @@ export const BLANK_TARGET_INTERCEPT_SCRIPT = `(function(){
     return nativeOpen.apply(window,arguments);
   };
 })()`;
+}
+
+export const BLANK_TARGET_INTERCEPT_SCRIPT = blankTargetInterceptScript(false);

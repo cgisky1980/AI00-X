@@ -1111,9 +1111,9 @@ export function runStepsOkCount(text: string): number {
  */
 const CUA_STOP_POLITE = '(?:你|您|请|先|快|赶快|赶紧|马上|立刻|立即|快点|给我|帮我|麻烦|把|将|可以|能不能|能)*'
 const CUA_STOP_OBJECT = '(?:这个|当前的?|现在的?|界面的?)?(?:界面)?(?:操作|任务)?'
-const CUA_STOP_VERB = '(?:停止|停下来|停下|停一下|停掉|暂停|住手|取消掉|取消|算了|别操作了|不要操作了|别弄了|不要弄了|别动了|不要动了|别点了|不要点了|别弄|别点|别动|停)'
+const CUA_STOP_VERB = '(?:停止|停下来|停下|停一下|停掉|暂停|住手|取消掉|取消|算了|别操作了|不要操作了|别弄了|不要弄了|别动了|不要动了|别点了|不要点了|别弄|别点|别动|停|(?:不要|别|不用)(?:再)?(?:打开|打开来|点开|点|弄|动|操作)(?:了|呀|啊)?)'
 const CUA_STOP_UNIT = `${CUA_STOP_POLITE}${CUA_STOP_OBJECT}(?:要|快|赶紧|马上|立即)?${CUA_STOP_VERB}(?:一下|这个|该|界面|操作|任务)*`
-const CUA_STOP_RE = new RegExp(`^(?:${CUA_STOP_UNIT})+(?:吧|啊|呀|了|嘛|吗|好吗|行吗|好不好)*$`)
+const CUA_STOP_RE = new RegExp(`^(?:${CUA_STOP_UNIT}(?:吧|啊|呀|了|嘛)?)+(?:吧|啊|呀|了|嘛|吗|好吗|行吗|好不好)*$`)
 
 export function isCuaStopCommand(text: string): boolean {
   const normalized = text.trim().replace(/[\s]+/g, '').replace(/[，,。.!！？?、;；:：~～…]+/g, '')

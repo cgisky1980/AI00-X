@@ -1629,9 +1629,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       return { text: '', speak: false, handled: true }
     }
-    // 界面操作进行中：停止口令不等 facets/路由模型，立即停 CUA（也不能被「停止播报」抢走）。
+    // 界面/网页操作进行中：停止口令不等 facets/路由模型，立即停任务（也不能被「停止播报」抢走）。
     const activeCua = useConcierge.getState().desk.tickets.find(item =>
-      item.cua && item.phase !== 'stopped' && item.phase !== 'failed' && item.phase !== 'done' && !item.dismissed)
+      (item.cua || item.browserUrl) && item.phase !== 'stopped' && item.phase !== 'failed' && item.phase !== 'done' && !item.dismissed)
     if (activeCua && isCuaStopCommand(text)) {
       return runIslandTurn(requestId, async () => {
         const topicId = useIslandTopicStore.getState().timeline.id
@@ -2243,7 +2243,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       return clarify(t('islandTasks.saved', { title: task.title }), turn.topicId)
     }
     if ((route?.kind as string | undefined) === 'uiStop') {
-      const activeCua = baseDesk.tickets.find(item => item.cua && item.phase !== 'stopped' && item.phase !== 'failed' && item.phase !== 'done')
+      const activeCua = baseDesk.tickets.find(item => (item.cua || item.browserUrl) && item.phase !== 'stopped' && item.phase !== 'failed' && item.phase !== 'done')
       if (activeCua) {
         await stopIslandCua(activeCua.id)
         return clarify('已停止当前界面操作；任务没有停。', turn.topicId)

@@ -14,7 +14,7 @@ import { useI18n } from '@/infrastructure/i18n';
 import { useSceneStore } from '@/app/stores/sceneStore';
 import { useContextStore } from '@/shared/context-system';
 import type { WebElementContext } from '@/shared/types/context';
-import { createInspectorScript, CANCEL_INSPECTOR_SCRIPT, BLANK_TARGET_INTERCEPT_SCRIPT } from './browserInspectorScript';
+import { createInspectorScript, CANCEL_INSPECTOR_SCRIPT, blankTargetInterceptScript } from './browserInspectorScript';
 import { validateUrl } from './browserUrlCheck';
 import './BrowserPanel.scss';
 
@@ -273,9 +273,10 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl, taskI
       }
 
       const label = webviewLabelRef.current;
+      const linkInterceptScript = blankTargetInterceptScript(Boolean(taskId));
       await installPopupFallback(label);
       // The page may still be loading; the poll below retries injection.
-      void evalWebview(label, BLANK_TARGET_INTERCEPT_SCRIPT).catch(() => {});
+      void evalWebview(label, linkInterceptScript).catch(() => {});
 
       const { invoke } = await import('@tauri-apps/api/core');
       let injectTick = 0;
@@ -292,7 +293,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl, taskI
             // Some sites reload the same URL, which wipes the injected script
             // without changing browser_get_url; keep re-arming it periodically.
             if (changed || injectTick++ % 3 === 0) {
-              evalWebview(label, BLANK_TARGET_INTERCEPT_SCRIPT).catch(() => {});
+              evalWebview(label, linkInterceptScript).catch(() => {});
             }
           })
           .catch(() => {});
@@ -304,7 +305,7 @@ const BrowserPanel: React.FC<BrowserPanelProps> = ({ isActive, initialUrl, taskI
     } finally {
       setIsLoading(false);
     }
-  }, [isTauri, recreateWebview, shouldShowWebview, syncWebviewBounds]);
+  }, [isTauri, recreateWebview, shouldShowWebview, syncWebviewBounds, taskId]);
 
   const queueSync = useCallback(() => {
     if (resizeFrameRef.current !== null) window.cancelAnimationFrame(resizeFrameRef.current);
