@@ -122,14 +122,14 @@ async function focusNamedApp(appLabel: string): Promise<boolean> {
  * 唤起后再轮询几次窗口列表，命中就返回最可能的那个窗口。
  * 宿主明确告知应用不可用（ok=false）时不再空等。
  */
-async function summonMentionedWindow(text: string, appLabel: string): Promise<WindowBrief | undefined> {
+async function summonMentionedWindow(matchText: string, appLabel: string): Promise<WindowBrief | undefined> {
   if (!(await focusNamedApp(appLabel))) return undefined
   // 冷启动窗口可能要几秒才出现：轮询约 5 秒，命中即返回。
   for (let attempt = 0; attempt < 12; attempt++) {
     await new Promise(resolve => setTimeout(resolve, 400))
     const windows = await listIslandWindows().catch(() => [])
-    const retry = matchWindowsByMention(windows, text)
-    if (retry.matches.length) return pickBestWindow(retry.matches, text)
+    const retry = matchWindowsByMention(windows, matchText)
+    if (retry.matches.length) return pickBestWindow(retry.matches, matchText)
   }
   return undefined
 }
@@ -2436,6 +2436,34 @@ function stopped(ticketId: string) {
   return useConcierge.getState().desk.tickets.find(t => t.id === ticketId)?.phase === 'stopped'
 }
 
+/**
+ * 当前指令之前的话题最近消息：任务书上下文、短句窗口指代、验收共用同一份。
+ * 过滤进度/口述噪声，只保留最近 8 条并截断，避免把整段历史塞给模型。
+ */
+function buildRecentTopicContext(topicId: string | undefined, text: string): string {
+  if (!topicId) return ''
+  const messages = useIslandTopicStore.getState().getTopic(topicId)?.messages ?? []
+  let end = messages.length
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user' && messages[i].text?.trim() === text.trim()) {
+      end = i
+      break
+    }
+  }
+  const clip = (raw: string, max = 180) => {
+    const chars = Array.from(raw.replace(/\s+/g, ' ').trim())
+    return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('')
+  }
+  const narration = ['正在准备界面操作', '正在分析指令', '好，我先看一下这条指令', '找到「', '这次没做成：', '未能确认目标已完成：']
+  return messages.slice(0, end)
+    .filter(item => item.text?.trim() && item.kind !== 'progress')
+    .map(item => ({ item, text: item.text.trim() }))
+    .filter(({ text }) => !narration.some(prefix => text.startsWith(prefix)))
+    .slice(-8)
+    .map(({ item, text }) => `${item.role === 'user' ? '用户' : item.role === 'assistant' ? '助手' : '系统'}：${clip(text)}`)
+    .join('\n')
+}
+
 export async function startIslandCua(
   ticketId: string,
   text: string,
@@ -2444,6 +2472,8 @@ export async function startIslandCua(
 ): Promise<'started' | 'confirm' | 'failed'> {
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   if (!ticket || ticket.phase === 'stopped') return 'failed'
+  const topicId = ticket.goal?.topicId
+  const recentTopicContext = buildRecentTopicContext(topicId, text)
   // 记录操作起点（「正在准备界面操作」时刻）；本地失败转远端接管后仍沿用同一时间。
   updateTicket(ticketId, t => ({
     ...t,
@@ -2468,18 +2498,35 @@ export async function startIslandCua(
   // 未附窗口：先按口令里的应用/窗口名匹配（支持语音拆字 Q Q / We Chat、中文名对进程名）；
   // 明确点名应用但窗口不存在时不退回前台窗口，避免误操作当前前台。
   const windows = windowId ? [] : ((await listIslandWindows().catch(() => [])) || [])
-  const mention = !windowId ? matchWindowsByMention(windows, text) : undefined
-  const appLabel = !windowId ? mentionedAppLabel(text) : undefined
+  const directMention = !windowId ? matchWindowsByMention(windows, text) : undefined
+  const directLabel = !windowId ? mentionedAppLabel(text) : undefined
+  // 短句追问/纠正（如「回复最后一句」「打一句哈哈」）本身没点名窗口时，从话题最近上下文找最近一次点名的应用，
+  // 避免前台恰好是其他窗口（例如终端/编辑器）时操作错窗口。
+  let matchText = text
+  let mention = directMention
+  let appLabel = directLabel
+  if (!windowId && !directLabel && !(directMention && directMention.matches.length) && recentTopicContext) {
+    const lines = recentTopicContext.split('\n')
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const candidate = matchWindowsByMention(windows, lines[i])
+      if (candidate.matches.length) {
+        mention = candidate
+        appLabel = mentionedAppLabel(lines[i]) ?? appLabel
+        matchText = lines[i]
+        break
+      }
+    }
+  }
   let summoned: WindowBrief | undefined
   if (!windowId && mention && mention.explicit && !mention.matches.length && appLabel) {
     // 用户已点名应用（例如「找下微信窗口」）：窗口可能最小化/在托盘里未被列出，
     // 先让宿主聚焦或唤起一次，再重新匹配；不要反过来追问「要操作哪个窗口」。
     narrate(`没看到${appLabel}窗口，我先帮你把它打开`)
-    summoned = await summonMentionedWindow(text, appLabel)
+    summoned = await summonMentionedWindow(matchText, appLabel)
   }
   // 多个同名窗口（如多个「QQ」）按标题命中与面积挑主窗口，不再让用户在「QQ、QQ」里选。
   const namedWindow = windowId ? undefined
-    : mention?.matches.length ? pickBestWindow(mention.matches, text) : summoned
+    : mention?.matches.length ? pickBestWindow(mention.matches, matchText) : summoned
   const namedWindowId = namedWindow?.windowId
   const captureTarget = windowId ?? namedWindowId
   try {
@@ -3036,35 +3083,11 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   ensureMuxWatchdog()
   // P3.4：绑定话题浏览器状态（惰性恢复；用户明确要「干净/全新」会话时不恢复）。
   const topicId = ticket.goal?.topicId
+  const recentTopicContext = buildRecentTopicContext(topicId, text)
   if (topicId) {
     const clean = /干净|全新|无痕|重新登录|clean|fresh|incognito/i.test(text)
     void invoke('island_browser_state_bind', { sessionId, topicId, clean }).catch(() => {})
   }
-  // 话题最近上下文：短句追问/纠正（如「有啊，你看QQ窗口呀」）本身不含完整任务，
-  // 把当前指令之前的最近对话带进任务书，供界面代理理解指代与上文目标。
-  const recentTopicContext = (() => {
-    if (!topicId) return ''
-    const messages = useIslandTopicStore.getState().getTopic(topicId)?.messages ?? []
-    let end = messages.length
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'user' && messages[i].text?.trim() === text.trim()) {
-        end = i
-        break
-      }
-    }
-    const clip = (raw: string, max = 180) => {
-      const chars = Array.from(raw.replace(/\s+/g, ' ').trim())
-      return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('')
-    }
-    const narration = ['正在准备界面操作', '正在分析指令', '好，我先看一下这条指令', '找到「', '这次没做成：', '未能确认目标已完成：']
-    return messages.slice(0, end)
-      .filter(item => item.text?.trim() && item.kind !== 'progress')
-      .map(item => ({ item, text: item.text.trim() }))
-      .filter(({ text }) => !narration.some(prefix => text.startsWith(prefix)))
-      .slice(-8)
-      .map(({ item, text }) => `${item.role === 'user' ? '用户' : item.role === 'assistant' ? '助手' : '系统'}：${clip(text)}`)
-      .join('\n')
-  })()
   updateTicket(ticketId, t => ({
     ...t,
     // 验收也要看到同一份话题上下文，避免只拿短句字面判未完成。

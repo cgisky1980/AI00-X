@@ -985,6 +985,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     // 同一次命令调用内的窗口快照缓存：openConversation 读到的快照可被随后的 paneMessages 直接复用，
     // 任何动作（点击/输入等）都会立即失效，避免拿过期界面做判断。
     let snapshotCache = null
+    let restoreTried = false
     const helperCallTool = async (name, callArgs) => {
       snapshotCache = null
       const payload = callArgs && typeof callArgs === 'object' ? { ...callArgs } : {}
@@ -1012,7 +1013,20 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       if (typeof opts.since === 'string' && opts.since.trim()) payload.since = opts.since.trim()
       if (opts.full_output === true) payload.full_output = true
       const raw = await helperCallTool('get_window_state', payload)
-      snapshotCache = { raw, tree: parseTree(raw), at: Date.now(), maxElements, maxDepth }
+      const tree = parseTree(raw)
+      // 最小化/离屏窗口的 UIA 树只有 Window/Pane 两行（elements=0）：自动恢复一次窗口再读，
+      // 否则脚本会以为找不到会话/消息列表（无需用户手动把窗口拉出来）。
+      if (!restoreTried && !targeted && tree.all.length <= 2) {
+        restoreTried = true
+        try {
+          await helperCallTool('bring_to_front', { pid: target.pid, window_id: target.window_id })
+          await sleep(160)
+          return readWindowTree({ ...opts, fresh: true })
+        } catch {
+          // 恢复失败则按原空树返回，由上层给出明确错误。
+        }
+      }
+      snapshotCache = { raw, tree, at: Date.now(), maxElements, maxDepth }
       return snapshotCache
     }
     // readTree 暴露给脚本/模型的结果仍折叠会话预览；clickText/paneMessages 用未折叠的原始树保留可点击容器。
@@ -1192,8 +1206,15 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         }
         const expectPane = typeof opts.expectPane === 'string' && opts.expectPane.trim() ? opts.expectPane.trim() : ''
         const ensureOpen = opts.ensureOpen === true
-        // 点击后自适应等待：先短等一档读一次快照，目标 Pane 出现（且会话确已切到目标，避免把旧聊天消息当新会话）立即返回。
-        const paneReady = tree => Boolean(findPaneRange(tree, expectPane)) && (!ensureOpen || isAlreadyOpen(tree))
+        // 点击后自适应等待：先短等一档读一次快照，目标 Pane 出现、标题已切到目标会话且已有可读消息行才返回，
+        // 避免刚切换瞬间拿到「Pane 已存在但消息尚未渲染」的空快照。
+        const paneReady = tree => {
+          const range = findPaneRange(tree, expectPane)
+          if (!range) return false
+          if (!ensureOpen) return true
+          return isAlreadyOpen(tree) && range.nodes.some(node =>
+            (node.role === 'Text' || node.role === 'Image') && node.name.trim())
+        }
         const waitForPane = async (paneName, attempts = 4) => {
           let latest = null
           for (let attempt = 0; attempt < attempts; attempt++) {
@@ -1300,28 +1321,23 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         let current = await readTree(false)
         let tree = current.tree
         let { sendNode, inputNode } = locateInput(tree)
-        try {
-          await helperCallTool('click', { element_token: tokenOf(inputNode, tree.snapshotId) })
-        } catch (error) {
-          if (!/minimized/i.test(String(error?.message || error))) throw error
-          // 已打开会话但窗口最小化时 openConversation 不会点击；先恢复窗口再重新定位输入区。
-          await upstreamText('bring_to_front', { pid: target.pid, window_id: target.window_id })
-          await sleep(180)
-          current = await readTree(true)
-          tree = current.tree
-          ;({ sendNode, inputNode } = locateInput(tree))
-          await helperCallTool('click', { element_token: tokenOf(inputNode, tree.snapshotId) })
-        }
-        await sleep(140)
+        // 带 element_token 的 type_text 直接在控件上输入（QQ 实测 ~60ms，比无 token 的前台输入快约 13 倍，且无需先点击聚焦）。
         const typeText = async (attempt = 1) => {
           try {
-            await helperCallTool('type_text', { text: content, delivery_mode: opts.delivery_mode || 'foreground' })
+            await helperCallTool('type_text', {
+              element_token: tokenOf(inputNode, tree.snapshotId),
+              text: content,
+              delivery_mode: opts.delivery_mode || 'foreground',
+            })
           } catch (error) {
             const message = String(error?.message || error)
-            if (/foreground_unavailable/i.test(message) && attempt === 1) {
-              // 目标窗口不在前台（或被遮挡/最小化）时系统拒绝前景输入：先置前再重试一次。
+            if (/foreground_unavailable|stale|snapshot|not found/i.test(message) && attempt === 1) {
+              // 目标窗口不在前台/快照失效时：先置前并重新定位控件，再用新 token 重试一次。
               await upstreamText('bring_to_front', { pid: target.pid, window_id: target.window_id }).catch(() => {})
-              await sleep(250)
+              await sleep(180)
+              current = await readTree(true)
+              tree = current.tree
+              ;({ sendNode, inputNode } = locateInput(tree))
               return typeText(2)
             }
             if (/foreground_unavailable/i.test(message)) {
@@ -1336,11 +1352,11 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         await typeText()
         let enabled = false
         for (let attempt = 0; attempt < 3; attempt++) {
-          await sleep(attempt === 0 ? 140 : 150)
+          await sleep(attempt === 0 ? 60 : 120)
           current = await readTree(true)
           tree = current.tree
-          sendNode = findSend(tree)
-          if (sendNode && !sendNode.line.includes('enabled=false')) {
+          ;({ sendNode, inputNode } = locateInput(tree))
+          if (!sendNode.line.includes('enabled=false')) {
             enabled = true
             break
           }
@@ -1349,12 +1365,35 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         if (!enabled) {
           throw new WindowCliError(`文字未能进入输入框（「${sendLabel}」按钮仍为禁用），未发送消息。请检查窗口焦点后重试。`)
         }
-        await helperCallTool('click', { element_token: tokenOf(sendNode, tree.snapshotId) })
+        // QQ 桌面端默认 Enter 发送（带 token 的 press_key 仅约 40ms，比点击发送按钮快约 0.8s）；
+        // 若当前是 Ctrl+Enter 发送模式（输入框未清空、按钮仍可用）则回退点击发送按钮。
+        let enterTried = false
+        try {
+          await helperCallTool('press_key', {
+            element_token: tokenOf(inputNode, tree.snapshotId),
+            key: 'return',
+            delivery_mode: 'foreground',
+          })
+          enterTried = true
+        } catch {
+          enterTried = false
+        }
+        if (enterTried) {
+          await sleep(150)
+          current = await readTree(true)
+          tree = current.tree
+          ;({ sendNode, inputNode } = locateInput(tree))
+          if (!sendNode.line.includes('enabled=false')) {
+            await helperCallTool('click', { element_token: tokenOf(sendNode, tree.snapshotId) })
+          }
+        } else {
+          await helperCallTool('click', { element_token: tokenOf(sendNode, tree.snapshotId) })
+        }
         const verifyLimit = Math.max(2, Math.min(20, Math.trunc(Number(opts.verifyLimit) || 8)))
         let tail = ''
         let confirmed = ''
         for (let attempt = 0; attempt < 3; attempt++) {
-          await sleep(attempt === 0 ? 220 : 180)
+          await sleep(attempt === 0 ? 140 : 160)
           tail = await ctx.paneMessages(messagePane, { limit: verifyLimit, fresh: true })
           confirmed = tail.split(/\r?\n/).filter(line => line.includes(content.trim())).slice(-1)[0] || ''
           if (confirmed) break
