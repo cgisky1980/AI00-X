@@ -211,6 +211,15 @@ function compactConversationPane(text) {
 const RAW_TREE_LINE = /^\s*-\s+(?:\[\d+\]\s+)?[A-Za-z][\w-]*\s+"/
 function guardScriptOutput(text) {
   const value = String(text ?? '')
+  if (!value.trim()) {
+    throw new WindowCliError('脚本返回空结果：只读/导航命令必须返回目标内容的紧凑文本（例如 ctx.paneMessages(...)），不能返回空字符串。')
+  }
+  if (/\[object [A-Za-z]+\]/.test(value)) {
+    throw new WindowCliError(
+      '脚本输出包含对象字符串（如 [object Object]）：ctx.openConversation / ctx.clickText 返回的是对象，不能直接拼接或 String(...)。'
+      + '请先 await 打开会话，再用 ctx.paneMessages("消息列表", {limit}) 或 ctx.paneLines(...) 取文本返回。',
+    )
+  }
   const lines = value.split(/\r?\n/)
   if (lines.length >= 6 && lines.filter(line => RAW_TREE_LINE.test(line)).length >= 5) {
     throw new WindowCliError(
@@ -533,6 +542,9 @@ function recordScriptStats(app, commandName, ok, errorMessage) {
 function createWindowCli({ baseDir, callUpstream, env = process.env }) {
   const { apps, warnings } = loadApps(baseDir, env)
   for (const warning of warnings) process.stderr.write(`cua-driver-proxy window-cli: ${warning}\n`)
+  // 目标窗口 → 应用缓存：模型调用 window_cli 通常只传 pid/window_id，缓存后不再每次先 list_windows 反查进程。
+  const targetAppCache = new Map()
+  const targetKey = (pid, windowId) => `${pid}|${windowId}`
 
   const appListText = () => [...apps.values()]
     .map(app => `${app.id} (${app.manifest.name || app.id})`)
@@ -541,7 +553,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
   function describeTool() {
     const lines = [
       'Run a registered per-window CLI command (script or macro over the target window UIA tree: read + locate + act + verify in one call).',
-      'STRICT STEP BUDGET: (1) if a registered command fits the user task (read or write), call it directly and finish — do NOT inspect first; (2) if no command fits, do at most 1-2 focused inspect calls (with query or pane) then immediately write ONE complete script; (3) never call ctx helper names (paneMessages/parseTree/clickText/openConversation/sendChatMessage/readTree/get_window_state/list_windows) as window_cli commands — they are only ctx methods inside scripts; (4) after saving, call the new command once (or finish with quoted output).',
+      'STRICT STEP BUDGET: (1) if a registered command fits the user task (read or write), call it directly and finish — do NOT inspect first and do NOT save a duplicate script; (2) if no command fits, do at most 1-2 focused inspect calls (with query or pane) then immediately write ONE complete script; (3) never call ctx helper names (paneMessages/parseTree/clickText/openConversation/sendChatMessage/readTree/get_window_state/list_windows) as window_cli commands — they are only ctx methods inside scripts; (4) after saving, call the new command once (or finish with quoted output).',
       'WINDOW TYPE / PANE CHECK: default conversation panes "会话列表"/"消息列表" are QQ-only. For other apps (WeChat etc.) inspect the actual panes and pass {listPane, messagePane} explicitly to ctx.openConversation/ctx.sendChatMessage; if the window has no conversation list/input area (e.g. a WeChat article or embedded-browser window), do NOT save or run a chat script — stop and report that the target window is not the chat main window.',
       'Args: { command, args?, pid?, window_id?, app? }. pid/window_id identify the target window; app (manifest id or process name) is auto-detected from pid when omitted.',
       'Built-in command for any window: inspect (args: query? OR pane?, max_elements=800, max_depth=30) returns a focused slice of the window UIA text tree (read-only, no screenshot); pass query to match rows or pane:"PaneName" for that pane subtree (conversation-list panes are compacted to titles only). Bare inspect without query/pane is rejected. Do not probe with many different query words.',
@@ -617,7 +629,11 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     let pid = Number(params.pid) || 0
     let windowId = Number(params.window_id) || 0
 
-    // 缺 app 时：先按 pid 查窗口进程，再按进程名匹配清单。
+    // 缺 app 时：先查同一 pid/window 的应用缓存；未命中再按 pid 查窗口进程并匹配清单。
+    if (!app && pid > 0 && windowId > 0) {
+      const cachedId = targetAppCache.get(targetKey(pid, windowId))
+      if (cachedId && apps.has(cachedId)) app = apps.get(cachedId)
+    }
     if (!app && pid > 0) {
       const listText = await upstreamText('list_windows', { pid })
       const windows = parseWindowLines(listText)
@@ -646,6 +662,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       pid = resolved.pid
       windowId = resolved.windowId
     }
+    if (pid > 0 && windowId > 0) targetAppCache.set(targetKey(pid, windowId), app.id)
     const commandSpec = app.commands.get(command)
     if (!commandSpec) {
       const available = [...app.commands.values()].map(usageOf).join('；')
@@ -889,6 +906,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     }
     delete candidate.pendingSave
     candidate.manifest = { ...(base?.manifest ?? {}), ...manifest }
+    if (pid > 0 && windowId > 0) targetAppCache.set(targetKey(pid, windowId), id)
     const prevStats = readStats(dir)
     const stats = {
       version,
@@ -964,23 +982,41 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     const args = coerceArgs(commandSpec, request.args)
     const vars = { ...args }
     const target = { pid, window_id: windowId }
+    // 同一次命令调用内的窗口快照缓存：openConversation 读到的快照可被随后的 paneMessages 直接复用，
+    // 任何动作（点击/输入等）都会立即失效，避免拿过期界面做判断。
+    let snapshotCache = null
     const helperCallTool = async (name, callArgs) => {
+      snapshotCache = null
       const payload = callArgs && typeof callArgs === 'object' ? { ...callArgs } : {}
       if (payload.pid == null) payload.pid = target.pid
       if (payload.window_id == null) payload.window_id = target.window_id
       return upstreamText(name, payload)
     }
-    const readTreeSanitized = async options => {
+    const readWindowTree = async options => {
       const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
-      return compactConversationPane(await helperCallTool('get_window_state', {
-        ...opts,
+      const targeted = typeof opts.query === 'string' || typeof opts.since === 'string' || opts.full_output === true
+      const maxElements = Math.max(1, Math.min(3000, Math.trunc(Number(opts.max_elements) || 1600)))
+      const maxDepth = Math.max(1, Math.min(60, Math.trunc(Number(opts.max_depth) || 34)))
+      if (opts.fresh !== true && !targeted && snapshotCache && Date.now() - snapshotCache.at <= 1200 &&
+          (!snapshotCache.tree.partial || (snapshotCache.maxElements >= maxElements && snapshotCache.maxDepth >= maxDepth))) {
+        return snapshotCache
+      }
+      const payload = {
         pid: target.pid,
         window_id: target.window_id,
         include_screenshot: false,
-        max_elements: Math.max(1, Math.min(3000, Math.trunc(Number(opts.max_elements) || 1600))),
-        max_depth: Math.max(1, Math.min(40, Math.trunc(Number(opts.max_depth) || 34))),
-      }))
+        max_elements: maxElements,
+        max_depth: maxDepth,
+      }
+      if (typeof opts.query === 'string' && opts.query.trim()) payload.query = opts.query.trim()
+      if (typeof opts.since === 'string' && opts.since.trim()) payload.since = opts.since.trim()
+      if (opts.full_output === true) payload.full_output = true
+      const raw = await helperCallTool('get_window_state', payload)
+      snapshotCache = { raw, tree: parseTree(raw), at: Date.now(), maxElements, maxDepth }
+      return snapshotCache
     }
+    // readTree 暴露给脚本/模型的结果仍折叠会话预览；clickText/paneMessages 用未折叠的原始树保留可点击容器。
+    const readTreeSanitized = async options => compactConversationPane((await readWindowTree(options)).raw)
     const clampLimit = (value, fallback, max) => {
       const num = Math.trunc(Number(value))
       if (!Number.isFinite(num) || num <= 0) return fallback
@@ -1004,7 +1040,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         const name = String(paneName ?? '').trim()
         if (!name) throw new WindowCliError('paneLines 需要 paneName')
         const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
-        const tree = parseTree(await readTreeSanitized({ max_elements: opts.max_elements, max_depth: opts.max_depth }))
+        const tree = (await readWindowTree({ max_elements: opts.max_elements, max_depth: opts.max_depth, fresh: opts.fresh === true })).tree
         const range = requirePane(tree, name)
         let lines = range.nodes.filter(node => node.role === 'Text' && node.name.trim()).map(node => node.name.trim())
         const skip = opts.skip
@@ -1026,7 +1062,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         const name = String(paneName ?? '').trim()
         if (!name) throw new WindowCliError('paneMessages 需要 paneName')
         const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
-        const tree = parseTree(await readTreeSanitized({ max_elements: opts.max_elements, max_depth: opts.max_depth }))
+        const tree = (await readWindowTree({ max_elements: opts.max_elements, max_depth: opts.max_depth, fresh: opts.fresh === true })).tree
         const range = requirePane(tree, name)
         const nodes = range.nodes
         const eligible = nodes.filter(node => (
@@ -1100,13 +1136,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         const paneName = typeof opts.pane === 'string' ? opts.pane.trim() : ''
         const maxElements = Math.max(1, Math.min(3000, Math.trunc(Number(opts.max_elements) || 1600)))
         const maxDepth = Math.max(1, Math.min(40, Math.trunc(Number(opts.max_depth) || 34)))
-        const readRaw = async () => parseTree(await helperCallTool('get_window_state', {
-          pid: target.pid,
-          window_id: target.window_id,
-          include_screenshot: false,
-          max_elements: maxElements,
-          max_depth: maxDepth,
-        }))
+        const readTree = (fresh = true) => readWindowTree({ max_elements: maxElements, max_depth: maxDepth, fresh })
         const locate = tree => {
           if (!tree.snapshotId) throw new WindowCliError('clickText 读取窗口状态失败（缺少 snapshot_id）')
           const pane = paneName ? requirePane(tree, paneName) : null
@@ -1161,37 +1191,73 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
             && (norm(node.name) === norm(wanted) || compact(node.name) === compact(wanted)))
         }
         const expectPane = typeof opts.expectPane === 'string' && opts.expectPane.trim() ? opts.expectPane.trim() : ''
-        const hasPane = async name => Boolean(findPaneRange(await readRaw(), name))
-        let tree = await readRaw()
+        const ensureOpen = opts.ensureOpen === true
+        // 点击后自适应等待：先短等一档读一次快照，目标 Pane 出现（且会话确已切到目标，避免把旧聊天消息当新会话）立即返回。
+        const paneReady = tree => Boolean(findPaneRange(tree, expectPane)) && (!ensureOpen || isAlreadyOpen(tree))
+        const waitForPane = async (paneName, attempts = 4) => {
+          let latest = null
+          for (let attempt = 0; attempt < attempts; attempt++) {
+            await sleep(attempt === 0 ? 160 : 140)
+            latest = await readTree(true)
+            if (!paneName || paneReady(latest.tree)) return latest
+          }
+          return latest
+        }
+        let current = await readTree(true)
+        let tree = current.tree
         if (isAlreadyOpen(tree)) {
           const { hit, token } = locate(tree)
-          await sleep(120)
           return { ok: true, token, matched: hit.name, snapshot: tree.snapshotId, alreadyOpen: true }
         }
-        let { hit, token } = locate(tree)
-        let clickResult = await helperCallTool('click', { element_token: token })
-        await sleep(expectPane ? 700 : 900)
-        if (expectPane && !(await hasPane(expectPane))) {
-          // 点击未生效时按最新快照再点一次；已验证打开就立刻返回，不再重复点击。
-          tree = await readRaw()
-          if (isAlreadyOpen(tree) && await hasPane(expectPane)) {
-            const again = locate(tree)
-            return { ok: true, token: again.token, matched: again.hit.name, snapshot: tree.snapshotId, alreadyOpen: true }
-          }
-          ;({ hit, token } = locate(tree))
-          clickResult = await helperCallTool('click', { element_token: token })
-          await sleep(800)
-          if (!(await hasPane(expectPane))) {
-            throw new WindowCliError(`clickText 点击「${hit.name}」后未出现 Pane「${expectPane}」`)
+        // 窗口最小化时 cua-driver 拒绝点击：先恢复窗口、重新读快照定位再点一次。
+        const clickLocated = async baseTree => {
+          let loc = locate(baseTree)
+          try {
+            return { hit: loc.hit, token: loc.token, result: await helperCallTool('click', { element_token: loc.token }) }
+          } catch (error) {
+            if (!/minimized/i.test(String(error?.message || error))) throw error
+            await upstreamText('bring_to_front', { pid: target.pid, window_id: target.window_id })
+            await sleep(180)
+            current = await readTree(true)
+            loc = locate(current.tree)
+            return { hit: loc.hit, token: loc.token, result: await helperCallTool('click', { element_token: loc.token }) }
           }
         }
-        return { ok: true, token, matched: hit.name, snapshot: tree.snapshotId, click: clip(clickResult, 200) }
+        let clicked = await clickLocated(tree)
+        let hit = clicked.hit
+        let token = clicked.token
+        let clickResult = clicked.result
+        if (expectPane) {
+          current = await waitForPane(expectPane)
+          if (!paneReady(current.tree)) {
+            // 点击未生效时按最新快照再点一次；已验证打开就立刻返回，不再重复点击。
+            tree = current.tree
+            if (isAlreadyOpen(tree) && findPaneRange(tree, expectPane)) {
+              const again = locate(tree)
+              return { ok: true, token: again.token, matched: again.hit.name, snapshot: tree.snapshotId, alreadyOpen: true }
+            }
+            clicked = await clickLocated(tree)
+            hit = clicked.hit
+            token = clicked.token
+            clickResult = clicked.result
+            current = await waitForPane(expectPane)
+            if (!paneReady(current.tree)) {
+              throw new WindowCliError(`clickText 点击「${hit.name}」后未出现 Pane「${expectPane}」`)
+            }
+          }
+        } else {
+          await sleep(180)
+          current = await readTree(true)
+        }
+        return { ok: true, token, matched: hit.name, snapshot: current.tree.snapshotId, click: clip(clickResult, 200) }
       },
       openConversation: async (chat, options) => {
         const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
         const listPane = typeof opts.listPane === 'string' && opts.listPane.trim() ? opts.listPane.trim() : '会话列表'
         const messagePane = typeof opts.messagePane === 'string' && opts.messagePane.trim() ? opts.messagePane.trim() : '消息列表'
-        const result = await ctx.clickText(chat, { pane: listPane, expectPane: messagePane })
+        // QQ 默认 Pane 下顶部会话标题是 Button：切换后需确认标题已变成目标会话，避免拿到旧会话消息。
+        const ensureOpen = listPane === '会话列表' && messagePane === '消息列表'
+        const result = await ctx.clickText(chat, { pane: listPane, expectPane: messagePane, ensureOpen })
         return { ...result, listPane, messagePane }
       },
       /**
@@ -1207,38 +1273,55 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         const messagePane = typeof opts.messagePane === 'string' && opts.messagePane.trim() ? opts.messagePane.trim() : '消息列表'
         const sendLabel = typeof opts.sendLabel === 'string' && opts.sendLabel.trim() ? opts.sendLabel.trim() : '发送'
         await ctx.openConversation(wantedChat, { listPane: opts.listPane, messagePane })
-        const readRaw = async () => parseTree(await helperCallTool('get_window_state', {
-          pid: target.pid,
-          window_id: target.window_id,
-          include_screenshot: false,
+        const readTree = fresh => readWindowTree({
           max_elements: Math.max(1, Math.min(3000, Math.trunc(Number(opts.max_elements) || 1600))),
           max_depth: Math.max(1, Math.min(60, Math.trunc(Number(opts.max_depth) || 50))),
-        }))
+          fresh,
+        })
         const findSend = tree => tree.all.find(node => node.role === 'Button' && node.index != null && node.name.trim() === sendLabel) || null
-        let tree = await readRaw()
-        let sendNode = findSend(tree)
-        if (!sendNode) throw new WindowCliError(`未找到「${sendLabel}」按钮，无法发送消息`)
-        let inputNode = null
-        for (let index = tree.all.indexOf(sendNode) - 1; index >= 0; index--) {
-          const node = tree.all[index]
-          if (node.index == null) continue
-          const isEdit = ['Edit', 'TextBox', 'Document'].includes(node.role) && !/搜索|search/i.test(node.name)
-          const isTextGroup = node.role === 'Group' && node.actions.includes('text')
-          if (isEdit || isTextGroup) {
-            inputNode = node
-            break
+        const locateInput = tree => {
+          const hitSend = findSend(tree)
+          if (!hitSend) throw new WindowCliError(`未找到「${sendLabel}」按钮，无法发送消息`)
+          let hitInput = null
+          for (let index = tree.all.indexOf(hitSend) - 1; index >= 0; index--) {
+            const node = tree.all[index]
+            if (node.index == null) continue
+            const isEdit = ['Edit', 'TextBox', 'Document'].includes(node.role) && !/搜索|search/i.test(node.name)
+            const isTextGroup = node.role === 'Group' && node.actions.includes('text')
+            if (isEdit || isTextGroup) {
+              hitInput = node
+              break
+            }
           }
+          if (!hitInput) throw new WindowCliError(`未找到「${sendLabel}」按钮前的输入区（无名文本 Group 或 Edit/TextBox）`)
+          return { sendNode: hitSend, inputNode: hitInput }
         }
-        if (!inputNode) throw new WindowCliError(`未找到「${sendLabel}」按钮前的输入区（无名文本 Group 或 Edit/TextBox）`)
-        await helperCallTool('click', { element_token: tokenOf(inputNode, tree.snapshotId) })
-        await sleep(250)
+        // openConversation 刚读到的快照可直接复用（期间无动作，缓存有效）。
+        let current = await readTree(false)
+        let tree = current.tree
+        let { sendNode, inputNode } = locateInput(tree)
+        try {
+          await helperCallTool('click', { element_token: tokenOf(inputNode, tree.snapshotId) })
+        } catch (error) {
+          if (!/minimized/i.test(String(error?.message || error))) throw error
+          // 已打开会话但窗口最小化时 openConversation 不会点击；先恢复窗口再重新定位输入区。
+          await upstreamText('bring_to_front', { pid: target.pid, window_id: target.window_id })
+          await sleep(180)
+          current = await readTree(true)
+          tree = current.tree
+          ;({ sendNode, inputNode } = locateInput(tree))
+          await helperCallTool('click', { element_token: tokenOf(inputNode, tree.snapshotId) })
+        }
+        await sleep(140)
         const typeText = async (attempt = 1) => {
           try {
             await helperCallTool('type_text', { text: content, delivery_mode: opts.delivery_mode || 'foreground' })
           } catch (error) {
             const message = String(error?.message || error)
             if (/foreground_unavailable/i.test(message) && attempt === 1) {
-              await sleep(700)
+              // 目标窗口不在前台（或被遮挡/最小化）时系统拒绝前景输入：先置前再重试一次。
+              await upstreamText('bring_to_front', { pid: target.pid, window_id: target.window_id }).catch(() => {})
+              await sleep(250)
               return typeText(2)
             }
             if (/foreground_unavailable/i.test(message)) {
@@ -1251,17 +1334,31 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
           }
         }
         await typeText()
-        await sleep(400)
-        tree = await readRaw()
-        sendNode = findSend(tree)
+        let enabled = false
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await sleep(attempt === 0 ? 140 : 150)
+          current = await readTree(true)
+          tree = current.tree
+          sendNode = findSend(tree)
+          if (sendNode && !sendNode.line.includes('enabled=false')) {
+            enabled = true
+            break
+          }
+        }
         if (!sendNode) throw new WindowCliError(`输入后未找到「${sendLabel}」按钮`)
-        if (sendNode.line.includes('enabled=false')) {
+        if (!enabled) {
           throw new WindowCliError(`文字未能进入输入框（「${sendLabel}」按钮仍为禁用），未发送消息。请检查窗口焦点后重试。`)
         }
         await helperCallTool('click', { element_token: tokenOf(sendNode, tree.snapshotId) })
-        await sleep(700)
-        const tail = await ctx.paneMessages(messagePane, { limit: Math.max(2, Math.min(20, Math.trunc(Number(opts.verifyLimit) || 8))) })
-        const confirmed = tail.split(/\r?\n/).filter(line => line.includes(content.trim())).slice(-1)[0] || ''
+        const verifyLimit = Math.max(2, Math.min(20, Math.trunc(Number(opts.verifyLimit) || 8)))
+        let tail = ''
+        let confirmed = ''
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await sleep(attempt === 0 ? 220 : 180)
+          tail = await ctx.paneMessages(messagePane, { limit: verifyLimit, fresh: true })
+          confirmed = tail.split(/\r?\n/).filter(line => line.includes(content.trim())).slice(-1)[0] || ''
+          if (confirmed) break
+        }
         if (!confirmed) {
           return { isError: true, text: `已点击「${sendLabel}」但复读「${messagePane}」未找到刚发送的「${content}」。最近消息：\n${tail}` }
         }
@@ -1373,18 +1470,19 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
   function describeSaveTool() {
     return [
       'Save or evolve the window-specific CLI script (persisted under DSH_HOME/window-cli/apps/<id>/ with version history; later sessions and the local small model reuse the verified version).',
-      'CONVERGE FAST (hard contract): finish authoring in at most 2 tool calls total — optional 1 inspect, then ONE window_cli_save_script. Never save diagnostic/preview scripts. Only ONE corrective re-save is allowed if the self-test output is wrong; then run the saved command or report. Prefer high-level helpers and keep each script a few lines.',
+      'CONVERGE FAST (hard contract): finish authoring in at most 2 tool calls total — optional 1 inspect, then ONE window_cli_save_script. Never save diagnostic/preview scripts. Only ONE corrective re-save is allowed if the self-test output is wrong; then run the saved command or report. Prefer high-level helpers and keep each script a few lines. Only add commands for behavior you actually validated on the real window; never invent speculative commands (e.g. group member search) when the UIA tree does not expose that data.',
       'Input: { pid, window_id, id?, name?, instruction?, windowClasses?, commands:[{name, risk?, description?, usage?, handler?, args?}], script, run:{command, args?} }.',
       'SELF-TEST: if the script declares any read/navigate command you MUST pass run:{command,args} (targeting that read/navigate command). Save is atomic: only a passing self-test is written to disk (version increments, previous version backed up to history/); a failing self-test saves nothing and keeps the previous working version. Existing commands are PRESERVED automatically when a new script does not redefine them, so earlier verified commands never disappear. Write-only scripts cannot be self-tested: omit run (or run on a write command is ignored when there is no read/navigate command); they are saved as unverified and require user approval when invoked.',
       'Script contract (CommonJS, isolated vm with no require/process/fs): module.exports = { handlerName: async (args, ctx) => { ... } } returning a compact string or {text,isError}.',
       'ctx.callTool(name, args) calls cua-driver with pid/window_id auto-injected; allowed tools: get_window_state, verify_state, list_windows, list_apps, click, double_click, right_click, set_value, type_text, press_key, hotkey, scroll, drag, move_cursor. get_window_state results are sanitized (conversation-list previews removed, titles kept).',
       'Tree helpers: ctx.readTree(opts) calls get_window_state (screenshot-free, defaults max_elements 1600/max_depth 34); ctx.parseTree(text) -> {all, snapshotId, partial} nodes (index/role/name/actions/indent); ctx.tokenOf(node, snapshotId); ctx.findPaneRange(tree, paneName); ctx.sleep(ms) waits up to 3000ms.',
-      'HIGH-LEVEL HELPERS (USE THESE — do not hand-write filters): ctx.openConversation(chat, {listPane?, messagePane?}) safely opens a conversation (skips clicking when it is already open, verifies the message pane appears; clicking an already-active QQ conversation toggles the right panel closed); ctx.paneMessages(paneName, {limit=10}) returns the deepest text/image rows of a pane (`sender：text`, badges excluded); ctx.paneLines(paneName, {limit=20, skip?}) returns tail text lines of a pane; ctx.sendChatMessage(chat, text, opts) one-step sends a message (accepts the same {listPane?, messagePane?, sendLabel?} opts; opens chat, focuses input before the Send button, foreground type_text, clicks send, reads back the message pane and returns compact confirmation or {isError}); ctx.clickText(text, {pane?, expectPane?}) single-clicks the nearest clickable ancestor and skips if already open. Missing panes report available pane names.',
+      'HIGH-LEVEL HELPERS (USE THESE — do not hand-write filters): ctx.openConversation(chat, {listPane?, messagePane?}) safely opens a conversation (skips clicking when already open, verifies the message pane appears, and returns an OBJECT {ok, matched, snapshot, alreadyOpen} — never stringify it; clicking an already-active QQ conversation toggles the right panel closed); ctx.paneMessages(paneName, {limit=10}) returns the deepest text/image rows of a pane (`sender：text`, badges excluded) and reuses the snapshot just read by openConversation in the same command (1 tree read total when the chat is already open); ctx.paneLines(paneName, {limit=20, skip?}) returns tail text lines of a pane; ctx.sendChatMessage(chat, text, opts) one-step sends a message (accepts the same {listPane?, messagePane?, sendLabel?} opts; opens chat, focuses input before the Send button, foreground type_text, clicks send, reads back the message pane and returns compact confirmation or {isError}); ctx.clickText(text, {pane?, expectPane?}) single-clicks the nearest clickable ancestor and skips if already open. Missing panes report available pane names.',
       'PANE NAMES ARE APP-SPECIFIC: defaults "会话列表"/"消息列表" are QQ-only. For any other app (WeChat etc.) inspect the window/panes first and pass the real pane names explicitly via {listPane, messagePane}; never assume QQ defaults. If the target window has no conversation list / input area (e.g. a WeChat article or embedded-browser window), do NOT save or run a chat script — stop and report that the target window is not the chat main window.',
       'OUTPUT CONTRACT: return ONLY compact target text (for a chat: the target message lines, usually <800 chars; mention [图片]/[表情] placeholders). Raw UIA tree output (5+ lines like `- [12] Text "..."`) is REJECTED at runtime, and whole trees/unrelated conversations trigger upstream content inspection 400 errors. Results are capped at 2600 chars (head+tail kept).',
       'Example chat reader: module.exports = { recentMessages: async (args, ctx) => { const chat = String(args.chat || "").trim(); if (!chat) throw new Error("缺少会话名 chat"); await ctx.openConversation(chat); return ctx.paneMessages("消息列表", { limit: args.limit || 5 }); } }; commands: [{ name:"recent-messages", handler:"recentMessages", risk:"read", args:[{name:"chat",type:"string",required:true},{name:"limit",type:"integer",default:5}], description:"读取指定会话最近 N 条消息" }].',
       'Example chat sender (write): module.exports = { sendChat: async (args, ctx) => ctx.sendChatMessage(String(args.chat || "").trim(), String(args.text || "")) }; commands: [{ name:"send-chat", handler:"sendChat", risk:"write", args:[{name:"chat",type:"string",required:true},{name:"text",type:"string",required:true}], description:"向指定会话发送文本" }] — save WITHOUT run, then call send-chat once via window_cli (user approval will be requested); never build preview/diagnostic scripts.',
       'Rules: never use screenshot or x/y coordinates; parameterize conversation/group/chat names and input text through args (no hardcoded names/message contents; conversation matching ignores whitespace so speech-spaced names like "R W K V技术研发群" match "RWKV技术研发群"); only read/navigate actions unless the user explicitly asked for text input or sending; throw clear Chinese errors listing candidates when a target is missing; prefer one openConversation + one paneMessages/readTree per command; do not dedupe message rows (repeated text is a separate message).',
+      'OUTPUT VALIDATION: the script handler must return a non-empty compact string. Save/run is REJECTED if output is empty, contains object stringification like "[object Object]" (usually from concatenating ctx.openConversation/ctx.clickText results), contains a raw UIA tree, or is an error message from a broken handler. Self-test with real args and check the output is the actual target content before saving.',
       'Risk is inferred locally from script content (type_text/set_value/press_key/hotkey/drag/run_steps/sendChatMessage -> write requires approval; click/scroll -> navigate; else read).',
     ].join('\n')
   }
