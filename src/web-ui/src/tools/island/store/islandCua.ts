@@ -2985,6 +2985,9 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   const haystack = canonicalEvidence(`${instruction}\n${context}`)
   if (!haystack) return undefined
   const keywords = extractIntentKeywords(instruction)
+  const taskKeywords = extractIntentKeywords(instruction, 60)
+  const hitKeyword = (pool: string[], token: string) =>
+    pool.some(item => item === token || item.includes(token) || token.includes(item))
   let best: { lesson: TeacherLesson; score: number } | undefined
   for (const lesson of lessons) {
     const spec = app.commands.find(item => item.name === lesson.command)
@@ -2999,6 +3002,12 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     const overlap = extractIntentKeywords(lesson.instruction)
       .reduce((count, token) => count + (keywords.includes(token) ? 1 : 0), 0)
     if (names.length > 0 ? !nameHit : overlap < 2) continue
+    // 当前指令带示范之外的额外约束（指定发送者/数量/操作内容等）时，不要拿旧课程硬套；
+    // 短追问（关键词很少，如「再看一下」）依赖上下文沿用示范，不做此项收紧。
+    const lessonKeywords = extractIntentKeywords(lesson.instruction, 60)
+    const extraCurrent = taskKeywords.filter(token => !hitKeyword(lessonKeywords, token))
+    const extraLesson = lessonKeywords.filter(token => !hitKeyword(taskKeywords, token))
+    if (taskKeywords.length >= 4 && extraCurrent.length + extraLesson.length > 3) continue
     const score = (nameHit ? 10 : 0) + overlap
       + Math.min(1, (lesson.studentHits ?? 0) * 0.5) + Math.min(1, lesson.uses / 10)
     if (!best || score > best.score) best = { lesson, score }
@@ -3768,18 +3777,20 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   // 窗口 CLI 脚本专用模式：先同步磁盘上的最新命令目录（远端模型可能已通过
   // window_cli_save_script 保存/更新脚本），再把当前可用命令与模式写入任务书。
   await syncWindowCliCatalogFromDisk()
+  const cliApp = findWindowCliApp(context.processName, context.className)
+  // 教师卡命中当前任务时，推荐命令优先取教师示范里的已验证命令（避免按词面猜错命令）。
+  const matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, recentTopicContext) : undefined
   const windowCliNote = formatWindowCliNote(
     context.processName,
     context.className,
     context.processId,
     Number(context.windowId),
     text,
+    matchedLesson?.command,
   )
-  const cliApp = windowCliNote ? findWindowCliApp(context.processName, context.className) : undefined
   if (cliApp) trace.windowCliAppId = cliApp.id
-  if (cliApp && localTextOnly && !options.fallbackFromLocal) {
-    const lesson = findTeacherLessonForTask(cliApp, text, recentTopicContext)
-    if (lesson) trace.teacherLessonId = lesson.id
+  if (cliApp && localTextOnly && !options.fallbackFromLocal && matchedLesson) {
+    trace.teacherLessonId = matchedLesson.id
   }
   const uiaEmptyKnown = Boolean(windowProfile?.lessons?.some(lesson => lesson.key === 'uia:empty' && (lesson.hits ?? 0) > 0))
   const visionNote = '视觉回退通道：mcp__cua_driver__window_vision（仅空 UIA 窗口使用）——先 action:"screenshot" 取窗口截图与截图像素尺寸，再用截图像素坐标执行 focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag（scroll 的 amount 是滚轮格数，默认 3、最多 20；坐标/输入动作会自动把目标窗口置前，若仍被遮挡可先 action:"focus"）；每步操作后必须重新 screenshot 核验；不要用视觉坐标替代正常 UIA 脚本，也不要保存视觉脚本。'

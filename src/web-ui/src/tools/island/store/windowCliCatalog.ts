@@ -360,11 +360,17 @@ export function formatWindowCliNote(
   pid: number | string,
   windowId: number | string,
   instruction = '',
+  preferredCommand?: string,
 ): string {
   const app = findWindowCliApp(processName, windowClass)
   if (!app) return ''
   const intent = inferWindowCliIntent(instruction)
-  const recommended = pickWindowCliCommand(app, instruction)
+  // 教师卡命中当前任务时，优先推荐大模型验证过的命令（小模型跟着示范走，不被词面启发式带偏）。
+  const preferred = preferredCommand
+    ? app.commands.find(command => command.name === preferredCommand)
+    : undefined
+  const recommended = preferred ?? pickWindowCliCommand(app, instruction)
+  const teacherPick = Boolean(preferred && recommended === preferred)
   const ordered = recommended
     ? [recommended, ...app.commands.filter(command => command.name !== recommended.name)]
     : [...app.commands]
@@ -392,7 +398,7 @@ export function formatWindowCliNote(
       return `- ${star}${usage}（${RISK_LABEL[command.risk]}）：${command.description}`
     }),
     recommended
-      ? `推荐命令：${recommended.name}（按当前用户指令匹配${recommended.risk === 'write' ? '；写操作，调用会请求用户确认' : ''}）。`
+      ? `推荐命令：${recommended.name}（${teacherPick ? '教师示范命中当前任务' : '按当前用户指令匹配'}${recommended.risk === 'write' ? '；写操作，调用会请求用户确认' : ''}）。`
       : '',
     needsWriteScript
       ? '⚠ 当前窗口没有可完成发送/输入任务的写命令：本地小模型不要调用只读命令凑答案，直接停止并说明卡点交给远端模型。'
