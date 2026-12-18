@@ -85,7 +85,7 @@ export function dispatchStateModeForHint(hint?: string): IslandStateMode | undef
 /** 模式允许输出的 Decision.kind 集合（dispatch 一个 state 覆盖全部动作）。 */
 export function allowedKindsForState(mode: IslandStateMode): string[] | undefined {
   switch (mode) {
-    case 'dispatch': return ['search', 'vision', 'desktop', 'navigate', 'followup', 'projects', 'tasks', 'clarify', 'delegate']
+    case 'dispatch': return ['search', 'vision', 'launch', 'desktop', 'navigate', 'followup', 'projects', 'tasks', 'clarify', 'delegate']
     case 'delegate': return ['delegate']
     case 'clarify': return ['clarify']
     case 'chat': return ['qa']

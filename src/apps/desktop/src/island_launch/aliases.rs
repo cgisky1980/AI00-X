@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
-use crate::island_launch::rules::normalize_phrase;
+use crate::island_launch::text::normalize_phrase;
 use crate::island_launch::LaunchTarget;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

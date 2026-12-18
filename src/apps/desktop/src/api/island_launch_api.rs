@@ -10,20 +10,16 @@ use crate::island_launch::aliases::{self, AliasEntry};
 use crate::island_launch::catalog::{self, Resolution};
 use crate::island_launch::launch;
 use crate::island_launch::learning::{self, LearningEvent};
-use crate::island_launch::rules::{self, ActionDecision};
 use crate::island_launch::{
     target_available, IslandRoute, LaunchReceipt, LaunchRequest, LaunchTarget,
 };
 use crate::usage_stats::storage::UsageStatsStore;
 
+/// 模型判定为「启动本机应用」后传入的应用名/叫法，宿主只做目录解析，不再跑语言词面规则。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IslandRouteInput {
     pub text: String,
-    #[serde(default)]
-    pub intent_label: Option<String>,
-    #[serde(default)]
-    pub intent_confidence: Option<f32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -44,165 +40,72 @@ fn new_request_id() -> String {
 
 fn route_blocking(app: &AppHandle, input: IslandRouteInput) -> Result<IslandRoute, String> {
     let started = Instant::now();
-    let app_names = catalog::installed_app_names();
-    let decision =
-        rules::classify_action_with_apps(&input.text, input.intent_label.as_deref(), &app_names);
-    log::debug!(
-        "island_launch: route text_len={} jev={:?} confidence={:?} decision={}",
-        input.text.chars().count(),
-        input.intent_label,
-        input.intent_confidence,
-        rules::decision_label(&decision)
-    );
+    let query = input.text.trim().to_string();
+    if query.is_empty() {
+        return Ok(IslandRoute::None);
+    }
+    log::debug!("island_launch: resolve query_len={}", query.chars().count());
     let usage = usage_store(app);
-    match decision {
-        ActionDecision::None => Ok(IslandRoute::None),
-        ActionDecision::NoLaunch { reason } => Ok(IslandRoute::NotLaunch {
-            reason: reason.as_str().to_string(),
-            message: reason.message().to_string(),
-        }),
-        ActionDecision::Alias {
-            phrase,
-            target_query,
-        } => {
-            let request_id = new_request_id();
-            match catalog::resolve_alias_target(&target_query, usage.as_ref()) {
-                Resolution::One(target) => {
-                    let entry = aliases::upsert(&phrase, target.clone())?;
-                    let _ = learning::record(
-                        "correction",
-                        &entry.phrase,
-                        Some(&entry.target.label),
-                        Vec::new(),
-                        None,
-                    );
-                    let message = format!(
-                        "记住了：以后「{}」=「{}」。",
-                        entry.phrase, entry.target.label
-                    );
-                    Ok(IslandRoute::AliasSaved {
-                        phrase: entry.phrase,
-                        target,
-                        message,
-                    })
-                }
-                Resolution::Many(candidates) => {
-                    let _ = learning::record(
-                        "ambiguous",
-                        &target_query,
-                        None,
-                        candidates
-                            .iter()
-                            .map(|target| target.label.clone())
-                            .collect(),
-                        None,
-                    );
-                    Ok(IslandRoute::Ambiguous {
-                        request_id,
-                        query: target_query,
-                        candidates,
-                        latency_ms: started.elapsed().as_millis() as u64,
-                    })
-                }
-                Resolution::None => {
-                    let _ = learning::record("notFound", &target_query, None, Vec::new(), None);
-                    Ok(IslandRoute::NotFound {
-                        request_id,
-                        query: target_query.clone(),
-                        message: format!("没有找到「{target_query}」，这句话还没有保存。"),
-                    })
-                }
-            }
+    let request_id = new_request_id();
+    if let Some(entry) = aliases::lookup(&query)? {
+        if target_available(&entry.target) {
+            return Ok(IslandRoute::Launch {
+                request_id,
+                target: entry.target.clone(),
+                candidates: Vec::new(),
+                decision: "alias".to_string(),
+                latency_ms: started.elapsed().as_millis() as u64,
+            });
         }
-        ActionDecision::UiTask { launch_query } => {
-            let launch =
-                launch_query.and_then(|query| match catalog::resolve(&query, usage.as_ref()) {
-                    Resolution::One(mut target) => {
-                        catalog::enrich_shortcut(&mut target);
-                        Some(target)
-                    }
-                    _ => None,
-                });
-            let message = match &launch {
-                Some(target) => format!(
-                    "会先打开「{}」，再把界面操作交给岛内界面代理。",
-                    target.label
-                ),
-                None => "这句需要观察当前界面，已交给岛内界面代理。".to_string(),
-            };
-            Ok(IslandRoute::UiTask {
-                request_id: new_request_id(),
-                text: input.text.clone(),
-                message,
-                launch,
+        let _ = learning::record(
+            "notFound",
+            &query,
+            Some(&entry.target.label),
+            Vec::new(),
+            Some("别名目标不可用"),
+        );
+        return Ok(IslandRoute::NotFound {
+            request_id,
+            query: query.clone(),
+            message: format!(
+                "「{}」记的是「{}」，但程序已不可用。可以重新安装，或在岛内撤销这个叫法。",
+                entry.phrase, entry.target.label
+            ),
+        });
+    }
+    match catalog::resolve(&query, usage.as_ref()) {
+        Resolution::One(target) => Ok(IslandRoute::Launch {
+            request_id,
+            target,
+            candidates: Vec::new(),
+            decision: "catalog".to_string(),
+            latency_ms: started.elapsed().as_millis() as u64,
+        }),
+        Resolution::Many(candidates) => {
+            let _ = learning::record(
+                "ambiguous",
+                &query,
+                None,
+                candidates
+                    .iter()
+                    .map(|target| target.label.clone())
+                    .collect(),
+                None,
+            );
+            Ok(IslandRoute::Ambiguous {
+                request_id,
+                query,
+                candidates,
+                latency_ms: started.elapsed().as_millis() as u64,
             })
         }
-        ActionDecision::UiStop => Ok(IslandRoute::UiStop {
-            message: "当前没有正在执行的界面操作；工作台任务没有停。".to_string(),
-        }),
-        ActionDecision::Launch { query, .. } => {
-            let request_id = new_request_id();
-            if let Some(entry) = aliases::lookup(&query)? {
-                if target_available(&entry.target) {
-                    return Ok(IslandRoute::Launch {
-                        request_id,
-                        target: entry.target.clone(),
-                        candidates: Vec::new(),
-                        decision: "alias".to_string(),
-                        latency_ms: started.elapsed().as_millis() as u64,
-                    });
-                }
-                let _ = learning::record(
-                    "notFound",
-                    &query,
-                    Some(&entry.target.label),
-                    Vec::new(),
-                    Some("别名目标不可用"),
-                );
-                return Ok(IslandRoute::NotFound {
-                    request_id,
-                    query: query.clone(),
-                    message: format!(
-                        "「{}」记的是「{}」，但程序已不可用。可以重新安装，或在岛内撤销这个叫法。",
-                        entry.phrase, entry.target.label
-                    ),
-                });
-            }
-            match catalog::resolve(&query, usage.as_ref()) {
-                Resolution::One(target) => Ok(IslandRoute::Launch {
-                    request_id,
-                    target,
-                    candidates: Vec::new(),
-                    decision: "rule".to_string(),
-                    latency_ms: started.elapsed().as_millis() as u64,
-                }),
-                Resolution::Many(candidates) => {
-                    let _ = learning::record(
-                        "ambiguous",
-                        &query,
-                        None,
-                        candidates
-                            .iter()
-                            .map(|target| target.label.clone())
-                            .collect(),
-                        None,
-                    );
-                    Ok(IslandRoute::Ambiguous {
-                        request_id,
-                        query,
-                        candidates,
-                        latency_ms: started.elapsed().as_millis() as u64,
-                    })
-                }
-                Resolution::None => {
-                    let _ = learning::record("notFound", &query, None, Vec::new(), None);
-                    Ok(IslandRoute::NotFound {
-                        request_id,
-                        query: query.clone(),
-                        message: format!("没有找到「{query}」。可以换个叫法，或先安装这个程序。"),
-                    })
-                }
-            }
+        Resolution::None => {
+            let _ = learning::record("notFound", &query, None, Vec::new(), None);
+            Ok(IslandRoute::NotFound {
+                request_id,
+                query: query.clone(),
+                message: format!("没有找到「{query}」。可以换个叫法，或先安装这个程序。"),
+            })
         }
     }
 }

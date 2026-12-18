@@ -45,7 +45,7 @@ import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench, islandTicketKind, liveIslandTickets, type IslandTicketKind } from '../store/conciergeWorkbench'
 import { useWorkbenches } from '@/infrastructure/plugins/workbenchRegistry'
 import { runIslandNotice, useIslandNoticeStore } from '../store/islandNoticeStore'
-import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, isDirectLocalRoute, isLocalRouteResult, navigationTarget, resolveJevDecision, windowAttachmentKind, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, fullLaunch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, navigationTarget, resolveJevDecision, windowAttachmentKind, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshApproval, dshSession, foldEvents } from '@/infrastructure/api/service-api/DshAPI'
@@ -56,7 +56,7 @@ import { parsePlanGoal, parsePlanSteps } from '@/tools/todo/utils/planStructure'
 import { diffPlanSteps, type PlanStepDiff } from '@/tools/todo/utils/planEdit'
 import { hasFailedVerify, parseAcceptance, parseVerifyRecord } from '@/tools/todo/utils/planAcceptance'
 import { continueTaskRun } from '@/tools/todo/utils/continueRun'
-import { launchLocalTarget, localIntent, routeIslandInput, type IslandRoute, type LaunchTarget } from '../store/desktop'
+import { launchLocalTarget, localIntent, resolveIslandLaunch, type IslandRoute, type LaunchTarget } from '../store/desktop'
 import { useIslandVoice } from '../hooks/useIslandVoice'
 import { islandGestureRequest, requestedGesture } from '../store/islandGestures'
 import { askKeyOf, useIslandAskStore } from '../store/islandAskStore'
@@ -1970,35 +1970,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         // 行情源失败（名称不匹配/停牌）：继续走常规检索，不直接判死。
       }
     }
-    // 明确的本地启动优先处理：零 LLM，不让决策模型把「打开浏览器」「打开记事本」
-    // 解释成「打开哪个网站」或「桌面操作已暂停」。带附件/正在补参数时跳过，避免误启动；
-    // 唯一例外是窗口附件：窗口上的界面操作（点击/输入/发送消息）走本地 uiTask，直接交 CUA。
-    const rawEarlyRoute = !pending && (!materials.length || Boolean(attachedWindow)) && !answering && !targetUrl
-      ? await routeIslandInput(text, intent)
-      : undefined
-    // 旧规则路由仅保留「已命中本地程序目录的启动/叫法/明确否定」与「带启动目标的界面操作」快速通道；
-    // 自由语义的界面操作/未找到目标一律不交给词表路由裁决，交后续 JEV/决策模型按语义判断。
-    const usableEarlyRoute = rawEarlyRoute && (
-      rawEarlyRoute.kind === 'launch' || rawEarlyRoute.kind === 'aliasSaved' || rawEarlyRoute.kind === 'notLaunch'
-      || (rawEarlyRoute.kind === 'uiTask' && Boolean(rawEarlyRoute.launch))
-    ) ? rawEarlyRoute : undefined
-    const earlyRoute = attachedWindow && usableEarlyRoute && usableEarlyRoute.kind !== 'uiTask' ? undefined : usableEarlyRoute
-    const directRoute = isDirectLocalRoute(text, earlyRoute)
-    if (directRoute && earlyRoute) {
-      if (source === '语音') {
-        const local = localIntent(earlyRoute)
-        recordIslandIntent({ source: local.source, label: local.label, confidence: local.confidence, latencyMs: local.latencyMs })
-      }
-      if (earlyRoute.kind === 'uiTask') return runUiTask(earlyRoute, undefined)
-      const outcome = submit(baseDesk, text, source, { request: requestId, intent, local: earlyRoute })
-      const reply = await finish(baseDesk, outcome, source, turn.topicId, 'action', false, materials, history)
-      return { ...reply, handled: true }
-    }
+    // 启动/界面/浏览器等语义全部由 JEV 语义头 + 决策模型判定，不再走本地词面规则路由。
     // 已请求网址时，仅接受完整的结构化地址。其余自然语言一律进入语义判断。
     let decision: Decision | undefined = targetUrl ? { kind: 'navigate', url: targetUrl, steps: [] } : undefined
     // 追问发生时 JEV 给出的原始 hint：补充句要按原请求的家族重新决策。
     let resolvedHint: string | undefined
-    let route = earlyRoute
+    let route: IslandRoute | undefined
     let decidedByModel = false
     const freshFactsSearch = facets.freshFacts && !facets.clockQuestion && !materials.length && !pageSummary && !pending
     if (!decision) {
@@ -2022,8 +1999,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         showAskCard(turn.topicId, text, question)
         return { ...clarify(question, turn.topicId), speak: true }
       }
-      // 本地路由仅保留已解析到程序目录的启动/明确否定等直接结果；桌面语义交给决策模型判定。
-      const keepLocalRoute = hint === 'desktop' && isLocalRouteResult(text, route)
+      // 桌面/界面/启动等语义全部交给 JEV + 决策模型判定，不再走词面规则路由。
       // 时间/日期类问题已在上下文给出答案：直接问答，不问决策模型。
       // 实测 JEV 路由头会把「现在几点了」判成 delegate，本地决策再按家族校验拒绝、
       // 落到远端决策要 15~23s，整轮被拖到 13s+。
@@ -2055,19 +2031,19 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       //
       // 决策模型是整轮最贵的一步（本地 15s 超时、远端 18~25s）：能由 hint+facets
       // 直接确定的请求不再问它，否则每轮都被拖到 30s+（实测 10 条 UI 批量全部如此）。
-      if (!decision && !answering && hint === 'search' && !pending && !keepLocalRoute) {
+      if (!decision && !answering && hint === 'search' && !pending) {
         decision = { kind: 'search', steps: [], query: text.trim() }
-      } else if (!decision && !answering && hint === 'model' && intent?.label === 'chat' && !freshFactsSearch && !pending && !keepLocalRoute
+      } else if (!decision && !answering && hint === 'model' && intent?.label === 'chat' && !freshFactsSearch && !pending
         && !materials.length && !pageSummary && !facets.longForm && !facets.clockQuestion) {
         // 粗路由头也认为这是聊天（chat），且没有实时事实/网页/附件/长文信号：按普通问答处理。
         // 动作类（action/tool/workbench）仍交给决策模型，保留订票追问这类缺参澄清。
         decision = { kind: 'qa', steps: [] }
-      } else if (!decision && freshFactsSearch && guess?.semantic?.label === 'search' && !pending && !keepLocalRoute) {
+      } else if (!decision && freshFactsSearch && guess?.semantic?.label === 'search' && !pending) {
         // JEV 语义头已指向 search（只是 lookup 置信度略低于直接放行阈值），facets 也独立
         // 判定需要最新事实（实测「杭州限行规定」semantic 0.86 / lookup 0.84）：两个信号
         // 一致时直接检索，不再让决策模型确认（省 ~1.6s，也避免本地误判拖远端 8s）。
         decision = { kind: 'search', steps: [], query: text.trim() }
-      } else if (!decision && (hint !== 'qa' || freshFactsSearch || answering) && !pending && !keepLocalRoute) {
+      } else if (!decision && (hint !== 'qa' || freshFactsSearch || answering) && !pending) {
         // answering 时即使 hint 是 qa/search 也要问一次决策模型：补充句要接回原请求
         // （「订机票」+「明天从北京到上海」应建委托，而不是当成新的检索问题）。
         // 用追问发生时的原始 hint 决定家族：实时事实/导航沿用，其余按委托处理。
@@ -2115,8 +2091,6 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       try {
         if (decision) {
           // 远端已给出完整决策（含工具与参数），直接进入下方执行分支。
-        } else if (keepLocalRoute) {
-          // 保留本地路由结论，下方统一处理启动/候选/未找到回执。
         } else if (hint === 'qa') {
           // 不要工具：直接进本地 chat state。
           decision = { kind: 'qa', steps: [] }
@@ -2130,10 +2104,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         } else if (hint === 'projects' || hint === 'tasks') {
           decision = { kind: hint, steps: [] }
         } else if (hint === 'desktop') {
-          if (!fullLaunch(text, route) && route?.kind !== 'aliasSaved') {
-            route = undefined
-            decision = { kind: 'desktop', steps: [] }
-          }
+          decision = { kind: 'desktop', steps: [] }
         } else if (hint === 'followup') {
           decision = { kind: 'followup', taskId: result.taskId, steps: [] }
         } else if (hint === 'delegate') {
@@ -2241,6 +2212,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     const data = useTodoStore.getState().data
     const project = decision?.projectId ? data.projects.find(p => p.id === decision.projectId) : undefined
+    if (decision?.kind === 'launch') {
+      const query = (decision.query || '').trim() || text.trim()
+      route = await resolveIslandLaunch(query)
+      if (!route || route.kind === 'none') {
+        return clarify(`没有找到「${query}」，可以换个叫法，或先安装这个程序。`, turn.topicId)
+      }
+    }
     if (decision?.kind === 'desktop') {
       // 原生桌面窗口操作：走岛内 CUA（有窗口附件时锁定该窗口，否则采集当前前台窗口）。
       return runUiTask({
@@ -2282,7 +2260,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       return clarify((route as { message?: string } | undefined)?.message || t('islandTasks.pick'), turn.topicId)
     }
-    if (route && !(route.kind === 'launch' && !fullLaunch(text, route))) {
+    if (route) {
       if (source === '语音') {
         const local = localIntent(route)
         recordIslandIntent({

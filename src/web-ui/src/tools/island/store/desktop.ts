@@ -70,19 +70,13 @@ export type IslandRoute =
   | { kind: 'uiStop'; message: string }
   | { kind: 'none' }
 
-/** 本地启动路由：零 LLM；非 Tauri 预览环境返回 undefined 走原分发。 */
-export async function routeIslandInput(text: string, intent?: IntentGuess): Promise<IslandRoute | undefined> {
-  if (!isTauri() || !text.trim()) return undefined
+/** 模型判定 launch 后，把应用名/叫法交给本机程序目录解析（不再跑语言词面规则）。 */
+export async function resolveIslandLaunch(query: string): Promise<IslandRoute | undefined> {
+  if (!isTauri() || !query.trim()) return undefined
   try {
-    return await invoke<IslandRoute>('island_route_input', {
-      request: {
-        text,
-        intentLabel: intent?.label,
-        intentConfidence: intent?.confidence,
-      },
-    })
+    return await invoke<IslandRoute>('island_route_input', { request: { text: query.trim() } })
   } catch (error) {
-    console.warn('[island] local launch route failed', error)
+    console.warn('[island] local launch resolve failed', error)
     return undefined
   }
 }

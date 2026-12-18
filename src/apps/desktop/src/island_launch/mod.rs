@@ -5,16 +5,19 @@
 //! 「别打开浏览器」「浏览器打不开」等句子挡在启动动作之外，并给出可解释原因。
 //!
 //! 分层：
-//! - [`rules`]：纯文本动作判定（否定、问句、引用、改口、复合句），可离线回放；
+//! - [`text`]：叫法/目标的最小文本规范化（无正则）；
 //! - [`catalog`]：本机应用目录、默认浏览器、使用频率候选；
 //! - [`aliases`]：个人叫法映射（持久化、可撤销）；
 //! - [`launch`]：实际启动与回执（已运行窗口优先聚焦）。
+//!
+//! 语义路由（打开应用/浏览器/界面操作/提问等）由 JEV 语义头 + 决策模型判定，
+//! 这里不再维护语言词面规则或正则表。
 
 pub mod aliases;
 pub mod catalog;
 pub mod launch;
 pub mod learning;
-pub mod rules;
+pub mod text;
 
 use serde::{Deserialize, Serialize};
 

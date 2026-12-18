@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::island_launch::rules::normalize_phrase;
+use crate::island_launch::text::normalize_phrase;
 use crate::island_launch::{LaunchTarget, TargetKind};
 
 /// 解析结果。
@@ -207,30 +207,6 @@ pub fn resolve(
         Resolution::None => {}
     }
     resolution
-}
-
-/// 本机程序目录中的可识别应用名（开始菜单快捷方式 + UWP 应用，含显示名与进程名）。
-/// 供路由规则作为权重/提示信号，避免在规则里维护预设应用名单。
-pub fn installed_app_names() -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut names = Vec::new();
-    let mut add = |raw: &str| {
-        let cleaned = raw.trim().to_lowercase();
-        if cleaned.chars().count() >= 2 && seen.insert(cleaned.clone()) {
-            names.push(cleaned);
-        }
-    };
-    for target in start_menu_apps().into_iter().chain(uwp_apps()) {
-        add(&target.label);
-        if let Some(process) = target.process_name.as_deref() {
-            let stem = Path::new(process)
-                .file_stem()
-                .and_then(|value| value.to_str())
-                .unwrap_or(process);
-            add(stem);
-        }
-    }
-    names
 }
 
 /// 快捷方式补全目标进程名，供“已运行窗口”聚焦使用；启动仍走 .lnk 本身。
