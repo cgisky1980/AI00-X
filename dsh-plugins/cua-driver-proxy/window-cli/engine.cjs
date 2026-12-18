@@ -1244,7 +1244,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
           } catch (error) {
             if (!/minimized/i.test(String(error?.message || error))) throw error
             await upstreamText('bring_to_front', { pid: target.pid, window_id: target.window_id })
-            await sleep(180)
+            await sleep(320)
             current = await readTree(true)
             loc = locate(current.tree)
             return { hit: loc.hit, token: loc.token, result: await helperCallTool('click', { element_token: loc.token }) }
@@ -1263,6 +1263,11 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
               const again = locate(tree)
               return { ok: true, token: again.token, matched: again.hit.name, snapshot: tree.snapshotId, alreadyOpen: true }
             }
+            // 首次点击后界面迟迟没切换：再置前一次并重新取快照，避免窗口刚最小化恢复时点击落空。
+            await upstreamText('bring_to_front', { pid: target.pid, window_id: target.window_id }).catch(() => {})
+            await sleep(160)
+            current = await readTree(true)
+            tree = current.tree
             clicked = await clickLocated(tree)
             hit = clicked.hit
             token = clicked.token
@@ -1356,24 +1361,11 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
           }
         }
         await typeText()
-        let enabled = false
-        for (let attempt = 0; attempt < 3; attempt++) {
-          await sleep(attempt === 0 ? 60 : 120)
-          current = await readTree(true)
-          tree = current.tree
-          ;({ sendNode, inputNode } = locateInput(tree))
-          if (!sendNode.line.includes('enabled=false')) {
-            enabled = true
-            break
-          }
-        }
-        if (!sendNode) throw new WindowCliError(`输入后未找到「${sendLabel}」按钮`)
-        if (!enabled) {
-          throw new WindowCliError(`文字未能进入输入框（「${sendLabel}」按钮仍为禁用），未发送消息。请检查窗口焦点后重试。`)
-        }
-        // QQ 桌面端默认 Enter 发送（带 token 的 press_key 仅约 40ms，比点击发送按钮快约 0.8s）；
-        // 若当前是 Ctrl+Enter 发送模式（输入框未清空、按钮仍可用）则回退点击发送按钮。
+        // QQ 桌面端默认 Enter 发送（带 token 的 press_key 约 40ms，比点击发送按钮快约 0.8s）；
+        // 先直接回车，再读一次树判断是否已发出：发送按钮恢复禁用说明已发送；
+        // 若当前是 Ctrl+Enter 模式（回车只是换行、按钮仍可用）或 press_key 失败，再回退点击发送按钮。
         let enterTried = false
+        await sleep(30)
         try {
           await helperCallTool('press_key', {
             element_token: tokenOf(inputNode, tree.snapshotId),
@@ -1385,27 +1377,48 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
           enterTried = false
         }
         if (enterTried) {
-          await sleep(150)
+          await sleep(200)
           current = await readTree(true)
           tree = current.tree
           ;({ sendNode, inputNode } = locateInput(tree))
           if (!sendNode.line.includes('enabled=false')) {
             await helperCallTool('click', { element_token: tokenOf(sendNode, tree.snapshotId) })
+            await sleep(180)
+            current = await readTree(true)
+            tree = current.tree
           }
         } else {
+          await sleep(100)
+          current = await readTree(true)
+          tree = current.tree
+          ;({ sendNode, inputNode } = locateInput(tree))
+          if (sendNode.line.includes('enabled=false')) {
+            await sleep(80)
+            current = await readTree(true)
+            tree = current.tree
+            ;({ sendNode, inputNode } = locateInput(tree))
+          }
+          if (sendNode.line.includes('enabled=false')) {
+            throw new WindowCliError(`文字未能进入输入框（「${sendLabel}」按钮仍为禁用），未发送消息。请检查窗口焦点后重试。`)
+          }
           await helperCallTool('click', { element_token: tokenOf(sendNode, tree.snapshotId) })
+          await sleep(180)
+          current = await readTree(true)
+          tree = current.tree
         }
         const verifyLimit = Math.max(2, Math.min(20, Math.trunc(Number(opts.verifyLimit) || 8)))
         let tail = ''
         let confirmed = ''
-        for (let attempt = 0; attempt < 3; attempt++) {
-          await sleep(attempt === 0 ? 140 : 160)
+        // 刚读到的发送后快照可直接复用（不再多读一次树）；只有消息尚未回流时才 fresh 重试。
+        try { tail = await ctx.paneMessages(messagePane, { limit: verifyLimit }) } catch { tail = '' }
+        confirmed = tail.split(/\r?\n/).filter(line => line.includes(content.trim())).slice(-1)[0] || ''
+        for (let attempt = 0; attempt < 3 && !confirmed; attempt++) {
+          await sleep(attempt === 0 ? 100 : 120)
           tail = await ctx.paneMessages(messagePane, { limit: verifyLimit, fresh: true })
           confirmed = tail.split(/\r?\n/).filter(line => line.includes(content.trim())).slice(-1)[0] || ''
-          if (confirmed) break
         }
         if (!confirmed) {
-          return { isError: true, text: `已点击「${sendLabel}」但复读「${messagePane}」未找到刚发送的「${content}」。最近消息：\n${tail}` }
+          return { isError: true, text: `已发送「${content}」但复读「${messagePane}」未找到刚发送的内容。最近消息：\n${tail}` }
         }
         return `已向「${wantedChat}」发送「${content}」并复读确认：${confirmed}`
       },
