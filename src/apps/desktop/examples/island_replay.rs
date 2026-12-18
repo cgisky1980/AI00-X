@@ -24,6 +24,11 @@ use ai00_x_desktop_lib::island_launch::{
 use serde::Deserialize;
 use serde_json::json;
 
+fn classify(text: &str, jev_label: Option<&str>) -> ActionDecision {
+    let app_names = catalog::installed_app_names();
+    rules::classify_action_with_apps(text, jev_label, &app_names)
+}
+
 #[derive(Debug, Deserialize)]
 struct Scenario {
     id: String,
@@ -258,7 +263,7 @@ fn main() {
     let mut per_tag: BTreeMap<String, Metrics> = BTreeMap::new();
     for scenario in &scenarios {
         let started = Instant::now();
-        let decision = rules::classify_action(&scenario.text, None);
+        let decision = classify(&scenario.text, None);
         let elapsed_us = started.elapsed().as_secs_f64() * 1_000_000.0;
         rule_latencies.push(elapsed_us);
         let matched = scenario_matches(scenario, &decision);
@@ -302,7 +307,7 @@ fn main() {
             continue;
         };
         let started = Instant::now();
-        let decision = rules::classify_action(&scenario.text, Some(prediction.prediction.as_str()));
+        let decision = classify(&scenario.text, Some(prediction.prediction.as_str()));
         let rule_us = started.elapsed().as_secs_f64() * 1_000_000.0;
         rule_latencies.push(rule_us);
         combined_latencies.push(prediction.latency_ms + rule_us / 1000.0);
@@ -741,7 +746,7 @@ fn run_capture_selftest() {
 }
 
 fn run_query(text: &str) {
-    let decision = rules::classify_action(text, None);
+    let decision = classify(text, None);
     println!("decision: {decision:?}");
     let ActionDecision::Launch { query, .. } = decision else {
         return;
@@ -770,7 +775,7 @@ fn run_launch(scenarios: &[Scenario], id: &str) {
         .iter()
         .find(|scenario| scenario.id == id)
         .unwrap_or_else(|| panic!("scenario id not found: {id}"));
-    let decision = rules::classify_action(&scenario.text, None);
+    let decision = classify(&scenario.text, None);
     let ActionDecision::Launch { query, .. } = decision else {
         panic!("scenario is not a launch: {id}");
     };
@@ -797,7 +802,7 @@ fn run_resolve(scenarios: &[Scenario]) {
         .iter()
         .filter(|scenario| scenario.expect == "launch")
     {
-        let decision = rules::classify_action(&scenario.text, None);
+        let decision = classify(&scenario.text, None);
         let ActionDecision::Launch { query, .. } = decision else {
             println!("{}: not a launch decision", scenario.id);
             continue;

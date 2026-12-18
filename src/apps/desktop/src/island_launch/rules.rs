@@ -226,49 +226,33 @@ fn ui_stop_re() -> &'static Regex {
 }
 
 /// 复合句里先启动哪个目标；否定/故障子句不参与。
-fn first_launch_query(text: &str) -> Option<String> {
+fn first_launch_query(text: &str, app_names: &[String]) -> Option<String> {
     for clause in clause_split_re().split(text) {
         let clause = clause.trim();
         if clause.is_empty() || negation_re().is_match(clause) || failure_re().is_match(clause) {
             continue;
         }
-        if let Some((target, _)) = extract_launch(clause) {
+        if let Some((target, _)) = extract_launch(clause, app_names) {
             return Some(target);
         }
     }
     None
 }
 
-/// 文本是否点名了支持按口令查找的桌面应用（QQ/微信等）。
-fn mentions_ui_app(text: &str) -> bool {
+/// 文本是否点名了本机程序目录中的应用（名单来自开始菜单/UWP 动态读取，仅作权重信号）。
+fn mentions_ui_app(text: &str, app_names: &[String]) -> bool {
     let lower = text.to_lowercase();
-    [
-        "qq",
-        "q q",
-        "微信",
-        "weixin",
-        "wechat",
-        "钉钉",
-        "飞书",
-        "lark",
-        "记事本",
-        "计算器",
-        "终端",
-        "powershell",
-        "vscode",
-        "word",
-        "excel",
-        "wps",
-    ]
-    .iter()
-    .any(|name| lower.contains(name))
+    app_names.iter().any(|name| {
+        let hint = name.trim().to_lowercase();
+        hint.chars().count() >= 2 && lower.contains(&hint)
+    })
 }
 
 /// 识别「操作当前界面」与「停止界面操作」。
 ///
 /// 问句、引用不执行；否定点击按停止处理（不会去点）。返回 `None` 时
 /// 继续走原有启动/委托判定。
-fn parse_ui_action(text: &str) -> Option<ActionDecision> {
+fn parse_ui_action(text: &str, app_names: &[String]) -> Option<ActionDecision> {
     let trimmed = text.trim();
     let bare = trimmed.trim_end_matches(['。', '！', '!', ' ']);
     let starts_with_question = question_re()
@@ -283,7 +267,7 @@ fn parse_ui_action(text: &str) -> Option<ActionDecision> {
     {
         return None;
     }
-    let app_directive = mentions_ui_app(trimmed) && ui_task_re().is_match(trimmed);
+    let app_directive = mentions_ui_app(trimmed, app_names) && ui_task_re().is_match(trimmed);
     // 「到QQ里找一下X，不要点击别的」里的“不要点击”是约束而非停止指令：
     // 点名应用的界面任务优先于停止词。
     if !app_directive && ui_stop_re().is_match(trimmed) {
@@ -291,7 +275,7 @@ fn parse_ui_action(text: &str) -> Option<ActionDecision> {
     }
     if ui_task_re().is_match(trimmed) {
         return Some(ActionDecision::UiTask {
-            launch_query: first_launch_query(trimmed),
+            launch_query: first_launch_query(trimmed, app_names),
         });
     }
     None
@@ -347,49 +331,21 @@ fn is_reference_target(target: &str) -> bool {
     )
 }
 
-fn looks_like_app_target(target: &str) -> bool {
-    let lower = target.to_lowercase();
-    [
-        "浏览器",
-        "火狐",
-        "chrome",
-        "edge",
-        "firefox",
-        "记事本",
-        "计算器",
-        "资源管理器",
-        "文件管理器",
-        "终端",
-        "命令提示符",
-        "powershell",
-        "任务管理器",
-        "画图",
-        "控制面板",
-        "设置",
-        "工作台",
-        "音乐",
-        "社区",
-        "微信",
-        "qq",
-        "vscode",
-        "vs code",
-        "word",
-        "excel",
-        "powerpoint",
-        "ppt",
-        "outlook",
-        "notepad",
-        "calc",
-        "explorer",
-        "paint",
-        "terminal",
-        "browser",
-        "网易云",
-        "钉钉",
-        "飞书",
-    ]
-    .iter()
-    .any(|name| lower.contains(name))
+/// 目标是否是本机程序目录里的应用（动态读取，作为权重提示而非硬编码词表）。
+fn looks_like_app_target(target: &str, app_names: &[String]) -> bool {
+    let lower = target.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    let normalized = normalize_phrase(&lower);
+    app_names.iter().any(|name| {
+        let hint = name.trim().to_lowercase();
+        let hint_normalized = normalize_phrase(&hint);
+        (hint.chars().count() >= 2 && lower.contains(&hint))
+            || (!normalized.is_empty()
+                && !hint_normalized.is_empty()
+                && (hint_normalized.contains(&normalized) || normalized.contains(&hint_normalized)))
+    })
 }
 
 fn trim_target(raw: &str) -> String {
@@ -472,7 +428,7 @@ fn strip_launch_verb(text: &str) -> String {
     trimmed.to_string()
 }
 
-fn extract_launch(clause: &str) -> Option<(String, String)> {
+fn extract_launch(clause: &str, app_names: &[String]) -> Option<(String, String)> {
     if let Some(captures) = open_before_re().captures(clause) {
         let target = trim_target(captures.name("target")?.as_str());
         let verb = captures.name("verb")?.as_str().to_string();
@@ -486,7 +442,7 @@ fn extract_launch(clause: &str) -> Option<(String, String)> {
         if target.is_empty() {
             return None;
         }
-        if verb == "开" && !looks_like_app_target(&target) {
+        if verb == "开" && !looks_like_app_target(&target, app_names) {
             return None;
         }
         return Some((target, verb));
@@ -539,7 +495,7 @@ fn starts_as_launch(text: &str) -> bool {
     false
 }
 
-fn clause_decision(clause: &str) -> ActionDecision {
+fn clause_decision(clause: &str, app_names: &[String]) -> ActionDecision {
     let clause = clause.trim();
     if clause.is_empty() {
         return ActionDecision::None;
@@ -603,12 +559,12 @@ fn clause_decision(clause: &str) -> ActionDecision {
             reason: NoLaunchReason::Negation,
         };
     }
-    if cancel_re().is_match(effective) && extract_launch(effective).is_none() {
+    if cancel_re().is_match(effective) && extract_launch(effective, app_names).is_none() {
         return ActionDecision::NoLaunch {
             reason: NoLaunchReason::Cancelled,
         };
     }
-    let Some((target, verb)) = extract_launch(effective) else {
+    let Some((target, verb)) = extract_launch(effective, app_names) else {
         return ActionDecision::None;
     };
     if is_reference_target(&target) {
@@ -631,8 +587,13 @@ fn clause_decision(clause: &str) -> ActionDecision {
 /// 对完整转写做动作判定。
 ///
 /// `jev_label` 只作为辅助：本地守卫永远优先，避免「怎么打开浏览器」因为
-/// JEV 判成桌面操作而误启动。
-pub fn classify_action(text: &str, jev_label: Option<&str>) -> ActionDecision {
+/// JEV 判成桌面操作而误启动。`app_names` 是调用方从本机程序目录读取的
+/// 应用名列表（仅作为权重/提示，不在规则里维护预设名单）。
+pub fn classify_action_with_apps(
+    text: &str,
+    jev_label: Option<&str>,
+    app_names: &[String],
+) -> ActionDecision {
     let text = text.trim();
     if text.is_empty() {
         return ActionDecision::None;
@@ -640,7 +601,7 @@ pub fn classify_action(text: &str, jev_label: Option<&str>) -> ActionDecision {
     if let Some(alias) = parse_alias(text) {
         return alias;
     }
-    if let Some(ui) = parse_ui_action(text) {
+    if let Some(ui) = parse_ui_action(text, app_names) {
         return ui;
     }
     if !starts_as_launch(text) {
@@ -648,7 +609,9 @@ pub fn classify_action(text: &str, jev_label: Option<&str>) -> ActionDecision {
         // 不能越过本地守卫。
         if jev_label == Some("桌面操作") {
             let cleaned = trim_target(text);
-            if !cleaned.is_empty() && looks_like_app_target(&cleaned) && text.chars().count() <= 12
+            if !cleaned.is_empty()
+                && looks_like_app_target(&cleaned, app_names)
+                && text.chars().count() <= 12
             {
                 return ActionDecision::Launch {
                     query: cleaned,
@@ -672,9 +635,9 @@ pub fn classify_action(text: &str, jev_label: Option<&str>) -> ActionDecision {
             }
             continue;
         }
-        match clause_decision(clause) {
+        match clause_decision(clause, app_names) {
             ActionDecision::Launch { .. } => {
-                latest = Some(clause_decision(clause));
+                latest = Some(clause_decision(clause, app_names));
                 cancelled = false;
             }
             decision @ ActionDecision::NoLaunch { .. } => {
@@ -682,7 +645,7 @@ pub fn classify_action(text: &str, jev_label: Option<&str>) -> ActionDecision {
                     latest = Some(decision);
                 }
             }
-            ActionDecision::Alias { .. } => return clause_decision(clause),
+            ActionDecision::Alias { .. } => return clause_decision(clause, app_names),
             // 界面操作在整句层识别（parse_ui_action），子句层不会产出。
             ActionDecision::UiTask { .. } | ActionDecision::UiStop | ActionDecision::None => {}
         }
@@ -701,7 +664,7 @@ pub fn classify_action(text: &str, jev_label: Option<&str>) -> ActionDecision {
             if jev_label == Some("桌面操作") {
                 let cleaned = trim_target(text);
                 if !cleaned.is_empty()
-                    && looks_like_app_target(&cleaned)
+                    && looks_like_app_target(&cleaned, app_names)
                     && text.chars().count() <= 12
                 {
                     return ActionDecision::Launch {
@@ -740,15 +703,36 @@ pub fn has_task_signal(text: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// 单测夹具：模拟本机程序目录返回的应用名（生产由 catalog 动态读取，不在规则里预设）。
+    fn test_app_names() -> Vec<String> {
+        [
+            "qq",
+            "微信",
+            "浏览器",
+            "火狐",
+            "chrome",
+            "工作台",
+            "记事本",
+            "计算器",
+        ]
+        .iter()
+        .map(|name| name.to_string())
+        .collect()
+    }
+
+    fn classify(text: &str, jev_label: Option<&str>) -> ActionDecision {
+        classify_action_with_apps(text, jev_label, &test_app_names())
+    }
+
     fn launch(text: &str) -> Option<String> {
-        match classify_action(text, None) {
+        match classify(text, None) {
             ActionDecision::Launch { query, .. } => Some(query),
             _ => None,
         }
     }
 
     fn reason(text: &str) -> Option<NoLaunchReason> {
-        match classify_action(text, None) {
+        match classify(text, None) {
             ActionDecision::NoLaunch { reason } => Some(reason),
             _ => None,
         }
@@ -819,23 +803,20 @@ mod tests {
             Some(NoLaunchReason::Quoted)
         );
         assert_eq!(
-            classify_action("帮我调研“打开浏览器”为什么慢", None),
+            classify("帮我调研“打开浏览器”为什么慢", None),
             ActionDecision::None
         );
     }
 
     #[test]
     fn task_requests_are_not_launches() {
+        assert_eq!(classify("帮我调研浏览器", None), ActionDecision::None);
         assert_eq!(
-            classify_action("帮我调研浏览器", None),
+            classify("帮我写一份浏览器对比报告", None),
             ActionDecision::None
         );
         assert_eq!(
-            classify_action("帮我写一份浏览器对比报告", None),
-            ActionDecision::None
-        );
-        assert_eq!(
-            classify_action("怎么把这段代码改成异步", None),
+            classify("怎么把这段代码改成异步", None),
             ActionDecision::None
         );
     }
@@ -847,7 +828,7 @@ mod tests {
 
     #[test]
     fn parses_personal_alias_statements() {
-        match classify_action("以后我说工作浏览器就是 Edge", None) {
+        match classify("以后我说工作浏览器就是 Edge", None) {
             ActionDecision::Alias {
                 phrase,
                 target_query,
@@ -857,7 +838,7 @@ mod tests {
             }
             other => panic!("expected alias, got {other:?}"),
         }
-        match classify_action("记住，工作浏览器就是 Edge", None) {
+        match classify("记住，工作浏览器就是 Edge", None) {
             ActionDecision::Alias { phrase, .. } => assert_eq!(phrase, "工作浏览器"),
             other => panic!("expected alias, got {other:?}"),
         }
@@ -865,28 +846,28 @@ mod tests {
 
     #[test]
     fn routes_screen_operations_to_ui_task() {
-        match classify_action("打开浏览器，点当前页第二篇文章", None) {
+        match classify("打开浏览器，点当前页第二篇文章", None) {
             ActionDecision::UiTask { launch_query } => {
                 assert_eq!(launch_query.as_deref(), Some("浏览器"))
             }
             other => panic!("expected ui task, got {other:?}"),
         }
         assert_eq!(
-            classify_action("把这个窗口里的字号调大一档", None),
+            classify("把这个窗口里的字号调大一档", None),
             ActionDecision::UiTask { launch_query: None }
         );
         assert_eq!(
-            classify_action("打开当前页面的第二篇文章", None),
+            classify("打开当前页面的第二篇文章", None),
             ActionDecision::UiTask {
                 launch_query: Some("当前页面的第二篇文章".to_string())
             }
         );
         assert_eq!(
-            classify_action("把这页表格整理成报告，放到当前项目", None),
+            classify("把这页表格整理成报告，放到当前项目", None),
             ActionDecision::UiTask { launch_query: None }
         );
         // 窗口内查找会话并发送/回复消息：属于界面操作，不能落入工作台委托。
-        match classify_action(
+        match classify(
             "呃，在这个窗口找一下软酷RWKV应用测试群，发送一句“hello”。",
             None,
         ) {
@@ -894,19 +875,19 @@ mod tests {
             other => panic!("expected ui task, got {other:?}"),
         }
         assert_eq!(
-            classify_action("在这个窗口里回复他一下", None),
+            classify("在这个窗口里回复他一下", None),
             ActionDecision::UiTask { launch_query: None }
         );
         // 未附窗口时在指令里点名应用/窗口：也应交给 CUA 自动找窗口。
         assert_eq!(
-            classify_action("到QQ里面找一下", None),
+            classify("到QQ里面找一下", None),
             ActionDecision::UiTask { launch_query: None }
         );
         assert_eq!(
-            classify_action("找下微信", None),
+            classify("找下微信", None),
             ActionDecision::UiTask { launch_query: None }
         );
-        match classify_action(
+        match classify(
             "那个你找一下R W K V，Q Q里面的R W K V技术研发群发一个。哎呀天冷了！",
             None,
         ) {
@@ -915,62 +896,44 @@ mod tests {
         }
         // 命令句里的从句疑问词/「不要点击」约束不能把界面任务当成提问或停止。
         assert_eq!(
-            classify_action(
+            classify(
                 "到QQ里面找一下RWKV应用内测群，只告诉我能否看到它，不要点击、不要输入、不要发送任何消息。",
                 None
             ),
             ActionDecision::UiTask { launch_query: None }
         );
         // 以疑问词开头仍是提问，不执行。
-        assert_eq!(
-            classify_action("怎么在QQ里面找一下群", None),
-            ActionDecision::None
-        );
+        assert_eq!(classify("怎么在QQ里面找一下群", None), ActionDecision::None);
         // 非应用场景的「找一下」仍不是界面操作。
-        assert_eq!(
-            classify_action("在家里找一下钥匙", None),
-            ActionDecision::None
-        );
-        assert_eq!(
-            classify_action("找一下我的文件", None),
-            ActionDecision::None
-        );
+        assert_eq!(classify("在家里找一下钥匙", None), ActionDecision::None);
+        assert_eq!(classify("找一下我的文件", None), ActionDecision::None);
     }
 
     #[test]
     fn screen_stop_is_not_a_task_stop() {
         assert_eq!(
-            classify_action("停一下，点错了，是右边那个", None),
+            classify("停一下，点错了，是右边那个", None),
             ActionDecision::UiStop
         );
-        assert_eq!(classify_action("别点了", None), ActionDecision::UiStop);
+        assert_eq!(classify("别点了", None), ActionDecision::UiStop);
     }
 
     #[test]
     fn ui_words_without_screen_context_stay_non_ui() {
-        assert_eq!(
-            classify_action("这个按钮是干什么的？", None),
-            ActionDecision::None
-        );
-        assert_eq!(
-            classify_action("帮我点一份外卖", None),
-            ActionDecision::None
-        );
+        assert_eq!(classify("这个按钮是干什么的？", None), ActionDecision::None);
+        assert_eq!(classify("帮我点一份外卖", None), ActionDecision::None);
         assert_eq!(launch("打开浏览器").as_deref(), Some("浏览器"));
     }
 
     #[test]
     fn jev_desktop_label_only_helps_bare_app_names() {
         assert!(matches!(
-            classify_action("浏览器", Some("桌面操作")),
+            classify("浏览器", Some("桌面操作")),
             ActionDecision::Launch { .. }
         ));
+        assert_eq!(classify("浏览器", Some("直接问答")), ActionDecision::None);
         assert_eq!(
-            classify_action("浏览器", Some("直接问答")),
-            ActionDecision::None
-        );
-        assert_eq!(
-            classify_action("怎么打开浏览器", Some("桌面操作")),
+            classify("怎么打开浏览器", Some("桌面操作")),
             ActionDecision::NoLaunch {
                 reason: NoLaunchReason::Question
             }

@@ -44,7 +44,9 @@ fn new_request_id() -> String {
 
 fn route_blocking(app: &AppHandle, input: IslandRouteInput) -> Result<IslandRoute, String> {
     let started = Instant::now();
-    let decision = rules::classify_action(&input.text, input.intent_label.as_deref());
+    let app_names = catalog::installed_app_names();
+    let decision =
+        rules::classify_action_with_apps(&input.text, input.intent_label.as_deref(), &app_names);
     log::debug!(
         "island_launch: route text_len={} jev={:?} confidence={:?} decision={}",
         input.text.chars().count(),
