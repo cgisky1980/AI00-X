@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, type CSSProperties } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { celestialPosition } from '../../landscape/celestialPositions';
 import './DefaultBackground.css';
 
 // 固定散点让树冠、岩缝和草甸在切换窗口时保持原位。
@@ -43,15 +44,40 @@ function Cascade({ id, transform }: { id: string; transform: string }) {
   );
 }
 
+// 与前景日月共用高度角，在地平线两侧约 90 分钟内平滑过渡。
+function nightAmount() {
+  const { isDay, elevation } = celestialPosition(new Date());
+  const t = Math.max(0, Math.min(1, .5 + (isDay ? -1 : 1) * elevation * 1.3));
+  return t * t * (3 - 2 * t);
+}
+
+// 星点限制在两套山线及云朵横移范围以上，避免夜间透过半透明山体。
+const stars = scatter(180, 783).map(({ i, a, b, c }) => ({
+  i, x: 1600 * a, y: 245 * b, size: c,
+}));
+
 export function DefaultBackground({ style, cliff = false }: { style: CSSProperties; cliff?: boolean }) {
   const id = useId().replace(/[^a-zA-Z0-9]/g, '');
   const root = useRef<HTMLDivElement>(null);
+  const [night, setNight] = useState(nightAmount);
   useEffect(() => {
     const el = root.current;
-    const sync = () => el?.classList.toggle('is-idle', document.hidden);
+    let timer: number | undefined;
+    const update = () => setNight(nightAmount());
+    const sync = () => {
+      el?.classList.toggle('is-idle', document.hidden);
+      window.clearInterval(timer);
+      if (!document.hidden) {
+        update();
+        timer = window.setInterval(update, 30000);
+      }
+    };
     sync();
     document.addEventListener('visibilitychange', sync);
-    return () => document.removeEventListener('visibilitychange', sync);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', sync);
+    };
   }, []);
 
   const paint = (name: string) => `url(#${id}-${name})`;
@@ -64,6 +90,7 @@ export function DefaultBackground({ style, cliff = false }: { style: CSSProperti
       <svg viewBox="0 0 1600 900" preserveAspectRatio="none">
         <defs>
           {Object.entries({
+            midnight: ['#081631', '#20406a', '#42618a', '#112744', '#061a30'],
             sky: cliff ? ['#359edc', '#d5eff5', '#fff4ce'] : ['#68c8c2', '#c9ebcf', '#fff7ce'],
             water: cliff ? ['#c9f5fb', '#50b9bc', '#287987'] : ['#7ac6ac', '#b3ebcc', '#5db8aa'],
             fall: ['#9eeef9', '#47b9d9', '#dcffff'],
@@ -152,7 +179,19 @@ export function DefaultBackground({ style, cliff = false }: { style: CSSProperti
             <path stroke="#70452d" strokeWidth="3" d="M-12 -32V-16M34 -35V-12M25 -24H42M-52 -40V0M3 -40V0" />
           </g>
         </defs>
-        <rect width="1600" height="900" fill={paint('sky')} />
+        <rect width="1600" height="900" fill={paint('midnight')} />
+        <rect width="1600" height="900" fill={paint('sky')} opacity={1 - night} />
+        <g fill="#fff9dc" opacity={night * night}>
+          {stars.map(({ i, x, y, size }) => {
+            const ceiling = cliff
+              ? (x < 785 ? 67 : x < 890 ? 225 : 84)
+              : (x < 555 ? 151 : x < 1000 ? 238 : 118);
+            return y < ceiling && (
+              <circle key={i} cx={x} cy={y} r={.75 + size ** 4 * 1.65} opacity={.46 + size * .54} />
+            );
+          })}
+        </g>
+        <g opacity={1 - night * .78}>
         {cliff ? (
           <>
             <g className="valley-clouds">
@@ -226,7 +265,7 @@ export function DefaultBackground({ style, cliff = false }: { style: CSSProperti
           </>
         ) : (
           <>
-            <ellipse cx="301" cy="182" rx="482" ry="275" fill={paint('mist')} opacity=".55" />
+            <ellipse cx="301" cy="182" rx="482" ry="275" fill={paint('mist')} opacity={.55 * (1 - night)} />
             <g className="valley-clouds" fill="#fff" opacity=".5">
               <path d="M-80 257Q45 228 93 233Q158 179 218 225Q255 209 294 241L460 257Z" />
               <path d="M1130 186L1237 170Q1278 149 1300 157Q1350 97 1418 159Q1456 152 1499 177L1650 186Z" />
@@ -312,6 +351,7 @@ export function DefaultBackground({ style, cliff = false }: { style: CSSProperti
             <path fill="#549e67" d="M0 722Q274 688 498 757T1080 761T1600 703V900H0Z" />
           </>
         )}
+        </g>
       </svg>
     </div>
   );
