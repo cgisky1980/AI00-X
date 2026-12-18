@@ -962,6 +962,11 @@ export function validateDecision(d: Decision, request: string): Decision {
 /** 最近一次意图判别的耗时（ms）；P1.1 埋点在建 CUA 会话时取走。 */
 let lastDecisionLatencyMs: number | undefined
 
+/** 本地快速路由（未调用决策模型）也记一次判别耗时，供遥测 intent_ms 使用。 */
+export function noteDecisionLatency(ms: number) {
+  lastDecisionLatencyMs = Math.max(0, Math.round(ms))
+}
+
 /** 取走并清空最近一次意图判别耗时（未判别过返回 undefined）。 */
 export function takeDecisionLatency(): number | undefined {
   const value = lastDecisionLatencyMs

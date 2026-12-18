@@ -36,7 +36,7 @@ import {
   type CuaAppProfile, type CuaCase, type CuaGuide, type CuaLessonKind, type CuaSkill,
 } from './islandCuaPolicy'
 import {
-  findWindowCliApp, formatWindowCliNote, inferWindowCliIntent, isKnownWindowCliCommand, syncWindowCliOverrides,
+  findWindowCliApp, formatWindowCliNote, inferWindowCliIntent, isKnownWindowCliCommand, listWindowCliApps, syncWindowCliOverrides,
   type WindowCliAppInfo,
 } from './windowCliCatalog'
 
@@ -3013,6 +3013,21 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     if (!best || score > best.score) best = { lesson, score }
   }
   return best?.lesson
+}
+
+/**
+ * 路由快速通道：文本是否强匹配某个已自测窗口脚本的教师示范（只读/导航任务）。
+ * 命中时可直接按桌面操作路由，省去一次远端决策模型往返（Skydive 式本地快速路由）。
+ */
+export function matchDesktopTeacherLesson(text: string): { appId: string; appName: string; command: string } | undefined {
+  const trimmed = (text ?? '').trim()
+  if (!trimmed) return undefined
+  for (const app of listWindowCliApps()) {
+    if (!app.verified) continue
+    const lesson = findTeacherLessonForTask(app, trimmed)
+    if (lesson) return { appId: app.id, appName: app.name, command: lesson.command }
+  }
+  return undefined
 }
 
 /**

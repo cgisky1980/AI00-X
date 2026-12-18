@@ -45,7 +45,7 @@ import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench, islandTicketKind, liveIslandTickets, type IslandTicketKind } from '../store/conciergeWorkbench'
 import { useWorkbenches } from '@/infrastructure/plugins/workbenchRegistry'
 import { runIslandNotice, useIslandNoticeStore } from '../store/islandNoticeStore'
-import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, navigationTarget, resolveJevDecision, windowAttachmentKind, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, navigationTarget, noteDecisionLatency, resolveJevDecision, windowAttachmentKind, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshApproval, dshSession, foldEvents } from '@/infrastructure/api/service-api/DshAPI'
@@ -66,6 +66,7 @@ import { getIslandAskQueue, type IslandAsk } from './IslandQuestion'
 import {
   answerIslandCua,
   isCuaStopCommand,
+  matchDesktopTeacherLesson,
   respondCuaApproval,
   startIslandCua,
   stopIslandCua,
@@ -2006,6 +2007,17 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       if (facets.clockQuestion && !decision) decision = { kind: 'qa', steps: [] }
       // 只要代码片段/算法示例：4B 决策仍会送工作台（提示词排除条款实测无效），宿主直接走聊天。
       if (facets.codeSnippet && !decision) decision = { kind: 'qa', steps: [] }
+      // 教师示范快速路由：已由大模型教过并验证的窗口只读/导航任务（指令与示范强匹配）直接走桌面操作，
+      // 跳过远端决策模型往返（对齐 Skydive 的本地 System One 路由）。
+      if (!decision && !answering && !pending) {
+        const routeStarted = performance.now()
+        const teacherHit = matchDesktopTeacherLesson(text)
+        if (teacherHit) {
+          noteDecisionLatency(performance.now() - routeStarted)
+          decision = { kind: 'desktop', steps: [] }
+          recordIslandIntent({ source: 'teacher-lesson', label: `desktop (${teacherHit.appId}/${teacherHit.command})`, confidence: 1, latencyMs: Math.round(performance.now() - routeStarted) })
+        }
+      }
       // 窗口附件 + JEV 判为界面动作/委托：直接按窗口操作处理，不再等决策模型，
       // 更不能落进 delegate 新建工作台任务（实测 delegate 0.89 后本地/远端失败白等 14s）。
       if (!decision && attachedWindow && (hint === 'desktop' || hint === 'delegate')) {
