@@ -140,10 +140,12 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     if (completeness?.label === 'missing') return { hint: 'clarify', reason: 'missing-query' }
     if (!input.locale?.trim() || (chinese && (!completeness || !lookup ||
       !validDimension(lookup, ['local', 'search']) || lookup.label !== 'search' || !confident(lookup.confidence, 0.95)))) {
-      return { hint: 'qa', reason: 'unconfirmed-search' }
+      // 语义头低置信命中 search（语音常把「到QQ窗口看群聊」误判为搜索、lookup 也不确认）时，
+      // 不要直接当问答或联网搜索，交决策模型结合上下文判断（可能是 desktop 界面操作）。
+      return { hint: MODEL_HINT, reason: 'unconfirmed-search' }
     }
     return confident(confidence, chinese ? 0.90 : 0.80) ? { hint: label, reason: 'semantic-search' }
-      : { hint: 'qa', reason: 'uncertain-search' }
+      : { hint: MODEL_HINT, reason: 'uncertain-search' }
   }
   if (label === 'desktop') {
     // 粗路由已判 action 且语义头 desktop 明显领先时（实测「到QQ窗口，打开群看消息？」0.66），
