@@ -835,10 +835,16 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     const runRequest = rawRun && typeof rawRun === 'object' && !Array.isArray(rawRun) ? rawRun : null
     const runCommandName = typeof runRequest?.command === 'string' ? runRequest.command.trim() : ''
     let runSpec = runCommandName ? manifestCommands.find(command => command.name === runCommandName) : null
-    if (runCommandName && !runSpec) {
-      throw new WindowCliError(`run.command「${runCommandName}」不在本次保存的命令中（可用：${manifestCommands.map(command => command.name).join('、')}）`)
-    }
     const autoTestable = manifestCommands.find(command => command.risk !== 'write')
+    if (runCommandName && !runSpec) {
+      // 仅优化/新增写命令时，允许把 run 指向旧版保留的只读/导航命令做「脚本加载 + 窗口连接」冒烟自测；
+      // 本次仍有新的只读/导航命令时必须测新命令，避免绕过自测契约。
+      const preserved = !autoTestable ? mergedCommands.get(runCommandName) : null
+      if (preserved && preserved.risk !== 'write') runSpec = preserved
+      else {
+        throw new WindowCliError(`run.command「${runCommandName}」不在本次保存的命令中（可用：${manifestCommands.map(command => command.name).join('、')}）`)
+      }
+    }
     let skippedWriteRun = false
     if (runSpec && runSpec.risk === 'write') {
       if (autoTestable) {

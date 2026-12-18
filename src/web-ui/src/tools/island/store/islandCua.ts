@@ -186,6 +186,8 @@ interface TraceCallSample {
   needsText?: boolean
   /** window_cli/window_cli_save_script 调用摘要（命令名+脱敏参数，仅用于接管复盘，不进遥测）。 */
   windowCli?: string
+  /** 本次调用耗时（毫秒）：window_cli 脚本自动优化据此识别慢命令。 */
+  ms?: number
 }
 
 /** 把 window_cli 调用压成脱敏摘要：命令名 + 参数（文本类参数替换为 <文本>，不记录输入原文）。 */
@@ -253,9 +255,10 @@ function locatorFromToken(trace: ExecutionTrace, token: string): { role?: string
 }
 
 /** 把一个动作调用压成脱敏样本：优先语义定位（role/name 或 element_token 回查），记录投递/按键/文本槽。 */
-function sampleAction(trace: ExecutionTrace, tool: string, args: Record<string, unknown>, ok: boolean): TraceCallSample {
+function sampleAction(trace: ExecutionTrace, tool: string, args: Record<string, unknown>, ok: boolean, durationMs?: number): TraceCallSample {
   const name = shortToolName(tool)
   const sample: TraceCallSample = { tool: name, ok }
+  if (typeof durationMs === 'number' && Number.isFinite(durationMs)) sample.ms = Math.round(durationMs)
   if (name === 'window_cli' || name === 'window_cli_save_script') {
     sample.windowCli = summarizeWindowCliCall(name, args)
   }
@@ -311,9 +314,9 @@ function sampleAction(trace: ExecutionTrace, tool: string, args: Record<string, 
  *   若带 observe 再附一条 observe 样本保留查询词/是否截图；
  * - 其余工具一条样本。
  */
-function sampleToolCalls(trace: ExecutionTrace, tool: string, args: Record<string, unknown>, ok: boolean): TraceCallSample[] {
+function sampleToolCalls(trace: ExecutionTrace, tool: string, args: Record<string, unknown>, ok: boolean, durationMs?: number): TraceCallSample[] {
   const name = shortToolName(tool)
-  if (name !== 'run_steps') return [sampleAction(trace, tool, args, ok)]
+  if (name !== 'run_steps') return [sampleAction(trace, tool, args, ok, durationMs)]
   const samples: TraceCallSample[] = []
   const observe = args.observe && typeof args.observe === 'object' && !Array.isArray(args.observe)
     ? args.observe as Record<string, unknown>
@@ -333,9 +336,9 @@ function sampleToolCalls(trace: ExecutionTrace, tool: string, args: Record<strin
       if (typeof args.delivery_mode === 'string') stepArgs.delivery_mode = args.delivery_mode
       else if (args.foreground_fallback === true) stepArgs.delivery_mode = 'foreground'
     }
-    samples.push(sampleAction(trace, step.tool, stepArgs, ok))
+    samples.push(sampleAction(trace, step.tool, stepArgs, ok, durationMs))
   }
-  if (!samples.length) return [sampleAction(trace, tool, args, ok)]
+  if (!samples.length) return [sampleAction(trace, tool, args, ok, durationMs)]
   return samples
 }
 
@@ -848,6 +851,24 @@ function finishHardeningTurn(sessionId: string, reason: string) {
   clearTimeout(state.timer)
   hardeningTurns.delete(sessionId)
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === state.ticketId)
+  if (state.kind === 'optimize') {
+    if (state.saved) {
+      const savedVersion = Number(/v(\d+)/.exec(state.saveText ?? '')?.[1]) || undefined
+      finishScriptOptimizer(state.appId, state.appVersion ?? 0, 'saved', savedVersion)
+      log.info(`cua script auto-optimize saved: ${state.appId} ${state.saveText ?? ''}`.trim())
+      if (ticket) publish(ticket, `已自动复盘并优化窗口脚本：${state.saveText ?? '已保存新版本'}`, 'progress')
+      return
+    }
+    if (reason === 'turn-end') {
+      finishScriptOptimizer(state.appId, state.appVersion ?? 0, 'skipped')
+      log.info(`cua script auto-optimize skipped by model: ${state.appId} v${state.appVersion ?? 0}`)
+      return
+    }
+    finishScriptOptimizer(state.appId, state.appVersion ?? 0, 'failed')
+    log.warn(`cua script auto-optimize missing: ${state.appId} reason=${reason}`)
+    if (reason === 'timeout') void dshSession.cancel(sessionId).catch(() => {})
+    return
+  }
   if (state.saved) {
     log.info(`cua takeover hardening done: ${state.appId} reason=${reason} ${state.saveText ?? ''}`.trim())
     if (ticket) publish(ticket, `已复盘本地失败并加固窗口脚本：${state.saveText ?? '已保存新版本'}`, 'progress')
@@ -885,6 +906,152 @@ function scheduleTakeoverHardening(sessionId: string, ticket: Ticket, trace: Exe
   publish(ticket, '正在复盘本地失败并加固窗口脚本…')
   log.info(`cua takeover hardening scheduled: ticket=${ticket.id} app=${app.id} session=${sessionId}`)
   void dshSession.prompt(sessionId, formatHardeningBrief(trace, app, instruction, pid, windowId), { mode: 'queue' })
+    .catch(error => {
+      if (hardeningTurns.get(sessionId) !== state) return
+      finishHardeningTurn(sessionId, `prompt-failed: ${String(error)}`)
+    })
+}
+
+interface ScriptOptimizationDecision {
+  reasons: string[]
+  commands: string[]
+  reviewOnly: boolean
+}
+
+/**
+ * 从真实运行轨迹里找脚本可优化信号：慢命令、命令失败、同一命令反复调用、未通过验收、历史失败占比高；
+ * 另外每个脚本新版本在首次成功运行后做一次例行复核（系统自己发现问题，不等人反馈）。
+ */
+function detectScriptOptimization(trace: ExecutionTrace, app: WindowCliAppInfo, success: boolean): ScriptOptimizationDecision | undefined {
+  const used = trace.callLog.filter(sample => typeof sample.windowCli === 'string' && /^window_cli \S+/.test(sample.windowCli))
+  if (!used.length) return undefined
+  const reasons = new Set<string>()
+  const counts = new Map<string, number>()
+  for (const sample of used) {
+    const command = /^window_cli (\S+)/.exec(sample.windowCli ?? '')?.[1] ?? ''
+    if (!command) continue
+    counts.set(command, (counts.get(command) ?? 0) + 1)
+    const risk = app.commands.find(item => item.name === command)?.risk ?? 'read'
+    const threshold = risk === 'write' ? 2200 : 1200
+    if (typeof sample.ms === 'number' && sample.ms >= threshold) {
+      reasons.add(`慢命令 ${command} 耗时 ${sample.ms}ms（参考阈值 ${threshold}ms）`)
+    }
+    if (!sample.ok) reasons.add(`命令失败：${command}`)
+  }
+  for (const [command, count] of counts) {
+    if (count >= 3) reasons.add(`同一命令重复调用 ${count} 次：${command}`)
+  }
+  if (!success) reasons.add('本轮未通过验收，需要检查脚本是否可靠')
+  const stats = app.stats
+  if (stats && stats.calls >= 5 && stats.fails / stats.calls >= 0.35) {
+    reasons.add(`历史失败占比高（${stats.fails}/${stats.calls}）`)
+  }
+  const commands = [...counts.keys()].filter(Boolean).slice(0, 3)
+  const version = app.version ?? 0
+  const state = readScriptOptimizerStates()[app.id]
+  const unreviewed = version > 0 && state?.reviewedVersion !== version
+  if (!reasons.size) {
+    if (!success || !unreviewed) return undefined
+    return { reasons: [`新脚本版本 v${version} 例行复核（速度 / 强壮 / 参数说明）`], commands, reviewOnly: true }
+  }
+  return { reasons: [...reasons].slice(0, 5), commands, reviewOnly: false }
+}
+
+/** 系统自动优化窗口脚本的任务书：只允许保存改进脚本并用真实轨迹作证据，不重复执行用户任务。 */
+function formatOptimizeBrief(
+  trace: ExecutionTrace,
+  app: WindowCliAppInfo,
+  instruction: string,
+  pid: string | number,
+  windowId: number,
+  decision: ScriptOptimizationDecision,
+): string {
+  const ops = app.commands.map(command => `${command.name}（${command.usage}，${command.risk}）`).join('；')
+  const contracts = decision.commands
+    .map(name => {
+      const command = app.commands.find(item => item.name === name)
+      return command ? `${command.name}（${command.usage}，${command.risk}）：${command.description}` : name
+    })
+    .join('；')
+  const cliLines = trace.callLog
+    .filter(sample => typeof sample.windowCli === 'string' && sample.windowCli.startsWith('window_cli '))
+    .slice(-8)
+    .map(sample => `- ${sample.windowCli}${typeof sample.ms === 'number' ? `（${sample.ms}ms）` : ''}${sample.ok ? '' : ' [失败]'}`)
+    .join('\n')
+  const stats = app.stats
+  const statsLine = stats ? `调用 ${stats.calls} 次，成功 ${stats.ok}，失败 ${stats.fails}` : '暂无统计'
+  const lastError = trace.error ? clipTraceText(trace.error, 160) : ''
+  return [
+    '【自动优化窗口脚本（系统后台复盘，唯一任务）】',
+    '这是一次系统自动发起的窗口 CLI 脚本优化回合，用户任务已经结束。你的唯一任务是：依据这次真实执行轨迹，让窗口脚本更快 / 更稳 / 更聪明；不要重复用户任务，不要向任何会话发送消息或输入文字，不要修改窗口内容。',
+    `当前应用：${app.name}${app.version ? ` v${app.version}` : ''}（${app.id}）；历史统计：${statsLine}；现有命令：${ops || '无'}。`,
+    `用户指令（可能含语音识别 ASR 错字）：${instruction}`,
+    `触发原因：${decision.reasons.join('；')}`,
+    `本轮窗口 CLI 调用（脱敏）：\n${cliLines || '（无）'}`,
+    ...(lastError ? [`本轮最后错误：${lastError}`] : []),
+    `优化目标命令（保持命令名与参数契约不变）：${contracts || '无'}`,
+    '可落地方向（按证据选最有效的 1~2 项，不要为改而改）：',
+    '- 速度：减少多余的 UIA 快照 / 重复点击 / 固定 sleep；优先复用 ctx.openConversation + ctx.paneMessages 的同轮快照；参数校验与提取提前；',
+    '- 强壮：补参数范围与默认值、ASR 名称不匹配时抛出列出候选标题的中文错误、返回文本带会话名和条数标题；写命令必须用 ctx.sendChatMessage 一步发送并复读确认；',
+    '- 智能：把 usage/description 写清适用场景与参数来源，让模型一次选对命令。',
+    '硬性要求：',
+    '① 只重定义需要优化的同名命令；未重定义旧命令会自动保留，不要新增臆造的猜测命令。若判断当前脚本已足够好、没有明确可落地的改进，不要保存，直接简短回复「无需优化」结束；',
+    '② 只能使用 window_cli_save_script 文档里的 ctx helper；禁止截图坐标，禁止硬编码会话名或消息文本；',
+    `③ 只读/导航命令必须带 run:{command,args} 用真实安全参数自测通过（自测失败不会落盘并保留上一版）；如果本次只优化写命令，把 run 指向已有保留的只读命令（如 readGroup）做脚本加载/窗口连接冒烟自测，写命令处理器保持一行 ctx.sendChatMessage(chat, text) 最简实现；没有安全自测方式就不要保存；`,
+    '④ 最多调用两次 mcp__cua_driver__window_cli_save_script（含一次修正重存）；不要调用 window_cli 执行业务命令，不要发送消息/输入文字/操作窗口；',
+    '⑤ 保存成功或决定不保存后立即简短结束，不要输出大段分析或重复用户结果。',
+    `保存时传 pid=${pid}、window_id=${windowId}、id="${app.id}"。`,
+  ].filter(Boolean).join('\n')
+}
+
+/**
+ * 窗口任务结束后的系统自优化：按运行轨迹识别慢命令/失败/重复调用/未通过/新版本复核，
+ * 在后台同一会话追加一个「只允许保存改进脚本」的回合；有冷却与回退，不阻塞用户回执。
+ */
+function scheduleScriptOptimization(
+  sessionId: string,
+  ticket: Ticket,
+  trace: ExecutionTrace,
+  instruction: string,
+  success: boolean,
+) {
+  if (trace.localTextOnly || trace.hardeningScheduled || (trace.savesOk ?? 0) > 0) return
+  if (!trace.windowCliAppId || ticket.phase === 'stopped') return
+  const app = findWindowCliApp(trace.processName, trace.windowClass)
+  if (!app || app.id !== trace.windowCliAppId) return
+  const decision = detectScriptOptimization(trace, app, success)
+  if (!decision) return
+  const stateBefore = readScriptOptimizerStates()[app.id]
+  if (stateBefore?.cooldownUntil && Date.now() < stateBefore.cooldownUntil) {
+    log.info(`cua script auto-optimize skipped (cooldown): app=${app.id} until=${new Date(stateBefore.cooldownUntil).toISOString()}`)
+    return
+  }
+  const recentAttempts = (stateBefore?.recentAttempts ?? []).filter(at => Date.now() - at < OPTIMIZE_DAY_MS)
+  if (recentAttempts.length >= OPTIMIZE_DAILY_LIMIT) {
+    log.info(`cua script auto-optimize skipped (daily limit ${OPTIMIZE_DAILY_LIMIT}): app=${app.id}`)
+    return
+  }
+  const context = trace.cuaEntry?.context
+  const pid = context?.processId ?? ''
+  const windowId = context ? Number(context.windowId) : 0
+  if (!pid || !windowId) return
+  trace.hardeningScheduled = true
+  const state: HardeningTurnState = {
+    ticketId: ticket.id,
+    appId: app.id,
+    startedAt: Date.now(),
+    timer: setTimeout(() => finishHardeningTurn(sessionId, 'timeout'), 60_000),
+    saves: 0,
+    saved: false,
+    kind: 'optimize',
+    appVersion: app.version ?? 0,
+    reviewOnly: decision.reviewOnly,
+  }
+  hardeningTurns.set(sessionId, state)
+  markScriptOptimizerScheduled(app.id, decision.reasons)
+  publish(ticket, '正在自动复盘并优化窗口脚本…')
+  log.info(`cua script auto-optimize scheduled: ticket=${ticket.id} app=${app.id} v${app.version ?? 0} reviewOnly=${decision.reviewOnly} reasons=${decision.reasons.join(' | ')}`)
+  void dshSession.prompt(sessionId, formatOptimizeBrief(trace, app, instruction, pid, windowId, decision), { mode: 'queue' })
     .catch(error => {
       if (hardeningTurns.get(sessionId) !== state) return
       finishHardeningTurn(sessionId, `prompt-failed: ${String(error)}`)
@@ -1094,8 +1261,82 @@ interface HardeningTurnState {
   saves: number
   saved: boolean
   saveText?: string
+  /** takeover：本地失败接管的补存加固轮；optimize：系统例行/按信号自动优化脚本轮。 */
+  kind?: 'takeover' | 'optimize'
+  appVersion?: number
+  reviewOnly?: boolean
 }
 const hardeningTurns = new Map<string, HardeningTurnState>()
+
+/** 系统自动优化窗口脚本的状态（按 app 记冷却/已复核版本，避免反复花钱或脚本版本抖动）。 */
+interface ScriptOptimizerState {
+  reviewedVersion?: number
+  attempts: number
+  lastAttemptAt?: number
+  cooldownUntil?: number
+  lastOutcome?: 'saved' | 'skipped' | 'failed'
+  lastReasons?: string[]
+  /** 最近 24 小时自动优化时间戳：硬上限每天 3 次，避免慢信号抖动导致脚本版本反复改写。 */
+  recentAttempts?: number[]
+}
+const SCRIPT_OPTIMIZER_KEY = 'ai00-x:window-cli-optimizer'
+const OPTIMIZE_COOLDOWN_MS = 60 * 60_000
+const OPTIMIZE_SKIP_COOLDOWN_MS = 12 * 3600_000
+const OPTIMIZE_FAIL_BACKOFF_MS = 60 * 60_000
+const OPTIMIZE_DAILY_LIMIT = 3
+const OPTIMIZE_DAY_MS = 24 * 3600_000
+
+function readScriptOptimizerStates(): Record<string, ScriptOptimizerState> {
+  try {
+    if (typeof localStorage === 'undefined') return {}
+    const raw = localStorage.getItem(SCRIPT_OPTIMIZER_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as { apps?: Record<string, ScriptOptimizerState> }
+    return parsed?.apps && typeof parsed.apps === 'object' ? parsed.apps : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeScriptOptimizerStates(states: Record<string, ScriptOptimizerState>) {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(SCRIPT_OPTIMIZER_KEY, JSON.stringify({ version: 1, apps: states }))
+  } catch {
+    // localStorage 不可用时只在本次运行内生效。
+  }
+}
+
+function markScriptOptimizerScheduled(appId: string, reasons: string[]) {
+  const states = readScriptOptimizerStates()
+  const previous = states[appId]
+  const now = Date.now()
+  const recentAttempts = [...(previous?.recentAttempts ?? []).filter(at => now - at < OPTIMIZE_DAY_MS), now]
+  states[appId] = {
+    ...(previous ?? {}),
+    attempts: (previous?.attempts ?? 0) + 1,
+    lastAttemptAt: now,
+    cooldownUntil: now + OPTIMIZE_COOLDOWN_MS,
+    lastReasons: reasons.slice(0, 4),
+    recentAttempts,
+  }
+  writeScriptOptimizerStates(states)
+}
+
+function finishScriptOptimizer(appId: string, version: number, outcome: 'saved' | 'skipped' | 'failed', savedVersion?: number) {
+  const states = readScriptOptimizerStates()
+  const previous = states[appId]
+  const now = Date.now()
+  states[appId] = {
+    ...(previous ?? { attempts: 0 }),
+    ...(outcome === 'saved' && savedVersion ? { reviewedVersion: savedVersion } : {}),
+    ...(outcome === 'skipped' ? { reviewedVersion: version } : {}),
+    lastAttemptAt: previous?.lastAttemptAt ?? now,
+    cooldownUntil: now + (outcome === 'failed' ? OPTIMIZE_FAIL_BACKOFF_MS : outcome === 'skipped' ? OPTIMIZE_SKIP_COOLDOWN_MS : OPTIMIZE_COOLDOWN_MS),
+    lastOutcome: outcome,
+  }
+  writeScriptOptimizerStates(states)
+}
 /** P1.5：验收观察窗保留条数。 */
 const OBSERVATION_KEEP = 8
 /** 较早观察的单边保留长度（头 + 尾各这么多）。 */
@@ -1896,7 +2137,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     const engineFailed = Boolean(data.error) || msg?.isError === true || msg?.content?.some(c => c.isError) === true
     const failed = envelope ? !envelope.success : engineFailed
     rememberSnapshotRows(trace, value)
-    trace.callLog.push(...sampleToolCalls(trace, tool, call.args, !failed))
+    trace.callLog.push(...sampleToolCalls(trace, tool, call.args, !failed, durationMs))
     const errorText = envelope?.error?.message ?? value.trim().slice(0, 180) ?? '失败'
     if (failed) {
       if (trace.localTextOnly && /(?:^|__)window_cli(?:_save_script)?$/i.test(tool)) {
@@ -2168,6 +2409,10 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     } else if (weakExperience && trace && !trace.localTextOnly) {
       // 验收超时/不可用但执行无报错：沉淀弱经验（查询词/配方/案例/技能，不写证据、不触发远端总结）。
       recordVerifiedRecipe(trace, processName, windowClass, instruction, '', { weak: true })
+    }
+    // 系统自优化：按这次运行的真实轨迹（慢命令/失败/重复调用/未通过/新版本例行复核）在后台自动复盘并改进窗口脚本。
+    if (trace && trace.windowCliAppId) {
+      scheduleScriptOptimization(sessionId, ticket, trace, instruction, verifiedSuccess || weakSuccess)
     }
   }
 }
