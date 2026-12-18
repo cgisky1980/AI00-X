@@ -26,7 +26,7 @@ import { matchWindowsByMention, mentionedAppLabel, pickBestWindow } from './isla
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import { resolveLocalChatRef } from '@/infrastructure/config/services/modelClass'
 import {
-  MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, bumpCuaGuideMisses, bumpCuaSkillMisses,
+  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, bumpCuaGuideMisses, bumpCuaSkillMisses,
   calculateToolTimeout, calculateWorkflowTimeout, compileCuaSkill, confirmCuaGuide, cuaBackendPreference,
   deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords, findSimilarCuaCases, findSimilarCuaGuide,
   findSimilarCuaSkills, formatAppProfileNote, friendlyTool, hasCuaExperience, isCuaStopCommand, isDeliveryHint, mergeCuaCase,
@@ -2929,27 +2929,84 @@ async function resolveIslandCuaRemoteModel(): Promise<string> {
 }
 
 /**
+ * 教师卡自动复用判定（大模型教一次，小模型自动接手）：
+ * 该窗口脚本已自测、且远端大模型留下的教师示范覆盖当前任务（同一应用、命令仍是只读/导航、
+ * 示范的规范会话名或口令写法出现在指令/话题上下文里；无会话参数的命令要求关键词重合）。
+ * 命中后本轮可先交给本地小模型复用；失败仍会自动交回远端接管并复盘加固脚本。
+ */
+function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, context = ''): TeacherLesson | undefined {
+  if (!app.verified) return undefined
+  const lessons = readTeacherLessons().filter(item => item.appId === app.id && item.risk !== 'write')
+  if (!lessons.length) return undefined
+  const haystack = canonicalEvidence(`${instruction}\n${context}`)
+  if (!haystack) return undefined
+  const keywords = extractIntentKeywords(instruction)
+  let best: { lesson: TeacherLesson; score: number } | undefined
+  for (const lesson of lessons) {
+    const spec = app.commands.find(item => item.name === lesson.command)
+    if (!spec || spec.risk === 'write') continue
+    const names = [lesson.canonicalChat, typeof lesson.args.chat === 'string' ? lesson.args.chat : '']
+      .map(value => (value ? canonicalEvidence(value) : ''))
+      .filter(value => value.length >= 2)
+    // 带会话参数的只读命令：指令/上下文必须命中规范标题或口令写法，避免拿旧示范去读错会话。
+    const nameHit = names.length > 0 && names.some(name => haystack.includes(name))
+    const overlap = extractIntentKeywords(lesson.instruction)
+      .reduce((count, token) => count + (keywords.includes(token) ? 1 : 0), 0)
+    if (names.length > 0 ? !nameHit : overlap < 2) continue
+    const score = (nameHit ? 10 : 0) + overlap
+      + Math.min(1, (lesson.studentHits ?? 0) * 0.5) + Math.min(1, lesson.uses / 10)
+    if (!best || score > best.score) best = { lesson, score }
+  }
+  return best?.lesson
+}
+
+/**
  * 岛内 CUA 操作员模型解析：
- * - 显式岛内模型（`local` 或非本地）优先；
- * - 主模型为逻辑 `local` 时按窗口档案路由：
+ * - 显式岛内模型 `local` 优先；
+ * - 教师卡自动复用：窗口脚本已自测 + 教师示范覆盖当前只读/导航任务、本地无连续失败/视觉依赖时，
+ *   即使灵岛默认模型是远端也先让本地小模型复用（失败自动交回远端接管并复盘加固脚本）；
+ * - 显式远端模型 / 主模型为逻辑 `local` 时按窗口档案路由：
  *   · 本地稳定成功 → 本地；
  *   · 无验证经验 / 本地连续失败 2 次 / 需要视觉 → 远端先行（先由远端建立或刷新经验）；
  *   · 已有远端经验 → 本地带经验试跑（失败自动交回远端接管，见 fallbackToRemoteIfPossible）；
  * - 其余走远端优先模型。
  */
-async function resolveIslandCuaModel(processName?: string, windowClass?: string, instruction = ''): Promise<string | undefined> {
+async function resolveIslandCuaModel(
+  processName?: string,
+  windowClass?: string,
+  instruction = '',
+  recentTopicContext = '',
+): Promise<string | undefined> {
   const explicit = islandCuaModel()
   if (explicit === 'local') return 'local'
-  if (explicit && !isLocalEngineModel(explicit)) return explicit
+  const explicitRemote = explicit && !isLocalEngineModel(explicit) ? explicit : undefined
   try {
+    const profile = readAppProfile(processName, windowClass)
+    const target = `${processName ?? '?'}/${windowClass ?? '?'}`
+    // 已知 UIA 为空的窗口（如微信 4.x Qt 自定义绘制窗口）本地纯文本模型和 UIA 脚本都无法操作，
+    // 直接交给远端走视觉回退通道，不再让本地盲试或误用旧脚本。
+    const uiaEmpty = Boolean(profile?.lessons?.some(lesson => lesson.key === 'uia:empty' && (lesson.hits ?? 0) > 0))
+    let synced = false
+    const ensureCatalog = async () => {
+      if (synced) return
+      synced = true
+      await syncWindowCliCatalogFromDisk()
+    }
+    if (!uiaEmpty && !profile?.needsVision && (profile?.localUia?.consecutiveFails ?? 0) < LOCAL_TRIAL_FAIL_LIMIT) {
+      await ensureCatalog()
+      const cliApp = findWindowCliApp(processName, windowClass)
+      const lesson = cliApp ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext) : undefined
+      // 小模型此前至少成功复用过一次（或课程已有学生命中）才自动接手；未证明前仍由远端先行。
+      if (cliApp && lesson && ((lesson.studentHits ?? 0) > 0 || (profile?.localUia?.ok ?? 0) > 0)) {
+        log.info(`cua backend routing -> local (teacher-lesson): ${target} app=${cliApp.id} command=${lesson.command} studentHits=${lesson.studentHits ?? 0}`)
+        return 'local'
+      }
+    }
+    if (explicitRemote) return explicitRemote
     const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models')
     const primary = (defaults?.primary ?? '').trim()
     if (primary === 'local') {
-      const profile = readAppProfile(processName, windowClass)
-      const target = `${processName ?? '?'}/${windowClass ?? '?'}`
-      // 已知 UIA 为空的窗口（如微信 4.x Qt 自定义绘制窗口）本地纯文本模型和 UIA 脚本都无法操作，
-      // 直接交给远端走视觉回退通道，不再让本地盲试或误用旧脚本。
-      if (profile?.lessons?.some(lesson => lesson.key === 'uia:empty' && (lesson.hits ?? 0) > 0)) {
+      if (uiaEmpty) {
         log.info(`cua backend routing -> remote (uia-empty): ${target}`)
         return resolveIslandCuaRemoteModel()
       }
@@ -2967,7 +3024,7 @@ async function resolveIslandCuaModel(processName?: string, windowClass?: string,
       }
       // 本地小模型只能复用已有窗口 CLI 脚本：没有脚本可复用、或写任务缺少写命令时，
       // 先交给远端模型学习/补齐脚本，避免本地模型空转或拿只读结果凑答案。
-      await syncWindowCliCatalogFromDisk()
+      await ensureCatalog()
       const cliApp = findWindowCliApp(processName, windowClass)
       if (!cliApp) {
         log.info(`cua backend routing -> remote (no-window-cli-script): ${target}`)
@@ -3546,9 +3603,10 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     }
     throw Error('等待代理启动超时，未找到本次请求的会话。')
   }
+  const recentTopicContext = buildRecentTopicContext(ticket.goal?.topicId, text)
   const cuaModel = options.fallbackFromLocal
     ? await resolveIslandCuaRemoteModel()
-    : await resolveIslandCuaModel(context.processName, context.className, text)
+    : await resolveIslandCuaModel(context.processName, context.className, text, recentTopicContext)
   const localTextOnly = cuaModel === 'local'
   log.info(`cua run ${ticketId} model=${cuaModel ?? 'default'} localTextOnly=${localTextOnly}${options.fallbackFromLocal ? ' fallbackFromLocal=true' : ''}${options.takeover ? ' takeover=true' : ''}`)
   const createStarted = performance.now()
@@ -3638,7 +3696,6 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   ensureMuxWatchdog()
   // P3.4：绑定话题浏览器状态（惰性恢复；用户明确要「干净/全新」会话时不恢复）。
   const topicId = ticket.goal?.topicId
-  const recentTopicContext = buildRecentTopicContext(topicId, text)
   if (topicId) {
     const clean = /干净|全新|无痕|重新登录|clean|fresh|incognito/i.test(text)
     void invoke('island_browser_state_bind', { sessionId, topicId, clean }).catch(() => {})
