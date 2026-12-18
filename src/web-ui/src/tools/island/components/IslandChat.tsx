@@ -1869,7 +1869,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
       select(created.id)
       try {
-        const status = await startIslandCua(created.id, [text, ...steps].join('\n'), projectId, attachedWindow?.windowId)
+        const status = await startIslandCua(created.id, text, projectId, attachedWindow?.windowId)
         if (status === 'failed') {
           const current = useConcierge.getState().desk.tickets.find(item => item.id === created.id)
           return { ...clarify(current?.waiting || current?.notes.at(-1) || '界面操作启动失败。', turn.topicId), handled: true }
