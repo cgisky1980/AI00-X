@@ -24,6 +24,7 @@ import { updateTicket, useConcierge } from './conciergeStore'
 import { islandCuaModel, isLocalEngineModel, takeDecisionLatency } from './islandDispatch'
 import { matchWindowsByMention, mentionedAppLabel, pickBestWindow } from './islandDispatchRules'
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
+import { resolveLocalChatRef } from '@/infrastructure/config/services/modelClass'
 import {
   MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, bumpCuaGuideMisses, bumpCuaSkillMisses,
   calculateToolTimeout, calculateWorkflowTimeout, compileCuaSkill, confirmCuaGuide, cuaBackendPreference,
@@ -1851,7 +1852,77 @@ async function verifyModelCandidates(): Promise<string[]> {
   return models
 }
 
-async function verifyGoal(ticket: Ticket, observations: Observation[], finalRevision: number): Promise<VerifyOutcome> {
+/**
+ * 本地小模型快速验收（对齐 Skydive 双脑的 System One 有界判断）：
+ * 窗口 CLI 任务在教师契约未覆盖时，先问本地小模型「是否完成 + 逐字引文」。
+ * 只有它给出 complete=true 且引文确实在观察里才采信；判否、格式错、超时或不可用一律不拒绝，
+ * 交回远端验收模型兜底，因此不会因为小模型误判把成功任务判死。
+ */
+async function tryLocalVerify(
+  ticket: Ticket,
+  observations: Observation[],
+  annotated: Array<{ id: string; tool: string; index: number; final: boolean; text: string }>,
+): Promise<VerifyOutcome | undefined> {
+  const started = performance.now()
+  try {
+    const ref = await resolveLocalChatRef()
+    if (!ref) return undefined
+    const goal = ticket.goal
+      ? {
+          request: ticket.goal.request,
+          criteria: (ticket.goal.criteria ?? []).slice(0, 4),
+          ...(ticket.goal.context ? { context: ticket.goal.context.slice(-900) } : {}),
+        }
+      : ticket.cua?.instruction
+    const clipped = annotated.slice(-3).map(item => ({
+      ...item,
+      text: item.text.length > 4000 ? item.text.slice(-4000) : item.text,
+    }))
+    const response = await aiApi.completeOnce({
+      modelId: ref,
+      timeoutSecs: 8,
+      maxTokens: 300,
+      reasoningEffort: 'off',
+      systemPrompt: '你是桌面任务验收判断器。只依据 observations（final:true 是最新观察，早期观察仅作上下文）判断用户要求是否完成；发送消息须看到目标会话里已发出的回复，只看到窗口/输入框/草稿不算完成；若 goal.context 存在需结合上下文理解追问目标。只输出 JSON 对象，不要解释：{"complete":boolean,"evidenceId":"观察id","quote":"逐字引用观察原文","summary":"简述"}；无法确定返回 complete=false。',
+      userPrompt: JSON.stringify({ goal, observations: clipped }),
+    })
+    const verdict = parseVerifyVerdict(response.text)
+    if (!verdict || verdict.complete !== true) {
+      log.info(`cua local verify not accepted: ${Math.round(performance.now() - started)}ms ref=${ref} reply=${clipTraceText(response.text, 180)}`)
+      return undefined
+    }
+    const quote = typeof verdict.quote === 'string' ? verdict.quote.trim() : ''
+    if (!quote) {
+      log.info(`cua local verify missing quote: ref=${ref}`)
+      return undefined
+    }
+    const canonicalQuote = canonicalEvidence(quote)
+    const matches = (observation: Observation) => observation.text.includes(quote)
+      || (canonicalQuote.length >= 2 && canonicalEvidence(observation.text).includes(canonicalQuote))
+    const byId = typeof verdict.evidenceId === 'string'
+      ? observations.find(o => o.id === verdict.evidenceId)
+      : undefined
+    const evidence = (byId && matches(byId) ? byId : undefined)
+      ?? [...observations].reverse().find(o => matches(o))
+    if (!evidence) {
+      log.info(`cua local verify quote mismatch: ${Math.round(performance.now() - started)}ms ref=${ref} quote=${clipTraceText(quote, 120)}`)
+      return undefined
+    }
+    const summary = typeof verdict.summary === 'string' && verdict.summary.trim() ? verdict.summary.trim() : quote
+    log.info(`cua local verify hit: ${Math.round(performance.now() - started)}ms ref=${ref}`)
+    return { kind: 'verified', summary }
+  } catch (error) {
+    log.info(`cua local verify unavailable: ${Math.round(performance.now() - started)}ms ${String(error).slice(0, 120)}`)
+    return undefined
+  }
+}
+
+async function verifyGoal(
+  ticket: Ticket,
+  observations: Observation[],
+  finalRevision: number,
+  options?: { preferLocal?: boolean },
+): Promise<VerifyOutcome> {
   if (!observations.length) return { kind: 'unavailable', reason: 'no observations' }
   // 只送最近的观察（最新在末尾）：早期探索文本既非证据，也容易把无关内容带进上游内容检查。
   const annotated = observations.slice(-6).map(o => {
@@ -1869,6 +1940,11 @@ async function verifyGoal(ticket: Ticket, observations: Observation[], finalRevi
     userPrompt: JSON.stringify({ goal: ticket.goal ?? ticket.cua?.instruction,
       scope: ticket.handoff ? '仅验收计划中的材料读取步骤，成品由后续工作台交付' : '验收原话的完整目标',
       observations: annotated }),
+  }
+  // 有窗口 CLI 脚本经验时先让本地小模型做有界验收判断（命中即省一次大模型调用）。
+  if (options?.preferLocal) {
+    const localVerdict = await tryLocalVerify(ticket, observations, annotated)
+    if (localVerdict) return localVerdict
   }
   // 区分「验收明确判未完成」与「验收模型超时/不可用」：
   // 前者直接拒绝；后者换备选模型重试，仍不可用则返回 unavailable（供软经验/弱成功通道使用）。
@@ -2493,8 +2569,9 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     if (!error && !trace?.calls.size && hasFinalObservation) {
       verificationAttempted = true
       const fastVerdict = trace ? fastVerifyWindowCli(ticket, trace.observations, trace.revision, trace) : undefined
-      verifyOutcome = fastVerdict ?? await verifyGoal(ticket, trace?.observations ?? [], trace?.revision ?? 0)
-        .catch((verifyError: unknown) => ({ kind: 'unavailable' as const, reason: String(verifyError) }))
+      verifyOutcome = fastVerdict ?? await verifyGoal(ticket, trace?.observations ?? [], trace?.revision ?? 0, {
+        preferLocal: Boolean(trace?.windowCliAppId),
+      }).catch((verifyError: unknown) => ({ kind: 'unavailable' as const, reason: String(verifyError) }))
     }
     const evidence = verifyOutcome.kind === 'verified' ? verifyOutcome.summary : undefined
     if (trace) {
