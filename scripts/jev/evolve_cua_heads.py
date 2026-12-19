@@ -5,24 +5,43 @@ Inputs:
   --telemetry <ndjson>   island_cua_telemetry.ndjson records carrying ``learning`` blocks
   --remote-generate N    ask an OpenAI-compatible remote model for N extra labeled examples
                          (env: AI00_EVOLVE_BASE_URL, AI00_EVOLVE_API_KEY, AI00_EVOLVE_MODEL)
+  --auto                 accumulate verified telemetry samples, train only when enough new
+                         samples arrive, and optionally auto-install a gate-passing release
+  --install              after gates pass, package the three CUA heads into the next
+                         ``jev-zh-01b-rN`` production release (backs up the old manifest)
+  --min-new N            --auto threshold for new unique verified samples (default 8)
+  --models <dir>         models root for --install (default ``client/.ai00-x-dev/models``)
 
-The script never overwrites production weights; it writes a new candidate under
+The default mode never overwrites production weights; it writes a new candidate under
 ``client/.ai00-x-dev/models/jev/candidates/<version>/`` with calibration gates.
 Run from client/:
   JEV_BACKBONE=01b uv run --with torch --with numpy --with pyarrow scripts/jev/evolve_cua_heads.py --episodes x.jsonl
+  JEV_BACKBONE=01b uv run --with torch --with numpy --with pyarrow scripts/jev/evolve_cua_heads.py --auto --install
 """
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
+import re
+import shutil
+import tempfile
 import urllib.request
 from collections import Counter
 from pathlib import Path
 
 from train_cua_heads import train_all
 
-CANDIDATES = Path(__file__).resolve().parents[2] / ".ai00-x-dev" / "models" / "jev" / "candidates"
+CLIENT = Path(__file__).resolve().parents[2]
+MODELS = CLIENT / ".ai00-x-dev" / "models"
+CANDIDATES = MODELS / "jev" / "candidates"
+DEFAULT_TELEMETRY = CLIENT / "target" / "release" / "data" / "data" / "island_cua" / "island_cua_telemetry.ndjson"
+EVOLVE_DIR = CANDIDATES / "cua-evolve"
+SAMPLES_FILE = EVOLVE_DIR / "samples.jsonl"
+STATE_FILE = EVOLVE_DIR / "state.json"
+CUA_HEADS = ("island-cua-route-head.json", "island-cua-action-head.json", "island-cua-args-head.json")
 
 WRITE_COMMANDS = {"send-chat", "send", "type", "reply"}
 READ_COMMANDS = {"readgroup", "group-mentions", "read", "list", "inspect"}
@@ -178,13 +197,173 @@ def telemetry_examples(path: Path) -> list[dict]:
     return rows
 
 
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _dedup(rows: list[dict]) -> list[dict]:
+    seen: dict[str, dict] = {}
+    for row in rows:
+        key = str(row.get("text", "")).strip().lower()
+        if key and key not in seen:
+            seen[key] = row
+    return list(seen.values())
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict) and str(item.get("text", "")).strip():
+            rows.append(item)
+    return rows
+
+
+def _write_jsonl(path: Path, rows: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+
+
+def _unique_version(base: str) -> str:
+    version, suffix = base, 2
+    while (CANDIDATES / version).exists():
+        version = f"{base}-{suffix}"
+        suffix += 1
+    return version
+
+
+def install_release(candidate: Path, version: str, models_root: Path) -> str:
+    """Package gate-passing CUA heads into the next jev-zh-01b-rN release atomically."""
+    report = json.loads((candidate / "report.json").read_text(encoding="utf-8"))
+    if report.get("model_version") != version:
+        raise ValueError(f"candidate report version mismatch: {report.get('model_version')} != {version}")
+    if not all(report.get("gates", {}).values()):
+        raise ValueError(f"candidate gates not passed: {report.get('gates')}")
+    jev = models_root / "jev"
+    manifest_path = jev / "manifest.json"
+    current_bytes = manifest_path.read_bytes()
+    current = json.loads(current_bytes)
+    old_version = current["model_version"]
+    match = re.fullmatch(r"(.+-r)(\d+)", old_version)
+    if not match:
+        raise ValueError(f"cannot derive next release version from {old_version}")
+    old_release = jev / "releases" / old_version
+    if not old_release.is_dir():
+        raise ValueError(f"missing active release directory: {old_release}")
+    for name, expected in current["files"].items():
+        if _sha256(old_release / name) != expected:
+            raise ValueError(f"active release drift: {name}")
+    number = int(match.group(2)) + 1
+    while (jev / "releases" / f"{match.group(1)}{number}").exists():
+        number += 1
+    new_version = f"{match.group(1)}{number}"
+    new_release = jev / "releases" / new_version
+    new_release.mkdir(parents=True)
+    files = dict(current["files"])
+    for name in files:
+        shutil.copy2(old_release / name, new_release / name)
+    for name in CUA_HEADS:
+        expected = report["heads"][name]["sha256"]
+        if _sha256(candidate / name) != expected:
+            raise ValueError(f"candidate hash mismatch: {name}")
+        shutil.copy2(candidate / name, new_release / name)
+        files[name] = expected
+    package = dict(current)
+    package["model_version"] = new_version
+    package["files"] = files
+    package["cua_heads"] = {
+        "candidate": version,
+        "candidate_report_sha256": _sha256(candidate / "report.json"),
+        "gates": report["gates"],
+        "calibration": {name: report["heads"][name]["calibration"] for name in CUA_HEADS},
+        "route_threshold_scan": report["route_threshold_scan"],
+        "evolved_at": datetime.now(timezone.utc).isoformat(),
+    }
+    payload = (json.dumps(package, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    (new_release / "manifest.json").write_bytes(payload)
+    previous = jev / f"previous-{hashlib.sha256(current_bytes).hexdigest()}.json"
+    if not previous.exists():
+        previous.write_bytes(current_bytes)
+    with tempfile.NamedTemporaryFile(dir=jev, delete=False) as handle:
+        handle.write(payload)
+        temp = Path(handle.name)
+    try:
+        os.replace(temp, manifest_path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return new_version
+
+
+def auto_evolve(args) -> None:
+    telemetry = Path(args.telemetry) if args.telemetry else Path(
+        os.environ.get("AI00_X_CUA_TELEMETRY", "") or DEFAULT_TELEMETRY)
+    fresh_rows: list[dict] = []
+    if args.episodes:
+        fresh_rows += episode_examples(Path(args.episodes))
+    if telemetry.is_file():
+        fresh_rows += telemetry_examples(telemetry)
+    else:
+        print(f"auto: telemetry not found: {telemetry}", flush=True)
+    previous_rows = _read_jsonl(SAMPLES_FILE) if SAMPLES_FILE.is_file() else []
+    merged = _dedup(previous_rows + fresh_rows)
+    new_count = max(0, len(merged) - len(previous_rows))
+    if merged:
+        _write_jsonl(SAMPLES_FILE, merged)
+    now = datetime.now(timezone.utc).isoformat()
+    state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.is_file() else {}
+    state.update(last_check=now, sample_count=len(merged), last_new=new_count)
+    print(f"auto samples total={len(merged)} new={new_count} min_new={args.min_new}", flush=True)
+    if new_count < args.min_new and not args.force:
+        state["last_skipped"] = f"new={new_count} < min_new={args.min_new}"
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        print("auto: not enough new verified samples; skip training", flush=True)
+        return
+    extra_rows = list(merged)
+    if args.remote_generate > 0:
+        extra_rows += remote_examples(args.remote_generate, [r["text"] for r in merged[:20]])
+    extra_rows = _dedup(extra_rows)
+    print("extra rows", len(extra_rows), Counter((r["route"], r["action"]) for r in extra_rows), flush=True)
+    version = args.version or _unique_version(f"cua-heads-auto-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+    dest = CANDIDATES / version
+    dest.mkdir(parents=True, exist_ok=True)
+    _write_jsonl(dest / "evolved_inputs.jsonl", extra_rows)
+    report = train_all(version, extra=extra_rows)
+    gates = report["gates"]
+    print("auto gates", gates, "candidate", dest, flush=True)
+    installed = None
+    if all(gates.values()) and args.install:
+        models_root = Path(args.models) if args.models else MODELS
+        installed = install_release(dest, version, models_root)
+        print(f"auto installed {installed} restart required", flush=True)
+    elif not all(gates.values()):
+        print("auto: gates failed; candidate kept, production unchanged", flush=True)
+    state.update(last_trained=now, last_version=version, last_gates=gates)
+    if installed:
+        state.update(installed_version=installed, installed_at=now)
+    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", default=None)
     parser.add_argument("--episodes", default="")
     parser.add_argument("--telemetry", default="")
     parser.add_argument("--remote-generate", type=int, default=0)
+    parser.add_argument("--auto", action="store_true")
+    parser.add_argument("--install", action="store_true")
+    parser.add_argument("--min-new", type=int, default=8)
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--models", default="")
     args = parser.parse_args()
+    if args.auto:
+        auto_evolve(args)
+        return
 
     rows: list[dict] = []
     if args.episodes:
@@ -194,23 +373,24 @@ def main():
     if args.remote_generate > 0:
         seeds = [row["text"] for row in rows[:30]]
         rows += remote_examples(args.remote_generate, seeds)
-    # Deduplicate by text (keep first); count groups for split isolation hygiene.
-    seen: dict[str, dict] = {}
-    for row in rows:
-        key = row["text"].strip().lower()
-        if key and key not in seen:
-            seen[key] = row
-    rows = list(seen.values())
+    rows = _dedup(rows)
     print("extra rows", len(rows), Counter((r["route"], r["action"]) for r in rows), flush=True)
 
-    version = args.version or f"cua-heads-evolve-{len(rows)}"
+    version = args.version or _unique_version(f"cua-heads-evolve-{len(rows)}")
+    dest = CANDIDATES / version
     if args.episodes or rows:
-        dest = CANDIDATES / version
         dest.mkdir(parents=True, exist_ok=True)
-        (dest / "evolved_inputs.jsonl").write_text(
-            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+        _write_jsonl(dest / "evolved_inputs.jsonl", rows)
     report = train_all(version, extra=rows)
-    print("gates", report["gates"], "candidate", CANDIDATES / version, flush=True)
+    gates = report["gates"]
+    print("gates", gates, "candidate", dest, flush=True)
+    if args.install:
+        if all(gates.values()):
+            models_root = Path(args.models) if args.models else MODELS
+            installed = install_release(dest, version, models_root)
+            print("installed", installed, "restart required", flush=True)
+        else:
+            print("gates failed; production unchanged", flush=True)
 
 
 if __name__ == "__main__":
