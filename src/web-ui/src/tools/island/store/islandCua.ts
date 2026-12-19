@@ -3020,16 +3020,21 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       }).catch((verifyError: unknown) => ({ kind: 'unavailable' as const, reason: String(verifyError) }))
     }
     const evidence = verifyOutcome.kind === 'verified' ? verifyOutcome.summary : undefined
-    if (trace) {
-      trace.verifyMs = Math.round(performance.now() - verifyStarted)
-      reportTelemetry(trace, evidence ? 'verified' : error ? 'turn-error' : 'unverified')
-      await syncWindowCliCatalogFromDisk()
-    }
-    if (ticketOf(sessionId)?.phase === 'stopped' || !ticketOf(sessionId)) return
     // 已取得可核验证据时，忽略被本地收敛门拒绝的冗余工具调用残留错误（模型已改正并完成读取），
     // 避免「本地已验证却仍判失败并重复交远端接管」。
     const staleRejection = Boolean(evidence && trace?.error && /the user rejected tool/i.test(trace.error))
     const hardFailure = error || (staleRejection ? undefined : trace?.error) || trace?.timeouts.at(-1)
+    if (trace) {
+      trace.verifyMs = Math.round(performance.now() - verifyStarted)
+      // 本地教师卡复用若靠验收模型兜底通过，也先回写命中再上报遥测，避免 teacher.hit 误报 false。
+      if (evidence && !hardFailure && trace.localTextOnly && trace.teacherLessonId && !trace.teacherHitMarked) {
+        markTeacherLessonHit(trace.teacherLessonId, true)
+        trace.teacherHitMarked = true
+      }
+      reportTelemetry(trace, evidence ? 'verified' : error ? 'turn-error' : 'unverified')
+      await syncWindowCliCatalogFromDisk()
+    }
+    if (ticketOf(sessionId)?.phase === 'stopped' || !ticketOf(sessionId)) return
     // 真正执行过写操作（只读观察不算动作）：只有代理自述或只读取不能算「已操作」。
     const acted = Boolean(trace?.tools.some(item => !observeTool.test(item.tool)))
     // 本轮正常结束、没有报错且确实执行了写操作，但自动验收没能从文字观察里核实
