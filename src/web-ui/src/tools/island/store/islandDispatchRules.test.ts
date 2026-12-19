@@ -342,4 +342,30 @@ describe('通用 inspect 教师应用', () => {
     expect(note).toContain('"max_elements":60')
     expect(note).not.toContain('已通过自测')
   })
+
+  it('写命令教师卡的脱敏 <文本> 占位在任务书里换回提取占位符', () => {
+    const app = {
+      id: 'notepad-type-last',
+      name: 'Notepad 文本输入与复读',
+      processes: ['notepad.exe'],
+      commands: [{
+        name: 'input-text', risk: 'write' as const, usage: 'input-text <text>', description: '在当前记事本文档输入文字',
+      }],
+      verified: false,
+    }
+    const note = formatWindowCliNote(
+      'notepad.exe',
+      'Notepad',
+      30380,
+      4393820,
+      '在记事本里输入这行字：你好',
+      'input-text',
+      'write',
+      { app, preferredArgs: { text: '<文本>' } },
+    )
+    expect(note).toContain('★ input-text')
+    expect(note).toContain('<从用户指令提取text>')
+    expect(note).not.toContain('"<文本>"')
+    expect(note).toContain('写操作，需要你确认')
+  })
 })

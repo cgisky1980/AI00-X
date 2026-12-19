@@ -397,9 +397,11 @@ export function formatWindowCliNote(
   const app = options?.app ?? findWindowCliApp(processName, windowClass)
   if (!app) return ''
   const intent = intentHint && intentHint !== 'unknown' ? intentHint : inferWindowCliIntent(instruction)
-  // 教师卡命中当前任务时，优先推荐大模型验证过的命令（小模型跟着示范走，不被词面启发式带偏）。
+  // 教师卡命中当前任务时，优先推荐大模型验证过的命令（小模型跟着示范走，不被词面启发式带偏）；
+  // 写任务不能推荐只读课程，读任务不能推荐写命令，避免任务书自相矛盾。
   const preferred = preferredCommand
-    ? app.commands.find(command => command.name === preferredCommand)
+    ? app.commands.find(command => command.name === preferredCommand
+      && (intent === 'write' ? command.risk === 'write' : intent === 'read' ? command.risk !== 'write' : true))
     : undefined
   const recommended = preferred ?? pickWindowCliCommand(app, instruction, intent)
   const teacherPick = Boolean(preferred && recommended === preferred)
@@ -421,9 +423,16 @@ export function formatWindowCliNote(
   const teacherArgs = options?.preferredArgs && Object.keys(options.preferredArgs).length
     ? options.preferredArgs
     : undefined
-  const exampleArgs = teacherArgs && exampleCommand
-    ? { ...teacherArgs }
-    : exampleCommand ? exampleArgsFor(exampleCommand, instruction) : {}
+  const templateArgs = exampleCommand ? exampleArgsFor(exampleCommand, instruction) : {}
+  // 教师卡里的文本参数已脱敏为 <文本>：任务书示例换回占位符，让小模型从用户指令提取真实文本而不是照抄 <文本>。
+  const exampleArgs = exampleCommand
+    ? (teacherArgs
+      ? Object.fromEntries(Object.entries(teacherArgs).map(([key, value]) => [
+          key,
+          value === '<文本>' && typeof templateArgs[key] === 'string' ? templateArgs[key] : value,
+        ]))
+      : templateArgs)
+    : {}
   const requestedCount = extractRequestedMessageCount(instruction)
   const lines = [
     `🪟 窗口专用 CLI（优先使用）：mcp__cua_driver__window_cli 已为当前窗口注册 ${app.name}${version}${verified}${usageStats}；`
@@ -451,7 +460,7 @@ export function formatWindowCliNote(
       : '第一次调用就必须填好 args（必填参数从用户指令提取，例如会话名/接收人/发送内容；不能传空 {}）；脚本内部已安全处理「已打开的会话不重复点击」，无需手动再点。',
     '语音识别（ASR）名称提示：用户指令来自语音转写，群名/联系人名可能有同音错字、漏字、多空格或口头语。把指令中的名称按原样填入 chat 即可；若脚本返回「未找到/多个相近」并列出候选标题，请用你的语言理解判断哪个最像用户说的目标，把 chat 换成候选原名重试一次；若多个候选都像或拿不准，写操作（发送/输入）必须先向用户确认，不要硬猜。若脚本报未找到 Pane（默认 Pane 名只适用于 QQ；当前可能是其他应用或非聊天窗口），不要猜测 Pane 名或重写脚本，直接停止并说明卡点，交给远端模型处理。',
     intent === 'write' && hasWriteCommand
-      ? '写任务：直接调用★推荐写命令一次并等待用户确认；拿到返回文字立即结束并逐字引用为最终证据。'
+      ? '写任务：直接调用★推荐写命令一次并等待用户确认；命令返回已包含写入/发送后的界面文本，拿到返回立即结束并逐字引用含刚才输入/发送内容的返回行作为「已核验：…」，不要再调用 inspect 或其他命令复查。'
       : '这些命令是已验证的窗口脚本，一次调用即完成读取/定位/核验，返回文字就是最终证据；'
         + '命令失败时按返回的错误提示调整参数一次（例如从候选里换完整会话名）；本地小模型遇到缺少参数或失败最多重试一次，仍失败就立即停止并说明卡点，交给远端模型接管。',
   ].filter(Boolean)

@@ -438,6 +438,8 @@ interface ExecutionTrace {
   teacherLessonId?: string
   /** 是否已为本次失败记过教师卡失败标记（防重复累加）。 */
   teacherFailMarked?: boolean
+  /** 本轮成功是否已回写教师卡命中（快速验收或模型验收只记一次）。 */
+  teacherHitMarked?: boolean
   /** 接管成功后是否已调度「补一轮只保存加固」的跟随轮（防重复）。 */
   hardeningScheduled?: boolean
   /** 本地脚本模式窗口 CLI 命令执行失败次数（达到 2 次 steer 停止交远端）。 */
@@ -1420,10 +1422,34 @@ function syntheticInspectAppById(appId: string): WindowCliAppInfo | undefined {
   }
 }
 
+/** 专用应用对应的通用 inspect 应用 id（按进程名）。 */
+function genericInspectIdFor(app: WindowCliAppInfo): string | undefined {
+  for (const proc of app.processes) {
+    const generic = genericInspectApp(proc)
+    if (generic) return generic.id
+  }
+  return undefined
+}
+
+/** 教师卡 appId 是否属于该应用：专用 app 同时认领同进程的通用 inspect 课程。 */
+function appOwnsLesson(app: WindowCliAppInfo, appId: string): boolean {
+  if (appId === app.id) return true
+  const genericId = genericInspectIdFor(app)
+  return Boolean(genericId && appId === genericId)
+}
+
+/** 专用脚本应用若已有同进程通用 inspect 教师卡，补上内置 inspect 命令，读/写课程可共存。 */
+function withGenericInspect(app: WindowCliAppInfo): WindowCliAppInfo {
+  const genericId = genericInspectIdFor(app)
+  if (!genericId || app.commands.some(command => command.name === 'inspect')) return app
+  const hasLesson = readTeacherLessons().some(item => item.appId === genericId && item.command === 'inspect')
+  return hasLesson ? { ...app, commands: [...app.commands, GENERIC_INSPECT_COMMAND] } : app
+}
+
 /** 专用 CLI 优先；没有专用脚本时，仅当存在通用 inspect 教师卡才合成只读 inspect 应用。 */
 function resolveTeacherCliApp(processName?: string, windowClass?: string): WindowCliAppInfo | undefined {
   const dedicated = findWindowCliApp(processName, windowClass)
-  if (dedicated) return dedicated
+  if (dedicated) return withGenericInspect(dedicated)
   const generic = genericInspectApp(processName, windowClass)
   if (!generic) return undefined
   return readTeacherLessons().some(item => item.appId === generic.id && item.command === 'inspect')
@@ -1559,7 +1585,7 @@ function clearTeacherLessonFails(appId?: string) {
 function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, actionHint?: 'read' | 'write' | 'control'): string {
   const intent = actionHint === 'write' ? 'write' : actionHint === 'read' ? 'read' : inferWindowCliIntent(instruction)
   const lessons = readTeacherLessons().filter(item => {
-    if (item.appId !== app.id) return false
+    if (!appOwnsLesson(app, item.appId)) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec) return false
     // 课程最近一次学生复用失败晚于成功：先暂停注入，等远端重新教/加固脚本后再示范。
@@ -2164,10 +2190,14 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
       : {}
     const sent = typeof inner.text === 'string' ? inner.text.trim() : ''
     if (!sent || !finalObs.text.includes(sent)) return undefined
-    const confirmed = finalObs.text.split(/\r?\n/).map(line => line.trim())
-      .find(line => line.includes(sent) && line.includes('：'))
+    const lines = finalObs.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    // 聊天发送类脚本返回带「：」的复读确认行；通用输入脚本返回写入后的 UIA 树（含 value="…" 等正文），
+    // 两者都要求最终回执正文里确实出现刚发送/输入的文字。
+    const confirmed = lines.find(line => line.includes(sent) && line.includes('：'))
+      ?? lines.find(line => line.includes(sent) && !line.startsWith('window_id='))
     if (!confirmed) return undefined
     markTeacherLessonHit(lesson.id, Boolean(trace.localTextOnly))
+    trace.teacherHitMarked = true
     log.info(`cua fast verify hit: app=${app.id} command=${command} kind=write student=${Boolean(trace.localTextOnly)}`)
     return { kind: 'verified', summary: confirmed.slice(0, 200) }
   }
@@ -2175,13 +2205,14 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   const body = finalObs.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(1)
   if (!body.length) return undefined
   let summary = parsed.header
-  if (isGenericInspectApp(app)) {
+  if (command === 'inspect') {
     // 通用 inspect 读的是原始界面树：必须有模型已核验且确实出现在回执里的引文才算完成。
     const grounded = inspectEvidenceSummary(output, finalObs.text)
     if (!grounded) return undefined
     summary = grounded
   }
   markTeacherLessonHit(lesson.id, Boolean(trace.localTextOnly))
+  trace.teacherHitMarked = true
   log.info(`cua fast verify hit: app=${app.id} command=${command} kind=${spec.risk} student=${Boolean(trace.localTextOnly)}`)
   return { kind: 'verified', summary }
 }
@@ -2417,7 +2448,6 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           const query = typeof inner.query === 'string' ? inner.query.trim() : ''
           const taughtQuery = trace.teacherInspectQuery?.trim() ?? ''
           const allowed = Boolean(taughtQuery && query)
-            && trace.windowCliAppId?.startsWith('inspect-')
             && canonicalEvidence(query) === canonicalEvidence(taughtQuery)
             && (trace.localInspects ?? 0) < 1
           if (!allowed) {
@@ -2670,6 +2700,8 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       const summary = envelope?.summary?.trim() || toolSummary(tool, call.args)
       if (/(?:^|__)window_cli_save_script$/i.test(tool)) {
         trace.savesOk = (trace.savesOk ?? 0) + 1
+        // 先同步磁盘最新清单，后续验收/教师卡登记才能看到刚保存的专用应用与命令。
+        await syncWindowCliCatalogFromDisk()
         clearTeacherLessonFails(trace.windowCliAppId ?? findWindowCliApp(trace.processName, trace.windowClass)?.id)
         const evolved = /已保存窗口 CLI 脚本：([^\s（(]+)(?:（([^）]*)）)?/.exec(value)
         log.info(`cua window cli evolved: ${evolved ? `${evolved[1]} ${evolved[2] ?? ''}`.trim() : 'script saved'}`)
@@ -2740,7 +2772,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     if (trace) {
       trace.verifyMs = Math.round(performance.now() - verifyStarted)
       reportTelemetry(trace, evidence ? 'verified' : error ? 'turn-error' : 'unverified')
-      void syncWindowCliCatalogFromDisk()
+      await syncWindowCliCatalogFromDisk()
     }
     if (ticketOf(sessionId)?.phase === 'stopped' || !ticketOf(sessionId)) return
     const hardFailure = error || trace?.error || trace?.timeouts.at(-1)
@@ -2842,6 +2874,11 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       if (result !== 'ok') markTeacherLessonFail(trace)
       if (verifiedSuccess) {
         recordGuideConfirmed(processName, windowClass, trace.matchedGuide)
+        // 快速验收未命中、但本地教师卡复用最终经模型验收通过：同样回写学生成功次数。
+        if (trace.teacherLessonId && !trace.teacherHitMarked) {
+          markTeacherLessonHit(trace.teacherLessonId, true)
+          trace.teacherHitMarked = true
+        }
       }
       if (result !== 'weak') {
         recordAppLesson(processName, windowClass, {
@@ -2865,24 +2902,33 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       if (!trace.localTextOnly) {
         recordGuideConfirmed(processName, windowClass, trace.matchedGuide)
         // 大模型教小模型：把本轮窗口 CLI 成功调用抽成教师示范卡（零额外模型调用）。
-        // 没有专用脚本的应用只要有成功的通用 inspect，也可登记教师卡供后续本地复用。
-        const cliApp = resolveTeacherCliApp(processName, windowClass) ?? genericInspectApp(processName, windowClass)
-        if (cliApp) {
+        // 没有专用脚本的应用只要有成功的通用 inspect，也可登记教师卡供后续本地复用；
+        // 专用脚本保存后同一轮也会登记：inspect 归通用只读课程，专用命令归专用应用课程。
+        const baseApp = resolveTeacherCliApp(processName, windowClass)
+        const genericApp = genericInspectApp(processName, windowClass)
+        if (baseApp || genericApp) {
+          const taskWrite = trace.cuaEntry?.jev?.action === 'write' || inferWindowCliIntent(instruction) === 'write'
+          const recordedApps = new Set<string>()
           let recorded = 0
           for (const sample of trace.callLog) {
             if (sample.tool !== 'window_cli' || !sample.ok) continue
-            const spec = cliApp.commands.find(command => command.name === sample.windowCliCommand)
+            const recordApp = sample.windowCliCommand === 'inspect' ? (genericApp ?? baseApp) : baseApp
+            if (!recordApp) continue
+            const spec = recordApp.commands.find(command => command.name === sample.windowCliCommand)
             if (!spec) continue
-            if (isGenericInspectApp(cliApp) && sample.windowCliCommand !== 'inspect') continue
+            // 写任务里的 inspect 只是探索观察，不是任务完成动作，不能登记成写任务的教师契约。
+            if (sample.windowCliCommand === 'inspect' && isGenericInspectApp(recordApp) && taskWrite) continue
+            if (isGenericInspectApp(recordApp) && sample.windowCliCommand !== 'inspect') continue
             const callArgs = sample.windowCliArgs ?? {}
             const chatArg = typeof callArgs.chat === 'string' ? callArgs.chat.trim() : ''
             // 带会话参数的命令必须有带「」的规范标题才能作为教师契约；通用窗口命令凭非空首行即可登记。
             if ((chatArg || /\bchat\b/i.test(spec.usage)) && !sample.windowCliCanonicalChat) continue
             if (!sample.windowCliHeader && !sample.windowCliCanonicalChat) continue
-            recordTeacherLesson(sample, cliApp, instruction)
+            recordTeacherLesson(sample, recordApp, instruction)
             recorded += 1
+            recordedApps.add(recordApp.id)
           }
-          if (recorded) log.info(`cua teacher lessons recorded: app=${cliApp.id} count=${recorded}`)
+          if (recorded) log.info(`cua teacher lessons recorded: apps=${[...recordedApps].join(',')} count=${recorded}`)
         }
         scheduleRemoteExperienceSummary(trace, processName, windowClass, instruction, evidenceText)
         if (trace.fallbackFromLocal && trace.takeover && !(trace.savesOk ?? 0) && trace.windowCliAppId) {
@@ -3103,6 +3149,24 @@ async function resolveIslandCuaRemoteModel(): Promise<string> {
   return 'ai00-api'
 }
 
+/** 命令是否带自由文本参数（输入/发送内容等）；这类参数每次任务都可能不同，不应参与任务匹配。 */
+function hasFreeTextArg(spec: { name: string; usage: string }): boolean {
+  return /\b(?:text|message|content|input|body|reply|msg)\b/i.test(spec.usage)
+    || /^(?:input|type|send|write|reply|text)/i.test(spec.name)
+}
+
+/** 去掉自由文本参数后的任务骨架：比较「在哪做什么」，不把每次不同的消息正文当额外约束。 */
+function teacherMatchText(text: string, freeText: boolean): string {
+  const trimmed = (text ?? '').trim()
+  if (!freeText) return trimmed
+  const colon = trimmed.search(/[：:]/)
+  const beforeColon = colon > 0 ? trimmed.slice(0, colon).trim() : trimmed
+  const quote = beforeColon.search(/[「『“"]/)
+  const withoutQuote = quote > 0 ? beforeColon.slice(0, quote).trim() : beforeColon
+  const verb = /^(.*?(?:输入|键入|填入|写上|打字|发一句|回复))/.exec(withoutQuote)
+  return verb ? verb[1].trim() : withoutQuote
+}
+
 /**
  * 教师卡自动复用判定（大模型教一次，小模型自动接手）：
  * 该窗口脚本已自测、且远端大模型留下的教师示范覆盖当前任务（同一应用、命令仍是只读/导航、
@@ -3110,9 +3174,10 @@ async function resolveIslandCuaRemoteModel(): Promise<string> {
  * 命中后本轮可先交给本地小模型复用；失败仍会自动交回远端接管并复盘加固脚本。
  */
 function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, context = '', mode: 'read' | 'write' = 'read'): TeacherLesson | undefined {
-  if (!app.verified) return undefined
+  // 写命令脚本按设计不跑自测（app.verified 可能为 false），但教师卡只在远端验收成功后登记，
+  // 因此以「同应用/同命令教师卡存在」为准，写操作仍由审批门把关。
   const lessons = readTeacherLessons().filter(item => {
-    if (item.appId !== app.id) return false
+    if (!appOwnsLesson(app, item.appId)) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec) return false
     // 写任务只复用写命令课程，读任务只复用只读/导航课程，避免错类命令。
@@ -3121,10 +3186,7 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   if (!lessons.length) return undefined
   const haystack = canonicalEvidence(`${instruction}\n${context}`)
   if (!haystack) return undefined
-  const keywords = extractIntentKeywords(instruction)
-  const taskKeywords = extractIntentKeywords(instruction, 60)
   const contextKeywords = extractIntentKeywords(context, 60)
-  const shortTask = taskKeywords.length < 4
   const hitKeyword = (pool: string[], token: string) =>
     pool.some(item => item === token || item.includes(token) || token.includes(item))
   let best: { lesson: TeacherLesson; score: number } | undefined
@@ -3133,13 +3195,19 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     if (!spec || (mode === 'write' ? spec.risk !== 'write' : spec.risk === 'write')) continue
     // 最近一次本地复用失败（晚于最近成功）：先交远端接管；待远端重新教/加固写入示范卡后再自动接手。
     if ((lesson.lastStudentFailAt ?? 0) > (lesson.lastStudentAt ?? 0)) continue
+    const freeText = hasFreeTextArg(spec)
+    const currentText = teacherMatchText(instruction, freeText)
+    const lessonText = teacherMatchText(lesson.instruction, freeText)
+    const keywords = extractIntentKeywords(currentText)
+    const taskKeywords = extractIntentKeywords(currentText, 60)
+    const shortTask = taskKeywords.length < 4
     const names = [lesson.canonicalChat, typeof lesson.args.chat === 'string' ? lesson.args.chat : '']
       .map(value => (value ? canonicalEvidence(value) : ''))
       .filter(value => value.length >= 2)
     // 带会话参数的只读命令：指令/上下文必须命中规范标题或口令写法，避免拿旧示范去读错会话。
     const nameHit = names.length > 0 && names.some(name => haystack.includes(name))
-    const lessonKeywords = extractIntentKeywords(lesson.instruction, 60)
-    const overlap = extractIntentKeywords(lesson.instruction)
+    const lessonKeywords = extractIntentKeywords(lessonText, 60)
+    const overlap = extractIntentKeywords(lessonText)
       .reduce((count, token) => count + (keywords.includes(token) ? 1 : 0), 0)
     // 无会话参数的通用窗口命令：完整任务要求指令关键词重合；短追问（如「再看一下」）
     // 允许按上下文关键词重合沿用最近的示范。
@@ -3152,7 +3220,8 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     const extraLesson = lessonKeywords.filter(token => !hitKeyword(taskKeywords, token))
     // 通用 inspect 只是只读 UIA 查询，语义由本地模型按返回内容作答；同类任务允许沿用教师 query，
     // 不像专用窗口脚本那样受严格额外约束限制（验收仍要求引文确实来自回执）。
-    if (!isGenericInspectApp(app) && taskKeywords.length >= 4 && extraCurrent.length + extraLesson.length > 3) continue
+    const lenientLesson = isGenericInspectApp(app) || lesson.command === 'inspect'
+    if (!lenientLesson && taskKeywords.length >= 4 && extraCurrent.length + extraLesson.length > 3) continue
     // 短追问（如「再看一下」）优先最近用过的示范，重复上一轮的命令；完整任务按命中/使用/学生成功加权。
     const score = shortTask
       ? Math.max(lesson.lastStudentAt ?? 0, lesson.updatedAt ?? 0)
@@ -3174,8 +3243,8 @@ export function matchDesktopTeacherLesson(
 ): { appId: string; appName: string; command: string } | undefined {
   const trimmed = (text ?? '').trim()
   if (!trimmed) return undefined
-  for (const app of listWindowCliApps()) {
-    if (!app.verified) continue
+  for (const rawApp of listWindowCliApps()) {
+    const app = withGenericInspect(rawApp)
     const lesson = findTeacherLessonForTask(app, trimmed, context, mode)
     if (lesson) return { appId: app.id, appName: app.name, command: lesson.command }
   }
@@ -3230,7 +3299,12 @@ async function resolveIslandCuaModel(
       const cliApp = resolveTeacherCliApp(processName, windowClass)
       // 按 JEV action 选择同类教师卡：读任务用只读/导航课程，写任务用已验证写命令课程
       // （写命令仍必须经过用户审批，审批通知展示实际 chat/text 参数；本地失败会暂停课程并交远端接管）。
-      const teacherMode = cuaAction === 'write' ? 'write' : 'read'
+      // JEV action 有值时以它为准；缺失/低置信时退回指令意图，写指令不会误匹配只读 inspect 课程。
+      const teacherMode = cuaAction === 'write'
+        ? 'write'
+        : cuaAction === 'read'
+          ? 'read'
+          : inferWindowCliIntent(instruction) === 'write' ? 'write' : 'read'
       const lesson = cliApp ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext, teacherMode) : undefined
       // 新课程允许小模型试一次；失败会记入教师卡暂停自动接手，直到远端加固/优化脚本保存后解除。
       if (cliApp && lesson) {
@@ -3975,7 +4049,11 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const cliIntentHint = jevAction === 'read' ? 'read' : jevAction === 'write' ? 'write' : undefined
   // 教师卡命中当前任务时，推荐命令优先取教师示范里的已验证命令（避免按词面猜错命令）。
   // JEV action 头判为写任务时跳过只读/导航教师示范，避免把读命令推荐给写任务。
-  const teacherMode = jevAction === 'write' ? 'write' : 'read'
+  const teacherMode = jevAction === 'write'
+    ? 'write'
+    : jevAction === 'read'
+      ? 'read'
+      : inferWindowCliIntent(text) === 'write' ? 'write' : 'read'
   const matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, recentTopicContext, teacherMode) : undefined
   const windowCliNote = formatWindowCliNote(
     context.processName,
@@ -4020,7 +4098,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
         ? '该窗口已知 UIA 树为空（elements=0，常见于 Qt 自定义绘制窗口如微信 4.x）：不要继续试 Pane 或保存 UIA 脚本，直接使用 window_vision：先 screenshot 看界面，再按截图像素坐标操作，每步后重新 screenshot 核验。'
         : '需要观察界面时先调用 window_cli({ command:"inspect", args:{ query? 或 pane?, max_elements?, max_depth? }, pid, window_id }) 读取聚焦 UIA 文本（必须带 query 或 pane；会话列表只返回标题）。若 inspect 返回 elements=0 或只有空 Pane（UIA 不可用，如微信 4.x Qt 窗口），立即改用 window_vision 视觉回退：先 screenshot，再按截图像素坐标操作、每步重新 screenshot 核验；不要保存基于空 UIA 的脚本。')
       + `\n${visionNote}`
-  const inspectTeacher = Boolean(cliApp && isGenericInspectApp(cliApp))
+  const inspectTeacher = Boolean(cliApp && isGenericInspectApp(cliApp)) || matchedLesson?.command === 'inspect'
   const modeNote = localTextOnly
     ? inspectTeacher
       ? '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli inspect 只读命令，直接照用教师示范里的 args（query 关键词与 max_elements/max_depth 原样传入），不要改写 query、不要探索其他关键词，也不要写脚本、调用 window_cli_save_script/window_vision 或其他未列出的命令。args 必须非空并包含 query；pid/window_id 用上面的值。拿到返回立即结束，并用单独一行「已核验：…」把能回答用户的界面原文逐字放在反引号 `…` 里引用（不要引用 window_id=… / snapshot_id=… 这一行）；返回错误或空结果就停止并说明卡点，交给远端模型接管。'
