@@ -132,7 +132,7 @@ export function cuaHeadsHint(guess: TextIntent | undefined): CuaHeadsHint {
     hint.action = action.label
   }
   const args = guess?.cua_args
-  if (args && validDimension(args, CUA_ARGS_LABELS) && confident(args.confidence, 0.90) &&
+  if (args && validDimension(args, CUA_ARGS_LABELS) && confident(args.confidence, 0.85) &&
     (args.label === 'complete' || args.label === 'missing')) {
     hint.args = args.label
   }

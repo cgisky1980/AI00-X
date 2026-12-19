@@ -221,6 +221,8 @@ describe('版本化语义头', () => {
     expect(cuaHeadsHint({ ...guess, cua_action: action('write', 0.98), cua_args: args('missing', 0.95) }))
       .toEqual({ action: 'write', args: 'missing' })
     expect(cuaHeadsHint({ ...guess, cua_action: action('write', 0.60), cua_args: args('missing', 0.70) })).toEqual({})
+    expect(cuaHeadsHint({ ...guess, cua_args: args('missing', 0.86) })).toEqual({ args: 'missing' })
+    expect(cuaHeadsHint({ ...guess, cua_args: args('missing', 0.80) })).toEqual({})
     expect(cuaHeadsHint({
       ...guess, cua_action: action('write', 0.99),
       cua_args: { label: 'missing', confidence: 0.99, probabilities: { missing: 0.99 } },

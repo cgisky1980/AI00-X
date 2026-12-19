@@ -2233,6 +2233,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }
     }
     if (decision?.kind === 'desktop') {
+      // JEV args 头判缺参且本轮是全新话题（没有历史/附件可补全指代）：先本地追问补齐，
+      // 不启动 CUA 空跑；下一句补充会与原请求合并后重新路由，缺参提示仍保留在任务书。
+      if (cuaHint.args === 'missing' && !answering && !history.length && !materials.length) {
+        const question = t('islandTasks.cuaQuestion')
+        pendingClarify.current = { topicId: turn.topicId, base: text, question, hint: 'clarify' }
+        showAskCard(turn.topicId, text, question)
+        return { ...clarify(question, turn.topicId), speak: true }
+      }
       // 原生桌面窗口操作：走岛内 CUA（有窗口附件时锁定该窗口，否则采集当前前台窗口）。
       return runUiTask({
         kind: 'uiTask', requestId, text,
