@@ -2136,7 +2136,7 @@ const EARLY_OBSERVATION_SLICE = 800
 function canonicalEvidence(text: string) {
   return text
     .replace(/[\s\u3000]+/g, '')
-    .replace(/[，,。.！!？?；;：:、"'“”‘’「」『』（）()【】\u005B\u005D《》<>·…\-—_/\\|`]/g, '')
+    .replace(/[，,。.！!？?；;：:、"'“”‘’「」『』（）()【】\u005B\u005D《》<>·…\-—_/\\|`*#]/g, '')
     .toLowerCase()
 }
 
@@ -4477,7 +4477,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const inspectTeacher = Boolean(cliApp && isGenericInspectApp(cliApp)) || matchedLesson?.command === 'inspect'
   const modeNote = localTextOnly
     ? inspectTeacher
-      ? '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli inspect 只读命令，直接照用教师示范里的 args（query 关键词与 max_elements/max_depth 原样传入），不要改写 query、不要探索其他关键词，也不要写脚本、调用 window_cli_save_script/window_vision 或其他未列出的命令。args 必须非空并包含 query；pid/window_id 用上面的值。拿到返回后必须立即回复并结束，禁止再次调用 inspect 或其他工具（运行时只放行 1 次 inspect，继续调用会被直接拒绝）。答复必须极简：最多 3 句、总字数不超过 120 字（不含「已核验」引文），使用用户的语言只列出 3~5 个关键条目或数值；严禁复述或逐项抄写工具返回、贴 UIA 节点树/大段原始回执/代码块；随后单独一行「已核验：…」只引用 1 小段不超过 24 字的界面原文放在反引号 `…` 里（不要引用 window_id=… / snapshot_id=… 这一行），也不要只回复「已核验」。返回错误或空结果就停止并说明卡点，交给远端模型接管。'
+      ? '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli inspect 只读命令，直接照用教师示范里的 args（query 关键词与 max_elements/max_depth 原样传入），不要改写 query、不要探索其他关键词，也不要写脚本、调用 window_cli_save_script/window_vision 或其他未列出的命令。args 必须非空并包含 query；pid/window_id 用上面的值。拿到返回后必须立即回复并结束，禁止再次调用 inspect 或其他工具（运行时只放行 1 次 inspect，继续调用会被直接拒绝）。答复必须极简：最多 3 句、总字数不超过 120 字（不含「已核验」引文），使用用户的语言只列出 3~5 个关键条目或数值；严禁复述或逐项抄写工具返回、贴 UIA 节点树/大段原始回执/代码块；随后单独一行「已核验：…」只引用 1 小段不超过 24 字的界面原文放在反引号 `…` 里，引文必须是回执里逐字出现的界面文本片段（不要引用 inspect 命令名或自己概括的句子；不要引用 window_id=… / snapshot_id=… 这一行），也不要只回复「已核验」。返回错误或空结果就停止并说明卡点，交给远端模型接管。'
       : `本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli 命令（写命令会请用户确认），不要写脚本、不要调用 window_cli_save_script/inspect/window_vision 或其他未列出的命令。${(() => {
         const spec = cliApp?.commands.find(command => command.name === (matchedLesson?.command ?? ''))
         return spec && !/<[A-Za-z_][\w]*>/.test(spec.usage)
