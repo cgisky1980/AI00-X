@@ -3539,10 +3539,16 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   if (!lessons.length) return undefined
   // 应用只有一个无参只读命令（如系统设置 settings-items）时，只读类口语改写可视为同一意图，
   // 不再强制关键词重合；多命令应用仍需关键词/标题命中避免误触其他操作。
+  // 专用脚本应用附带的通用 inspect 只是兜底查询，不计入「唯一只读命令」判定：否则像设置页
+  // 这种只有一个专用只读命令的应用会被算成两条读命令，换一种说法就匹配失败掉回远端
+  // （实测「设置窗口里都有哪些项目」本地未复用、走远端模型 32s）。
+  const genericInspectApp = isGenericInspectApp(app)
   const singleReadCommands = new Set(lessons
     .filter(item => {
       const spec = app.commands.find(command => command.name === item.command)
-      return spec && spec.risk === 'read' && !/<[A-Za-z_][\w]*>/.test(spec.usage)
+      if (!spec || spec.risk !== 'read' || /<[A-Za-z_][\w]*>/.test(spec.usage)) return false
+      if (!genericInspectApp && item.command === 'inspect') return false
+      return true
     })
     .map(item => item.command))
   const singleReadApp = mode === 'read' && singleReadCommands.size === 1
