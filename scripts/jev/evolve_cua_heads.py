@@ -237,7 +237,37 @@ def _unique_version(base: str) -> str:
     return version
 
 
-def install_release(candidate: Path, version: str, models_root: Path) -> str:
+def regression_guard(report: dict, current_manifest: dict) -> list[str]:
+    """Reject candidates that regress calibration metrics of the active release by >1pp."""
+    previous = current_manifest.get("cua_heads")
+    if not isinstance(previous, dict):
+        return []
+    problems: list[str] = []
+    old_calibration = previous.get("calibration") or {}
+    for name in CUA_HEADS:
+        cand = (report.get("heads") or {}).get(name, {}).get("calibration") or {}
+        old = old_calibration.get(name) or {}
+        if not cand.get("n") or not old.get("n"):
+            continue
+        cand_rate = cand["correct"] / cand["n"]
+        old_rate = old["correct"] / old["n"]
+        if cand_rate < old_rate - 0.01:
+            problems.append(f"{name} accuracy {cand_rate:.3f} < {old_rate:.3f} - 0.01")
+    old_scan = previous.get("route_threshold_scan") or {}
+    new_scan = report.get("route_threshold_scan") or {}
+    for threshold in ("0.9", "0.95"):
+        old = old_scan.get(threshold) or {}
+        new = new_scan.get(threshold) or {}
+        if not old or not new:
+            continue
+        if new.get("recall", 0) < old.get("recall", 0) - 0.01:
+            problems.append(f"route@{threshold} recall {new.get('recall')} < {old.get('recall')} - 0.01")
+        if new.get("precision", 0) < old.get("precision", 0) - 0.01:
+            problems.append(f"route@{threshold} precision {new.get('precision')} < {old.get('precision')} - 0.01")
+    return problems
+
+
+def install_release(candidate: Path, version: str, models_root: Path, allow_regression: bool = False) -> str:
     """Package gate-passing CUA heads into the next jev-zh-01b-rN release atomically."""
     report = json.loads((candidate / "report.json").read_text(encoding="utf-8"))
     if report.get("model_version") != version:
@@ -248,6 +278,9 @@ def install_release(candidate: Path, version: str, models_root: Path) -> str:
     manifest_path = jev / "manifest.json"
     current_bytes = manifest_path.read_bytes()
     current = json.loads(current_bytes)
+    regressions = regression_guard(report, current)
+    if regressions and not allow_regression:
+        raise ValueError("candidate regression: " + "; ".join(regressions))
     old_version = current["model_version"]
     match = re.fullmatch(r"(.+-r)(\d+)", old_version)
     if not match:
@@ -337,15 +370,23 @@ def auto_evolve(args) -> None:
     gates = report["gates"]
     print("auto gates", gates, "candidate", dest, flush=True)
     installed = None
+    blocked = None
     if all(gates.values()) and args.install:
         models_root = Path(args.models) if args.models else MODELS
-        installed = install_release(dest, version, models_root)
-        print(f"auto installed {installed} restart required", flush=True)
+        try:
+            installed = install_release(dest, version, models_root, allow_regression=args.allow_regression)
+            print(f"auto installed {installed} restart required", flush=True)
+        except ValueError as error:
+            blocked = str(error)
+            print(f"auto install blocked: {blocked}", flush=True)
     elif not all(gates.values()):
         print("auto: gates failed; candidate kept, production unchanged", flush=True)
     state.update(last_trained=now, last_version=version, last_gates=gates)
     if installed:
         state.update(installed_version=installed, installed_at=now)
+        state.pop("last_install_blocked", None)
+    elif blocked:
+        state["last_install_blocked"] = blocked
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -360,6 +401,7 @@ def main():
     parser.add_argument("--min-new", type=int, default=8)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--models", default="")
+    parser.add_argument("--allow-regression", action="store_true")
     args = parser.parse_args()
     if args.auto:
         auto_evolve(args)
@@ -387,7 +429,7 @@ def main():
     if args.install:
         if all(gates.values()):
             models_root = Path(args.models) if args.models else MODELS
-            installed = install_release(dest, version, models_root)
+            installed = install_release(dest, version, models_root, allow_regression=args.allow_regression)
             print("installed", installed, "restart required", flush=True)
         else:
             print("gates failed; production unchanged", flush=True)
