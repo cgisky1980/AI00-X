@@ -430,7 +430,7 @@ interface ExecutionTrace {
   learningAppId?: string
   /** 本轮用户原始指令：仅本地遥测学习样本（JEV 自动进化）用，不进入远端。 */
   requestText?: string
-  /** 通用 inspect 教师卡允许本地小模型调用的 query（仅在教师卡命中时设置）。 */
+  /** 通用 inspect 教师卡允许本地小模型调用的 query/pane（仅在教师卡命中时设置）。 */
   teacherInspectQuery?: string
   /** 本地小模型本轮已调用 inspect 次数（教师卡只允许一次，防探索循环）。 */
   localInspects?: number
@@ -2023,13 +2023,20 @@ function inspectEvidenceSummary(output: string, observationText: string): string
       candidates.push(...source.split(/[；;。\n]/).map(line => line.trim()).filter(line => Array.from(line).length >= 4))
     }
   }
+  // 编号/项目符号清单里的条目也是显式枚举引用（如「1. Screenshot 2026-...png」）：
+  // 条目必须较长且逐字命中 UIA 回执，避免普通短词误命中。
+  const listItems = [...trimmed.matchAll(/^\s*(?:\d+[.、)）]|[-*•])\s+(.{6,160})$/gm)]
+    .map(match => match[1].trim())
   if (marker?.[1]?.trim()) {
+    // 「已核验：」前正文里的反引号/代码块引用同样是显式引文（如先列文件名再写已核验说明）。
+    collectQuotes(trimmed, false)
     collectQuotes(marker[1], true)
   } else {
     // 没写「已核验：」但正文用反引号/代码块逐字引用了回执原文：同样接受（引文必须真实出现在回执里）。
     // 只在有明确引用标记时才放宽，避免普通叙述里的短词误命中回执而跳过验收模型。
     collectQuotes(trimmed, false)
   }
+  candidates.push(...listItems)
   for (const candidate of candidates) {
     if (!candidate) continue
     const canon = canonicalEvidence(candidate)
@@ -2266,6 +2273,31 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   trace.teacherHitMarked = true
   log.info(`cua fast verify hit: app=${app.id} command=${command} kind=${spec.risk} student=${Boolean(trace.localTextOnly)}`)
   return { kind: 'verified', summary }
+}
+
+/**
+ * 首次通用 inspect（尚无教师卡）的可验证快速验收：
+ * 远端模型若在最终答复里用「已核验：」或反引号/代码块逐字引用 UIA 回执原文，
+ * 直接采信为完成（只读、无其它命令、非写任务），随后正常沉淀教师卡供本地小模型复用。
+ * 避免第一次教某应用时被验收模型按参考步骤过严误拒。
+ */
+function fastVerifyGroundedInspect(ticket: Ticket, trace: ExecutionTrace, output: string): VerifyOutcome | undefined {
+  const instruction = ticket.cua?.instruction ?? ticket.goal?.request ?? ''
+  if (trace.cuaEntry?.jev?.action === 'write' || inferWindowCliIntent(instruction) === 'write') return undefined
+  const okCalls = trace.callLog.filter(item => item.tool === 'window_cli' && item.ok)
+  if (!okCalls.length || okCalls.some(item => item.windowCliCommand !== 'inspect')) return undefined
+  const finalObs = [...trace.observations].reverse().find(item => item.revision === trace.revision)
+  if (!finalObs || !/window_cli$/i.test(finalObs.tool)) return undefined
+  const last = trace.lastCall
+  if (!last || !/window_cli$/i.test(last.name)) return undefined
+  const args = last.args && typeof last.args === 'object' && !Array.isArray(last.args)
+    ? last.args as Record<string, unknown>
+    : {}
+  if (typeof args.command !== 'string' || args.command.trim() !== 'inspect') return undefined
+  const grounded = inspectEvidenceSummary(output, finalObs.text)
+  if (!grounded) return undefined
+  log.info(`cua fast verify grounded inspect hit: chars=${grounded.length}`)
+  return { kind: 'verified', summary: grounded }
 }
 
 function ensureMux() {
@@ -2519,13 +2551,16 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         }
         if (localCommand === 'inspect') {
           // 通用 inspect 教师卡命中时允许本地小模型照教师 args 只读调用一次（未命中仍禁止探索）。
+          // 教师示范可能用 query（浏览器等）或 pane（文件资源管理器等）定位，两者都要认。
           const inner = args?.args && typeof args.args === 'object' && !Array.isArray(args.args)
             ? args.args as Record<string, unknown>
             : {}
           const query = typeof inner.query === 'string' ? inner.query.trim() : ''
+          const pane = typeof inner.pane === 'string' ? inner.pane.trim() : ''
           const taughtQuery = trace.teacherInspectQuery?.trim() ?? ''
-          const allowed = Boolean(taughtQuery && query)
-            && canonicalEvidence(query) === canonicalEvidence(taughtQuery)
+          const matchesTaught = (value: string) => Boolean(taughtQuery && value)
+            && canonicalEvidence(value) === canonicalEvidence(taughtQuery)
+          const allowed = (matchesTaught(query) || matchesTaught(pane))
             && (trace.localInspects ?? 0) < 1
           if (!allowed) {
             void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
@@ -2845,7 +2880,10 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     let verificationAttempted = false
     if (!error && !trace?.calls.size && hasFinalObservation) {
       verificationAttempted = true
-      const fastVerdict = trace ? fastVerifyWindowCli(ticket, trace.observations, trace.revision, trace, output) : undefined
+      const fastVerdict = trace
+        ? fastVerifyWindowCli(ticket, trace.observations, trace.revision, trace, output)
+          ?? fastVerifyGroundedInspect(ticket, trace, output)
+        : undefined
       verifyOutcome = fastVerdict ?? await verifyGoal(ticket, trace?.observations ?? [], trace?.revision ?? 0, {
         preferLocal: Boolean(trace?.windowCliAppId),
       }).catch((verifyError: unknown) => ({ kind: 'unavailable' as const, reason: String(verifyError) }))
@@ -3042,7 +3080,10 @@ export interface ScopeRefs {
 const WINDOW_OTHER_RE = /(?:那(?:个)?|另一个|旁边(?:的)?)(?:屏幕|窗口|页面|界面)/
 const WINDOW_CURRENT_RE = /(?:当前|这(?:个)?|本)(?:屏幕|窗口|页面|界面)|这(?:一)?页|当前页|本页|屏幕(?:上|里)|这里|这儿|这边/
 const ELEMENT_DEICTIC_RE = /这个|那个|当前|这里|那里|这儿|那儿|这边|那边/
-const PROJECT_DEICTIC_RE = /(?:当前|这(?:个)?|那(?:个)?|本|该)(?:项目|工程|仓库|目录|工作区)|(?:项目|工程|仓库|工作区)(?:里|内)/
+// 「当前目录/当前文件夹」通常是应用窗口内的位置（资源管理器、终端），只有「这个目录/当前项目」才算项目工作区指代。
+const PROJECT_DEICTIC_RE = /(?:这(?:个)?|那(?:个)?|本|该)(?:项目|工程|仓库|目录|工作区)|(?:当前|本)(?:项目|工程|仓库|工作区)|(?:项目|工程|仓库|工作区)(?:里|内)/
+// 文件指代必须带指示词（这个/那个/刚才…），避免「文件资源管理器」「文件夹」等应用界面名词误触发。
+const FILE_DEICTIC_RE = /(?:这个|那个|这份|那份|该|刚才|之前|上面)[^，。？！\s]{0,8}(?:文件|附件|表格|文档)|附件/
 
 /**
  * 找出句子里的口语指代。
@@ -3064,7 +3105,7 @@ export function detectScopeRefs(text: string): ScopeRefs {
     reasons: [...new Set(reasons)],
     windowRef,
     projectRef: Boolean(project),
-    fileRef: /文件|附件/.test(rest),
+    fileRef: FILE_DEICTIC_RE.test(rest),
   }
 }
 
@@ -3075,8 +3116,8 @@ const SCOPE_PROMPT = [
   '{"references":["命中的口语指代原文"],"windowRef":"current|other|none","projectRef":true,"fileRef":true,"missing":["还缺什么"],"reason":"一句话"}',
   '规则：',
   '- 「这个/那个/当前屏幕/这页/这里」等指代屏幕或窗口 → windowRef=current；「那个/另一个窗口」→ other。',
-  '- 「当前项目/项目里/这个目录/工作区」→ projectRef=true。',
-  '- 「这个文件/附件/刚才那个表格文件」→ fileRef=true。',
+  '- 「当前项目/项目里/这个目录/工作区」→ projectRef=true；但应用窗口内部的「当前文件夹/当前目录/这个文件夹/当前页面/当前文档」是窗口内容，projectRef=false。',
+  '- 「这个文件/附件/刚才那个表格文件」→ fileRef=true；「文件资源管理器」「文件夹」「文件菜单」等应用或界面名词不算文件指代。',
   '- 明确说出应用名、窗口标题、项目名或绝对路径时，不算模糊指代。',
   '- 没有指代也要输出 windowRef=none、projectRef=false；不要发明用户没说的目标。',
 ].join('\n')
@@ -3117,11 +3158,15 @@ export async function analyzeCuaScope(text: string): Promise<ScopeRefs> {
     const modelWindow = parsed.windowRef === 'current' || parsed.windowRef === 'other'
       ? parsed.windowRef
       : 'none'
+    // 模型的 projectRef/fileRef 必须有词面落点：避免把「当前文件夹」这类窗口内名词误判成项目目录/文件。
+    const projectLexical = /(?:项目|工程|仓库|工作区)/.test(text)
+      || /目录/.test(text.replace(/当前目录/g, ''))
+    const fileLexical = FILE_DEICTIC_RE.test(text)
     return {
       reasons: [...new Set([...stringsOf(parsed.references, 6), ...local.reasons])].slice(0, 6),
       windowRef: modelWindow === 'none' ? local.windowRef : modelWindow,
-      projectRef: parsed.projectRef === true || local.projectRef,
-      fileRef: parsed.fileRef === true || local.fileRef,
+      projectRef: local.projectRef || (parsed.projectRef === true && projectLexical),
+      fileRef: local.fileRef || (parsed.fileRef === true && fileLexical),
       missing: [...new Set([...stringsOf(parsed.missing, 6), ...(local.missing ?? [])])].slice(0, 6),
     }
   } catch {
@@ -3587,9 +3632,10 @@ export async function startIslandCua(
   const scopeStarted = performance.now()
   const localRefs = detectScopeRefs(text)
   const namedWindowResolved = !windowId && Boolean(namedWindowId) && Boolean(context)
-  // 已按口令锁定窗口且本地规则无任何待确认指代：不再花 ~6s 调模型做范围分析。
-  const skipScopeModel = namedWindowResolved && localRefs.windowRef === 'none'
-    && !localRefs.projectRef && !localRefs.fileRef && localRefs.reasons.length === 0
+  // 已按口令锁定窗口：窗口内指代（当前标签页/当前文件夹/这个页面）已由该窗口满足，
+  // 只要没有「另一个窗口/项目目录/某个文件」等其它待确认指代，就不再花 ~2-6s 调模型做范围分析。
+  const skipScopeModel = namedWindowResolved && localRefs.windowRef !== 'other'
+    && !localRefs.projectRef && !localRefs.fileRef
   const refs: ScopeRefs = windowId
     // 已带窗口附件/已明确点选窗口：窗口已锁定，不再花 ~6s 调模型做范围分析；
     // 只保留本地规则的「当前项目/这个文件」检查（必要时再进入目标门禁确认）。
@@ -4166,10 +4212,14 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   if (cliApp && matchedLesson) {
     trace.teacherLessonId = matchedLesson.id
     trace.teacherCommand = matchedLesson.command
-    // 通用 inspect 教师卡：本地模式放行一次与教师示范相同 query 的只读 inspect。
-    if (localTextOnly && !options.fallbackFromLocal && matchedLesson.command === 'inspect' &&
-      typeof matchedLesson.args.query === 'string' && matchedLesson.args.query.trim()) {
-      trace.teacherInspectQuery = matchedLesson.args.query.trim()
+    // 通用 inspect 教师卡：本地模式放行一次与教师示范相同 query/pane 的只读 inspect。
+    if (localTextOnly && !options.fallbackFromLocal && matchedLesson.command === 'inspect') {
+      const taught = typeof matchedLesson.args.query === 'string' && matchedLesson.args.query.trim()
+        ? matchedLesson.args.query.trim()
+        : typeof matchedLesson.args.pane === 'string' && matchedLesson.args.pane.trim()
+          ? matchedLesson.args.pane.trim()
+          : ''
+      if (taught) trace.teacherInspectQuery = taught
     }
   }
   const uiaEmptyKnown = Boolean(windowProfile?.lessons?.some(lesson => lesson.key === 'uia:empty' && (lesson.hits ?? 0) > 0))

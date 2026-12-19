@@ -26,7 +26,13 @@ vi.mock('@/infrastructure/api/service-api/AIApi', () => ({ aiApi: { completeOnce
 vi.mock('@/infrastructure/api/service-api/DshAPI', () => ({
   connectMux: (handler: typeof mocks.frame) => {
     mocks.frame = handler
-    return { lastActivity: () => Date.now(), restart: vi.fn(), close: vi.fn() }
+    return {
+      lastActivity: () => Date.now(),
+      // follow 立即回执订阅成功，避免测试里等 20s 订阅超时。
+      follow: (sessionId: string) => { queueMicrotask(() => { void mocks.frame({ type: 'session/subscribed', sessionId } as DshMuxFrame, 'rpc') }) },
+      restart: vi.fn(),
+      close: vi.fn(),
+    }
   },
   broadcastHostFrame: vi.fn(),
   dshEngine: { onPhase: vi.fn().mockResolvedValue(() => {}) },
@@ -55,7 +61,7 @@ vi.mock('../src/tools/island/store/conciergeStore', () => ({
   useConcierge: { getState: () => ({ desk: { tickets: [mocks.ticket] } }) },
   updateTicket: (_id: string, change: (ticket: Ticket) => Ticket) => { mocks.ticket = change(mocks.ticket) },
 }))
-import { answerIslandCua, startIslandCua, stopIslandCua, subscribeIslandCuaNarration } from '../src/tools/island/store/islandCua'
+import { analyzeCuaScope, answerIslandCua, startIslandCua, stopIslandCua, subscribeIslandCuaNarration } from '../src/tools/island/store/islandCua'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -99,6 +105,22 @@ it.each(['点击另一个窗口的按钮', '把这页保存到当前项目'])('�
   expect(await startIslandCua('t', text)).toBe('confirm')
   expect(mocks.create).not.toHaveBeenCalled()
   expect(mocks.ticket.waiting).toMatch(/哪个窗口|哪个项目目录/)
+})
+it('点名文件资源管理器查看当前文件夹：应用内文件夹不触发项目目录追问，也不调范围分析模型', async () => {
+  mocks.invoke.mockImplementation(async command => command === 'island_list_windows'
+    ? [{ windowId: 'exp', title: '此电脑 - 文件资源管理器', processName: 'explorer.exe', className: 'CabinetWClass', rect: { left: 0, top: 0, width: 900, height: 600 } }]
+    : command === 'island_cua_workspace' ? 'C:/island'
+    : { windowId: 'exp', title: '此电脑 - 文件资源管理器', rect: { left: 0, top: 0, width: 900, height: 600 } })
+  expect(await startIslandCua('t', '看看文件资源管理器里当前文件夹有哪些文件')).toBe('started')
+  expect(mocks.verify).not.toHaveBeenCalled()
+})
+it('范围分析模型把「当前文件夹」误判成项目目录/文件时按词面纠正', async () => {
+  mocks.verify.mockResolvedValue({
+    text: JSON.stringify({ references: ['当前文件夹'], windowRef: 'current', projectRef: true, fileRef: true, missing: [] }),
+  })
+  const refs = await analyzeCuaScope('看看当前文件夹有哪些文件')
+  expect(refs.projectRef).toBe(false)
+  expect(refs.fileRef).toBe(false)
 })
 it('口头补充窗口后接回原指令，只启动一次', async () => {
   const original = '点击另一个窗口的按钮'
