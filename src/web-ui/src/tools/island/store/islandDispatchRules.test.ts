@@ -319,6 +319,9 @@ describe('matchWindowsByMention 未附窗口时按口令找窗口', () => {
     expect(mentionedAppLabel('用看图王看看这张照片的分辨率')).toBe('图片查看器')
     expect(mentionedAppLabel('打开那个文件夹')).toBeUndefined()
     expect(mentionedAppLabel('把文档全选复制')).toBeUndefined()
+    expect(mentionedAppLabel('任务管理器窗口里现在显示了哪些进程')).toBe('任务管理器')
+    expect(matchWindowsByMention([], '任务管理器窗口里现在显示了哪些进程')).toMatchObject({ matches: [], explicit: true })
+    expect(mentionedAppLabel('任务计划程序窗口里有哪些任务')).toBe('任务计划程序')
   })
 })
 

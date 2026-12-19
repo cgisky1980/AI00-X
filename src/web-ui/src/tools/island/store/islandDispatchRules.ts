@@ -339,6 +339,7 @@ const WINDOW_MENTION_ALIASES: ReadonlyArray<{ label: string; mentions: readonly 
   { label: 'Outlook', mentions: ['outlook', 'foxmail'], targets: ['outlook', 'foxmail'] },
   { label: '画图', mentions: ['画图'], targets: ['mspaint', '画图'] },
   { label: '系统设置', mentions: ['系统设置'], targets: ['systemsettings', '设置'] },
+  { label: '任务管理器', mentions: ['任务管理器', 'task manager', 'taskmgr'], targets: ['taskmgr', '任务管理器'] },
 ]
 
 /** 口令泛指对象（不是应用名），避免「在电脑里/在上面的窗口里」被误识别为应用。 */
@@ -403,6 +404,9 @@ export function mentionedAppLabel(text: string): string | undefined {
   // 让没打开的未知应用走 focusNamedApp 唤起/明确报未找到，而不是误操作当前前台窗口。
   const patterns = [
     /在\s*([A-Za-z][A-Za-z0-9+#._-]{1,23}|[\u4e00-\u9fff]{2,10})\s*(?:里|中|上)(?:面)?/u,
+    // 句首直接点名「<应用>窗口…」（如「任务管理器窗口里现在显示了哪些进程」）：
+    // 识别为点名应用后，窗口不在列表时会走 focusNamedApp 唤起或明确报未找到，绝不拿前台其它窗口凑数。
+    /^([A-Za-z][A-Za-z0-9+#._-]{1,23}|[\u4e00-\u9fff]{2,10})窗口(?:里|中|上|内|的)?/u,
     /(?:到|切到|打开|启动|运行)\s*([A-Za-z][A-Za-z0-9+#._-]{1,23}|[\u4e00-\u9fff]{2,10})(?=\s*(?:窗口|软件|应用|程序|[，,。.!！？?]|$))/u,
   ]
   for (const pattern of patterns) {

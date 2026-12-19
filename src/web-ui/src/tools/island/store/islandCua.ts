@@ -1769,7 +1769,9 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
     // 写任务只注入写命令示范、控制任务只注入非只读示范、读任务不注入写命令示范，避免小模型照抄错类命令。
     if (intent === 'write') return spec.risk === 'write' && (!payloadWrite || hasFreeTextArg(spec))
     if (intent === 'control') return spec.risk !== 'read'
-    if (intent === 'read') return spec.risk !== 'write'
+    // 只读任务只注入只读示范：navigate/write 命令（如 clear-calculator）不能被当读任务示范，
+    // 否则「任务管理器…」这类新任务落到其他窗口时会把清空命令推荐给只读本地模型（实测误点计算器清除）。
+    if (intent === 'read') return spec.risk === 'read'
     return true
   })
   if (!lessons.length) return ''
@@ -3633,7 +3635,7 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   // control（点击/滚动类控制任务）复用 navigate/write 非只读课程，避免被通用 inspect 只读课程抢走；
   // write 风险命令仍由审批门把关。
   const riskAllowed = (risk: string) =>
-    mode === 'write' ? risk === 'write' : mode === 'control' ? risk !== 'read' : risk !== 'write'
+    mode === 'write' ? risk === 'write' : mode === 'control' ? risk !== 'read' : risk === 'read'
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
     const spec = app.commands.find(command => command.name === item.command)
