@@ -248,12 +248,14 @@ describe('版本化语义头', () => {
         text,
         guess: { ...guess, label: 'chat', semantic: dimension('qa', semanticConfidence), cua_route: appCua(routeConfidence, routeLabel) },
       })
-    // 实测「计算器现在显示什么数字」semantic=qa 高置信、cua_route=0.96 却被当闲聊。
+    // 实测「计算器现在显示什么数字」「计算器屏幕上显示的数字是什么」semantic=qa 高置信、cua_route=0.96~0.997 却被当闲聊。
     expect(qaRoute('计算器现在显示什么数字', 0.96, 0.96)).toMatchObject({ hint: 'desktop', reason: 'cua-route' })
+    expect(qaRoute('计算器屏幕上显示的数字是什么', 0.99, 0.997)).toMatchObject({ hint: 'desktop', reason: 'cua-route' })
     // 路由头未到 0.95、未点名已知应用、知识问法或路由否决时保留问答。
     expect(qaRoute('计算器现在显示什么数字', 0.96, 0.94)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
     expect(qaRoute('现在显示什么数字', 0.96, 0.99)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
     expect(qaRoute('计算器怎么用', 0.96, 0.99)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
+    expect(qaRoute('计算器是什么软件', 0.96, 0.99)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
     expect(qaRoute('Excel怎么冻结第一行', 0.99, 0.99, 'other')).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
   })
 

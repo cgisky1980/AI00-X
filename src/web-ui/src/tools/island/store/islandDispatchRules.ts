@@ -388,8 +388,10 @@ export function mentionedAppAlias(text: string): string | undefined {
     item.mentions.some(mention => compactText.includes(compactName(mention))))?.label
 }
 
-/** 知识/教程问法：点名了应用（如「Excel怎么冻结第一行」）也不该被当成窗口任务。 */
-const KNOWLEDGE_QUESTION = /(?:怎么|如何|怎样|为什么|为啥|是什么|什么意思|区别|教程|用法|能不能|可以吗)/u
+/** 知识/教程问法：点名了应用（如「Excel怎么冻结第一行」）也不该被当成窗口任务。
+ *  注意「是什么」多半是窗口读数问法（如「计算器屏幕上显示的数字是什么」），不能一概排除，
+ *  只拦截明确的软件/概念/含义类问法。 */
+const KNOWLEDGE_QUESTION = /(?:怎么|如何|怎样|为什么|为啥|什么意思|什么原理|什么概念|是什么软件|是什么东西|有什么区别|区别|教程|用法|能不能|可以吗)/u
 
 /** 命令里点名的应用展示名（如「微信」「QQ」「滴答清单」）；没点名应用返回 undefined。 */
 export function mentionedAppLabel(text: string): string | undefined {
