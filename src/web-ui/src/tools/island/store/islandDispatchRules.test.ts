@@ -191,7 +191,8 @@ describe('版本化语义头', () => {
     // 窗口任务被语义头判成高置信 search（且 lookup 确认 search）时，CUA 头优先。
     const search = { semantic: dimension('search', 0.95), lookup: dimension('search', 0.96, ['local', 'search']) }
     expect(withCua({ ...search, cua_route: cua(0.99) })).toMatchObject({ hint: 'desktop', reason: 'cua-route' })
-    expect(withCua({ ...search, cua_route: cua(0.90) })).toMatchObject({ hint: 'search', reason: 'semantic-search' })
+    expect(withCua({ ...search, cua_route: cua(0.90) })).toMatchObject({ hint: 'desktop', reason: 'cua-route' })
+    expect(withCua({ ...search, cua_route: cua(0.89) })).toMatchObject({ hint: 'search', reason: 'semantic-search' })
     expect(withCua({ ...search, cua_route: cua(0.99, 'other') })).toMatchObject({ hint: 'search', reason: 'semantic-search' })
     // 通用桌面操作被语义头判成低置信 tasks/projects 时归 desktop；高置信 navigate 保留。
     expect(withCua({ semantic: dimension('tasks', 0.73), cua_route: cua(0.99) }).hint).toBe('desktop')

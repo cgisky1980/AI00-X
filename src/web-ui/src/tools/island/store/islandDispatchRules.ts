@@ -103,13 +103,14 @@ function validDimension(result: JevHeadResult, labels: string[]): boolean {
 }
 
 /**
- * CUA 专用路由头：高置信（≥0.95）命中窗口操作时建议桌面操作，可覆盖语义头
- * 误判出的 search / 低置信 qa·clarify。真实检索等非窗口请求由 route 头自身否决。
+ * CUA 专用路由头：置信 ≥0.90 命中窗口/桌面任务时建议桌面操作，可覆盖语义头
+ * 误判出的 search / tasks·projects / 低置信 qa·clarify 等（v6 校准 @0.90 P0.958/R0.902）；
+ * 真实检索等非窗口请求由 route 头自身否决。
  */
 export function cuaRouteDecision(guess: TextIntent | undefined): JevDecision | undefined {
   const route = guess?.cua_route
   if (!route || route.label !== 'cua' || !validDimension(route, ['other', 'cua'])) return undefined
-  return confident(route.confidence, 0.95) ? { hint: 'desktop', reason: 'cua-route' } : undefined
+  return confident(route.confidence, 0.90) ? { hint: 'desktop', reason: 'cua-route' } : undefined
 }
 
 export type CuaActionLabel = 'read' | 'write' | 'control'
