@@ -294,6 +294,30 @@
     "statusSection": "WinRust 顶栏状态",
     "statusDescription": "检测本机 WinRust topbar 的安装、运行与配色写入情况。",
     "aboutSection": "关于此集成",
+    "actionsSection": "操作",
+    "actions": {
+      "install": "安装并启用",
+      "installing": "正在下载并安装…",
+      "try": "试用 15 分钟",
+      "trying": "正在启动试用…",
+      "pickLocal": "选择本地 WinRust.exe…",
+      "uninstall": "卸载并恢复系统任务栏",
+      "uninstalling": "正在卸载…",
+      "confirmUninstall": "确认卸载 WinRust topbar？系统任务栏会立即恢复。",
+      "confirm": "确认卸载",
+      "cancel": "取消",
+      "hint": "安装与卸载会触发 UAC 提权，并通过官方 WinRust.exe 完成。只安装 topbar 组件，不替换资源管理器。"
+    },
+    "messages": {
+      "installSuccess": "已安装 WinRust {{version}} 顶栏（topbar）。",
+      "installSuccessLocal": "已通过本地安装包安装 WinRust 顶栏（topbar）。",
+      "installFailed": "安装失败：{{message}}",
+      "uninstallSuccess": "已卸载 WinRust topbar，系统任务栏已恢复。",
+      "uninstallFailed": "卸载失败：{{message}}",
+      "tryStarted": "已启动 15 分钟试用：弹出 WinRust 试用提示框，点「确定」可提前结束。",
+      "tryFailed": "启动试用失败：{{message}}",
+      "pickFailed": "选择安装包失败：{{message}}"
+    },
     "rows": {
       "platform": "平台支持",
       "installed": "安装状态",

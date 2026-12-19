@@ -294,6 +294,30 @@
     "statusSection": "WinRust topbar status",
     "statusDescription": "Check whether WinRust topbar is installed, running, and writable for colour sync.",
     "aboutSection": "About this integration",
+    "actionsSection": "Actions",
+    "actions": {
+      "install": "Install and enable",
+      "installing": "Downloading and installing…",
+      "try": "Try for 15 minutes",
+      "trying": "Starting trial…",
+      "pickLocal": "Choose local WinRust.exe…",
+      "uninstall": "Uninstall and restore taskbar",
+      "uninstalling": "Uninstalling…",
+      "confirmUninstall": "Uninstall WinRust topbar? The Windows taskbar will be restored immediately.",
+      "confirm": "Uninstall",
+      "cancel": "Cancel",
+      "hint": "Install and uninstall raise a UAC prompt and run the official WinRust.exe. Topbar only; Windows Explorer stays the shell."
+    },
+    "messages": {
+      "installSuccess": "Installed WinRust {{version}} topbar.",
+      "installSuccessLocal": "Installed WinRust topbar from the local installer.",
+      "installFailed": "Install failed: {{message}}",
+      "uninstallSuccess": "WinRust topbar uninstalled; the Windows taskbar is back.",
+      "uninstallFailed": "Uninstall failed: {{message}}",
+      "tryStarted": "15-minute trial started: a WinRust trial dialog appeared; click OK to end it early.",
+      "tryFailed": "Failed to start trial: {{message}}",
+      "pickFailed": "Failed to pick installer: {{message}}"
+    },
     "rows": {
       "platform": "Platform",
       "installed": "Installed",

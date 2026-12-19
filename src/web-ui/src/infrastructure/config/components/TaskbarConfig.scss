@@ -11,6 +11,19 @@
     gap: var(--size-gap-2);
   }
 
+  &__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--size-gap-2);
+  }
+
+  &__confirm {
+    display: flex;
+    flex-direction: column;
+    gap: var(--size-gap-2);
+  }
+
   &__value {
     display: inline-flex;
     align-items: center;
