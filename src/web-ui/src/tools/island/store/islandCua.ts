@@ -1604,10 +1604,13 @@ function isFlakyTeacherLesson(item: TeacherLesson): boolean {
 /** 窗口脚本被远端加固/优化保存后解除教师卡失败暂停：给本地小模型再次接手的机会。 */
 function clearTeacherLessonFails(appId?: string) {
   if (!appId) return
+  // 专用脚本保存时，同进程的通用 inspect 教师卡（如 inspect-notepad）也一并解除暂停。
+  const savedApp = listWindowCliApps().find(item => item.id === appId)
+  const genericId = savedApp ? genericInspectIdFor(savedApp) : undefined
   const lessons = readTeacherLessons()
   let changed = false
   const next = lessons.map(item => {
-    if (item.appId !== appId) return item
+    if (item.appId !== appId && !(genericId && item.appId === genericId)) return item
     if (item.lastStudentFailAt === undefined && !(item.studentFails ?? 0)) return item
     changed = true
     const copy = { ...item }
@@ -2315,6 +2318,11 @@ function fastVerifyGroundedInspect(ticket: Ticket, trace: ExecutionTrace, output
   if (typeof args.command !== 'string' || args.command.trim() !== 'inspect') return undefined
   const grounded = inspectEvidenceSummary(output, finalObs.text)
   if (!grounded) return undefined
+  // 本地教师卡任务经 grounded inspect 快速验收通过时同样回写学生成功次数。
+  if (trace.teacherLessonId && trace.teacherCommand === 'inspect' && !trace.teacherHitMarked) {
+    markTeacherLessonHit(trace.teacherLessonId, Boolean(trace.localTextOnly))
+    trace.teacherHitMarked = true
+  }
   log.info(`cua fast verify grounded inspect hit: chars=${grounded.length}`)
   return { kind: 'verified', summary: grounded }
 }
@@ -2915,7 +2923,10 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       await syncWindowCliCatalogFromDisk()
     }
     if (ticketOf(sessionId)?.phase === 'stopped' || !ticketOf(sessionId)) return
-    const hardFailure = error || trace?.error || trace?.timeouts.at(-1)
+    // 已取得可核验证据时，忽略被本地收敛门拒绝的冗余工具调用残留错误（模型已改正并完成读取），
+    // 避免「本地已验证却仍判失败并重复交远端接管」。
+    const staleRejection = Boolean(evidence && trace?.error && /the user rejected tool/i.test(trace.error))
+    const hardFailure = error || (staleRejection ? undefined : trace?.error) || trace?.timeouts.at(-1)
     // 真正执行过写操作（只读观察不算动作）：只有代理自述或只读取不能算「已操作」。
     const acted = Boolean(trace?.tools.some(item => !observeTool.test(item.tool)))
     // 本轮正常结束、没有报错且确实执行了写操作，但自动验收没能从文字观察里核实
