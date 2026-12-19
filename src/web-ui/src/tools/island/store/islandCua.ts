@@ -2790,7 +2790,15 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           trace.localInspects = (trace.localInspects ?? 0) + 1
         } else if (localCommand && !isKnownWindowCliCommand(localCommand)) {
           void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
-          void dshSession.prompt(sessionId, `本地小模型模式没有命令「${localCommand}」：只调用任务书列出的 window_cli 命令；无法完成就停止并说明卡点。`, { mode: 'steer' }).catch(() => {})
+          // 1.7B 偶发把参数模板标记漏进命令名（实测 command="inspect<arg_key>query</arg_key><arg_value>显示"）：
+          // 只报「没有命令」会让模型就地放弃并凭印象作答（随后还要远端接管）；明确指出只填纯命令名并
+          // 让它按调用示例重试一次——重试走正常审批门（localInspects 未递增，仍允许一次）。
+          const expectedCommand = trace.teacherCommand || 'inspect'
+          const malformedCommand = /[<>]/.test(localCommand) || localCommand.startsWith('inspect')
+          const steer = malformedCommand
+            ? `命令名写错了：「${localCommand}」不是命令名，command 字段只填纯命令名（例如 ${expectedCommand}），不要带 <arg_key> 等标记；args 里的 query/pane 照抄任务书「调用示例」。请立即重新调用一次 window_cli，不要凭印象作答。`
+            : `本地小模型模式没有命令「${localCommand}」：只调用任务书列出的 window_cli 命令；无法完成就停止并说明卡点。`
+          void dshSession.prompt(sessionId, steer, { mode: 'steer' }).catch(() => {})
           return
         }
       }
