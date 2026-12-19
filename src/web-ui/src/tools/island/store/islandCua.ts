@@ -4539,8 +4539,14 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
           }
           break
         }
-        if (!/401|unauthorized/i.test(String(error))) break
-        await new Promise(resolve => setTimeout(resolve, 1200))
+        // 回归到引擎瞬时抖动（实测空闲后首个 session/create 偶发 60s 后 HTTP 502，重发即恢复）：
+        // 对 5xx/网络类错误退避重试，自愈引擎重启或代理瞬时不可用；401 仍快速重试。
+        const errorText = String(error)
+        const transient = /401|unauthorized|\b(502|503|504)\b|bad gateway|service unavailable|gateway timeout|econnreset|econnrefused|socket hang up|fetch failed|network/i.test(errorText)
+        if (!transient || attempt >= 2) break
+        const backoffMs = [2000, 5000][attempt] ?? 5000
+        log.warn(`cua session create retry ${attempt + 1}/2 in ${backoffMs}ms: ${errorText}`)
+        await new Promise(resolve => setTimeout(resolve, backoffMs))
       }
     }
   }
