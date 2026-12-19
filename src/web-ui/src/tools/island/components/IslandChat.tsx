@@ -2009,6 +2009,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在查询行情：${stock}` })
         const quote = await fetchQuote(stock)
         if (quote) {
+          emitRoutingTelemetry(routedText, { decision: 'qa', reason: 'stock', guess })
           const chosen: IntentGuess = { kind: 'qa', label: '行情', source: 'text', confidence: 1, probabilities: {} }
           const outcome = submit(baseDesk, text, source, { request: requestId, intent: chosen, semantic: true })
           const quoteSearch: SearchOutcome = {
@@ -2049,6 +2050,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // semantic=cancel）。不跑决策模型（本地 3s + 远端 8s 后仍落普通聊天），
       // 直接弹 ask 卡片请用户补齐；下一句补充按原请求接回并建成委托。
       if (hint === 'clarify' && result.reason === 'incomplete-action' && !pending && !materials.length) {
+        emitRoutingTelemetry(routedText, { decision: 'clarify', hint, reason: result.reason, guess })
         const question = `要办理「${text.trim()}」，还需要补充必要信息（例如时间、地点、对象）。请具体说明。`
         pendingClarify.current = { topicId: turn.topicId, base: text, question, hint: 'clarify' }
         showAskCard(turn.topicId, text, question)
@@ -2163,7 +2165,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         } else if (hint === 'navigate') {
           const url = navigationTarget(routedText, [...materialHints, ...materials.flatMap(item => item.files ?? [])])
           if (url) decision = { kind: 'navigate', url, steps: [] }
-          else return askToolSlot(turn.topicId, 'navigate', text, t('islandTasks.urlQuestion'))
+          else {
+            emitRoutingTelemetry(routedText, { decision: 'clarify', hint, reason: routeReason ?? 'navigate-url-missing', guess })
+            return askToolSlot(turn.topicId, 'navigate', text, t('islandTasks.urlQuestion'))
+          }
         } else if (hint === 'projects' || hint === 'tasks') {
           decision = { kind: hint, steps: [] }
         } else if (hint === 'desktop') {
@@ -2175,9 +2180,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           decision = { kind: 'delegate', steps: [] }
         } else if (hint === 'clarify') {
           const kind = clarificationSlot(guess, tasks.length, !!result.questionKey)
+          emitRoutingTelemetry(routedText, { decision: 'clarify', hint, reason: routeReason ?? 'clarification-slot', guess })
           const question = { followup: 'taskQuestion', navigate: 'urlQuestion', search: 'queryQuestion', file: 'targetQuestion' }[kind]
           return askToolSlot(turn.topicId, kind, text, t('islandTasks.' + question))
         } else if (hint === 'cancel') {
+          emitRoutingTelemetry(routedText, { decision: 'cancel', hint, reason: routeReason ?? 'cancel', guess })
           return clarify(t('islandTasks.requestCancelled'), turn.topicId)
         } else {
           // 本地没有语义证据（hint=model）且决策模型没给出结果：按普通问答处理，
