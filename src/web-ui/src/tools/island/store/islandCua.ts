@@ -1976,11 +1976,15 @@ function inspectEvidenceSummary(output: string, observationText: string): string
   const part = /已核验[:：]\s*([\s\S]+)$/.exec(output.trim())?.[1] ?? ''
   if (!part.trim()) return undefined
   const haystack = canonicalEvidence(observationText)
-  const fenced = [...part.matchAll(/`([^`]+)`/g)].map(match => match[1].trim()).filter(Boolean)
-  const candidates = fenced.length
-    ? fenced
-    : part.split(/[；;。\n]/).map(line => line.trim()).filter(line => Array.from(line).length >= 4)
+  const candidates: string[] = []
+  // 小模型有时把整段 UIA 贴在 ``` 代码块里，有时用单行反引号引一行；两种都提取。
+  for (const block of part.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) {
+    candidates.push(...block[1].split(/\r?\n/).map(line => line.trim()).filter(Boolean))
+  }
+  for (const inline of part.matchAll(/`([^`\n]+)`/g)) candidates.push(inline[1].trim())
+  candidates.push(...part.split(/[；;。\n]/).map(line => line.trim()).filter(line => Array.from(line).length >= 4))
   for (const candidate of candidates) {
+    if (!candidate) continue
     const canon = canonicalEvidence(candidate)
     if (canon.length >= 4 && haystack.includes(canon)) return candidate.slice(0, 200)
   }
