@@ -3905,22 +3905,37 @@ function apply(ctx, config) {
     try {
       ctx.tools.restrict(filter);
     } catch (error) {
-      // 引擎对**未知全局工具名**直接抛错，整条限制随之失效。（典型场景：
-      // 工人 deny 列表里带引擎全局工具名，而某个名字在本引擎版本不存在。）
-      // 降级为只 deny 本插件自己的工具——它们由根挂载全局注册，一定存在；
-      // 其余名字只能交给 persona 约束。
-      const own = (filter.deny ?? []).filter((t) => TOOL_NAMES.includes(t));
-      if (filter.allow === undefined && own.length > 0) {
-        try {
-          ctx.tools.restrict({ deny: own });
-          ctx.logger.warn(
-            `${name}: restrict narrowed to own tools (${error?.message ?? error})`
-          );
-          return;
-        } catch (retryError) {
-          ctx.logger.warn(`${name}: restrict failed (${retryError?.message ?? retryError})`);
-          return;
-        }
+      // 引擎对任一未知全局工具名会整条抛错（引擎版本差异、profile bundle 工具等）。
+      // 纯 deny 时改为逐项应用：存在的工具照常隐藏，不存在的名字跳过，不让整条限制失效。
+      if (filter.allow === undefined && Array.isArray(filter.deny) && filter.deny.length > 0) {
+        // 有些全局工具（浏览器/资源等插件）异步注册，preset 应用时可能尚未就位；
+        // 逐项应用并在前 ~1s 内重试未知名字，确保它们在首个请求前被隐藏。
+        const pending = new Set(filter.deny);
+        let round = 0;
+        const tryApply = () => {
+          for (const tool of [...pending]) {
+            try {
+              ctx.tools.restrict({ deny: [tool] });
+              pending.delete(tool);
+            } catch {
+              // 尚未注册或本引擎不存在：下一轮再试
+            }
+          }
+          if (pending.size === 0) {
+            if (round > 0) {
+              ctx.logger.info(`${name}: restrict applied after ${round} deferred round(s)`);
+            }
+            return;
+          }
+          if (round >= 8) {
+            ctx.logger.warn(`${name}: restrict skipped unknown tools (${[...pending].join(", ")})`);
+            return;
+          }
+          round += 1;
+          setTimeout(tryApply, round === 1 ? 50 : 150);
+        };
+        tryApply();
+        return;
       }
       // 未知工具名 / 全局注册尚未就位时引擎会抛错：按「不限制」降级，不阻断会话。
       ctx.logger.warn(`${name}: restrict failed (${error?.message ?? error})`);

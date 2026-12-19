@@ -3685,7 +3685,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
       // createWorkbenchPresetSession 内部还会 await dshEngine.ensureReady()（同样无总
       // 超时），外层再压一道上限；超时按目录认领已建会话，不留孤儿也不丢进度。
       sessionId = await withDeadline(
-        createWorkbenchPresetSession(sessionDir, 'island-cua', cuaModel, recoverCreate),
+        // 本地小模型用精简 preset：只挂 window_cli + 极简 persona，缩小提示词/工具 schema。
+        createWorkbenchPresetSession(sessionDir, localTextOnly ? 'island-cua-local' : 'island-cua', cuaModel, recoverCreate),
         240_000,
         'timeout: 创建界面代理会话超时。',
       )

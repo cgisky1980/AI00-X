@@ -89,6 +89,8 @@ function sanitize(schema) {
 const WINDOW_CLI_TOOL = 'window_cli'
 const WINDOW_CLI_SAVE_TOOL = 'window_cli_save_script'
 const WINDOW_VISION_TOOL = 'window_vision'
+/** 本地小模型模式：只暴露 window_cli，隐藏脚本/视觉工具以缩小工具 schema。 */
+const LOCAL_ONLY = process.env.AI00_CUA_LOCAL_ONLY === '1'
 let windowCli = null
 
 function windowCliTool() {
@@ -171,7 +173,7 @@ function windowVisionTool() {
 }
 
 function shapeTools() {
-  return [windowCliTool(), windowCliSaveTool(), windowVisionTool()]
+  return LOCAL_ONLY ? [windowCliTool()] : [windowCliTool(), windowCliSaveTool(), windowVisionTool()]
 }
 
 function writeOut(message) {
@@ -525,10 +527,26 @@ process.stdin.on('data', chunk => {
           continue
         }
         if (msg.params.name === WINDOW_CLI_SAVE_TOOL) {
+          if (LOCAL_ONLY) {
+            writeOut({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32602, message: 'local mode only supports window_cli' },
+            })
+            continue
+          }
           void handleWindowCliSaveMessage(msg)
           continue
         }
         if (msg.params.name === WINDOW_VISION_TOOL) {
+          if (LOCAL_ONLY) {
+            writeOut({
+              jsonrpc: '2.0',
+              id: msg.id,
+              error: { code: -32602, message: 'local mode only supports window_cli' },
+            })
+            continue
+          }
           void handleWindowVisionMessage(msg)
           continue
         }

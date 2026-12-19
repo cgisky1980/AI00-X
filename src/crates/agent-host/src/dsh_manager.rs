@@ -1332,6 +1332,45 @@ const ISLAND_CUA_DROPPED_PLUGIN_IDS: &[&str] = &[
     "delegation",
 ];
 
+/// 本地小模型岛内 CUA：只保留 cua-driver MCP（window_cli），
+/// 文件/命令/技能/办公等工具全部不挂，减少工具 schema 体积与误选工具。
+const ISLAND_CUA_LOCAL_DROPPED_PLUGIN_IDS: &[&str] = &[
+    "tool-goal",
+    "tool-fs",
+    "tool-fs-search",
+    "tool-skill",
+    "skill-filesystem",
+    "tool-todo",
+    "tool-subagent-control",
+    "tool-ask-user",
+    "tool-web",
+    "tool-pwsh",
+    "tool-bash",
+    "tool-office",
+    "delegation",
+];
+
+/// 本地小模型岛内 CUA 额外 deny 的 profile 级全局工具（受控浏览器 / 工作目录 / MCP 资源），
+/// 只留 window_cli；若 restrict 校验不认识其中某项，dsh-tools 会自动降级为仅 deny 自身工具。
+const ISLAND_CUA_LOCAL_EXTRA_DENIED: &[&str] = &[
+    "browser_click",
+    "browser_close",
+    "browser_eval",
+    "browser_fill",
+    "browser_navigate",
+    "browser_screenshot",
+    "browser_snapshot",
+    "working_directory",
+    "read_mcp_resource",
+    "list_mcp_resources",
+    "list_mcp_resource_templates",
+];
+
+/// 本地小模型岛内 CUA 的极简 persona：只做一次 ★ 推荐 window_cli 调用并引用回执。
+const ISLAND_CUA_LOCAL_PERSONA: &str = r#"You are Ai00-X's local Computer Use operator. Use ONLY mcp__cua_driver__window_cli.
+Call the ★ recommended window_cli command in the task brief ONCE with args extracted from the user instruction (never empty {}); do not write scripts, do not call inspect, do not call window_vision, and do not call any other tool.
+After the tool returns, reply concisely in the user's language quoting the returned text, and end with a separate line "已核验：" followed by the quote. If the command fails, follow the brief's retry/stop rule; never send messages or type text unless the user explicitly asked."#;
+
 /// 岛内 CUA 的 operator persona：先观察、单步操作、复读证据，不规划不派发。
 ///
 /// P1.7：静态规则全部下沉到这里（编译期常量，每轮只发一次），用户消息里的任务书
@@ -1361,6 +1400,8 @@ enum WorkbenchFlavor {
     Quick,
     /// 岛内 Computer Use：Cua Driver MCP + 受控浏览器，直接操作界面。
     IslandCua,
+    /// 岛内 Computer Use 本地小模型：只挂 Cua Driver MCP 与精简 persona，缩小提示词与工具 schema。
+    IslandCuaLocal,
 }
 
 /// 工作台 preset 变体：插件链一致，只有行 id / preset id / 顺序 / 工具裁剪不同。
@@ -1381,6 +1422,13 @@ impl<'a> WorkbenchPresetSpec<'a> {
             WorkbenchFlavor::Task => Some(WORKBENCH_TASK_DENIED_TOOLS.to_vec()),
             WorkbenchFlavor::Quick => Some(quick_denied_tools()),
             WorkbenchFlavor::IslandCua => Some(AI00_TOOL_NAMES.to_vec()),
+            WorkbenchFlavor::IslandCuaLocal => Some(
+                AI00_TOOL_NAMES
+                    .iter()
+                    .copied()
+                    .chain(ISLAND_CUA_LOCAL_EXTRA_DENIED.iter().copied())
+                    .collect(),
+            ),
         }
     }
 
@@ -1390,6 +1438,7 @@ impl<'a> WorkbenchPresetSpec<'a> {
             WorkbenchFlavor::Task => WORKBENCH_TASK_DROPPED_PLUGIN_IDS,
             WorkbenchFlavor::Quick => WORKBENCH_QUICK_DROPPED_PLUGIN_IDS,
             WorkbenchFlavor::IslandCua => ISLAND_CUA_DROPPED_PLUGIN_IDS,
+            WorkbenchFlavor::IslandCuaLocal => ISLAND_CUA_LOCAL_DROPPED_PLUGIN_IDS,
         }
     }
 }
@@ -1451,7 +1500,19 @@ fn build_workbench_preset_row(worker_defs: &[WorkerDef]) -> Result<String, Strin
             flavor: WorkbenchFlavor::IslandCua,
         },
     )?;
-    Ok(format!("{workbench}{task}{quick}{island_cua}"))
+    let island_cua_local = build_workbench_preset_row_from_standard(
+        &text,
+        worker_defs,
+        &WorkbenchPresetSpec {
+            row_id: "preset-island-cua-local",
+            preset_id: "island-cua-local",
+            order: 6,
+            flavor: WorkbenchFlavor::IslandCuaLocal,
+        },
+    )?;
+    Ok(format!(
+        "{workbench}{task}{quick}{island_cua}{island_cua_local}"
+    ))
 }
 
 fn build_workbench_preset_row_from_standard(
@@ -1497,6 +1558,7 @@ fn build_workbench_preset_row_from_standard(
                 plugin["config"]["prefix"] = serde_yaml::Value::from(match spec.flavor {
                     WorkbenchFlavor::Quick => WORKBENCH_QUICK_PERSONA,
                     WorkbenchFlavor::IslandCua => ISLAND_CUA_PERSONA,
+                    WorkbenchFlavor::IslandCuaLocal => ISLAND_CUA_LOCAL_PERSONA,
                     _ => WORKBENCH_ORCHESTRATOR_PERSONA,
                 });
             }
@@ -1536,7 +1598,7 @@ fn build_workbench_preset_row_from_standard(
     // 快速问答不派子代理，整组不挂。
     if !matches!(
         spec.flavor,
-        WorkbenchFlavor::Quick | WorkbenchFlavor::IslandCua
+        WorkbenchFlavor::Quick | WorkbenchFlavor::IslandCua | WorkbenchFlavor::IslandCuaLocal
     ) {
         for def in worker_defs {
             let id_suffix: String = def
@@ -1559,7 +1621,10 @@ fn build_workbench_preset_row_from_standard(
             plugins.push(serde_yaml::Value::Mapping(row));
         }
     }
-    if spec.flavor == WorkbenchFlavor::IslandCua {
+    if matches!(
+        spec.flavor,
+        WorkbenchFlavor::IslandCua | WorkbenchFlavor::IslandCuaLocal
+    ) {
         // 只挂到岛内 CUA 会话：Cua Driver（独立 Rust 驱动，stdio MCP）负责用户
         // 当前窗口/原生应用，受控浏览器负责需要导航/表单的网页任务。
         // 直连 cua-driver 会暴露 63 个工具（精简 schema 仍约 39k tokens），32k
@@ -1575,11 +1640,17 @@ fn build_workbench_preset_row_from_standard(
                 if node.is_empty() {
                     log::warn!("[DshManager] node not found; island CUA cua-driver proxy disabled");
                 } else {
+                    let env: &[(&str, &str)] = if spec.flavor == WorkbenchFlavor::IslandCuaLocal {
+                        &[("AI00_CUA_LOCAL_ONLY", "1")]
+                    } else {
+                        &[]
+                    };
                     plugins.push(mcp_preset_row(
                         "mcp-bridge-cua-driver",
                         "cua_driver",
                         &node,
                         &[proxy, command, "mcp".to_string()],
+                        env,
                     ));
                 }
             } else {
@@ -1591,6 +1662,7 @@ fn build_workbench_preset_row_from_standard(
                     "cua_driver",
                     &command,
                     &["mcp".to_string()],
+                    &[],
                 ));
             }
         } else {
@@ -1599,7 +1671,10 @@ fn build_workbench_preset_row_from_standard(
         // 受控浏览器：默认走宿主直接 CDP（@ai00-x/dsh-browser），没有
         // npx → node → CLI → CDP 的多跳，也不需要用户装 npm 包；
         // AI00_X_CDP_BROWSER=0 时回退 Playwright MCP（保留一个发布周期的兜底）。
-        if cdp_browser_enabled() {
+        // 本地小模型只做 window_cli 复用，不挂浏览器工具以缩小提示词。
+        if spec.flavor == WorkbenchFlavor::IslandCuaLocal {
+            // skip browser plugin rows
+        } else if cdp_browser_enabled() {
             plugins.push(bundled_plugin_row("ai00-x-browser", "@ai00-x/dsh-browser"));
         } else if let Some(command) = resolve_command("npx") {
             plugins.push(mcp_preset_row(
@@ -1612,6 +1687,7 @@ fn build_workbench_preset_row_from_standard(
                     "--browser".to_string(),
                     "chrome".to_string(),
                 ],
+                &[],
             ));
         } else {
             log::warn!("[DshManager] npx not found; island CUA Playwright MCP disabled");
@@ -1674,6 +1750,7 @@ fn mcp_preset_row(
     server_name: &str,
     command: &str,
     args: &[String],
+    env: &[(&str, &str)],
 ) -> serde_yaml::Value {
     let mut config = serde_yaml::Mapping::new();
     config.insert("serverName".into(), server_name.into());
@@ -1686,6 +1763,13 @@ fn mcp_preset_row(
             .collect::<Vec<_>>()
             .into(),
     );
+    if !env.is_empty() {
+        let mut map = serde_yaml::Mapping::new();
+        for (key, value) in env {
+            map.insert((*key).into(), (*value).into());
+        }
+        config.insert("env".into(), serde_yaml::Value::Mapping(map));
+    }
     let mut row = serde_yaml::Mapping::new();
     row.insert("id".into(), row_id.into());
     row.insert("name".into(), "@deepseek-ai/dsh-mcp-client".into());
