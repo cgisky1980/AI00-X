@@ -63,7 +63,7 @@ import { askKeyOf, useIslandAskStore } from '../store/islandAskStore'
 import { readIslandDraft, submitIslandAnswer } from '../store/islandAskApi'
 import { matchIslandAsk } from '../store/islandAskMatcher'
 import { mentionedAppLabel } from '../store/islandDispatchRules'
-import { isWindowCliControlInstruction } from '../store/windowCliCatalog'
+import { inferWindowCliIntent, isWindowCliControlInstruction } from '../store/windowCliCatalog'
 import { getIslandAskQueue, type IslandAsk } from './IslandQuestion'
 import {
   answerIslandCua,
@@ -138,6 +138,13 @@ function shouldDropStopSpeech(text: string, facets: IslandFacets): boolean {
 }
 /** 明确在问时间/日期/时差的口令；其余点名应用且带 CUA 动作头的指令即使含「现在/多少」也不按时钟问答处理。 */
 const CLOCK_ASK_RE = /(几点|点钟|时间|日期|星期|周几|礼拜|几号|多久|时差|今天|明天|昨天|今年|剩余|还剩)/
+
+/** 点名已知应用且自带正文（冒号/引号）/写意图/控制动作：属于桌面窗口操作，不是聊天或长期偏好。 */
+function isAppWindowDirective(text: string): boolean {
+  if (!mentionedAppLabel(text)) return false
+  if (/[：:]\s*\S/.test(text) || /[「『“"]\S+[」』”"]/.test(text)) return true
+  return inferWindowCliIntent(text) === 'write' || isWindowCliControlInstruction(text)
+}
 
 interface CandidateAnswer {
   askKey: string
@@ -1733,6 +1740,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     ])
     let facets = rawFacets
     if (shouldDropStopSpeech(text, facets)) facets = { ...facets, control: 'none' }
+    // 点名应用且明确是窗口操作的指令（如「在记事本里记下：…」）不应被 facets 误判为长期记忆偏好：
+    // preference=explicit 会在路由前静默保存并吞掉指令（实测这句没有任何路由/遥测记录）。
+    if (facets.preference !== 'none' && isAppWindowDirective(text)) facets = { ...facets, preference: 'none' }
     currentFacets.current = facets
     if (!dest?.startsWith('ask:')) {
       const slot = preferenceQuestion(text)
