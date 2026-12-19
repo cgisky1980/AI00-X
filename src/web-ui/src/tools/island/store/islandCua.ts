@@ -37,7 +37,7 @@ import {
 } from './islandCuaPolicy'
 import {
   GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent,
-  isGenericInspectApp, isKnownWindowCliCommand, isSharedWindowHost, listWindowCliApps, profileWindowScope, syncWindowCliOverrides,
+  isGenericInspectApp, isKnownWindowCliCommand, isSharedWindowHost, isWindowCliControlInstruction, listWindowCliApps, profileWindowScope, syncWindowCliOverrides,
   type WindowCliAppInfo,
 } from './windowCliCatalog'
 
@@ -1709,7 +1709,7 @@ function clearTeacherLessonFails(appId?: string) {
 
 /** 为任务书挑 2 条最相关的教师示范（零额外模型调用，纯本地检索）。 */
 function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, actionHint?: 'read' | 'write' | 'control'): string {
-  const intent = actionHint === 'write' ? 'write' : actionHint === 'control' ? 'control' : actionHint === 'read' ? 'read' : inferWindowCliIntent(instruction)
+  const intent = teacherLessonModeFor(instruction, actionHint)
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
     const spec = app.commands.find(command => command.name === item.command)
@@ -2156,6 +2156,9 @@ function inspectEvidenceSummary(output: string, observationText: string): string
     }
     for (const inline of source.matchAll(/`([^`\n]+)`/g)) candidates.push(inline[1].trim())
     if (sentences) {
+      // 小模型有时不用反引号而用「」/“”引用界面原文（如「已核验：inspect 返回显示控件为「显示为 0」」）：
+      // 这些也是显式引文，仍要求逐字命中 UIA 回执且长度足够才采信。
+      for (const quoted of source.matchAll(/[「『“"]([^」』”"\n]{2,80})[」』”"]/g)) candidates.push(quoted[1].trim())
       candidates.push(...source.split(/[；;。\n]/).map(line => line.trim()).filter(line => Array.from(line).length >= 4))
     }
   }
@@ -2383,6 +2386,17 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
       ? args.args as Record<string, unknown>
       : {}
     const sent = typeof inner.text === 'string' ? inner.text.trim() : ''
+    // 无文本参数的写/导航脚本（如点击「清除」按钮 clear-calculator）：写操作已经过审批门，
+    // 回执非空且首行无失败提示即可本地快速验收，不再让验收模型兜底。
+    if (!sent && !/<[A-Za-z_][\w]*>/.test(spec.usage)
+      && !/未找到|没有找到|缺少|失败|错误|异常|invalid|error/i.test(String(parsed.header))) {
+      const receipt = finalObs.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+      if (!receipt.length) return undefined
+      markTeacherLessonHit(lesson.id, Boolean(trace.localTextOnly))
+      trace.teacherHitMarked = true
+      log.info(`cua fast verify hit: app=${app.id} command=${command} kind=write-noarg student=${Boolean(trace.localTextOnly)}`)
+      return { kind: 'verified', summary: receipt.join(' ').slice(0, 200) }
+    }
     if (!sent || !finalObs.text.includes(sent)) return undefined
     const lines = finalObs.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
     // 聊天发送类脚本返回带「：」的复读确认行；通用输入脚本返回写入后的 UIA 树（含 value="…" 等正文），
@@ -3485,9 +3499,10 @@ function teacherMatchText(text: string, freeText: boolean): string {
 function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, context = '', mode: 'read' | 'write' | 'control' = 'read', looseInspect = false): TeacherLesson | undefined {
   // 写命令脚本按设计不跑自测（app.verified 可能为 false），但教师卡只在远端验收成功后登记，
   // 因此以「同应用/同命令教师卡存在」为准，写操作仍由审批门把关。
-  // control（点击/滚动类导航任务）只复用 risk=navigate 的教师课程，避免被通用 inspect 只读课程抢走。
+  // control（点击/滚动类控制任务）复用 navigate/write 非只读课程，避免被通用 inspect 只读课程抢走；
+  // write 风险命令仍由审批门把关。
   const riskAllowed = (risk: string) =>
-    mode === 'write' ? risk === 'write' : mode === 'control' ? risk === 'navigate' : risk !== 'write'
+    mode === 'write' ? risk === 'write' : mode === 'control' ? risk !== 'read' : risk !== 'write'
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
     const spec = app.commands.find(command => command.name === item.command)
@@ -3554,10 +3569,20 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
  * 路由快速通道：文本是否强匹配某个已自测窗口脚本的教师示范（只读/导航任务）。
  * 命中时可直接按桌面操作路由，省去一次远端决策模型往返（Skydive 式本地快速路由）。
  */
+export type TeacherLessonMode = 'read' | 'write' | 'control'
+
+/** 按 JEV action 优先，其次指令语义（写文本 / 点击控制 / 只读）选择教师课程类型。 */
+export function teacherLessonModeFor(instruction: string, action?: CuaHeadsHint['action'] | TeacherLessonMode): TeacherLessonMode {
+  if (action === 'write' || action === 'control' || action === 'read') return action
+  if (inferWindowCliIntent(instruction) === 'write') return 'write'
+  if (isWindowCliControlInstruction(instruction)) return 'control'
+  return 'read'
+}
+
 export function matchDesktopTeacherLesson(
   text: string,
   context = '',
-  mode: 'read' | 'write' | 'control' = 'read',
+  mode: TeacherLessonMode = 'read',
 ): { appId: string; appName: string; command: string } | undefined {
   const trimmed = (text ?? '').trim()
   if (!trimmed) return undefined
@@ -3619,13 +3644,7 @@ async function resolveIslandCuaModel(
       // 按 JEV action 选择同类教师卡：读任务用只读/导航课程，写任务用已验证写命令课程
       // （写命令仍必须经过用户审批，审批通知展示实际 chat/text 参数；本地失败会暂停课程并交远端接管）。
       // JEV action 有值时以它为准；缺失/低置信时退回指令意图，写指令不会误匹配只读 inspect 课程。
-      const teacherMode: 'read' | 'write' | 'control' = cuaAction === 'write'
-        ? 'write'
-        : cuaAction === 'control'
-          ? 'control'
-          : cuaAction === 'read'
-            ? 'read'
-            : inferWindowCliIntent(instruction) === 'write' ? 'write' : 'read'
+      const teacherMode = teacherLessonModeFor(instruction, cuaAction)
       const lesson = cliApp ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext, teacherMode, true) : undefined
       // 新课程允许小模型试一次；失败会记入教师卡暂停自动接手，直到远端加固/优化脚本保存后解除。
       if (cliApp && lesson) {
@@ -4396,13 +4415,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const cliIntentHint = jevAction === 'read' ? 'read' : jevAction === 'write' ? 'write' : undefined
   // 教师卡命中当前任务时，推荐命令优先取教师示范里的已验证命令（避免按词面猜错命令）。
   // JEV action 头判为写任务时跳过只读/导航教师示范，避免把读命令推荐给写任务。
-  const teacherMode: 'read' | 'write' | 'control' = jevAction === 'write'
-    ? 'write'
-    : jevAction === 'control'
-      ? 'control'
-      : jevAction === 'read'
-        ? 'read'
-        : inferWindowCliIntent(text) === 'write' ? 'write' : 'read'
+  const teacherMode = teacherLessonModeFor(text, jevAction)
   const matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, recentTopicContext, teacherMode, true) : undefined
   const windowCliNote = formatWindowCliNote(
     context.processName,

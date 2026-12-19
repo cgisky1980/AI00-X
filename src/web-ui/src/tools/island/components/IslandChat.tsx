@@ -71,6 +71,7 @@ import {
   startIslandCua,
   stopIslandCua,
   subscribeIslandCuaNarration,
+  teacherLessonModeFor,
   warmIslandCuaSessionOnOpen,
 } from '../store/islandCua'
 
@@ -2092,8 +2093,8 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const topicUsers = (useIslandTopicStore.getState().getTopic(turn.topicId)?.messages ?? [])
           .filter(item => item.role === 'user')
         const previousUserText = topicUsers.length >= 2 ? (topicUsers.at(-2)?.text ?? '') : ''
-        // 按 JEV action 头选择同类教师卡：写任务只匹配写命令示范，控制任务只匹配 navigate 示范，读任务只匹配只读/导航示范。
-        const teacherMode = cuaHint.action === 'write' ? 'write' : cuaHint.action === 'control' ? 'control' : 'read'
+        // 按 JEV action 头（缺失时按指令语义）选择同类教师卡：写/控制/只读不混用。
+        const teacherMode = teacherLessonModeFor(text, cuaHint.action)
         const teacherHit = matchDesktopTeacherLesson(text, previousUserText, teacherMode)
         if (teacherHit) {
           noteDecisionLatency(performance.now() - routeStarted)

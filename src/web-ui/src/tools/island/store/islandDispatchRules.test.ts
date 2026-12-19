@@ -3,7 +3,7 @@ import {
   allowChatSearch, clarificationSlot, cuaHeadsHint, islandEngineModel, isLocalEngineModel, matchWindowsByMention, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 import {
-  GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, isGenericInspectApp, profileWindowScope, syncWindowCliOverrides,
+  GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, isGenericInspectApp, isWindowCliControlInstruction, profileWindowScope, syncWindowCliOverrides,
 } from './windowCliCatalog'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -419,5 +419,13 @@ describe('通用 inspect 教师应用', () => {
     expect(note).toContain('<从用户指令提取text>')
     expect(note).not.toContain('"<文本>"')
     expect(note).toContain('写操作，需要你确认')
+  })
+
+  it('点击/清除/滚动类指令识别为控制任务，写文本与只读不误判', () => {
+    expect(isWindowCliControlInstruction('在计算器里点一下清除按钮')).toBe(true)
+    expect(isWindowCliControlInstruction('把页面往下滚动')).toBe(true)
+    expect(isWindowCliControlInstruction('在记事本里输入这行字：你好')).toBe(false)
+    expect(isWindowCliControlInstruction('看看系统设置现在显示了什么')).toBe(false)
+    expect(isWindowCliControlInstruction('不要清空列表，只读查看')).toBe(false)
   })
 })
