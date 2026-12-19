@@ -31,7 +31,7 @@ export interface WindowCliStats {
 
 export type WindowCliIntent = 'write' | 'read' | 'unknown'
 
-const WRITE_INTENT_RE = /发送|发出|发条|发个|发给|发一句|回复|输入|填入|打字|提交|发布|留言|评论|上传|删除|撤回/
+const WRITE_INTENT_RE = /发送|发出|发条|发个|发给|发一句|回复|输入|填入|打字|提交|发布|留言|评论|上传|删除|撤回|写下|写上|写入|记下|改成|改为|替换为|覆盖/
 const READ_INTENT_RE = /查看|读取|看看|看一下|看下|找一下|找到|消息|聊天记录|未读|内容|列表|最近|最新|说了什么|聊了/
 /** 点击/滚动/切换等导航控制动作（非写文本，也不该被通用只读 inspect 课程抢走）。 */
 const CONTROL_INTENT_RE = /(?:点一下|点击|按一下|按下|单击|双击|滚动|清除|清空|清掉|擦掉|擦除|抹掉|抹除|重置|选中|展开|收起|切换|最大化|最小化|拖动|拖到)/
@@ -53,7 +53,7 @@ export function inferWindowCliIntent(instruction: string): WindowCliIntent {
   // 先剔除「只读/不要发送/别输入」等否定约束，避免「只读，不要发送任何消息」被误判成写任务。
   const cleaned = text
     .replace(/只读/g, ' ')
-    .replace(/(?:不要|别|不用|禁止|勿)\s*(?:发送|发出|发消息|回复|输入|填入|提交|发布|上传|删除|撤回)[^，。；,;.\n]*/g, ' ')
+    .replace(/(?:不要|别|不用|禁止|勿)\s*(?:发送|发出|发消息|回复|输入|填入|提交|发布|上传|删除|撤回|写下|写上|写入|记下|改成|改为|替换为|覆盖)[^，。；,;.\n]*/g, ' ')
   if (WRITE_INTENT_RE.test(cleaned)) return 'write'
   if (READ_INTENT_RE.test(cleaned) || /只读/.test(text)) return 'read'
   return 'unknown'

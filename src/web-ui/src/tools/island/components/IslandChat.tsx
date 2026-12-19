@@ -136,6 +136,8 @@ function shouldDropStopSpeech(text: string, facets: IslandFacets): boolean {
   if (STOP_SPEECH_WORD_RE.test(text)) return false
   return Boolean(mentionedAppLabel(text)) || text.includes('窗口') || isWindowCliControlInstruction(text)
 }
+/** 明确在问时间/日期/时差的口令；其余点名应用且带 CUA 动作头的指令即使含「现在/多少」也不按时钟问答处理。 */
+const CLOCK_ASK_RE = /(几点|点钟|时间|日期|星期|周几|礼拜|几号|多久|时差|今天|明天|昨天|今年|剩余|还剩)/
 
 interface CandidateAnswer {
   askKey: string
@@ -1994,8 +1996,19 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     const semanticAction = ['desktop', 'delegate', 'navigate'].includes(guess?.semantic?.label ?? '') ||
       Boolean(cuaRouteDecision(guess, routedText))
     const cuaHint = cuaHeadsHint(guess)
-    const pageSummary = facets.pageSummary && !semanticAction
-    if (facets.pageSummary && semanticAction) {
+    const appWindowAction = Boolean(mentionedAppLabel(text)) && Boolean(cuaHint.action)
+    // 本地 facets 会把带「现在/多少」的窗口读数误判成时间问题（实测「计算器屏幕上当前显示的数是多少」
+    // 被判 clockQuestion，提前走 qa 问答进不了 CUA）；点名应用且有明确 CUA 动作时以窗口任务为准。
+    if (facets.clockQuestion && appWindowAction && !CLOCK_ASK_RE.test(text)) {
+      facets = { ...facets, clockQuestion: false }
+      currentFacets.current = facets
+    }
+    // 点名已知应用且 JEV 动作头给出明确读/写/控制动作时，「网页总结」多是小模型 facets 误判
+    // （实测「资源管理器现在都展示了哪些项目」被判网页总结，在路由前就短路成问答、进不了 CUA）；
+    // 不在此提前返回，交给后续教师卡/语义路由按窗口任务处理。
+    const appActionSummary = facets.pageSummary && appWindowAction
+    const pageSummary = facets.pageSummary && !semanticAction && !appActionSummary
+    if (facets.pageSummary && (semanticAction || appActionSummary)) {
       currentFacets.current = { ...currentFacets.current, pageSummary: false }
     }
     // 天气问题直接查数据源：网页检索对海外/小城市天气常常只有栏目页（实测墨尔本）。

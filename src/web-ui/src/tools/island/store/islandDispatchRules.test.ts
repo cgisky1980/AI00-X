@@ -3,7 +3,7 @@ import {
   allowChatSearch, clarificationSlot, cuaHeadsHint, islandEngineModel, isLocalEngineModel, matchWindowsByMention, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 import {
-  GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, isGenericInspectApp, isWindowCliControlInstruction, profileWindowScope, syncWindowCliOverrides,
+  GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent, isGenericInspectApp, isWindowCliControlInstruction, profileWindowScope, syncWindowCliOverrides,
 } from './windowCliCatalog'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -433,5 +433,13 @@ describe('通用 inspect 教师应用', () => {
     expect(isWindowCliControlInstruction('在记事本里输入这行字：你好')).toBe(false)
     expect(isWindowCliControlInstruction('看看系统设置现在显示了什么')).toBe(false)
     expect(isWindowCliControlInstruction('不要清空列表，只读查看')).toBe(false)
+  })
+
+  it('写下/写入等写文本说法识别为写意图，否定约束仍按只读处理', () => {
+    expect(inferWindowCliIntent('在记事本里写下：第二十轮测试')).toBe('write')
+    expect(inferWindowCliIntent('在记事本里写入第二十轮测试')).toBe('write')
+    expect(inferWindowCliIntent('把记事本内容改成：第二十轮测试')).toBe('write')
+    expect(inferWindowCliIntent('不要写入任何内容，只读查看')).toBe('read')
+    expect(inferWindowCliIntent('看看记事本里写了什么')).toBe('read')
   })
 })

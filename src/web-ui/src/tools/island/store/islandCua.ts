@@ -1662,6 +1662,10 @@ function markTeacherLessonHit(lessonId: string, student: boolean) {
 function markTeacherLessonFail(trace: ExecutionTrace) {
   if (!trace.teacherLessonId || trace.teacherFailMarked) return
   trace.teacherFailMarked = true
+  // 没有任何成功的 window_cli 调用（如本地模型输出了畸形工具参数被审批门拒绝）属于模型侧
+  // 格式失败，不是教师课程失效：不记学生失败，避免把高命中课程暂停（实测 r25 一次畸形
+  // inspect 参数把 19 次命中的记事本课程暂停，迫使远端接管）。真实执行失败仍按原逻辑累计。
+  if (!trace.observations.some(item => item.sample?.ok)) return
   const lessons = readTeacherLessons()
   const index = lessons.findIndex(item => item.id === trace.teacherLessonId)
   if (index < 0) return
@@ -3503,7 +3507,7 @@ function teacherMatchText(text: string, freeText: boolean): string {
   const beforeColon = colon > 0 ? trimmed.slice(0, colon).trim() : trimmed
   const quote = beforeColon.search(/[「『“"]/)
   const withoutQuote = quote > 0 ? beforeColon.slice(0, quote).trim() : beforeColon
-  const verb = /^(.*?(?:输入|键入|填入|写上|打字|发一句|回复))/.exec(withoutQuote)
+  const verb = /^(.*?(?:输入|键入|填入|写上|写下|写入|打字|发一句|回复))/.exec(withoutQuote)
   return verb ? verb[1].trim() : withoutQuote
 }
 
@@ -3545,6 +3549,16 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     })
     .map(item => item.command))
   const singleControlApp = mode === 'control' && controlCommands.size === 1
+  // 应用只有一个写命令（如记事本 input-text）且本轮指令自带写入正文（冒号/引号后的内容）时，
+  // 写类口语改写（如「在记事本里写下：…」相对旧示范「输入这行字：…」）可宽松复用，仍走写审批。
+  const writeCommands = new Set(lessons
+    .filter(item => {
+      const spec = app.commands.find(command => command.name === item.command)
+      return spec && spec.risk === 'write'
+    })
+    .map(item => item.command))
+  const singleWriteApp = mode === 'write' && writeCommands.size === 1
+  const hasInlinePayload = /[：:]\s*\S/.test(instruction) || /[「『“"]\S+[」』”"]/.test(instruction)
   const haystack = canonicalEvidence(`${instruction}\n${context}`)
   if (!haystack) return undefined
   const contextKeywords = extractIntentKeywords(context, 60)
@@ -3585,7 +3599,9 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     const looseReadHit = looseInspect && singleReadApp && spec.risk === 'read' && noArgCommand
     // 应用只有一个非只读控制命令时，控制类口语改写（如「把计算器清空」）同样宽松复用。
     const looseControlHit = looseInspect && singleControlApp && spec.risk !== 'read' && noArgCommand
-    if (!looseInspectHit && !looseReadHit && !looseControlHit &&
+    // 应用只有一个写命令且指令自带写入正文时，写类口语改写同样宽松复用（仍走写审批）。
+    const looseWriteHit = looseInspect && singleWriteApp && spec.risk === 'write' && hasInlinePayload
+    if (!looseInspectHit && !looseReadHit && !looseControlHit && !looseWriteHit &&
       (names.length > 0 ? !nameHit : !(overlap >= 2 || (shortTask && contextOverlap >= 2)))) continue
     // 当前指令带示范之外的额外约束（指定发送者/数量/操作内容等）时，不要拿旧课程硬套；
     // 短追问（关键词很少，如「再看一下」）依赖上下文沿用示范，不做此项收紧。
@@ -3593,7 +3609,7 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     const extraLesson = lessonKeywords.filter(token => !hitKeyword(taskKeywords, token))
     // 通用 inspect 只是只读 UIA 查询，语义由本地模型按返回内容作答；同类任务允许沿用教师 query，
     // 无必填参数（usage 不含 <arg>）的只读/导航脚本同样不依赖具体措辞，疑问句改写不应阻止复用。
-    const lenientLesson = isGenericInspectApp(app) || lesson.command === 'inspect' || noArgCommand
+    const lenientLesson = isGenericInspectApp(app) || lesson.command === 'inspect' || noArgCommand || looseWriteHit
     if (!lenientLesson && taskKeywords.length >= 4 && extraCurrent.length + extraLesson.length > 3) continue
     // 短追问（如「再看一下」）优先最近用过的示范，重复上一轮的命令；完整任务按命中/使用/学生成功加权。
     const score = shortTask
