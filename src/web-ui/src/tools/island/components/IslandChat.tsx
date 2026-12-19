@@ -71,6 +71,7 @@ import {
   startIslandCua,
   stopIslandCua,
   subscribeIslandCuaNarration,
+  warmIslandCuaSessionOnOpen,
 } from '../store/islandCua'
 
 
@@ -457,6 +458,10 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   // 岛打开即预热本地 RWKV 意图模型（只触发后台加载，失败静默）。
   useEffect(() => {
     if (visible && isTauri()) void invoke('jev_warmup').catch(() => {})
+  }, [visible])
+  // 岛打开即后台预热下一轮本地 CUA 会话（已有教师卡时），隐藏引擎/会话冷启动耗时。
+  useEffect(() => {
+    if (visible && isTauri()) warmIslandCuaSessionOnOpen()
   }, [visible])
   const historyLog = useRef<HTMLDivElement>(null)
   const historyDrag = useRef<{ y: number; top: number } | null>(null)

@@ -169,6 +169,24 @@ function scheduleWarmCuaSession(preset: string, model?: string) {
   warmCuaSessions.set(key, { createdAt: Date.now(), promise })
 }
 
+let warmOnOpenPending = false
+
+/**
+ * 用户打开灵动岛对话时后台预热本地 CUA 会话：把引擎就绪与 session/create 的
+ * ~20s 冷启动藏到用户打开面板后到开口/输入完成之间的间隙；只在已有教师卡
+ * （说明用过 CUA 教学复用）时触发，失败静默，下一轮任务仍可正常创建。
+ */
+export function warmIslandCuaSessionOnOpen() {
+  if (warmOnOpenPending || !readTeacherLessons().length) return
+  if (warmCuaSessions.has(warmCuaKey('island-cua-local', 'local'))) return
+  warmOnOpenPending = true
+  void withDeadline(invoke('dsh_ensure_ready'), 120_000, 'timeout: 预热界面代理引擎超时。')
+    .catch(() => undefined)
+    .then(() => { scheduleWarmCuaSession('island-cua-local', 'local') })
+    .catch(() => undefined)
+    .finally(() => { warmOnOpenPending = false })
+}
+
 function takeWarmCuaSession(preset: string, model?: string): Promise<{ sessionId: string; cwd: string }> | undefined {
   const key = warmCuaKey(preset, model)
   const entry = warmCuaSessions.get(key)
