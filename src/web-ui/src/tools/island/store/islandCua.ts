@@ -1568,16 +1568,33 @@ function markTeacherLessonFail(trace: ExecutionTrace) {
   log.info(`cua teacher lesson student fail: app=${current.appId} command=${current.command} studentFails=${fails}`)
 }
 
+/** 教师卡学生复用转化率：有成功/失败记录时按比例，没数据时给中性 0.5。 */
+function teacherLessonConversion(item: TeacherLesson): number {
+  const ok = item.studentHits ?? 0
+  const fail = item.studentFails ?? 0
+  if (ok + fail <= 0) return 0.5
+  return ok / (ok + fail)
+}
+
+/** 低转化课程（累计失败 ≥3 且成功率 <1/3）：不再自动接手/示范，等远端加固清零失败记录后再给机会。 */
+function isFlakyTeacherLesson(item: TeacherLesson): boolean {
+  const fail = item.studentFails ?? 0
+  return fail >= 3 && teacherLessonConversion(item) < 0.34
+}
+
 /** 窗口脚本被远端加固/优化保存后解除教师卡失败暂停：给本地小模型再次接手的机会。 */
 function clearTeacherLessonFails(appId?: string) {
   if (!appId) return
   const lessons = readTeacherLessons()
   let changed = false
   const next = lessons.map(item => {
-    if (item.appId !== appId || item.lastStudentFailAt === undefined) return item
+    if (item.appId !== appId) return item
+    if (item.lastStudentFailAt === undefined && !(item.studentFails ?? 0)) return item
     changed = true
     const copy = { ...item }
     delete copy.lastStudentFailAt
+    // 脚本已被重写/加固：历史失败次数清零（保留成功次数），避免低转化判定永久封死可修复的课程。
+    if (copy.studentFails) copy.studentFails = 0
     return copy
   })
   if (changed) writeTeacherLessons(next)
@@ -1592,6 +1609,8 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
     if (!spec) return false
     // 课程最近一次学生复用失败晚于成功：先暂停注入，等远端重新教/加固脚本后再示范。
     if ((item.lastStudentFailAt ?? 0) > (item.lastStudentAt ?? 0)) return false
+    // 长期低转化课程不再示范，避免持续误导小模型。
+    if (isFlakyTeacherLesson(item)) return false
     // 写任务只注入写命令示范、读任务不注入写命令示范，避免小模型照抄错类命令。
     if (intent === 'write') return spec.risk === 'write'
     if (intent === 'read') return spec.risk !== 'write'
@@ -1603,7 +1622,9 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
     .map(item => {
       const overlap = extractIntentKeywords(item.instruction)
         .reduce((count, token) => count + (keywords.has(token) ? 1 : 0), 0)
+      // 成功率越高排序越靠前：同样命中过的两条课程，小模型复用更稳的那条优先注入。
       const proven = Math.min(1, (item.studentHits ?? 0) * 0.5 + (item.fastHits ?? 0) * 0.1)
+        * (0.5 + 0.5 * teacherLessonConversion(item))
       const score = overlap + Math.min(1, item.uses / 10) + proven
       return { item, score }
     })
@@ -3245,6 +3266,8 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     if (!spec || (mode === 'write' ? spec.risk !== 'write' : spec.risk === 'write')) continue
     // 最近一次本地复用失败（晚于最近成功）：先交远端接管；待远端重新教/加固写入示范卡后再自动接手。
     if ((lesson.lastStudentFailAt ?? 0) > (lesson.lastStudentAt ?? 0)) continue
+    // 累计失败 ≥3 且成功率 <1/3 的课程不再自动切本地（脚本加固保存会把 studentFails 清零重新给机会）。
+    if (isFlakyTeacherLesson(lesson)) continue
     const freeText = hasFreeTextArg(spec)
     const currentText = teacherMatchText(instruction, freeText)
     const lessonText = teacherMatchText(lesson.instruction, freeText)
