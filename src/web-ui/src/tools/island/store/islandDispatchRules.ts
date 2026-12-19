@@ -309,7 +309,26 @@ const WINDOW_MENTION_ALIASES: ReadonlyArray<{ label: string; mentions: readonly 
   { label: '计算器', mentions: ['计算器', 'calculator'], targets: ['calculator', 'calc', '计算器'] },
   { label: '终端', mentions: ['终端', 'terminal', 'powershell'], targets: ['terminal', 'powershell', 'windowsterminal', 'cmd', '终端'] },
   { label: 'VSCode', mentions: ['vscode', 'vs code'], targets: ['visualstudiocode', 'vscode', 'code'] },
+  { label: '文件资源管理器', mentions: ['文件资源管理器', '资源管理器', 'explorer'], targets: ['explorer', '文件资源管理器'] },
+  { label: 'Chrome', mentions: ['chrome', '谷歌浏览器'], targets: ['chrome'] },
+  { label: 'Edge', mentions: ['edge'], targets: ['msedge', 'edge'] },
+  { label: 'Excel', mentions: ['excel', 'wps表格'], targets: ['excel', 'et'] },
+  { label: 'Word', mentions: ['word', 'wps文字'], targets: ['winword', 'wps'] },
+  { label: 'PowerPoint', mentions: ['powerpoint', 'wps演示'], targets: ['powerpnt', 'wpp'] },
+  { label: 'PDF阅读器', mentions: ['pdf阅读器', 'acrobat', '福昕阅读器'], targets: ['acrobat', 'foxit', 'sumatrapdf'] },
+  { label: '图片查看器', mentions: ['图片查看器', '看图王', '看图软件'], targets: ['photos', 'honeyview', 'irfanview', '照片'] },
+  { label: '播放器', mentions: ['播放器', 'potplayer', 'vlc', 'qq音乐', '酷狗音乐', '网易云音乐'], targets: ['potplayer', 'vlc', 'cloudmusic', 'qqmusic', 'kugou'] },
+  { label: 'Outlook', mentions: ['outlook', 'foxmail'], targets: ['outlook', 'foxmail'] },
+  { label: '画图', mentions: ['画图'], targets: ['mspaint', '画图'] },
+  { label: '系统设置', mentions: ['系统设置'], targets: ['systemsettings', '设置'] },
 ]
+
+/** 口令泛指对象（不是应用名），避免「在电脑里/在上面的窗口里」被误识别为应用。 */
+const MENTION_STOP_NAMES = new Set([
+  '电脑', '手机', '桌面', '屏幕', '当前', '这个', '那个', '这里', '那里', '里面', '上面',
+  '前台', '窗口', '界面', '网页', '页面', '文件夹', '文件', '文档', '表格', '消息', '聊天',
+  '群聊', '群里', '应用', '软件', '程序', '上面', '下面',
+])
 
 export interface WindowMentionMatch<T extends WindowMentionCandidate> {
   matches: T[]
@@ -341,14 +360,30 @@ export function matchWindowsByMention<T extends WindowMentionCandidate>(
         return ids.some(id => id.includes(wanted) || wanted.includes(id))
       }))
   })
-  return { matches, explicit: matches.length > 0 || mentionedAliases.length > 0 }
+  return { matches, explicit: matches.length > 0 || mentionedAliases.length > 0 || Boolean(mentionedAppLabel(text)) }
 }
 
-/** 口令里点名的应用展示名（如「微信」「QQ」）；没点名应用返回 undefined。 */
+/** 命令里点名的应用展示名（如「微信」「QQ」「滴答清单」）；没点名应用返回 undefined。 */
 export function mentionedAppLabel(text: string): string | undefined {
   const compactText = compactName(text)
-  return WINDOW_MENTION_ALIASES.find(alias =>
-    alias.mentions.some(mention => compactText.includes(compactName(mention))))?.label
+  const alias = WINDOW_MENTION_ALIASES.find(item =>
+    item.mentions.some(mention => compactText.includes(compactName(mention))))
+  if (alias) return alias.label
+  const raw = (text ?? '').trim()
+  if (!raw) return undefined
+  // 通用兜底：识别「在<应用>里/中」「到<应用>窗口」「打开<应用>」等句式里的未见应用名，
+  // 让没打开的未知应用走 focusNamedApp 唤起/明确报未找到，而不是误操作当前前台窗口。
+  const patterns = [
+    /在\s*([A-Za-z][A-Za-z0-9+#._-]{1,23}|[\u4e00-\u9fff]{2,10})\s*(?:里|中|上)(?:面)?/u,
+    /(?:到|切到|打开|启动|运行)\s*([A-Za-z][A-Za-z0-9+#._-]{1,23}|[\u4e00-\u9fff]{2,10})(?=\s*(?:窗口|软件|应用|程序|[，,。.!！？?]|$))/u,
+  ]
+  for (const pattern of patterns) {
+    const name = pattern.exec(raw)?.[1]?.trim()
+    if (!name || MENTION_STOP_NAMES.has(name) || MENTION_STOP_NAMES.has(name.toLowerCase())) continue
+    if (['那个', '这个', '当前', '一个', '某'].some(prefix => name.startsWith(prefix))) continue
+    return name
+  }
+  return undefined
 }
 
 /**
