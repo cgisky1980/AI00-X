@@ -4481,13 +4481,10 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   if (cliApp && matchedLesson) {
     trace.teacherLessonId = matchedLesson.id
     trace.teacherCommand = matchedLesson.command
-    // 通用 inspect 教师卡：本地模式放行教师示范过的 query/pane（同应用可有多条课程）。
+    // 通用 inspect 教师卡：本地模式只放行本轮命中的这一条课程的 query/pane，
+    // 与任务书「只放行 1 次 inspect」严格一致；多条旧课程不再放宽成 2 次，避免 1.7B 模型二次探索被拒。
     if (localTextOnly && !options.fallbackFromLocal && matchedLesson.command === 'inspect') {
-      const taught = readTeacherLessons()
-        .filter(item => item.command === 'inspect' && appOwnsLesson(cliApp, item.appId)
-          && !isFlakyTeacherLesson(item)
-          && (item.lastStudentFailAt ?? 0) <= (item.lastStudentAt ?? 0))
-        .flatMap(item => [item.args.query, item.args.pane])
+      const taught = [matchedLesson.args.query, matchedLesson.args.pane]
         .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
         .map(value => value.trim())
       const unique = [...new Set(taught)]
@@ -4498,7 +4495,10 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const visionNote = '视觉回退通道：mcp__cua_driver__window_vision（仅空 UIA 窗口使用）——先 action:"screenshot" 取窗口截图与截图像素尺寸，再用截图像素坐标执行 focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag（scroll 的 amount 是滚轮格数，默认 3、最多 20；坐标/输入动作会自动把目标窗口置前，若仍被遮挡可先 action:"focus"）；每步操作后必须重新 screenshot 核验；不要用视觉坐标替代正常 UIA 脚本，也不要保存视觉脚本。'
   // 窗口 CLI 已可用时不再注入旧的手动 UIA 指南/案例（会误导本地小模型去 inspect/手写步骤）。
   const appProfileNote = windowCliNote ? '' : formatAppProfileNote(windowProfile, text)
-  const teacherLessonNote = cliApp ? formatTeacherLessonsNote(cliApp, text, jevAction) : ''
+  // 本地 inspect 复用已由 windowCliNote 的 ★ 推荐命令与固定 args 指明，重复注入教师示范（尤其同应用多条旧课程）只会干扰小模型。
+  const teacherLessonNote = cliApp && !(localTextOnly && matchedLesson?.command === 'inspect')
+    ? formatTeacherLessonsNote(cliApp, text, jevAction)
+    : ''
   const cliGuideNote = windowCliNote && matchedGuide && (matchedGuide.tips.length || matchedGuide.pitfalls.length)
     ? [
       `🧭 窗口 CLI 经验提示（${matchedGuide.verified ? '已复验' : '候选，待本地/远端验证'}；仅供参考，以当前命令返回和界面为准）：`,
