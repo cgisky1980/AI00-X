@@ -1714,6 +1714,10 @@ function clearTeacherLessonFails(appId?: string) {
 /** 为任务书挑 2 条最相关的教师示范（零额外模型调用，纯本地检索）。 */
 function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, actionHint?: 'read' | 'write' | 'control'): string {
   const intent = teacherLessonModeFor(instruction, actionHint)
+  // 指令自带写入正文时只示范带自由文本参数的写命令（input-text），避免把 clear-document 等无参写命令
+  // 混进示范让小模型照抄成「清空」而不是「写入」。
+  const payloadWrite = intent === 'write'
+    && (/[：:]\s*\S/.test(instruction) || /[「『“"]\S+[」』”"]/.test(instruction))
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
     const spec = app.commands.find(command => command.name === item.command)
@@ -1722,9 +1726,9 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
     if ((item.lastStudentFailAt ?? 0) > (item.lastStudentAt ?? 0)) return false
     // 长期低转化课程不再示范，避免持续误导小模型。
     if (isFlakyTeacherLesson(item)) return false
-    // 写任务只注入写命令示范、控制任务只注入 navigate 示范、读任务不注入写命令示范，避免小模型照抄错类命令。
-    if (intent === 'write') return spec.risk === 'write'
-    if (intent === 'control') return spec.risk === 'navigate'
+    // 写任务只注入写命令示范、控制任务只注入非只读示范、读任务不注入写命令示范，避免小模型照抄错类命令。
+    if (intent === 'write') return spec.risk === 'write' && (!payloadWrite || hasFreeTextArg(spec))
+    if (intent === 'control') return spec.risk !== 'read'
     if (intent === 'read') return spec.risk !== 'write'
     return true
   })
@@ -3569,7 +3573,8 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   const controlCommands = new Set(lessons
     .filter(item => {
       const spec = app.commands.find(command => command.name === item.command)
-      return spec && spec.risk !== 'read'
+      // 带自由文本参数的写命令（如 input-text）不是控制命令，不计入唯一控制命令判定。
+      return spec && spec.risk !== 'read' && !hasFreeTextArg(spec)
     })
     .map(item => item.command))
   const singleControlApp = mode === 'control' && controlCommands.size === 1
@@ -3578,7 +3583,9 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   const writeCommands = new Set(lessons
     .filter(item => {
       const spec = app.commands.find(command => command.name === item.command)
-      return spec && spec.risk === 'write'
+      // 只有带自由文本参数的写命令（input-text 等）才与「写入正文」类任务同型；
+      // clear-document 这类无参写命令不能把单写命令宽松匹配挤掉。
+      return spec && spec.risk === 'write' && hasFreeTextArg(spec)
     })
     .map(item => item.command))
   const singleWriteApp = mode === 'write' && writeCommands.size === 1
@@ -3592,6 +3599,9 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   for (const lesson of lessons) {
     const spec = app.commands.find(item => item.name === lesson.command)
     if (!spec || !riskAllowed(spec.risk)) continue
+    // 用户明确给了要写入的正文时，只匹配带自由文本参数的写命令（如 input-text），
+    // 避免旧「清空记事本」上下文把 clear-document 这类无参写命令错配给本轮写文本任务。
+    if (mode === 'write' && hasInlinePayload && !hasFreeTextArg(spec)) continue
     // 最近一次本地复用失败（晚于最近成功）：先交远端接管；待远端重新教/加固写入示范卡后再自动接手。
     if ((lesson.lastStudentFailAt ?? 0) > (lesson.lastStudentAt ?? 0)) continue
     // 累计失败 ≥3 且成功率 <1/3 的课程不再自动切本地（脚本加固保存会把 studentFails 清零重新给机会）。
@@ -4497,7 +4507,12 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   // 教师卡命中当前任务时，推荐命令优先取教师示范里的已验证命令（避免按词面猜错命令）。
   // JEV action 头判为写任务时跳过只读/导航教师示范，避免把读命令推荐给写任务。
   const teacherMode = teacherLessonModeFor(text, jevAction)
-  const matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, recentTopicContext, teacherMode, true) : undefined
+  // 写任务自带明确正文时不让最近上下文参与教师卡匹配：上下文里的旧「清空/删除」指令
+  // 容易把无参写命令错配给本轮写文本任务（实测错配 clear-document 导致快速验收退化到 33s）。
+  const lessonMatchContext = teacherMode === 'write' && (/[：:]\s*\S/.test(text) || /[「『“"]\S+[」』”"]/.test(text))
+    ? ''
+    : recentTopicContext
+  const matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, lessonMatchContext, teacherMode, true) : undefined
   const windowCliNote = formatWindowCliNote(
     context.processName,
     context.className,
