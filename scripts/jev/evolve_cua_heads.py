@@ -51,6 +51,42 @@ CUA_HEADS = ("island-cua-route-head.json", "island-cua-action-head.json", "islan
 WRITE_COMMANDS = {"send-chat", "send", "type", "reply"}
 READ_COMMANDS = {"readgroup", "group-mentions", "read", "list", "inspect"}
 
+_WINDOW_CLI_ACTION_MAP: dict[str, str] | None = None
+
+
+def window_cli_action_map() -> dict[str, str]:
+    """Load saved window-CLI command risks so read scripts with custom names (e.g. settings-items) are not mislabeled control."""
+    global _WINDOW_CLI_ACTION_MAP
+    if _WINDOW_CLI_ACTION_MAP is not None:
+        return _WINDOW_CLI_ACTION_MAP
+    mapping: dict[str, str] = {}
+    try:
+        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        dsh_home = os.environ.get("DSH_HOME") or str(Path(appdata) / "Ai00-X" / "dsh")
+        base = Path(os.environ.get("AI00X_WINDOW_CLI_DIR") or (Path(dsh_home) / "window-cli"))
+        apps_dir = base / "apps"
+        if apps_dir.is_dir():
+            for manifest in apps_dir.glob("*/manifest.json"):
+                try:
+                    data = json.loads(manifest.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                for command in data.get("commands", []) if isinstance(data, dict) else []:
+                    name = str(command.get("name", "")).strip().lower()
+                    risk = str(command.get("risk", "")).strip().lower()
+                    if not name:
+                        continue
+                    if risk == "write":
+                        mapping[name] = "write"
+                    elif risk == "read":
+                        mapping[name] = "read"
+                    elif risk == "navigate":
+                        mapping[name] = "control"
+    except OSError:
+        pass
+    _WINDOW_CLI_ACTION_MAP = mapping
+    return mapping
+
 REMOTE_PROMPT = """你是 Ai00-X 电脑操作（Computer Use）JEV 路由头的教学数据生成器。
 请生成 {count} 条中文用户口语指令样本，必须覆盖多种桌面软件类别、不要只写聊天软件：
 浏览器、文件资源管理器、Word/WPS/Excel/PPT/PDF 等办公文档、邮件、日历、
@@ -252,6 +288,9 @@ def command_action(command: str) -> str | None:
     name = cmd[0].lower() if cmd else ""
     if not name:
         return None
+    known = window_cli_action_map().get(name)
+    if known:
+        return known
     if name in WRITE_COMMANDS or any(token in name for token in ("send", "type", "reply", "input", "write")):
         return "write"
     if name in READ_COMMANDS or any(token in name for token in ("read", "mention", "list", "inspect", "get", "view", "show")):
@@ -318,7 +357,8 @@ def telemetry_examples(path: Path) -> list[dict]:
         commands = [str(c) for c in learn.get("commands", []) if str(c).strip()] if isinstance(learn.get("commands"), list) else []
         if not text or not commands:
             continue
-        action = combined_action(commands)
+        explicit = str(learn.get("action", "")).strip().lower()
+        action = explicit if explicit in ("read", "write", "control") else combined_action(commands)
         rows.append({
             "text": text, "route": "cua", "action": action, "args": None,
             "split": "train", "group": f"telemetry-{str(record.get('ticketId', ''))[:8] or len(rows) // 4}",
@@ -633,7 +673,23 @@ def auto_evolve(args) -> None:
     else:
         print(f"auto: telemetry not found: {telemetry}", flush=True)
     previous_rows = _read_jsonl(SAMPLES_FILE) if SAMPLES_FILE.is_file() else []
-    merged = _dedup(previous_rows + fresh_rows)
+    merged: list[dict] = []
+    index: dict[str, int] = {}
+    for row in previous_rows:
+        key = str(row.get("text", "")).strip().lower()
+        if key and key not in index:
+            index[key] = len(merged)
+            merged.append(row)
+    # 遥测是权威来源：重复文本用 fresh 覆盖旧标签（修复历史误标），同时保持原有时间顺序。
+    for row in fresh_rows:
+        key = str(row.get("text", "")).strip().lower()
+        if not key:
+            continue
+        if key in index:
+            merged[index[key]] = row
+        else:
+            index[key] = len(merged)
+            merged.append(row)
     now = datetime.now(timezone.utc).isoformat()
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.is_file() else {}
     # 按「距上次训练的累计新增样本」计数：定时任务每 6 小时跑一次，

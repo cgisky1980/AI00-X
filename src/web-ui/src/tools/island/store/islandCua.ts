@@ -174,7 +174,11 @@ function takeWarmCuaSession(preset: string, model?: string): Promise<{ sessionId
   const entry = warmCuaSessions.get(key)
   if (!entry) return undefined
   warmCuaSessions.delete(key)
-  if (Date.now() - entry.createdAt > WARM_CUA_TTL_MS) return undefined
+  if (Date.now() - entry.createdAt > WARM_CUA_TTL_MS) {
+    // 过期的空白预热会话顺手取消，避免长期残留在引擎会话列表里。
+    void entry.promise.then(warm => dshSession.cancel(warm.sessionId)).catch(() => undefined)
+    return undefined
+  }
   return entry.promise
 }
 type Observation = {
@@ -1898,6 +1902,30 @@ function stopLoopingSession(sessionId: string, ticket: Ticket, trace: ExecutionT
  * P1.1：整轮结束或超时时输出一行汇总日志，并把完整 span 记录落盘
  * （`island_cua_telemetry` → `<user_data>/island_cua/island_cua_telemetry.ndjson`）。
  */
+/** 由实际执行的窗口 CLI 命令（按已登记脚本 risk）推导学习样本的动作标签，避免未知命令名被误标 control。 */
+function learningActionFor(commands: string[]): 'read' | 'write' | 'control' {
+  const specs = new Map<string, string>()
+  for (const app of listWindowCliApps()) {
+    for (const command of app.commands) {
+      const key = command.name.trim().toLowerCase()
+      if (key && !specs.has(key)) specs.set(key, command.risk)
+    }
+  }
+  let control = false
+  for (const raw of commands) {
+    const name = raw.trim().toLowerCase()
+    if (!name) continue
+    let risk = specs.get(name)
+    if (!risk) {
+      if (/(?:send|type|reply|input|write)/.test(name)) risk = 'write'
+      else if (/(?:inspect|read|list|view|show|get|summary|items|readout)/.test(name)) risk = 'read'
+    }
+    if (risk === 'write') return 'write'
+    if (risk !== 'read') control = true
+  }
+  return control ? 'control' : 'read'
+}
+
 function reportTelemetry(trace: ExecutionTrace, outcome: string) {
   if (trace.reported) return
   trace.reported = true
@@ -1936,6 +1964,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
         appId: learningAppId,
         verified: outcome === 'verified',
         commands: cliCommands.slice(-4),
+        action: learningActionFor(cliCommands.slice(-4)),
       },
     } : {}),
     // 教师卡转化率观测（大模型教一次 → 小模型/快速验收复用）：只存课程 id/命令/来源与命中与否。
