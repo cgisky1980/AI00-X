@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cleanSpeechText, createSpeechChunker, jevEmotion, plainIslandText, speechLines } from './islandEmotion'
+import { cleanSpeechText, createSpeechChunker, extractAssistantReport, jevEmotion, plainIslandText, speechLines } from './islandEmotion'
 
 describe('speechLines emotion contract', () => {
   it('parses sentence-end emotion tags', () => {
@@ -114,5 +114,33 @@ describe('plainIslandText markdown cleanup', () => {
       .toBe('先处理五花肉。[neutral] 焯水')
     expect(plainIslandText('结论如下： [calm] 1. 天气晴 2. 气温五度'))
       .toBe('结论如下： [calm] 天气晴，气温五度')
+  })
+})
+
+describe('extractAssistantReport 正文提取', () => {
+  it('保留正文并去掉结尾的已核验引文段', () => {
+    expect(extractAssistantReport('Chrome 当前标签页标题是「DeepSeek」。\n\n已核验：`TabItem "DeepSeek"`'))
+      .toBe('Chrome 当前标签页标题是「DeepSeek」。')
+  })
+
+  it('兼容模型在正文前误加「已核验：」开场且结尾再附一段引文', () => {
+    const reply = [
+      '已核验：通过 `inspect` 返回的 TabItem 列表如下：',
+      '',
+      '- `TabItem "DeepSeek | 深度求索" [selected=false]`',
+      '- `TabItem "南通建行" [selected=true]`',
+      '',
+      '即 Chrome 当前共 **2** 个标签页。',
+      '',
+      '已核验：`TabItem "DeepSeek | 深度求索" [selected=false]`',
+    ].join('\n')
+    const report = extractAssistantReport(reply)
+    expect(report).toContain('TabItem "DeepSeek | 深度求索"')
+    expect(report).toContain('即 Chrome 当前共 2 个标签页。')
+    expect(report).not.toContain('已核验')
+  })
+
+  it('只有一段已核验引文时也保留引文内容', () => {
+    expect(extractAssistantReport('已核验：`TabItem "DeepSeek"`')).toBe('TabItem "DeepSeek"')
   })
 })

@@ -1,6 +1,6 @@
 import { createLogger } from '@/shared/utils/logger'
 import { useIslandTopicStore, type IslandMessageKind } from './islandTopicStore'
-import { plainIslandText } from './islandEmotion'
+import { extractAssistantReport } from './islandEmotion'
 import { islandComplete, islandModel } from './islandDispatch'
 /**
  * 岛内 Computer Use 工作流。
@@ -82,8 +82,7 @@ function narrate(text: string, options?: { interrupt?: boolean; maxChars?: numbe
  * 重复且冗长，汇报时只保留正文并去掉 Markdown 记号（`**`、列表编号等）。
  */
 function readableReport(output: string) {
-  const main = output.split(/\n*\s*已核验[:：]/)[0] ?? ''
-  return plainIslandText(main.trim().replace(/^已核验[:：]\s*/, ''))
+  return extractAssistantReport(output)
 }
 
 export interface WindowContext {
@@ -1939,8 +1938,27 @@ const EARLY_OBSERVATION_SLICE = 800
 function canonicalEvidence(text: string) {
   return text
     .replace(/[\s\u3000]+/g, '')
-    .replace(/[，,。.！!？?；;：:、"'“”‘’「」『』（）()【】\u005B\u005D《》<>·…\-—_/\\|]/g, '')
+    .replace(/[，,。.！!？?；;：:、"'“”‘’「」『』（）()【】\u005B\u005D《》<>·…\-—_/\\|`]/g, '')
     .toLowerCase()
+}
+
+/**
+ * 通用 inspect 回执是原始 UIA 片段：要求小模型「已核验」引文能在回执里找到，
+ * 避免空树或没有依据的答复被快速验收当成成功。
+ */
+function inspectEvidenceSummary(output: string, observationText: string): string | undefined {
+  const part = /已核验[:：]\s*([\s\S]+)$/.exec(output.trim())?.[1] ?? ''
+  if (!part.trim()) return undefined
+  const haystack = canonicalEvidence(observationText)
+  const fenced = [...part.matchAll(/`([^`]+)`/g)].map(match => match[1].trim()).filter(Boolean)
+  const candidates = fenced.length
+    ? fenced
+    : part.split(/[；;。\n]/).map(line => line.trim()).filter(line => Array.from(line).length >= 4)
+  for (const candidate of candidates) {
+    const canon = canonicalEvidence(candidate)
+    if (canon.length >= 4 && haystack.includes(canon)) return candidate.slice(0, 200)
+  }
+  return undefined
 }
 
 type VerifyOutcome =
@@ -2104,7 +2122,7 @@ async function verifyGoal(
  * 当窗口应用脚本已被自测、且教师示范卡证明该命令返回约定首行时，只读/写回执直接本地核验，
  * 省掉远端验收模型往返；任何一项不满足就返回 undefined 交回原验收模型兜底。
  */
-function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalRevision: number, trace: ExecutionTrace): VerifyOutcome | undefined {
+function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalRevision: number, trace: ExecutionTrace, output: string): VerifyOutcome | undefined {
   if (!trace.windowCliAppId) return undefined
   const finalObs = [...observations].reverse().find(item => item.revision === finalRevision)
   if (!finalObs || !/window_cli$/i.test(finalObs.tool)) return undefined
@@ -2156,9 +2174,16 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   if (spec.risk !== 'read' && spec.risk !== 'navigate') return undefined
   const body = finalObs.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(1)
   if (!body.length) return undefined
+  let summary = parsed.header
+  if (isGenericInspectApp(app)) {
+    // 通用 inspect 读的是原始界面树：必须有模型已核验且确实出现在回执里的引文才算完成。
+    const grounded = inspectEvidenceSummary(output, finalObs.text)
+    if (!grounded) return undefined
+    summary = grounded
+  }
   markTeacherLessonHit(lesson.id, Boolean(trace.localTextOnly))
   log.info(`cua fast verify hit: app=${app.id} command=${command} kind=${spec.risk} student=${Boolean(trace.localTextOnly)}`)
-  return { kind: 'verified', summary: parsed.header }
+  return { kind: 'verified', summary }
 }
 
 function ensureMux() {
@@ -2706,7 +2731,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     let verificationAttempted = false
     if (!error && !trace?.calls.size && hasFinalObservation) {
       verificationAttempted = true
-      const fastVerdict = trace ? fastVerifyWindowCli(ticket, trace.observations, trace.revision, trace) : undefined
+      const fastVerdict = trace ? fastVerifyWindowCli(ticket, trace.observations, trace.revision, trace, output) : undefined
       verifyOutcome = fastVerdict ?? await verifyGoal(ticket, trace?.observations ?? [], trace?.revision ?? 0, {
         preferLocal: Boolean(trace?.windowCliAppId),
       }).catch((verifyError: unknown) => ({ kind: 'unavailable' as const, reason: String(verifyError) }))
@@ -3125,7 +3150,9 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     // 短追问（关键词很少，如「再看一下」）依赖上下文沿用示范，不做此项收紧。
     const extraCurrent = taskKeywords.filter(token => !hitKeyword(lessonKeywords, token))
     const extraLesson = lessonKeywords.filter(token => !hitKeyword(taskKeywords, token))
-    if (taskKeywords.length >= 4 && extraCurrent.length + extraLesson.length > 3) continue
+    // 通用 inspect 只是只读 UIA 查询，语义由本地模型按返回内容作答；同类任务允许沿用教师 query，
+    // 不像专用窗口脚本那样受严格额外约束限制（验收仍要求引文确实来自回执）。
+    if (!isGenericInspectApp(app) && taskKeywords.length >= 4 && extraCurrent.length + extraLesson.length > 3) continue
     // 短追问（如「再看一下」）优先最近用过的示范，重复上一轮的命令；完整任务按命中/使用/学生成功加权。
     const score = shortTask
       ? Math.max(lesson.lastStudentAt ?? 0, lesson.updatedAt ?? 0)
@@ -3996,7 +4023,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const inspectTeacher = Boolean(cliApp && isGenericInspectApp(cliApp))
   const modeNote = localTextOnly
     ? inspectTeacher
-      ? '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli inspect 只读命令，直接照用教师示范里的 args（query 关键词与 max_elements/max_depth 原样传入），不要改写 query、不要探索其他关键词，也不要写脚本、调用 window_cli_save_script/window_vision 或其他未列出的命令。args 必须非空并包含 query；pid/window_id 用上面的值。拿到返回立即结束并单独一行「已核验：…」逐字引用返回里能回答用户的界面原文（不要引用 window_id=… 这一行）；返回错误或空结果就停止并说明卡点，交给远端模型接管。'
+      ? '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli inspect 只读命令，直接照用教师示范里的 args（query 关键词与 max_elements/max_depth 原样传入），不要改写 query、不要探索其他关键词，也不要写脚本、调用 window_cli_save_script/window_vision 或其他未列出的命令。args 必须非空并包含 query；pid/window_id 用上面的值。拿到返回立即结束，并用单独一行「已核验：…」把能回答用户的界面原文逐字放在反引号 `…` 里引用（不要引用 window_id=… / snapshot_id=… 这一行）；返回错误或空结果就停止并说明卡点，交给远端模型接管。'
       : '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli 命令（写命令会请用户确认），不要写脚本、不要调用 window_cli_save_script/inspect/window_vision 或其他未列出的命令。args 必填参数按用户指令原样提取填好（禁止空 {}），pid/window_id 用上面的值；已保存命令内部会自动处理会话是否已打开、复用快照。拿到返回立即结束并单独一行「已核验：…」逐字引用；返回缺参就修正重试一次，连续两次失败或没有合适命令就停止并说明卡点，交给远端模型接管。ASR 名称不严谨：chat 按指令原样填；命令报未找到/多个相近并列出候选标题时，用语言理解选最像的候选原名重试一次，不确定（尤其写操作）先停下问用户。若调用多次，最终只引用最后一次返回。'
     : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具和 window_vision 视觉回退，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击且与后续 paneMessages 共用同一次窗口快照，会话名忽略空格匹配；它返回对象，不要拼接/字符串化，直接 await 后用 ctx.paneMessages/ctx.sendChatMessage 取文本）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。已有命令能完成就直接用，不要重复保存同功能命令；保存自测必须用真实参数并返回真实紧凑内容（空结果或含 [object Object] 会被拒绝）。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。用户指令来自语音识别（ASR），群名/联系人名可能有同音错字、漏字、多空格或口头语：需要定位会话时，用你的语言理解把指令里的名称与界面真实标题（可 inspect({pane:"会话列表"}) 查看）对应起来；拿不准时列候选或向用户确认，写操作绝不在歧义时硬猜。脚本不要把会话名写死，把 args.chat 传给 ctx.openConversation/ctx.sendChatMessage；不要自己写同音字表或相似度规则去猜名称，名称无法匹配时让脚本抛出列出候选标题的中文错误，由模型判断选择。若任务书含「接管说明」，本轮预算放宽到 ≤5 步：完成用户任务并核验后，必须再调用 1 次 window_cli_save_script 按接管说明加固脚本（只读/导航带 run 自测，仅写命令不传 run，保存后不要再执行写命令）。窗口类型与 Pane 检查：默认会话 Pane「会话列表/消息列表」只适用于 QQ；其他应用写脚本前先 inspect 实际 Pane，发送/读取时给 ctx.openConversation/ctx.sendChatMessage 显式传 {listPane, messagePane}（例如微信实际 Pane 名）并验证存在；若当前窗口没有会话列表/聊天输入区（例如公众号文章、内置浏览器窗口），不要保存或运行聊天脚本，直接说明目标窗口不是聊天主窗口。视觉回退：仅当 UIA 为空/不可用（inspect 返回 elements=0 或只有空 Pane，典型是微信 4.x 这类 Qt 自定义绘制窗口）时，改用 mcp__cua_driver__window_vision：先 action:"screenshot" 看截图和像素尺寸，按截图像素坐标 click/type_text/press_key/hotkey/scroll/drag，每步后重新 screenshot 核验（不受上面 ≤3 步脚本预算限制，但禁止无脑重复点击）；如果 driver 报 background_unavailable 或确认没生效，改传 delivery_mode:"foreground" 重试一次。UIA 可用时必须继续走 window_cli 脚本，不要用视觉坐标替代脚本；视觉回退完成后不要调用 window_cli_save_script 保存视觉脚本。'
   const jevActionNote = jevAction === 'read'

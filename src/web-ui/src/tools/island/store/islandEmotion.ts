@@ -289,6 +289,30 @@ export function plainIslandText(text: string) {
 }
 
 /**
+ * 从界面代理最终答复里提取给用户看的正文（去掉「已核验」引文段）。
+ * 兼容小模型把「已核验：」误加在正文开头，或正文前后各带一段「已核验」的情况，
+ * 避免正文被整段丢掉后只剩回执引文。
+ */
+export function extractAssistantReport(output: string): string {
+  const text = String(output ?? '').trim()
+  if (!text) return ''
+  const marker = /(?:^|\n)\s*已核验[:：]/g
+  const hits = [...text.matchAll(marker)]
+  if (!hits.length) return plainIslandText(text)
+  const first = hits[0]
+  if ((first.index ?? 0) > 0) {
+    const before = text.slice(0, first.index).trim()
+    if (before) return plainIslandText(before)
+  }
+  if (hits.length > 1) {
+    const last = hits[hits.length - 1]
+    const between = text.slice((first.index ?? 0) + first[0].length, last.index).trim()
+    if (between) return plainIslandText(between)
+  }
+  return plainIslandText(text.slice((first.index ?? 0) + first[0].length).trim())
+}
+
+/**
  * 送入 TTS 前清理不适合朗读的符号（字幕仍用原文）。
  *
  * 引号、括号、Markdown 标记、斜杠、省略号和 emoji 会让本地 TTS 读错或卡顿，
