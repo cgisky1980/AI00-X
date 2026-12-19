@@ -2075,10 +2075,17 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   const app = findWindowCliApp(trace.processName, trace.windowClass)
   if (!app || app.id !== trace.windowCliAppId) return undefined
   const spec = app.commands.find(item => item.name === command)
-  const lesson = readTeacherLessons().find(item => item.appId === app.id && item.command === command)
-  if (!spec || !lesson) return undefined
+  if (!spec) return undefined
+  const instruction = ticket.cua?.instruction ?? ticket.goal?.request ?? ''
+  const context = ticket.goal?.context ?? ''
+  const lesson = findTeacherLessonForTask(app, instruction, context, spec.risk === 'write' ? 'write' : 'read')
+  if (!lesson || lesson.command !== command) return undefined
   const parsed = parseWindowCliHeader(finalObs.text)
   if (!parsed.header) return undefined
+  // 首行明显是失败/歧义/未找到提示时不能当作完成证据，交回验收模型兜底。
+  if (/未找到|没有找到|找到多个|多个相近|不存在|失败|错误|异常|ambiguous|not found|error/i.test(parsed.header)) {
+    return undefined
+  }
   const goalText = [ticket.goal?.request, ...(ticket.goal?.criteria ?? []), ticket.goal?.context, ticket.cua?.instruction]
     .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
     .join('\n')
