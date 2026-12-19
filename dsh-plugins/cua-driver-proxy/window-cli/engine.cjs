@@ -31,7 +31,7 @@ const MAX_SCRIPT_CALLS = 16
 const SCRIPT_TIMEOUT_MS = 25000
 /** 生成脚本可调用的 cua-driver 工具（与岛内 CUA 白名单对齐，避免脚本能力越界）。 */
 const SCRIPT_ALLOWED_TOOLS = new Set([
-  'get_window_state', 'verify_state', 'list_windows', 'list_apps',
+  'get_window_state', 'verify_state', 'list_windows', 'list_apps', 'bring_to_front',
   'click', 'double_click', 'right_click', 'set_value', 'type_text',
   'press_key', 'hotkey', 'scroll', 'drag', 'move_cursor',
 ])
@@ -997,7 +997,26 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       const payload = callArgs && typeof callArgs === 'object' ? { ...callArgs } : {}
       if (payload.pid == null) payload.pid = target.pid
       if (payload.window_id == null) payload.window_id = target.window_id
-      return upstreamText(name, payload)
+      let result = await upstreamText(name, payload)
+      // 最小化/离屏窗口的 UIA 树只有 Window/Pane 两行（elements=0）：自动恢复一次再读，
+      // 否则生成的脚本（如记事本写入）会误报「未找到可编辑的 Document」。
+      if (name === 'get_window_state' && !restoreTried) {
+        const raw = typeof result === 'string' ? result : String(result ?? '')
+        const rows = parseTree(raw).all
+        const blankWindow = /\belements=0\b/.test(raw)
+          || (rows.length > 0 && rows.length <= 2 && rows.every(row => /^(?:Window|Pane)$/i.test(row.role)))
+        if (blankWindow) {
+          restoreTried = true
+          try {
+            await upstreamText('bring_to_front', { pid: target.pid, window_id: target.window_id })
+            await sleep(180)
+            result = await upstreamText(name, payload)
+          } catch {
+            // 恢复失败则返回原始空树，由脚本给出明确错误。
+          }
+        }
+      }
+      return result
     }
     const readWindowTree = async options => {
       const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {}
@@ -1532,8 +1551,9 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       'Input: { pid, window_id, id?, name?, instruction?, windowClasses?, commands:[{name, risk?, description?, usage?, handler?, args?}], script, run:{command, args?} }.',
       'SELF-TEST: if the script declares any read/navigate command you MUST pass run:{command,args} (targeting that read/navigate command). Save is atomic: only a passing self-test is written to disk (version increments, previous version backed up to history/); a failing self-test saves nothing and keeps the previous working version. Existing commands are PRESERVED automatically when a new script does not redefine them, so earlier verified commands never disappear. Write-only scripts cannot be self-tested: omit run (or run on a write command is ignored when there is no read/navigate command); they are saved as unverified and require user approval when invoked.',
       'Script contract (CommonJS, isolated vm with no require/process/fs): module.exports = { handlerName: async (args, ctx) => { ... } } returning a compact string or {text,isError}.',
-      'ctx.callTool(name, args) calls cua-driver with pid/window_id auto-injected; allowed tools: get_window_state, verify_state, list_windows, list_apps, click, double_click, right_click, set_value, type_text, press_key, hotkey, scroll, drag, move_cursor. get_window_state results are sanitized (conversation-list previews removed, titles kept).',
-      'Tree helpers: ctx.readTree(opts) calls get_window_state (screenshot-free, defaults max_elements 1600/max_depth 34); ctx.parseTree(text) -> {all, snapshotId, partial} nodes (index/role/name/actions/indent); ctx.tokenOf(node, snapshotId); ctx.findPaneRange(tree, paneName); ctx.sleep(ms) waits up to 3000ms.',
+      'ctx.callTool(name, args) calls cua-driver with pid/window_id auto-injected; allowed tools: get_window_state, verify_state, list_windows, list_apps, bring_to_front, click, double_click, right_click, set_value, type_text, press_key, hotkey, scroll, drag, move_cursor. get_window_state results are sanitized (conversation-list previews removed, titles kept). If the target window is minimized/offscreen (blank tree), get_window_state automatically calls bring_to_front once and re-reads.',
+      'Tree helpers: ctx.readTree(opts) calls get_window_state (screenshot-free, defaults max_elements 1600/max_depth 34); ctx.parseTree(text) -> {all, snapshotId, partial} nodes with fields index/role/name/value/id/selected/actions/indent. Node.value is the control current value (e.g. an editor Document body) — read node.value, do NOT regex node.name for value=...; node.actions lists supported actions like set_value/invoke. ctx.tokenOf(node, snapshotId); ctx.findPaneRange(tree, paneName); ctx.sleep(ms) waits up to 3000ms.',
+      'EDITOR / TEXT-FIELD WRITE EXAMPLE (Notepad, Word, text fields): read ctx.readTree({query:"文本编辑器"}) (or without query), find the node with role "Document"/"Edit" and actions containing set_value, call ctx.callTool("set_value",{element_token:ctx.tokenOf(node,tree.snapshotId),value:text}), then read back with ctx.readTree({query:text,fresh:true}) and verify node.value===text (or the returned tree contains the text) before returning a compact confirmation. Prefer set_value over hotkey/type_text for document controls; if set_value is rejected, fall back to bring_to_front + click the editor + hotkey ctrl+a + type_text({delivery_mode:"foreground"}) and read back. Do not hardcode stale text.',
       'HIGH-LEVEL HELPERS (USE THESE — do not hand-write filters): ctx.openConversation(chat, {listPane?, messagePane?}) safely opens a conversation (skips clicking when already open, verifies the message pane appears, and returns an OBJECT {ok, matched, snapshot, alreadyOpen} — never stringify it; clicking an already-active QQ conversation toggles the right panel closed); ctx.paneMessages(paneName, {limit=10}) returns the deepest text/image rows of a pane (`sender：text`, badges excluded) and reuses the snapshot just read by openConversation in the same command (1 tree read total when the chat is already open); ctx.paneLines(paneName, {limit=20, skip?}) returns tail text lines of a pane; ctx.sendChatMessage(chat, text, opts) one-step sends a message (accepts the same {listPane?, messagePane?, sendLabel?} opts; opens chat, focuses input before the Send button, foreground type_text, clicks send, reads back the message pane and returns compact confirmation or {isError}); ctx.clickText(text, {pane?, expectPane?}) single-clicks the nearest clickable ancestor and skips if already open. Missing panes report available pane names.',
       'PANE NAMES ARE APP-SPECIFIC: defaults "会话列表"/"消息列表" are QQ-only. For any other app (WeChat etc.) inspect the window/panes first and pass the real pane names explicitly via {listPane, messagePane}; never assume QQ defaults. If the target window has no conversation list / input area (e.g. a WeChat article or embedded-browser window), do NOT save or run a chat script — stop and report that the target window is not the chat main window.',
       'OUTPUT CONTRACT: return ONLY compact target text (for a chat: the target message lines, usually <800 chars; mention [图片]/[表情] placeholders). Raw UIA tree output (5+ lines like `- [12] Text "..."`) is REJECTED at runtime, and whole trees/unrelated conversations trigger upstream content inspection 400 errors. Results are capped at 2600 chars (head+tail kept).',

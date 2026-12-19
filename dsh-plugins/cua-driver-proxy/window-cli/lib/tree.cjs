@@ -6,7 +6,10 @@
  * 行格式（带编号的行可用 `<snapshot_id>:N` 作为 element_token）：
  *   `- [12] Button "发送" [actions=[invoke]]`
  *   `- Pane "会话列表" [actions=[scroll]]`
- *   `- Group "1条未读"`（无编号、无 actions）
+ *   `- [0] Document "文本编辑器" [value="正文" actions=[set_value,text]]`
+ *
+ * 节点字段除 index/role/name/actions/indent 外，还解析 value（控件当前值，如编辑器正文）、
+ * id 与 selected，供生成脚本直接读取，不必再从 line 里手写正则。
  *
  * 注意：驱动的 markdown 缩进偶有跳级（例如时间分隔行的子节点比下一项更深），
  * 因此保留原始 indent 与扁平顺序，需要严格父子关系的场景（会话项、标题按钮）
@@ -34,10 +37,19 @@ function parseTree(text) {
     const actions = actionsMatch
       ? actionsMatch[1].split(',').map(item => item.trim()).filter(Boolean)
       : []
+    const valueMatch = /\bvalue="((?:[^"\\]|\\.)*)"/.exec(rest)
+    const value = valueMatch ? valueMatch[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\') : ''
+    const idMatch = /\bid=([^\s\]]+)/.exec(rest)
+    const id = idMatch ? idMatch[1] : ''
+    const selectedMatch = /\bselected=(true|false)\b/.exec(rest)
+    const selected = selectedMatch ? selectedMatch[1] === 'true' : null
     all.push({
       index,
       role,
       name,
+      value,
+      id,
+      selected,
       actions,
       indent,
       line: rawLine,
