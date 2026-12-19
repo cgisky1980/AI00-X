@@ -72,6 +72,7 @@ pub mod weather;
 pub mod web_extract;
 pub mod window_registry;
 pub mod window_template;
+pub mod winrust;
 pub mod workbench_preview;
 pub mod zip_serve;
 
@@ -503,6 +504,7 @@ pub async fn run() {
             window_template::close_app_window,
             window_template::focus_app_window,
             window_template::is_app_window_open,
+            winrust::winrust_status,
             overlay::set_no_penetrate_regions,
             overlay::init_overlay,
             underlay::open_underlay_force,

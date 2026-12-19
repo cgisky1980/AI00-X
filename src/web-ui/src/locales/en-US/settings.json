@@ -27,6 +27,7 @@
       "gestureActions": "Manage saved actions such as running programs and scripts.",
       "clickEffect": "Customize mouse click effects and blessing words.",
       "smartDesktop": "Desktop replacement mode, grid layout, and smart desktop features.",
+      "taskbar": "WinRust topbar taskbar replacement with skin colour sync.",
       "plugins": "Install, enable and uninstall desktop plugins.",
       "islandAssistant": "Dynamic island assistant persona, speech preferences, and long-term preferences.",
       "islandDiagnostics": "Read-only view of voice intent, TTS, and microphone status.",
@@ -61,6 +62,7 @@
       "gestureActions": "Action Settings",
       "clickEffect": "Click Effects",
       "smartDesktop": "Smart Desktop",
+      "taskbar": "Taskbar",
       "plugins": "Plugins",
       "islandAssistant": "Assistant",
       "islandDiagnostics": "Diagnostics",
@@ -283,6 +285,42 @@
       "empty": "No records yet. Send a message and refresh.",
       "memories": "{{count}} memories",
       "truncated": "Truncated: {{tiers}}"
+    }
+  },
+  "taskbar": {
+    "title": "Taskbar",
+    "subtitle": "Replace the Windows taskbar with the WinRust topbar and keep it in sync with the Ai00-X skin.",
+    "refresh": "Refresh",
+    "statusSection": "WinRust topbar status",
+    "statusDescription": "Check whether WinRust topbar is installed, running, and writable for colour sync.",
+    "aboutSection": "About this integration",
+    "rows": {
+      "platform": "Platform",
+      "installed": "Installed",
+      "running": "Running",
+      "version": "WinRust version",
+      "style": "Current style",
+      "writable": "Colour sync"
+    },
+    "values": {
+      "supported": "Windows (supported)",
+      "unsupported": "Not supported on this platform",
+      "installed": "Installed",
+      "notInstalled": "Not installed",
+      "running": "Running",
+      "notRunning": "Not running",
+      "writable": "Writable (skin colours sync automatically)",
+      "notWritable": "Not writable",
+      "none": "—"
+    },
+    "alerts": {
+      "unsupported": "The WinRust topbar integration supports Windows 10/11 x64 only.",
+      "notTauri": "Not running in the desktop client; WinRust status is unavailable.",
+      "queryFailed": "Failed to read WinRust status: {{message}}",
+      "conflict": "WinRust rust-explorer / rs-shell detected: it takes over the Explorer shell and conflicts with the Smart Desktop replacement. Uninstall rust-explorer first, or set HKCU\\Software\\rs-shell\\NativeDesktop=1 and sign in again.",
+      "followsWindows": "WinRust is following Windows light/dark mode (windows-looks.txt), which overrides the colour file so skin sync has no effect. Turn off \"Follow Windows\" in WinRust bar settings → Saved looks.",
+      "notWritable": "This process cannot write %ProgramData%\\WinRust\\colors.txt, so skin colour sync is unavailable.",
+      "about": "WinRust (Lemxy/WinRust, MIT / Apache-2.0) topbar is a standalone taskbar replacement: installing, updating and removing it runs the official WinRust.exe with administrator rights (UAC) and hides the system taskbar. This integration installs topbar only and keeps the Explorer desktop. If the taskbar misbehaves, remove it from this page or run explorer.exe from Ctrl+Alt+Del → Task Manager."
     }
   },
   "clickEffect": {

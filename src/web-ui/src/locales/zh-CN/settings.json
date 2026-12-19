@@ -27,6 +27,7 @@
       "gestureActions": "管理保存的动作，如运行程序和脚本。",
       "clickEffect": "鼠标点击特效与吉祥话自定义。",
       "smartDesktop": "桌面替换模式、网格布局与智能桌面功能。",
+      "taskbar": "WinRust 顶栏任务栏替换与皮肤配色同步。",
       "plugins": "桌面插件安装、启用与卸载。",
       "islandAssistant": "灵动岛助手人设、播报偏好与长期偏好。",
       "islandDiagnostics": "只读查看语音意图、TTS 与麦克风状态。",
@@ -61,6 +62,7 @@
       "gestureActions": "动作设置",
       "clickEffect": "鼠标特效",
       "smartDesktop": "智能桌面",
+      "taskbar": "任务栏",
       "plugins": "插件",
       "islandAssistant": "助手",
       "islandDiagnostics": "诊断",
@@ -283,6 +285,42 @@
       "empty": "还没有记录。发一轮对话后回来刷新。",
       "memories": "记忆 {{count}} 条",
       "truncated": "截断：{{tiers}}"
+    }
+  },
+  "taskbar": {
+    "title": "任务栏",
+    "subtitle": "用 WinRust 顶栏替换 Windows 系统任务栏，并让它跟随 Ai00-X 皮肤配色。",
+    "refresh": "刷新状态",
+    "statusSection": "WinRust 顶栏状态",
+    "statusDescription": "检测本机 WinRust topbar 的安装、运行与配色写入情况。",
+    "aboutSection": "关于此集成",
+    "rows": {
+      "platform": "平台支持",
+      "installed": "安装状态",
+      "running": "运行状态",
+      "version": "WinRust 版本",
+      "style": "当前外观",
+      "writable": "配色写入"
+    },
+    "values": {
+      "supported": "Windows（支持）",
+      "unsupported": "当前平台不支持",
+      "installed": "已安装",
+      "notInstalled": "未安装",
+      "running": "运行中",
+      "notRunning": "未运行",
+      "writable": "可写（自动同步皮肤配色）",
+      "notWritable": "不可写",
+      "none": "—"
+    },
+    "alerts": {
+      "unsupported": "WinRust 顶栏集成仅支持 Windows 10/11 x64。",
+      "notTauri": "当前不在桌面客户端中，无法读取 WinRust 状态。",
+      "queryFailed": "读取 WinRust 状态失败：{{message}}",
+      "conflict": "检测到 WinRust 的 rust-explorer / rs-shell：它会接替资源管理器外壳，与智能桌面的桌面替换冲突。请先卸载 rust-explorer，或设置 HKCU\\Software\\rs-shell\\NativeDesktop=1 后重新登录。",
+      "followsWindows": "WinRust 当前开启了「跟随 Windows 明暗」（windows-looks.txt），会覆盖配色文件，皮肤同步不会生效。请在 WinRust 任务栏设置 → 已保存的外观里关闭「跟随 Windows」。",
+      "notWritable": "当前进程无法写入 %ProgramData%\\WinRust\\colors.txt，皮肤配色同步不可用。",
+      "about": "WinRust（Lemxy/WinRust，MIT / Apache-2.0）的 topbar 是独立的任务栏替换程序：安装、更新与卸载通过官方 WinRust.exe 进行，需要管理员权限（UAC），安装后会隐藏系统任务栏。本集成只安装 topbar，不替换资源管理器桌面。若任务栏异常，可在本页卸载恢复，或在 Ctrl+Alt+Del → 任务管理器中运行 explorer.exe。"
     }
   },
   "clickEffect": {

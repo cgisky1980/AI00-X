@@ -149,6 +149,14 @@ export const SETTINGS_TAB_SEARCH_CONTENT: Record<ConfigTab, readonly SettingsTab
     { ns: 'settings/basics', key: 'smartDesktop.underlay.enabledHint' },
   ],
 
+  taskbar: [
+    { ns: 'settings', key: 'configCenter.tabs.taskbar' },
+    { ns: 'settings', key: 'configCenter.tabDescriptions.taskbar' },
+    { ns: 'settings', key: 'taskbar.title' },
+    { ns: 'settings', key: 'taskbar.statusSection' },
+    { ns: 'settings', key: 'taskbar.rows.installed' },
+  ],
+
   'island-assistant': [
     { ns: 'settings', key: 'configCenter.tabs.islandAssistant' },
     { ns: 'settings', key: 'configCenter.tabDescriptions.islandAssistant' },

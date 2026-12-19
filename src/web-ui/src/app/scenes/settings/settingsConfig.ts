@@ -9,6 +9,7 @@ import {
   Layers,
   MousePointerClick,
   MonitorSmartphone,
+  PanelBottom,
   Network,
   Palette,
   Terminal,
@@ -32,6 +33,7 @@ export type ConfigTab =
   | 'gesture-actions'
   | 'click-effect'
   | 'smart-desktop'
+  | 'taskbar'
   | 'plugins'
   | 'island-assistant'
   | 'island-diagnostics'
@@ -192,6 +194,13 @@ export const SETTINGS_CATEGORIES: ConfigCategoryDef[] = [
         descriptionKey: 'configCenter.tabDescriptions.smartDesktop',
         icon: MonitorSmartphone,
         keywords: ['desktop', 'underlay', 'wallpaper', 'replace', 'smart', 'grid', 'icon', 'pet'],
+      },
+      {
+        id: 'taskbar',
+        labelKey: 'configCenter.tabs.taskbar',
+        descriptionKey: 'configCenter.tabDescriptions.taskbar',
+        icon: PanelBottom,
+        keywords: ['taskbar', 'winrust', 'topbar', 'task bar', 'shell', 'desktop', '任务栏', '桌面美化'],
       },
       {
         id: 'plugins',
