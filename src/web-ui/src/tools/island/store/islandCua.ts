@@ -2205,7 +2205,7 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   if (!spec) return undefined
   const instruction = ticket.cua?.instruction ?? ticket.goal?.request ?? ''
   const context = ticket.goal?.context ?? ''
-  const lesson = findTeacherLessonForTask(app, instruction, context, spec.risk === 'write' ? 'write' : 'read')
+  const lesson = findTeacherLessonForTask(app, instruction, context, spec.risk === 'write' ? 'write' : 'read', true)
   if (!lesson || lesson.command !== command) return undefined
   const parsed = parseWindowCliHeader(finalObs.text)
   if (!parsed.header) return undefined
@@ -3244,7 +3244,7 @@ function teacherMatchText(text: string, freeText: boolean): string {
  * 示范的规范会话名或口令写法出现在指令/话题上下文里；无会话参数的命令要求关键词重合）。
  * 命中后本轮可先交给本地小模型复用；失败仍会自动交回远端接管并复盘加固脚本。
  */
-function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, context = '', mode: 'read' | 'write' = 'read'): TeacherLesson | undefined {
+function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, context = '', mode: 'read' | 'write' = 'read', looseInspect = false): TeacherLesson | undefined {
   // 写命令脚本按设计不跑自测（app.verified 可能为 false），但教师卡只在远端验收成功后登记，
   // 因此以「同应用/同命令教师卡存在」为准，写操作仍由审批门把关。
   const lessons = readTeacherLessons().filter(item => {
@@ -3286,7 +3286,11 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     // 允许按上下文关键词重合沿用最近的示范。
     const contextOverlap = lessonKeywords
       .reduce((count, token) => count + (contextKeywords.includes(token) ? 1 : 0), 0)
-    if (names.length > 0 ? !nameHit : !(overlap >= 2 || (shortTask && contextOverlap >= 2))) continue
+    // 通用 inspect 是「按应用教一次」的只读课程：当目标窗口已确定（looseInspect=true：本地路由/
+    // 任务书/快速验收，而不是按文本遍历应用的快速路由）时，任何同应用只读任务都可复用该课程的
+    // query，不再要求与最初那句示范的关键词重合；否则换一种问法就会匹配失败重新探索。
+    const looseInspectHit = looseInspect && mode !== 'write' && lesson.command === 'inspect'
+    if (!looseInspectHit && (names.length > 0 ? !nameHit : !(overlap >= 2 || (shortTask && contextOverlap >= 2)))) continue
     // 当前指令带示范之外的额外约束（指定发送者/数量/操作内容等）时，不要拿旧课程硬套；
     // 短追问（关键词很少，如「再看一下」）依赖上下文沿用示范，不做此项收紧。
     const extraCurrent = taskKeywords.filter(token => !hitKeyword(lessonKeywords, token))
@@ -3378,7 +3382,7 @@ async function resolveIslandCuaModel(
         : cuaAction === 'read'
           ? 'read'
           : inferWindowCliIntent(instruction) === 'write' ? 'write' : 'read'
-      const lesson = cliApp ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext, teacherMode) : undefined
+      const lesson = cliApp ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext, teacherMode, true) : undefined
       // 新课程允许小模型试一次；失败会记入教师卡暂停自动接手，直到远端加固/优化脚本保存后解除。
       if (cliApp && lesson) {
         log.info(`cua backend routing -> local (teacher-lesson): ${target} app=${cliApp.id} command=${lesson.command} studentHits=${lesson.studentHits ?? 0} studentFails=${lesson.studentFails ?? 0}`)
@@ -4127,7 +4131,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     : jevAction === 'read'
       ? 'read'
       : inferWindowCliIntent(text) === 'write' ? 'write' : 'read'
-  const matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, recentTopicContext, teacherMode) : undefined
+  const matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, recentTopicContext, teacherMode, true) : undefined
   const windowCliNote = formatWindowCliNote(
     context.processName,
     context.className,
