@@ -1781,9 +1781,10 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
     if ((item.lastStudentFailAt ?? 0) > (item.lastStudentAt ?? 0)) return false
     // 长期低转化课程不再示范，避免持续误导小模型。
     if (isFlakyTeacherLesson(item)) return false
-    // 写任务只注入写命令示范、控制任务只注入非只读示范、读任务不注入写命令示范，避免小模型照抄错类命令。
+    // 写任务只注入写命令示范、控制任务只注入非只读示范（且不带自由文本参数的写命令如 input-text
+    // 不是控制命令，避免清空/点击类任务示范成文本输入）、读任务不注入写命令示范，避免小模型照抄错类命令。
     if (intent === 'write') return spec.risk === 'write' && (!payloadWrite || hasFreeTextArg(spec))
-    if (intent === 'control') return spec.risk !== 'read'
+    if (intent === 'control') return spec.risk !== 'read' && !hasFreeTextArg(spec)
     // 只读任务只注入只读示范：navigate/write 命令（如 clear-calculator）不能被当读任务示范，
     // 否则「任务管理器…」这类新任务落到其他窗口时会把清空命令推荐给只读本地模型（实测误点计算器清除）。
     if (intent === 'read') return spec.risk === 'read'
