@@ -372,8 +372,9 @@ def routing_negatives(path: Path, limit: int = 300) -> list[str]:
     """Read real non-desktop routing decisions logged by the island (user distribution negatives)."""
     if not path.is_file():
         return []
-    texts: list[str] = []
-    seen: set[str] = set()
+    records: list[tuple[str, str, str, str]] = []
+    verified_positives: set[str] = set()
+    desktop_texts: set[str] = set()
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -381,18 +382,36 @@ def routing_negatives(path: Path, limit: int = 300) -> list[str]:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
+        learning = record.get("learning")
+        if isinstance(learning, dict) and learning.get("verified") is True:
+            learned = str(learning.get("text", "")).strip().lower()
+            if learned:
+                verified_positives.add(learned)
         if record.get("kind") != "routing":
             continue
         text = str(record.get("text", "")).strip()
         decision = str(record.get("decision", "")).strip()
         reason = str(record.get("reason", "")).strip()
-        if not text or not decision or decision == "desktop":
+        if not text:
+            continue
+        key = text.lower()
+        if decision == "desktop":
+            desktop_texts.add(key)
+        records.append((text, decision, reason, key))
+    texts: list[str] = []
+    seen: set[str] = set()
+    for text, decision, reason, key in records:
+        if not decision or decision == "desktop":
+            continue
+        # 真实学习遥测已验证为桌面任务、或其它记录已走过 desktop 的文本，旧日志里可能残留
+        # 下游短路/旧语义规则造成的误判（实测「计算器现在显示什么数字」旧日志 qa，后验证 desktop），
+        # 计入会让 route 头被自己的正确判断惩罚、FPR 虚高并把桌面表达标成 negative。
+        if key in verified_positives or key in desktop_texts:
             continue
         # JEV route 头自己判了 cua-route（desktop）但被下游决策模型/旧短路判回非桌面：
         # 这是决策层覆盖，不是 route 头的真实负例，计入会让 FPR 虚高并把桌面表达标成 other。
         if reason.startswith("cua-route"):
             continue
-        key = text.lower()
         if key in seen:
             continue
         seen.add(key)
