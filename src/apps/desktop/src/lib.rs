@@ -509,6 +509,7 @@ pub async fn run() {
             winrust::winrust_install,
             winrust::winrust_uninstall,
             winrust::winrust_try,
+            winrust::winrust_apply_skin,
             overlay::set_no_penetrate_regions,
             overlay::init_overlay,
             underlay::open_underlay_force,

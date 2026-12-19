@@ -344,7 +344,7 @@
       "conflict": "检测到 WinRust 的 rust-explorer / rs-shell：它会接替资源管理器外壳，与智能桌面的桌面替换冲突。请先卸载 rust-explorer，或设置 HKCU\\Software\\rs-shell\\NativeDesktop=1 后重新登录。",
       "followsWindows": "WinRust 当前开启了「跟随 Windows 明暗」（windows-looks.txt），会覆盖配色文件，皮肤同步不会生效。请在 WinRust 任务栏设置 → 已保存的外观里关闭「跟随 Windows」。",
       "notWritable": "当前进程无法写入 %ProgramData%\\WinRust\\colors.txt，皮肤配色同步不可用。",
-      "about": "WinRust（Lemxy/WinRust，MIT / Apache-2.0）的 topbar 是独立的任务栏替换程序：安装、更新与卸载通过官方 WinRust.exe 进行，需要管理员权限（UAC），安装后会隐藏系统任务栏。本集成只安装 topbar，不替换资源管理器桌面。若任务栏异常，可在本页卸载恢复，或在 Ctrl+Alt+Del → 任务管理器中运行 explorer.exe。"
+      "about": "WinRust（Lemxy/WinRust，MIT / Apache-2.0）的 topbar 是独立的任务栏替换程序：安装、更新与卸载通过官方 WinRust.exe 进行，需要管理员权限（UAC），安装后会隐藏系统任务栏。本集成只安装 topbar，不替换资源管理器桌面；切换 Ai00-X 皮肤时，顶栏配色会自动同步（写入 %ProgramData%\\WinRust\\colors.txt），栏形态与位置请在任务栏左端齿轮的 WinRust 设置里调整。若任务栏异常，可在本页卸载恢复，或在 Ctrl+Alt+Del → 任务管理器中运行 explorer.exe。"
     }
   },
   "clickEffect": {

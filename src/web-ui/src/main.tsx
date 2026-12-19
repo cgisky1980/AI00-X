@@ -274,10 +274,14 @@ async function initializeAfterRender(): Promise<void> {
       await monacoThemeSync.initialize();
       log.info('Monaco theme sync initialized');
     })(),
+    (async () => {
+      const { initWinrustSkinSync } = await import('./infrastructure/theme/integrations/WinrustSkinSync');
+      initWinrustSkinSync();
+    })(),
   ]);
 
   initResults.forEach((result, index) => {
-    const names = ['Tools', 'ContextMenu', 'Editors'];
+    const names = ['Tools', 'ContextMenu', 'Editors', 'WinRust skin sync'];
     if (result.status === 'rejected') {
       log.warn('Initialization failed', { module: names[index], error: result.reason });
     }

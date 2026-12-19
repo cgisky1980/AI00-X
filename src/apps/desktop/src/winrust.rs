@@ -73,6 +73,33 @@ pub struct WinrustInstallRequest {
     pub exe_path: Option<String>,
 }
 
+/// Ai00-X skin seeds needed to colour the WinRust topbar.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WinrustSkinSeeds {
+    pub surface: String,
+    pub ink: String,
+    pub muted: String,
+    pub accent: String,
+}
+
+/// Request to sync the current Ai00-X skin into `colors.txt`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WinrustSkinRequest {
+    #[serde(default)]
+    pub name: String,
+    pub seeds: WinrustSkinSeeds,
+}
+
+/// Outcome of a skin colour sync; `applied == false` is not an error.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WinrustApplyResult {
+    pub applied: bool,
+    pub reason: Option<String>,
+}
+
 /// `true` when `windows-looks.txt` names both a light and a dark look.
 fn windows_looks_active(text: &str) -> bool {
     let mut light = false;
@@ -466,6 +493,120 @@ fn try_blocking(request: WinrustInstallRequest) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_hex_color(input: &str) -> Option<[u8; 3]> {
+    let hex = input.trim().trim_start_matches('#');
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+/// Moves `a` toward `b` by `t` (0..1) per channel, rounded like WinRust's own `mix`.
+fn mix_color(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let mix = |x: u8, y: u8| -> u8 {
+        (f32::from(x) + (f32::from(y) - f32::from(x)) * t.clamp(0.0, 1.0)).round() as u8
+    };
+    [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
+}
+
+fn hex_string(color: [u8; 3]) -> String {
+    format!("{:02X}{:02X}{:02X}", color[0], color[1], color[2])
+}
+
+/// Maps Ai00-X skin seeds to the content of `%ProgramData%\WinRust\colors.txt`.
+///
+/// `bg` uses the skin surface; `line` / `hover` mix `bg` toward the ink, `active`
+/// mixes `bg` toward the accent, matching the WinRust bar palette roles.
+fn colors_from_seeds(seeds: &WinrustSkinSeeds) -> Result<String, String> {
+    let parse = |label: &str, value: &str| -> Result<[u8; 3], String> {
+        parse_hex_color(value).ok_or_else(|| format!("invalid {label} colour: {value}"))
+    };
+    let surface = parse("surface", &seeds.surface)?;
+    let ink = parse("ink", &seeds.ink)?;
+    let muted = parse("muted", &seeds.muted)?;
+    let accent = parse("accent", &seeds.accent)?;
+    let line = mix_color(surface, ink, 0.12);
+    let hover = mix_color(surface, ink, 0.07);
+    let active = mix_color(surface, accent, 0.16);
+    Ok(format!(
+        "bg={}\nline={}\nhover={}\nactive={}\naccent={}\ntext={}\ndim={}\n",
+        hex_string(surface),
+        hex_string(line),
+        hex_string(hover),
+        hex_string(active),
+        hex_string(accent),
+        hex_string(ink),
+        hex_string(muted),
+    ))
+}
+
+/// Tells every WinRust window to re-read its look files right away.
+#[cfg(target_os = "windows")]
+fn broadcast_style_changed() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, RegisterWindowMessageW, HWND_BROADCAST,
+    };
+
+    let name: Vec<u16> = "WinRustStyleChanged\0".encode_utf16().collect();
+    // SAFETY: `name` is a valid null-terminated UTF-16 string.
+    let message = unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) };
+    if message != 0 {
+        let _ = unsafe { PostMessageW(Some(HWND_BROADCAST), message, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn broadcast_style_changed() {}
+
+fn apply_skin_blocking(request: WinrustSkinRequest) -> WinrustApplyResult {
+    if !cfg!(target_os = "windows") {
+        return WinrustApplyResult {
+            applied: false,
+            reason: Some("unsupported".to_string()),
+        };
+    }
+    let Some(dir) = winrust_data_dir() else {
+        return WinrustApplyResult {
+            applied: false,
+            reason: Some("not_installed".to_string()),
+        };
+    };
+    if !dir.is_dir() {
+        return WinrustApplyResult {
+            applied: false,
+            reason: Some("not_installed".to_string()),
+        };
+    }
+    let content = match colors_from_seeds(&request.seeds) {
+        Ok(content) => content,
+        Err(error) => {
+            log::warn!("WinRust skin sync rejected: {error}");
+            return WinrustApplyResult {
+                applied: false,
+                reason: Some(error),
+            };
+        }
+    };
+    if let Err(error) = std::fs::write(dir.join("colors.txt"), content) {
+        log::warn!("WinRust colors.txt is not writable: {error}");
+        return WinrustApplyResult {
+            applied: false,
+            reason: Some("not_writable".to_string()),
+        };
+    }
+    broadcast_style_changed();
+    log::info!("WinRust topbar colours synced from skin '{}'", request.name);
+    WinrustApplyResult {
+        applied: true,
+        reason: None,
+    }
+}
+
 /// Returns the WinRust topbar integration status.
 #[tauri::command]
 pub fn winrust_status() -> WinrustStatus {
@@ -500,6 +641,14 @@ pub async fn winrust_try(request: WinrustInstallRequest) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || try_blocking(request))
         .await
         .map_err(|e| format!("WinRust trial task failed: {e}"))?
+}
+
+/// Writes the current Ai00-X skin colours into `%ProgramData%\WinRust\colors.txt`.
+#[tauri::command]
+pub async fn winrust_apply_skin(request: WinrustSkinRequest) -> Result<WinrustApplyResult, String> {
+    tauri::async_runtime::spawn_blocking(move || apply_skin_blocking(request))
+        .await
+        .map_err(|e| format!("WinRust skin sync task failed: {e}"))
 }
 
 #[cfg(test)]
@@ -550,5 +699,30 @@ mod tests {
     fn tag_sanitizer_blocks_path_characters() {
         assert_eq!(sanitize_tag("v0.8.6"), "v0.8.6");
         assert_eq!(sanitize_tag("../../evil"), "....evil");
+    }
+
+    #[test]
+    fn colors_from_seeds_maps_obsidian_atelier() {
+        let seeds = WinrustSkinSeeds {
+            surface: "#17181d".to_string(),
+            ink: "#f3f1ec".to_string(),
+            muted: "#92949e".to_string(),
+            accent: "#e2b76b".to_string(),
+        };
+        assert_eq!(
+            colors_from_seeds(&seeds),
+            Ok("bg=17181D\nline=313236\nhover=26272B\nactive=373129\naccent=E2B76B\ntext=F3F1EC\ndim=92949E\n".to_string())
+        );
+    }
+
+    #[test]
+    fn colors_from_seeds_rejects_bad_hex() {
+        let seeds = WinrustSkinSeeds {
+            surface: "#17".to_string(),
+            ink: "#f3f1ec".to_string(),
+            muted: "#92949e".to_string(),
+            accent: "#e2b76b".to_string(),
+        };
+        assert!(colors_from_seeds(&seeds).is_err());
     }
 }

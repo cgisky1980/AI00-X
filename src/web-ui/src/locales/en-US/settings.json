@@ -344,7 +344,7 @@
       "conflict": "WinRust rust-explorer / rs-shell detected: it takes over the Explorer shell and conflicts with the Smart Desktop replacement. Uninstall rust-explorer first, or set HKCU\\Software\\rs-shell\\NativeDesktop=1 and sign in again.",
       "followsWindows": "WinRust is following Windows light/dark mode (windows-looks.txt), which overrides the colour file so skin sync has no effect. Turn off \"Follow Windows\" in WinRust bar settings → Saved looks.",
       "notWritable": "This process cannot write %ProgramData%\\WinRust\\colors.txt, so skin colour sync is unavailable.",
-      "about": "WinRust (Lemxy/WinRust, MIT / Apache-2.0) topbar is a standalone taskbar replacement: installing, updating and removing it runs the official WinRust.exe with administrator rights (UAC) and hides the system taskbar. This integration installs topbar only and keeps the Explorer desktop. If the taskbar misbehaves, remove it from this page or run explorer.exe from Ctrl+Alt+Del → Task Manager."
+      "about": "WinRust (Lemxy/WinRust, MIT / Apache-2.0) topbar is a standalone taskbar replacement: installing, updating and removing it runs the official WinRust.exe with administrator rights (UAC) and hides the system taskbar. This integration installs topbar only and keeps the Explorer desktop. Switching the Ai00-X skin automatically syncs the bar colours (written to %ProgramData%\\WinRust\\colors.txt); adjust bar style and position from the gear menu on the bar. If the taskbar misbehaves, remove it from this page or run explorer.exe from Ctrl+Alt+Del → Task Manager."
     }
   },
   "clickEffect": {

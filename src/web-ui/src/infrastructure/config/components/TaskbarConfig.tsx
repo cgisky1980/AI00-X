@@ -19,6 +19,7 @@ import {
   ConfigPageRow,
 } from './common';
 import { createLogger } from '@/shared/utils/logger';
+import { syncWinrustSkin } from '@/infrastructure/theme/integrations/WinrustSkinSync';
 import './TaskbarConfig.scss';
 
 const log = createLogger('TaskbarConfig');
@@ -111,6 +112,7 @@ const TaskbarConfig: React.FC = () => {
             ? t('taskbar.messages.installSuccess', { version })
             : t('taskbar.messages.installSuccessLocal'),
         });
+        void syncWinrustSkin();
       } catch (e) {
         log.error('WinRust install failed', e);
         setNotice({
