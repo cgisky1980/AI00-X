@@ -427,14 +427,23 @@ def examples() -> list[dict]:
         "在{app}里把视图切换成按天显示",
     ], cal_cal, cua_action="control")
 
-    term_train = [("命令提示符",), ("PowerShell",), ("CMD",), ("Git Bash",), ("Windows PowerShell",)]
-    term_cal = [("Windows Terminal",), ("终端",)]
+    term_train = [("命令提示符",), ("PowerShell",), ("CMD",), ("Git Bash",), ("Windows PowerShell",), ("终端",)]
+    term_cal = [("Windows Terminal",), ("MobaXterm",)]
     _family(result, "terminal-read", "train", [
         "在{app}里看看刚才报了什么错",
         "看看{app}里最新的输出是什么",
+        # r10 探针「看看终端里刚才报了什么错」route 仅 0.683（被 workbench 截走）：补齐终端报错/输出类问法。
+        "看看{app}里刚才报了什么错",
+        "看看{app}里刚才命令的输出",
+        "在{app}里看看刚才执行的结果",
+        "看看{app}刚才那条命令成功没有",
+        "{app}里刚才那条命令报错了吗",
+        "帮我看看{app}里输出了什么",
     ], term_train, cua_action="read")
     _family(result, "terminal-read", "calibration", [
         "在{app}里看看运行结果最后几行",
+        "看看{app}里刚才的运行结果",
+        "帮我读一下{app}窗口里的输出",
     ], term_cal, cua_action="read")
     _family(result, "terminal-write", "train", [
         "在{app}里输入查看当前目录的命令",
