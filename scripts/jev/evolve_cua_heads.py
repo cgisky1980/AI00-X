@@ -3,8 +3,11 @@
 Inputs:
   --episodes <jsonl>     real CUA episodes ({"text", "outcome", "command", "argsComplete"})
   --telemetry <ndjson>   island_cua_telemetry.ndjson records carrying ``learning`` blocks
-  --remote-generate N    ask an OpenAI-compatible remote model for N extra labeled examples
-                         (env: AI00_EVOLVE_BASE_URL, AI00_EVOLVE_API_KEY, AI00_EVOLVE_MODEL)
+  --remote-generate N    ask an OpenAI-compatible remote model for N extra labeled examples.
+                         Uses AI00_EVOLVE_BASE_URL/AI00_EVOLVE_API_KEY/AI00_EVOLVE_MODEL when set;
+                         otherwise falls back to the running desktop AI gateway
+                         (http://127.0.0.1:2100/ai00-internal/llm/v1; AI00_EVOLVE_GATEWAY=0 disables,
+                         AI00_EVOLVE_GATEWAY_MODEL overrides its model choice).
   --auto                 accumulate verified telemetry samples, train only when enough new
                          samples arrive, and optionally auto-install a gate-passing release
   --install              after gates pass, package the three CUA heads into the next
@@ -67,32 +70,156 @@ REMOTE_PROMPT = """你是 Ai00-X 电脑操作（Computer Use）JEV 路由头的�
 """
 
 
+def _gateway_token() -> str:
+    """桌面端本地 AI 网关的默认内部令牌（env 优先，缺省从 Rust 常量读取，避免重复写死密钥）。"""
+    token = os.environ.get("AI00_S_INTERNAL_TOKEN", "").strip()
+    if token:
+        return token
+    source = CLIENT / "src/crates/core/src/infrastructure/ai/client_factory.rs"
+    try:
+        match = re.search(
+            r"DEFAULT_AI00_S_INTERNAL_TOKEN\s*:\s*&str\s*=\s*\"([^\"]+)\"",
+            source.read_text(encoding="utf-8"),
+        )
+        if match:
+            return match.group(1)
+    except OSError:
+        pass
+    return ""
+
+
+def _read_chat_content(response) -> str:
+    """Read OpenAI-compatible JSON or SSE (local AI gateway streams ``text`` chunks)."""
+    raw = response.read().decode("utf-8", "replace")
+    content_type = (response.headers.get("Content-Type") or "").lower()
+    stripped = raw.lstrip()
+    if "text/event-stream" not in content_type and stripped.startswith("{"):
+        body = json.loads(raw)
+        return str(body["choices"][0]["message"]["content"])
+    parts: list[str] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if not data or data == "[DONE]":
+            continue
+        try:
+            chunk = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        if isinstance(chunk.get("text"), str):
+            parts.append(chunk["text"])
+            continue
+        if isinstance(chunk.get("content"), str):
+            parts.append(chunk["content"])
+            continue
+        choices = chunk.get("choices")
+        if isinstance(choices, list) and choices:
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+            message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+            piece = delta.get("content") or message.get("content")
+            if isinstance(piece, str):
+                parts.append(piece)
+    return "".join(parts)
+
+
+def _gateway_model_candidates(base: str, key: str) -> list[str]:
+    """Pick gateway models likely to emit JSON without burning the budget on reasoning."""
+    configured = os.environ.get("AI00_EVOLVE_GATEWAY_MODEL", "").strip()
+    if configured:
+        return [configured]
+    candidates: list[str] = []
+    try:
+        request = urllib.request.Request(f"{base}/models", headers={"X-Ai00-Internal-Token": key})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            body = json.loads(response.read().decode("utf-8", "replace"))
+        ids = [str(item.get("id", "")) for item in body.get("data", []) if isinstance(item, dict)]
+        # 实测 deepseek flash 在长 JSON 采样提示上会把预算耗在 reasoning 上；优先非思考型 qwen。
+        for preferred in ("ai00s:qwen4-35b-a3b",):
+            if preferred in ids:
+                candidates.append(preferred)
+        candidates.extend(item for item in ids if item.startswith("ai00s:") and item not in candidates)
+        if "ai00-api" in ids:
+            candidates.append("ai00-api")
+    except Exception:
+        pass
+    if not candidates:
+        candidates = ["ai00s:qwen4-35b-a3b", "ai00-api"]
+    return candidates[:3]
+
+
 def remote_examples(count: int, seeds: list[str]) -> list[dict]:
-    base = os.environ.get("AI00_EVOLVE_BASE_URL", "").rstrip("/")
-    key = os.environ.get("AI00_EVOLVE_API_KEY", "")
-    model = os.environ.get("AI00_EVOLVE_MODEL", "")
-    if not (base and key and model) or count <= 0:
-        print("remote-generate skipped: set AI00_EVOLVE_BASE_URL/API_KEY/MODEL", flush=True)
+    if count <= 0:
+        return []
+    env_base = os.environ.get("AI00_EVOLVE_BASE_URL", "").rstrip("/")
+    env_key = os.environ.get("AI00_EVOLVE_API_KEY", "")
+    env_model = os.environ.get("AI00_EVOLVE_MODEL", "")
+    if env_base or env_key or env_model:
+        if not (env_base and env_key and env_model):
+            print("remote-generate skipped: AI00_EVOLVE_BASE_URL/API_KEY/MODEL incomplete", flush=True)
+            return []
+        base, key, model, source = env_base, env_key, env_model, "env"
+    elif os.environ.get("AI00_EVOLVE_GATEWAY", "1").strip() != "0":
+        # 未配独立远端教师时，走正在运行的桌面端本地 AI 网关（复用用户已配置的远端模型）。
+        token = _gateway_token()
+        if not token:
+            print("remote-generate skipped: no gateway token (set AI00_EVOLVE_BASE_URL/API_KEY/MODEL)", flush=True)
+            return []
+        base = os.environ.get("AI00_EVOLVE_GATEWAY_BASE", "http://127.0.0.1:2100/ai00-internal/llm/v1").rstrip("/")
+        key = token
+        model = os.environ.get("AI00_EVOLVE_GATEWAY_MODEL", "ai00-api")
+        source = "local-gateway"
+    else:
+        print("remote-generate skipped: gateway disabled and AI00_EVOLVE_* not set", flush=True)
         return []
     prompt = REMOTE_PROMPT.format(count=count, seeds="；".join(seeds[:20]))
-    payload = json.dumps({
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.8,
-        "max_tokens": max(800, count * 80),
-    }).encode("utf-8")
-    request = urllib.request.Request(
-        f"{base}/chat/completions",
-        data=payload,
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
-    )
-    with urllib.request.urlopen(request, timeout=90) as response:
-        body = json.loads(response.read().decode("utf-8"))
-    content = body["choices"][0]["message"]["content"]
-    start, end = content.find("["), content.rfind("]")
-    if start < 0 or end <= start:
-        raise ValueError("remote response did not contain a JSON array")
-    items = json.loads(content[start:end + 1])
+    headers = {"Content-Type": "application/json"}
+    if source == "local-gateway":
+        headers["X-Ai00-Internal-Token"] = key
+        models = _gateway_model_candidates(base, key)
+    else:
+        headers["Authorization"] = f"Bearer {key}"
+        models = [model]
+    items: list | None = None
+    used_model = models[0]
+    for candidate in models:
+        payload = json.dumps({
+            "model": candidate,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.8,
+            "stream": False,
+            "max_tokens": max(1600, count * 140),
+        }).encode("utf-8")
+        request = urllib.request.Request(f"{base}/chat/completions", data=payload, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=180) as response:
+                content = _read_chat_content(response)
+        except Exception as error:
+            # 网关/远端不可用不能让自动进化训练失败：跳过远端补样，仍用本地已验证样本重训。
+            print(f"remote-generate unavailable ({source}, {candidate}): {type(error).__name__}: {str(error)[:160]}", flush=True)
+            continue
+        start, end = content.find("["), content.rfind("]")
+        if start < 0 or end <= start:
+            print(f"remote-generate empty/non-JSON response ({source}, {candidate}); trying next model", flush=True)
+            continue
+        try:
+            parsed = json.loads(content[start:end + 1])
+        except json.JSONDecodeError as error:
+            print(f"remote-generate invalid JSON ({source}, {candidate}): {error}; trying next model", flush=True)
+            continue
+        if not isinstance(parsed, list):
+            print(f"remote-generate JSON root is not an array ({source}, {candidate}); trying next model", flush=True)
+            continue
+        items, used_model = parsed, candidate
+        break
+    if items is None:
+        print("remote-generate got 0 rows; continue without remote samples", flush=True)
+        return []
+    model = used_model
     rows = []
     for index, item in enumerate(items):
         text = str(item.get("text", "")).strip()
@@ -113,7 +240,7 @@ def remote_examples(count: int, seeds: list[str]) -> list[dict]:
             "args": args if args in ("complete", "missing") else None,
             "split": "train", "group": f"remote-gen-{index // 4}", "source": "remote",
         })
-    print(f"remote-generate got {len(rows)} rows", flush=True)
+    print(f"remote-generate got {len(rows)} rows via {source} model={model}", flush=True)
     return rows
 
 
