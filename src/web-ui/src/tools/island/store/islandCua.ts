@@ -491,6 +491,8 @@ interface ExecutionTrace {
   /** 本轮工作流总超时（按窗口进程与指令复杂度估算）。 */
   timeoutMs: number
   startedAt: number
+  /** 人工审批等待开始时刻：等人确认的耗时不计入工作流总超时（恢复时把 startedAt 顺延）。 */
+  approvalWaitStartedAt?: number
   /** 轻量埋点：每个工具耗时、是否超时。 */
   tools: Array<{ tool: string; durationMs: number; timedOut?: boolean }>
   /** 超时的工具名（不直接判失败，交给验收决定）。 */
@@ -1931,7 +1933,13 @@ function monitor(sessionId: string, ticket: Ticket) {
       recordCaseMisses(processName, scopedClass, trace.matchedCases)
       recordSkillMisses(processName, scopedClass, trace.matchedSkills)
       recordGuideMiss(processName, scopedClass, trace.matchedGuide)
-      updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
+      updateTicket(ticket.id, t => transition({
+        ...t,
+        waiting: undefined,
+        notes: [...t.notes, message],
+        // 超时收尾时清掉残留审批态，否则岛上还会停着已失效操作的「允许/拒绝」按钮。
+        ...(t.cua ? { cua: { ...t.cua, approval: undefined } } : {}),
+      }, 'failed'))
       publish(ticket, message, 'chat', elapsedSince(ticket))
       narrate('等了好久还没结果，我先停下来了。' + reason, { interrupt: true })
     }
@@ -2911,6 +2919,12 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     if (decision.required) {
       clearTimeout(trace?.timer)
       pauseCalls(trace)
+      // 审批等待可被 mux 重连重复投递（引擎重发 pending waterfall）：必须保留最早的等待起点，
+      // 否则重置成「最近一次重发时刻」，等人的时长只算最后几秒，慢审批（>120s）仍会被旧截止点误超时。
+      if (trace && !trace.approvalWaitStartedAt) {
+        trace.approvalWaitStartedAt = Date.now()
+        log.info(`cua approval wait start: ticket=${trace.ticketId}`)
+      }
       updateTicket(ticket.id, t => transition({
         ...t,
         waiting: `请确认：${decision.reason ?? friendlyTool(frame.toolName)}`,
@@ -2931,6 +2945,16 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
   }
 
   if (frame.type === 'approval/resolved') {
+    // 人工确认期间工作流计时已暂停：把 startedAt 顺延等人时长，避免确认稍慢（如 >120s）
+    // 一恢复就把剩余预算算成 0 立即超时，取消其实已经成功的执行（实测清空记事本确认慢了一拍）。
+    if (trace?.approvalWaitStartedAt) {
+      const waited = Date.now() - trace.approvalWaitStartedAt
+      trace.startedAt += waited
+      trace.approvalWaitStartedAt = undefined
+      log.info(`cua approval wait resumed: ticket=${trace.ticketId} waited=${waited}ms timeoutMs=${trace.timeoutMs}`)
+    } else if (trace) {
+      log.info(`cua approval resolved without wait mark: ticket=${trace.ticketId}`)
+    }
     monitor(sessionId, ticket)
     resumeCalls(sessionId, ticket, trace)
     updateTicket(ticket.id, t => ({
