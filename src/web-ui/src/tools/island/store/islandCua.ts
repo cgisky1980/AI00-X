@@ -436,6 +436,8 @@ interface ExecutionTrace {
   localInspects?: number
   /** 本轮自动复用命中的教师示范卡 id（本地失败时记一次失败，避免反复自动切本地）。 */
   teacherLessonId?: string
+  /** 命中的教师示范卡命令名（遥测转化率用：教师卡命中 → 本地/快速验收成功）。 */
+  teacherCommand?: string
   /** 是否已为本次失败记过教师卡失败标记（防重复累加）。 */
   teacherFailMarked?: boolean
   /** 本轮成功是否已回写教师卡命中（快速验收或模型验收只记一次）。 */
@@ -1825,6 +1827,15 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
         appId: learningAppId,
         verified: outcome === 'verified',
         commands: cliCommands.slice(-4),
+      },
+    } : {}),
+    // 教师卡转化率观测（大模型教一次 → 小模型/快速验收复用）：只存课程 id/命令/来源与命中与否。
+    ...(trace.teacherLessonId ? {
+      teacher: {
+        lessonId: trace.teacherLessonId,
+        command: trace.teacherCommand ?? null,
+        student: Boolean(trace.localTextOnly),
+        hit: Boolean(trace.teacherHitMarked),
       },
     } : {}),
     toolTrace: trace.callLog.slice(-24).map(item => ({
@@ -4114,10 +4125,12 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     // 只读 inspect 课程归通用只读应用，遥测学习样本也记到 inspect-<进程> 上。
     trace.learningAppId = matchedLesson.appId
   }
-  if (cliApp && localTextOnly && !options.fallbackFromLocal && matchedLesson) {
+  if (cliApp && matchedLesson) {
     trace.teacherLessonId = matchedLesson.id
-    // 通用 inspect 教师卡：放行一次与教师示范相同 query 的只读 inspect。
-    if (matchedLesson.command === 'inspect' && typeof matchedLesson.args.query === 'string' && matchedLesson.args.query.trim()) {
+    trace.teacherCommand = matchedLesson.command
+    // 通用 inspect 教师卡：本地模式放行一次与教师示范相同 query 的只读 inspect。
+    if (localTextOnly && !options.fallbackFromLocal && matchedLesson.command === 'inspect' &&
+      typeof matchedLesson.args.query === 'string' && matchedLesson.args.query.trim()) {
       trace.teacherInspectQuery = matchedLesson.args.query.trim()
     }
   }
