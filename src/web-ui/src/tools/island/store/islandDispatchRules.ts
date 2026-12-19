@@ -178,8 +178,18 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     }
     return { hint: 'qa', reason: 'no-pending-action' }
   }
-  // 语义头低置信判 qa（如「去微信窗口翻聊天记录」0.53）而 CUA 头高置信时，按桌面操作处理。
-  if (label === 'qa') return cua && !confident(confidence, 0.90) ? cua : { hint: 'qa', reason: 'semantic-chat' }
+  if (label === 'qa') {
+    // 语义头低置信判 qa（如「去微信窗口翻聊天记录」0.53）而 CUA 头高置信时，按桌面操作处理。
+    if (cua && !confident(confidence, 0.90)) return cua
+    // 语义头高置信判 qa 但 CUA 路由头非常确定（≥0.95）、口令明确点名桌面应用、且不是
+    // 「怎么/如何/区别」这类知识问法时，按窗口任务处理：实测「计算器现在显示什么数字」
+    // 被判 semantic=qa 高置信、cua_route=0.96，结果被当闲聊而不是读计算器窗口。
+    const route = guess.cua_route
+    const strongCua = Boolean(route && route.label === 'cua' && validDimension(route, ['other', 'cua']) &&
+      confident(route.confidence, 0.95))
+    if (cua && strongCua && mentionedAppAlias(input.text) && !KNOWLEDGE_QUESTION.test(input.text)) return cua
+    return { hint: 'qa', reason: 'semantic-chat' }
+  }
   if (input.hasMaterials && !input.windowAttachment && (label === 'search' || label === 'desktop')) {
     return { hint: 'qa', reason: 'local-materials' }
   }
@@ -371,12 +381,20 @@ export function matchWindowsByMention<T extends WindowMentionCandidate>(
   return { matches, explicit: matches.length > 0 || mentionedAliases.length > 0 || Boolean(mentionedAppLabel(text)) }
 }
 
+/** 口令是否明确点名了已知桌面应用别名（如「计算器」「Chrome」「Excel」）。 */
+export function mentionedAppAlias(text: string): string | undefined {
+  const compactText = compactName(text)
+  return WINDOW_MENTION_ALIASES.find(item =>
+    item.mentions.some(mention => compactText.includes(compactName(mention))))?.label
+}
+
+/** 知识/教程问法：点名了应用（如「Excel怎么冻结第一行」）也不该被当成窗口任务。 */
+const KNOWLEDGE_QUESTION = /(?:怎么|如何|怎样|为什么|为啥|是什么|什么意思|区别|教程|用法|能不能|可以吗)/u
+
 /** 命令里点名的应用展示名（如「微信」「QQ」「滴答清单」）；没点名应用返回 undefined。 */
 export function mentionedAppLabel(text: string): string | undefined {
-  const compactText = compactName(text)
-  const alias = WINDOW_MENTION_ALIASES.find(item =>
-    item.mentions.some(mention => compactText.includes(compactName(mention))))
-  if (alias) return alias.label
+  const alias = mentionedAppAlias(text)
+  if (alias) return alias
   const raw = (text ?? '').trim()
   if (!raw) return undefined
   // 通用兜底：识别「在<应用>里/中」「到<应用>窗口」「打开<应用>」等句式里的未见应用名，

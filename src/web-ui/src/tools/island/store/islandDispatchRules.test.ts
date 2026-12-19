@@ -240,6 +240,23 @@ describe('版本化语义头', () => {
     }).hint).toBe('qa')
   })
 
+  it('语义头高置信判问答但点名应用且 CUA 路由头非常确定时，窗口读取仍归桌面', () => {
+    const appCua = (confidence: number, label = 'cua') => dimension(label, confidence, ['other', 'cua'])
+    const qaRoute = (text: string, semanticConfidence: number, routeConfidence: number, routeLabel = 'cua') =>
+      resolveJevDecision({
+        ...base,
+        text,
+        guess: { ...guess, label: 'chat', semantic: dimension('qa', semanticConfidence), cua_route: appCua(routeConfidence, routeLabel) },
+      })
+    // 实测「计算器现在显示什么数字」semantic=qa 高置信、cua_route=0.96 却被当闲聊。
+    expect(qaRoute('计算器现在显示什么数字', 0.96, 0.96)).toMatchObject({ hint: 'desktop', reason: 'cua-route' })
+    // 路由头未到 0.95、未点名已知应用、知识问法或路由否决时保留问答。
+    expect(qaRoute('计算器现在显示什么数字', 0.96, 0.94)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
+    expect(qaRoute('现在显示什么数字', 0.96, 0.99)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
+    expect(qaRoute('计算器怎么用', 0.96, 0.99)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
+    expect(qaRoute('Excel怎么冻结第一行', 0.99, 0.99, 'other')).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
+  })
+
   it('CUA action/args 提示头只在置信足够且维度有效时输出', () => {
     const action = (label: string, confidence: number) => dimension(label, confidence, ['read', 'write', 'control'])
     const args = (label: string, confidence: number) => dimension(label, confidence, ['complete', 'missing'])
