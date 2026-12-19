@@ -2144,7 +2144,7 @@ function canonicalEvidence(text: string) {
  * 通用 inspect 回执是原始 UIA 片段：要求小模型「已核验」引文能在回执里找到，
  * 避免空树或没有依据的答复被快速验收当成成功。
  */
-function inspectEvidenceSummary(output: string, observationText: string): string | undefined {
+function inspectEvidenceSummary(output: string, observationText: string, loose = false): string | undefined {
   const trimmed = output.trim()
   const marker = /已核验[:：]\s*([\s\S]+)$/.exec(trimmed)
   const haystack = canonicalEvidence(observationText)
@@ -2176,6 +2176,15 @@ function inspectEvidenceSummary(output: string, observationText: string): string
     collectQuotes(trimmed, false)
   }
   candidates.push(...listItems)
+  if (loose) {
+    // 已有教师卡的本地 inspect 复用：小模型偶尔不按「已核验：」格式引用，只要答复里出现
+    // ≥6 字的连续界面原文片段（CJK/字母数字，规范化后仍要求在回执中逐字命中，跳过 header 元数据）即可快速验收，
+    // 避免掉回耗时 30s+ 的本地验收模型。
+    for (const run of trimmed.matchAll(/[\u4e00-\u9fffA-Za-z0-9]{6,}/g)) {
+      if (/^(?:window|snapshot|revision|elements|ui|tree|id|s\d+|\d+)$/i.test(run[0])) continue
+      candidates.push(run[0])
+    }
+  }
   for (const candidate of candidates) {
     if (!candidate) continue
     const canon = canonicalEvidence(candidate)
@@ -2423,7 +2432,7 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   let summary = parsed.header
   if (command === 'inspect') {
     // 通用 inspect 读的是原始界面树：必须有模型已核验且确实出现在回执里的引文才算完成。
-    const grounded = inspectEvidenceSummary(output, finalObs.text)
+    const grounded = inspectEvidenceSummary(output, finalObs.text, true)
     if (!grounded) return undefined
     summary = grounded
   }
