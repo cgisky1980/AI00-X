@@ -3115,8 +3115,10 @@ async function resolveIslandCuaModel(
     if (!uiaEmpty && !profile?.needsVision && (profile?.localUia?.consecutiveFails ?? 0) < LOCAL_TRIAL_FAIL_LIMIT) {
       await ensureCatalog()
       const cliApp = findWindowCliApp(processName, windowClass)
-      // JEV action 头判为写任务时，不要拿只读/导航教师卡自动切本地小模型。
-      const lesson = cliApp && cuaAction !== 'write' ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext) : undefined
+      // 按 JEV action 选择同类教师卡：读任务用只读/导航课程，写任务用已验证写命令课程
+      // （写命令仍必须经过用户审批，审批通知展示实际 chat/text 参数；本地失败会暂停课程并交远端接管）。
+      const teacherMode = cuaAction === 'write' ? 'write' : 'read'
+      const lesson = cliApp ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext, teacherMode) : undefined
       // 新课程允许小模型试一次；失败会记入教师卡暂停自动接手，直到远端加固/优化脚本保存后解除。
       if (cliApp && lesson) {
         log.info(`cua backend routing -> local (teacher-lesson): ${target} app=${cliApp.id} command=${lesson.command} studentHits=${lesson.studentHits ?? 0} studentFails=${lesson.studentFails ?? 0}`)
