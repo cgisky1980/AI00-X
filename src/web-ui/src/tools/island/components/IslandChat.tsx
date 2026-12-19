@@ -93,7 +93,7 @@ function emitRoutingTelemetry(
       label?: string
       model_version?: string
       semantic?: { label?: string }
-      cua_route?: { confidence?: number }
+      cua_route?: { label?: string; confidence?: number }
       cua_action?: { label?: string; confidence?: number }
       cua_args?: { label?: string; confidence?: number }
     }
@@ -114,6 +114,7 @@ function emitRoutingTelemetry(
         label: info.guess.label ?? null,
         semantic: info.guess.semantic?.label ?? null,
         cua_route: info.guess.cua_route?.confidence ?? null,
+        cua_route_label: info.guess.cua_route?.label ?? null,
         cua_action: info.guess.cua_action?.label ?? null,
         cua_action_p: info.guess.cua_action?.confidence ?? null,
         cua_args: info.guess.cua_args?.label ?? null,
