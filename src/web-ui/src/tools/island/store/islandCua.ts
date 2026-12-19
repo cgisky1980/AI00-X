@@ -2078,11 +2078,18 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   const lesson = readTeacherLessons().find(item => item.appId === app.id && item.command === command)
   if (!spec || !lesson) return undefined
   const parsed = parseWindowCliHeader(finalObs.text)
-  if (!parsed.canonicalChat) return undefined
+  if (!parsed.header) return undefined
   const goalText = [ticket.goal?.request, ...(ticket.goal?.criteria ?? []), ticket.goal?.context, ticket.cua?.instruction]
     .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
     .join('\n')
-  if (!canonicalEvidence(goalText).includes(canonicalEvidence(parsed.canonicalChat))) return undefined
+  // 含会话参数的命令必须有带「」的规范会话名且出现在目标上下文；非聊天类通用窗口命令
+  // （如读当前窗口/标签页标题/单元格）不依赖会话名，有非空正文即可本地验证。
+  const hasChatArg = (typeof lesson.args.chat === 'string' && Boolean(lesson.args.chat.trim()))
+    || /\bchat\b/i.test(spec.usage)
+  if (hasChatArg) {
+    if (!parsed.canonicalChat) return undefined
+    if (!canonicalEvidence(goalText).includes(canonicalEvidence(parsed.canonicalChat))) return undefined
+  }
   if (spec.risk === 'write') {
     const inner = args.args && typeof args.args === 'object' && !Array.isArray(args.args)
       ? args.args as Record<string, unknown>
