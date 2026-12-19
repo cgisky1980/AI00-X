@@ -426,6 +426,10 @@ describe('通用 inspect 教师应用', () => {
   it('点击/清除/滚动类指令识别为控制任务，写文本与只读不误判', () => {
     expect(isWindowCliControlInstruction('在计算器里点一下清除按钮')).toBe(true)
     expect(isWindowCliControlInstruction('把页面往下滚动')).toBe(true)
+    expect(isWindowCliControlInstruction('把计算器上显示的结果擦掉')).toBe(true)
+    expect(isWindowCliControlInstruction('把计算器屏幕清掉')).toBe(true)
+    expect(isWindowCliControlInstruction('把设置窗口重置一下')).toBe(true)
+    expect(isWindowCliControlInstruction('不要擦掉计算器显示')).toBe(false)
     expect(isWindowCliControlInstruction('在记事本里输入这行字：你好')).toBe(false)
     expect(isWindowCliControlInstruction('看看系统设置现在显示了什么')).toBe(false)
     expect(isWindowCliControlInstruction('不要清空列表，只读查看')).toBe(false)

@@ -62,6 +62,8 @@ import { islandGestureRequest, requestedGesture } from '../store/islandGestures'
 import { askKeyOf, useIslandAskStore } from '../store/islandAskStore'
 import { readIslandDraft, submitIslandAnswer } from '../store/islandAskApi'
 import { matchIslandAsk } from '../store/islandAskMatcher'
+import { mentionedAppLabel } from '../store/islandDispatchRules'
+import { isWindowCliControlInstruction } from '../store/windowCliCatalog'
 import { getIslandAskQueue, type IslandAsk } from './IslandQuestion'
 import {
   answerIslandCua,
@@ -123,6 +125,16 @@ function emitRoutingTelemetry(
       } : null,
     },
   }).catch(() => {})
+}
+
+/** 「停播」误伤守卫：本地 facets 小模型会把点名应用/窗口的控制指令（实测「把计算器上显示的结果擦掉」）
+ *  误判成 stop-speech，直接回「已停止播报。」而进不了 CUA。明确提到播报/声音/闭嘴，或句子没有
+ *  点名应用/窗口/控制动作时才保留 stop-speech。 */
+const STOP_SPEECH_WORD_RE = /(播报|朗读|语音|说话|别念|闭嘴|安静|静音|声音|speak|voice|talk)/i
+function shouldDropStopSpeech(text: string, facets: IslandFacets): boolean {
+  if (facets.control !== 'stop-speech') return false
+  if (STOP_SPEECH_WORD_RE.test(text)) return false
+  return Boolean(mentionedAppLabel(text)) || text.includes('窗口') || isWindowCliControlInstruction(text)
 }
 
 interface CandidateAnswer {
@@ -1718,6 +1730,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         : Promise.resolve(false),
     ])
     let facets = rawFacets
+    if (shouldDropStopSpeech(text, facets)) facets = { ...facets, control: 'none' }
     currentFacets.current = facets
     if (!dest?.startsWith('ask:')) {
       const slot = preferenceQuestion(text)
