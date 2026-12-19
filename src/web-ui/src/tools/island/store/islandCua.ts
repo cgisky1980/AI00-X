@@ -1518,7 +1518,20 @@ function clearTeacherLessonFails(appId?: string) {
 
 /** 为任务书挑 2 条最相关的教师示范（零额外模型调用，纯本地检索）。 */
 function formatTeacherLessonsNote(appId: string, instruction: string): string {
-  const lessons = readTeacherLessons().filter(item => item.appId === appId)
+  const app = listWindowCliApps().find(item => item.id === appId)
+  if (!app) return ''
+  const intent = inferWindowCliIntent(instruction)
+  const lessons = readTeacherLessons().filter(item => {
+    if (item.appId !== appId) return false
+    const spec = app.commands.find(command => command.name === item.command)
+    if (!spec) return false
+    // 课程最近一次学生复用失败晚于成功：先暂停注入，等远端重新教/加固脚本后再示范。
+    if ((item.lastStudentFailAt ?? 0) > (item.lastStudentAt ?? 0)) return false
+    // 写任务只注入写命令示范、读任务不注入写命令示范，避免小模型照抄错类命令。
+    if (intent === 'write') return spec.risk === 'write'
+    if (intent === 'read') return spec.risk !== 'write'
+    return true
+  })
   if (!lessons.length) return ''
   const keywords = new Set(extractIntentKeywords(instruction))
   const picked = lessons
