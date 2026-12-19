@@ -2740,8 +2740,15 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         const taught = trace.teacherInspectQueries ?? []
         const matchesTaught = (value: string) => Boolean(value)
           && taught.some(item => canonicalEvidence(item) === canonicalEvidence(value))
-        const allowedTaughtInspect = (matchesTaught(inspectQuery) || matchesTaught(inspectPane))
-          && (trace.localInspects ?? 0) < Math.min(2, Math.max(1, taught.length))
+        const usedInspects = trace.localInspects ?? 0
+        const matchesLessonInspect = matchesTaught(inspectQuery) || matchesTaught(inspectPane)
+        // 本地 1.7B 偶尔把教师 query（角色关键词，如 Document）改写成界面里看到的元素名（如 文本编辑器）：
+        // 该应用教过 inspect 且本轮尚未只读调用时，放行一次非示范 query/pane，避免整轮本地复用
+        // 被审批门直接拒绝而白白回退远端（实测「记事本窗口里现在是什么内容」本地失败即此原因）。
+        const firstAlternateInspect = taught.length > 0 && !matchesLessonInspect
+          && usedInspects === 0 && Boolean(inspectQuery || inspectPane)
+        const allowedTaughtInspect = (matchesLessonInspect || firstAlternateInspect)
+          && usedInspects < (matchesLessonInspect ? Math.min(2, Math.max(1, taught.length)) : 1)
         // 本轮已经成功执行过一次 window_cli：禁止继续调用任何命令（包括重复写操作或再 inspect 复查），
         // 强制收敛到「引用刚才的回执作答并结束」。实测 1.7B 模型写成功后会再 inspect 或重复 input-text。
         // 例外：教师卡教过多条 inspect 课程时，允许在第一次只读结果不足后再补查一次同应用已教 query/pane。
