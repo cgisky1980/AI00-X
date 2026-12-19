@@ -115,7 +115,9 @@ def examples() -> list[dict]:
         ("上网查一下{app}最近发布了什么新版本", "帮我搜下今年{app}的更新公告",
          "查查网上有没有{app}的公开报道", "{app}官网的下载地址是多少",
          "搜一下{app}的最新使用教程", "看看网上大家对{app}的评价怎么样",
-         "查一下{app}在网上的官方介绍", "帮我上网确认下{app}的收费方案"),
+         "查一下{app}在网上的官方介绍", "帮我上网确认下{app}的收费方案",
+         "帮我搜下{app}最新的版本号", "上网看看{app}官网最近有什么公告",
+         "查一下{app}公开的接口文档在哪", "网上搜搜{app}的新功能说明"),
         ("帮我搜下{app}最新的版本号", "上网看看{app}官网最近有什么公告",
          "查一下{app}公开的接口文档在哪", "网上搜搜{app}的新功能说明"),
     )
@@ -143,5 +145,44 @@ def examples() -> list[dict]:
     for split, patterns, rows in (("train", doc_patterns[0], doc_train_rows),
                                   ("calibration", doc_patterns[1], doc_cal_rows)):
         _family(result, "delegate", "artifact", split, list(patterns), rows)
+
+    control_targets = {
+        "train": ("文件资源管理器", "任务管理器", "计算器", "记事本", "画图程序", "日历", "录音机"),
+        "calibration": ("控制面板", "便笺", "闹钟", "截图工具"),
+    }
+    control_patterns = (
+        ("帮我在电脑上运行{app}程序", "我想打开{app}程序", "打开电脑上的{app}", "帮我把{app}窗口切到前台",
+         "把{app}窗口最小化一下", "把{app}调到屏幕左边", "关闭{app}窗口"),
+        ("在电脑上运行{app}", "我想打开{app}程序", "帮我把{app}窗口放到最前面", "请打开{app}并切到前台"),
+    )
+    for split, patterns in (("train", control_patterns[0]), ("calibration", control_patterns[1])):
+        _family(result, "desktop", "system-control", split, list(patterns),
+                [(app,) for app in control_targets[split]])
+
+    system_actions = {
+        "train": ("帮我关闭蓝牙", "把蓝牙打开", "麻烦把分辨率调整一下", "帮我改一下屏幕分辨率",
+                  "复制一下当前文件路径", "把文件路径复制到剪贴板", "把屏幕亮度调低一点",
+                  "帮我把音量开大一些", "打开飞行模式", "关闭夜间模式", "把电脑静音", "打开任务视图"),
+        "calibration": ("麻烦把蓝牙关掉好吗", "帮我立即复制一下路径", "麻烦帮我改一下屏幕分辨率好吗",
+                        "请把电脑音量调小一点", "把夜间模式关掉", "帮我复制一下这个文件路径"),
+    }
+    for split, texts in system_actions.items():
+        for index, text in enumerate(texts):
+            result.append(dict(text=text, locale="zh", action="desktop",
+                               group=f"window-zh-system-action-{split}-{index}", split=split))
+
+    doc_edits = {
+        "train": ("把文档里第二段移到第一段前面", "把幻灯片里的标题对齐到左边", "把表格第三列删掉",
+                  "把这段文字压缩一点", "把图片尺寸调小一些", "把报告里的结论挪到开头",
+                  "把折线图的颜色改一下", "把这一页内容翻译成英文", "在文档末尾插入一页",
+                  "把这个段落字号调大一点", "把表格边框加粗", "把列表第二项改成表格"),
+        "calibration": ("把报告右侧的图表对齐到左边", "把总结那一段稍微压缩一点",
+                        "把附录表格往后挪一页", "把第三栏的标题改短一些", "把封面上的日期改到右下角",
+                        "把第二章的描述精简一些"),
+    }
+    for split, texts in doc_edits.items():
+        for index, text in enumerate(texts):
+            result.append(dict(text=text, locale="zh", action="followup",
+                               group=f"window-zh-doc-edit-{split}-{index}", split=split))
 
     return result

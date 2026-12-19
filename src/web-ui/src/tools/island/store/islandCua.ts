@@ -426,6 +426,8 @@ interface ExecutionTrace {
   savesOk?: number
   /** 本轮可用窗口 CLI 应用 id（接管成功未保存时用于追加加固轮）。 */
   windowCliAppId?: string
+  /** 本轮用户原始指令：仅本地遥测学习样本（JEV 自动进化）用，不进入远端。 */
+  requestText?: string
   /** 本轮自动复用命中的教师示范卡 id（本地失败时记一次失败，避免反复自动切本地）。 */
   teacherLessonId?: string
   /** 是否已为本次失败记过教师卡失败标记（防重复累加）。 */
@@ -1721,6 +1723,9 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     `cua run ${trace.ticketId} total=${spans.total_ms}ms gaps=${sum(gaps)}ms tools=${sum(tools)}ms verify=${spans.verify_ms ?? 0}ms`
       + ` outcome=${outcome} envelope=${trace.envelopeHits}/${trace.envelopeHits + trace.envelopeFallbacks}`,
   )
+  const cliCommands = trace.callLog
+    .map(item => item.windowCliCommand)
+    .filter((command): command is string => typeof command === 'string' && Boolean(command.trim()))
   emitTelemetry({
     at: new Date().toISOString(),
     ticketId: trace.ticketId,
@@ -1728,6 +1733,15 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     model: trace.model ?? null,
     localTextOnly: trace.localTextOnly ?? false,
     fallbackFromLocal: trace.fallbackFromLocal ?? false,
+    // 本地学习样本（JEV CUA 决策头自动进化用）：只存用户指令、应用与命令名，不存消息正文/截图。
+    ...(trace.requestText && trace.windowCliAppId ? {
+      learning: {
+        text: trace.requestText,
+        appId: trace.windowCliAppId,
+        verified: outcome === 'verified',
+        commands: cliCommands.slice(-4),
+      },
+    } : {}),
     toolTrace: trace.callLog.slice(-24).map(item => ({
       tool: item.tool,
       ok: item.ok,
@@ -3736,6 +3750,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     timeoutMs, startedAt: Date.now(), tools: [], timeouts: [], parallelOverlaps: 0,
     actionRepeats: new Map(),
     ticketId,
+    requestText: text,
     processName: context.processName,
     windowClass: context.className,
     model: cuaModel,

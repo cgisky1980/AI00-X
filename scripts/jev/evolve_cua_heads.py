@@ -93,6 +93,29 @@ def remote_examples(count: int, seeds: list[str]) -> list[dict]:
     return rows
 
 
+def command_action(command: str) -> str | None:
+    cmd = command.strip().lower()
+    if not cmd:
+        return None
+    if cmd in WRITE_COMMANDS or any(token in cmd for token in ("send", "type", "reply", "input", "write")):
+        return "write"
+    if cmd in READ_COMMANDS or any(token in cmd for token in ("read", "mention", "list", "inspect", "get", "view", "show")):
+        return "read"
+    return "control"
+
+
+def combined_action(commands: list[str]) -> str | None:
+    kinds = {command_action(command) for command in commands if command.strip()}
+    kinds.discard(None)
+    if not kinds:
+        return None
+    if "write" in kinds:
+        return "write"
+    if kinds == {"read"}:
+        return "read"
+    return "control"
+
+
 def episode_examples(path: Path) -> list[dict]:
     rows = []
     if not path.is_file():
@@ -109,15 +132,7 @@ def episode_examples(path: Path) -> list[dict]:
         ok = verified is True or outcome in ("verified", "ok", "success")
         if not ok:
             continue
-        command = str(item.get("command", "")).strip().lower()
-        if command in READ_COMMANDS or "read" in command or "mention" in command:
-            action = "read"
-        elif command in WRITE_COMMANDS or "send" in command or "type" in command or "reply" in command:
-            action = "write"
-        elif command:
-            action = "control"
-        else:
-            action = None
+        action = combined_action([str(item.get("command", ""))])
         args = item.get("argsComplete")
         rows.append({
             "text": text, "route": "cua", "action": action,
@@ -129,16 +144,48 @@ def episode_examples(path: Path) -> list[dict]:
     return rows
 
 
+def telemetry_examples(path: Path) -> list[dict]:
+    """Read island_cua_telemetry.ndjson records carrying the local ``learning`` block."""
+    rows = []
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        learn = record.get("learning")
+        if not isinstance(learn, dict) or learn.get("verified") is not True:
+            continue
+        text = str(learn.get("text", "")).strip()
+        commands = [str(c) for c in learn.get("commands", []) if str(c).strip()] if isinstance(learn.get("commands"), list) else []
+        if not text or not commands:
+            continue
+        action = combined_action(commands)
+        rows.append({
+            "text": text, "route": "cua", "action": action, "args": None,
+            "split": "train", "group": f"telemetry-{str(record.get('ticketId', ''))[:8] or len(rows) // 4}",
+            "source": "telemetry",
+        })
+    print(f"telemetry loaded {len(rows)} verified learning rows from {path}", flush=True)
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", default=None)
     parser.add_argument("--episodes", default="")
+    parser.add_argument("--telemetry", default="")
     parser.add_argument("--remote-generate", type=int, default=0)
     args = parser.parse_args()
 
     rows: list[dict] = []
     if args.episodes:
         rows += episode_examples(Path(args.episodes))
+    if args.telemetry:
+        rows += telemetry_examples(Path(args.telemetry))
     if args.remote_generate > 0:
         seeds = [row["text"] for row in rows[:30]]
         rows += remote_examples(args.remote_generate, seeds)
