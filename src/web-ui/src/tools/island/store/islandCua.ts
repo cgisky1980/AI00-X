@@ -2009,16 +2009,27 @@ function canonicalEvidence(text: string) {
  * 避免空树或没有依据的答复被快速验收当成成功。
  */
 function inspectEvidenceSummary(output: string, observationText: string): string | undefined {
-  const part = /已核验[:：]\s*([\s\S]+)$/.exec(output.trim())?.[1] ?? ''
-  if (!part.trim()) return undefined
+  const trimmed = output.trim()
+  const marker = /已核验[:：]\s*([\s\S]+)$/.exec(trimmed)
   const haystack = canonicalEvidence(observationText)
   const candidates: string[] = []
-  // 小模型有时把整段 UIA 贴在 ``` 代码块里，有时用单行反引号引一行；两种都提取。
-  for (const block of part.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) {
-    candidates.push(...block[1].split(/\r?\n/).map(line => line.trim()).filter(Boolean))
+  const collectQuotes = (source: string, sentences: boolean) => {
+    // 小模型有时把整段 UIA 贴在 ``` 代码块里，有时用单行反引号引一行；两种都提取。
+    for (const block of source.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) {
+      candidates.push(...block[1].split(/\r?\n/).map(line => line.trim()).filter(Boolean))
+    }
+    for (const inline of source.matchAll(/`([^`\n]+)`/g)) candidates.push(inline[1].trim())
+    if (sentences) {
+      candidates.push(...source.split(/[；;。\n]/).map(line => line.trim()).filter(line => Array.from(line).length >= 4))
+    }
   }
-  for (const inline of part.matchAll(/`([^`\n]+)`/g)) candidates.push(inline[1].trim())
-  candidates.push(...part.split(/[；;。\n]/).map(line => line.trim()).filter(line => Array.from(line).length >= 4))
+  if (marker?.[1]?.trim()) {
+    collectQuotes(marker[1], true)
+  } else {
+    // 没写「已核验：」但正文用反引号/代码块逐字引用了回执原文：同样接受（引文必须真实出现在回执里）。
+    // 只在有明确引用标记时才放宽，避免普通叙述里的短词误命中回执而跳过验收模型。
+    collectQuotes(trimmed, false)
+  }
   for (const candidate of candidates) {
     if (!candidate) continue
     const canon = canonicalEvidence(candidate)
