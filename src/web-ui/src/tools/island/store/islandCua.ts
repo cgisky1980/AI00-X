@@ -37,7 +37,7 @@ import {
 } from './islandCuaPolicy'
 import {
   GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent,
-  isGenericInspectApp, isKnownWindowCliCommand, listWindowCliApps, syncWindowCliOverrides,
+  isGenericInspectApp, isKnownWindowCliCommand, isSharedWindowHost, listWindowCliApps, syncWindowCliOverrides,
   type WindowCliAppInfo,
 } from './windowCliCatalog'
 
@@ -404,6 +404,8 @@ interface ExecutionTrace {
   /** 目标窗口的进程名与窗口类：后台投递能力记忆按它们区分。 */
   processName?: string
   windowClass?: string
+  /** 目标窗口标题：共用宿主进程（ApplicationFrameHost 等）按标题区分具体应用。 */
+  windowTitle?: string
   /** 本轮已提醒过模型的后台能力限制（窗口类|事件类型），避免重复 steer。 */
   deliverySteers: Set<string>
   /** 本轮已经写入软件档案的经验键（避免同一轮把确认次数刷高）。 */
@@ -1449,10 +1451,10 @@ function withGenericInspect(app: WindowCliAppInfo): WindowCliAppInfo {
 }
 
 /** 专用 CLI 优先；没有专用脚本时，仅当存在通用 inspect 教师卡才合成只读 inspect 应用。 */
-function resolveTeacherCliApp(processName?: string, windowClass?: string): WindowCliAppInfo | undefined {
+function resolveTeacherCliApp(processName?: string, windowClass?: string, windowTitle?: string): WindowCliAppInfo | undefined {
   const dedicated = findWindowCliApp(processName, windowClass)
   if (dedicated) return withGenericInspect(dedicated)
-  const generic = genericInspectApp(processName, windowClass)
+  const generic = genericInspectApp(processName, windowClass, windowTitle)
   if (!generic) return undefined
   return readTeacherLessons().some(item => item.appId === generic.id && item.command === 'inspect')
     ? generic
@@ -1473,6 +1475,8 @@ function readTeacherLessons(): TeacherLesson[] {
     const latestInspect = new Map<string, TeacherLesson>()
     const rest: TeacherLesson[] = []
     for (const item of lessons) {
+      // 旧版共用宿主（ApplicationFrameHost）不区分具体 UWP 应用，历史通用 inspect 课程无法判定归属，直接淘汰。
+      if (item.appId.startsWith('inspect-') && isSharedWindowHost(item.appId.slice('inspect-'.length))) continue
       if (item.appId.startsWith('inspect-') && item.command === 'inspect') {
         latestInspect.set(`${item.appId}|${item.instruction}`, item)
       } else {
@@ -1847,7 +1851,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
   // 纯只读 inspect 学习样本归通用只读应用（inspect-<进程>），与教师卡登记口径一致；
   // 写任务（含 inspect+写命令）仍归存储专用脚本命令的应用。
   const inspectOnly = cliCommands.length > 0 && cliCommands.every(command => command.toLowerCase() === 'inspect')
-  const learningAppId = (inspectOnly ? genericInspectApp(trace.processName, trace.windowClass)?.id : undefined) ?? trace.learningAppId
+  const learningAppId = (inspectOnly ? genericInspectApp(trace.processName, trace.windowClass, trace.windowTitle)?.id : undefined) ?? trace.learningAppId
   emitTelemetry({
     at: new Date().toISOString(),
     ticketId: trace.ticketId,
@@ -2232,7 +2236,7 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
     : {}
   const command = typeof args.command === 'string' ? args.command.trim() : ''
   if (!command) return undefined
-  const app = resolveTeacherCliApp(trace.processName, trace.windowClass)
+  const app = resolveTeacherCliApp(trace.processName, trace.windowClass, trace.windowTitle)
   if (!app || app.id !== trace.windowCliAppId) return undefined
   const spec = app.commands.find(item => item.name === command)
   if (!spec) return undefined
@@ -3040,8 +3044,8 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         // 大模型教小模型：把本轮窗口 CLI 成功调用抽成教师示范卡（零额外模型调用）。
         // 没有专用脚本的应用只要有成功的通用 inspect，也可登记教师卡供后续本地复用；
         // 专用脚本保存后同一轮也会登记：inspect 归通用只读课程，专用命令归专用应用课程。
-        const baseApp = resolveTeacherCliApp(processName, windowClass)
-        const genericApp = genericInspectApp(processName, windowClass)
+        const baseApp = resolveTeacherCliApp(processName, windowClass, trace.windowTitle)
+        const genericApp = genericInspectApp(processName, windowClass, trace.windowTitle)
         if (baseApp || genericApp) {
           const taskWrite = trace.cuaEntry?.jev?.action === 'write' || inferWindowCliIntent(instruction) === 'write'
           const recordedApps = new Set<string>()
@@ -3435,6 +3439,7 @@ async function resolveIslandCuaModel(
   instruction = '',
   recentTopicContext = '',
   cuaAction?: CuaHeadsHint['action'],
+  windowTitle?: string,
 ): Promise<string | undefined> {
   const explicit = islandCuaModel()
   if (explicit === 'local') return 'local'
@@ -3453,7 +3458,7 @@ async function resolveIslandCuaModel(
     }
     if (!uiaEmpty && !profile?.needsVision && (profile?.localUia?.consecutiveFails ?? 0) < LOCAL_TRIAL_FAIL_LIMIT) {
       await ensureCatalog()
-      const cliApp = resolveTeacherCliApp(processName, windowClass)
+      const cliApp = resolveTeacherCliApp(processName, windowClass, windowTitle)
       // 按 JEV action 选择同类教师卡：读任务用只读/导航课程，写任务用已验证写命令课程
       // （写命令仍必须经过用户审批，审批通知展示实际 chat/text 参数；本地失败会暂停课程并交远端接管）。
       // JEV action 有值时以它为准；缺失/低置信时退回指令意图，写指令不会误匹配只读 inspect 课程。
@@ -3492,7 +3497,7 @@ async function resolveIslandCuaModel(
       // 本地小模型只能复用已有窗口 CLI 脚本：没有脚本可复用、或写任务缺少写命令时，
       // 先交给远端模型学习/补齐脚本，避免本地模型空转或拿只读结果凑答案。
       await ensureCatalog()
-      const cliApp = resolveTeacherCliApp(processName, windowClass)
+      const cliApp = resolveTeacherCliApp(processName, windowClass, windowTitle)
       if (!cliApp) {
         log.info(`cua backend routing -> remote (no-window-cli-script): ${target}`)
         return resolveIslandCuaRemoteModel()
@@ -4080,7 +4085,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const recentTopicContext = buildRecentTopicContext(ticket.goal?.topicId, text)
   const cuaModel = options.fallbackFromLocal
     ? await resolveIslandCuaRemoteModel()
-    : await resolveIslandCuaModel(context.processName, context.className, text, recentTopicContext, entry.jev?.action)
+    : await resolveIslandCuaModel(context.processName, context.className, text, recentTopicContext, entry.jev?.action, context.title)
   const localTextOnly = cuaModel === 'local'
   log.info(`cua run ${ticketId} model=${cuaModel ?? 'default'} localTextOnly=${localTextOnly}${options.fallbackFromLocal ? ' fallbackFromLocal=true' : ''}${options.takeover ? ' takeover=true' : ''}`)
   if (entry.jev?.action || entry.jev?.args) {
@@ -4143,6 +4148,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     requestText: text,
     processName: context.processName,
     windowClass: context.className,
+    windowTitle: context.title,
     model: cuaModel,
     localTextOnly,
     fallbackFromLocal: options.fallbackFromLocal ?? false,
@@ -4201,8 +4207,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   // 窗口 CLI 脚本专用模式：先同步磁盘上的最新命令目录（远端模型可能已通过
   // window_cli_save_script 保存/更新脚本），再把当前可用命令与模式写入任务书。
   await syncWindowCliCatalogFromDisk()
-  const cliApp = resolveTeacherCliApp(context.processName, context.className)
-  trace.learningAppId = cliApp?.id ?? genericInspectApp(context.processName, context.className)?.id
+  const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
+  trace.learningAppId = cliApp?.id ?? genericInspectApp(context.processName, context.className, context.title)?.id
   const jevAction = entry.jev?.action
   const cliIntentHint = jevAction === 'read' ? 'read' : jevAction === 'write' ? 'write' : undefined
   // 教师卡命中当前任务时，推荐命令优先取教师示范里的已验证命令（避免按词面猜错命令）。

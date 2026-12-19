@@ -107,14 +107,55 @@ export const GENERIC_INSPECT_COMMAND: WindowCliCommandInfo = {
   description: '内置通用窗口 UIA 聚焦读取（需带 query 或 pane，只读无截图）',
 }
 
+/** UWP 等多应用共用的宿主进程：进程/窗口类相同，无法区分具体应用，必须结合窗口标题。 */
+const SHARED_WINDOW_HOSTS = new Set(['applicationframehost'])
+
+export function isSharedWindowHost(processName?: string): boolean {
+  return SHARED_WINDOW_HOSTS.has((processName ?? '').trim().toLowerCase().replace(/\.exe$/i, ''))
+}
+
+/** 窗口标题里的应用身份：取「文档 - 应用」最后一段并规范化（大小写/空白不敏感）。 */
+function windowTitleIdentity(windowTitle?: string): string {
+  const trimmed = (windowTitle ?? '').trim()
+  if (!trimmed) return ''
+  const segment = trimmed.split(/\s+[-–—]\s+/).pop()?.trim() ?? ''
+  return (segment || trimmed).toLowerCase().replace(/\s+/g, ' ')
+}
+
+/** FNV-1a 32 位哈希：为共用宿主进程的窗口标题生成稳定的短标识。 */
+function stableTitleHash(value: string): string {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(16).padStart(8, '0')
+}
+
 /** 为没有专用窗口 CLI 脚本的应用合成只读 inspect 应用（教师卡命中时才挂到任务书/路由上）。 */
-export function genericInspectApp(processName?: string, windowClass?: string): WindowCliAppInfo | undefined {
+export function genericInspectApp(processName?: string, windowClass?: string, windowTitle?: string): WindowCliAppInfo | undefined {
   const raw = (processName ?? '').trim()
   if (!raw) return undefined
   const slug = raw.toLowerCase().replace(/\.exe$/i, '').replace(/[^a-z0-9_-]/g, '')
   if (!slug) return undefined
   const display = raw.replace(/\.exe$/i, '')
   const cls = (windowClass ?? '').trim().toLowerCase()
+  // 共用宿主（如 ApplicationFrameHost.exe 承载的计算器/设置/照片）按窗口标题区分，
+  // 避免 A 应用教给小模型的 inspect 教师卡被 B 应用误复用。
+  if (SHARED_WINDOW_HOSTS.has(slug)) {
+    const identity = windowTitleIdentity(windowTitle)
+    // 没有标题就无法区分具体 UWP 应用：宁可暂不合成，也不让教师卡跨应用串用。
+    if (!identity) return undefined
+    const segment = (windowTitle ?? '').trim().split(/\s+[-–—]\s+/).pop()?.trim() ?? ''
+    return {
+      id: `inspect-${slug}-${stableTitleHash(identity)}`,
+      name: `${segment || display}（通用 inspect）`,
+      processes: [raw.toLowerCase()],
+      ...(cls ? { windowClasses: [cls] } : {}),
+      verified: true,
+      commands: [GENERIC_INSPECT_COMMAND],
+    }
+  }
   return {
     id: `inspect-${slug}`,
     name: `${display}（通用 inspect）`,
@@ -283,6 +324,9 @@ export function findWindowCliApp(processName?: string, windowClass?: string): Wi
   if (!proc) return undefined
   const cls = (windowClass ?? '').trim().toLowerCase()
   return listWindowCliApps().find(app => {
+    // 共用宿主（ApplicationFrameHost.exe）上的专用脚本只属于某个具体 UWP 应用，
+    // 仅凭进程/窗口类无法区分，忽略它并改走按标题隔离的通用 inspect，避免跨应用误用脚本。
+    if (isSharedWindowHost(proc) && app.processes.some(isSharedWindowHost)) return false
     const processHit = app.processes.some(item => normalizeProcess(item) === proc)
     if (!processHit) return false
     if (!app.windowClasses?.length || !cls) return true

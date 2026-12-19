@@ -3,7 +3,7 @@ import {
   allowChatSearch, clarificationSlot, cuaHeadsHint, islandEngineModel, isLocalEngineModel, matchWindowsByMention, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 import {
-  GENERIC_INSPECT_COMMAND, formatWindowCliNote, genericInspectApp, isGenericInspectApp,
+  GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, isGenericInspectApp, syncWindowCliOverrides,
 } from './windowCliCatalog'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -341,6 +341,34 @@ describe('通用 inspect 教师应用', () => {
     expect(note).toContain('"query":"Tab"')
     expect(note).toContain('"max_elements":60')
     expect(note).not.toContain('已通过自测')
+  })
+
+  it('共用宿主（ApplicationFrameHost）按窗口标题隔离，不同 UWP 应用不共用教师卡身份', () => {
+    const calc = genericInspectApp('ApplicationFrameHost.exe', 'ApplicationFrameWindow', '计算器')
+    const settings = genericInspectApp('ApplicationFrameHost.exe', 'ApplicationFrameWindow', '设置')
+    const calcAgain = genericInspectApp('applicationframehost.exe', 'applicationframewindow', '计算器')
+    expect(calc?.id).toMatch(/^inspect-applicationframehost-[0-9a-f]{8}$/)
+    expect(settings?.id).toMatch(/^inspect-applicationframehost-[0-9a-f]{8}$/)
+    expect(calc?.id).not.toBe(settings?.id)
+    expect(calcAgain?.id).toBe(calc?.id)
+    expect(calc?.name).toContain('计算器')
+    // 文档标题取应用段：不同文档的同一应用仍共用一张教师卡
+    const paint1 = genericInspectApp('ApplicationFrameHost.exe', 'ApplicationFrameWindow', '无标题 - 画图')
+    const paint2 = genericInspectApp('ApplicationFrameHost.exe', 'ApplicationFrameWindow', '图1 - 画图')
+    expect(paint1?.id).toBe(paint2?.id)
+    expect(genericInspectApp('ApplicationFrameHost.exe', 'ApplicationFrameWindow')).toBeUndefined()
+  })
+
+  it('共用宿主上的专用脚本不再按进程/窗口类命中其他 UWP 应用', () => {
+    syncWindowCliOverrides([{
+      id: 'calculator-display',
+      name: '计算器',
+      processes: ['applicationframehost.exe'],
+      windowClasses: ['applicationframewindow'],
+      commands: [{ name: 'inspect', risk: 'read', usage: 'inspect <query>', description: '计算器显示区' }],
+    }])
+    expect(findWindowCliApp('ApplicationFrameHost.exe', 'ApplicationFrameWindow')).toBeUndefined()
+    syncWindowCliOverrides([])
   })
 
   it('写命令教师卡的脱敏 <文本> 占位在任务书里换回提取占位符', () => {
