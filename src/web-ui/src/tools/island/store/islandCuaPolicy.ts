@@ -1148,6 +1148,7 @@ export function requiresApproval(
     return windowCliApproval(
       pickText(args, ['command']),
       pickText(args, ['app']) || undefined,
+      args,
     )
   }
   if (SAFE_TOOL.test(toolName)) return { required: false }

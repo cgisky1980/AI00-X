@@ -448,6 +448,7 @@ function findCommand(appKey: string | undefined, command: string) {
 export function windowCliApproval(
   command: string,
   appKey?: string,
+  callArgs?: Record<string, unknown>,
 ): { required: boolean; reason?: string } {
   if (command.trim().toLowerCase() === 'inspect') return { required: false }
   const matches = findCommand(appKey, command)
@@ -457,7 +458,18 @@ export function windowCliApproval(
   }
   const write = matches.find(item => item.command.risk === 'write')
   if (write) {
-    return { required: true, reason: `窗口 CLI 写操作：${write.app.name} ${write.command.usage}` }
+    const inner = callArgs?.args && typeof callArgs.args === 'object' && !Array.isArray(callArgs.args)
+      ? callArgs.args as Record<string, unknown>
+      : {}
+    const details = Object.entries(inner)
+      .filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value))
+      .map(([key, value]) => `${key}=${clip(String(value), 40)}`)
+      .slice(0, 4)
+      .join(' ')
+    return {
+      required: true,
+      reason: `窗口 CLI 写操作：${write.app.name} ${write.command.usage}${details ? `（${details}）` : ''}`,
+    }
   }
   return { required: false }
 }

@@ -1517,10 +1517,10 @@ function clearTeacherLessonFails(appId?: string) {
 }
 
 /** 为任务书挑 2 条最相关的教师示范（零额外模型调用，纯本地检索）。 */
-function formatTeacherLessonsNote(appId: string, instruction: string): string {
+function formatTeacherLessonsNote(appId: string, instruction: string, actionHint?: 'read' | 'write' | 'control'): string {
   const app = listWindowCliApps().find(item => item.id === appId)
   if (!app) return ''
-  const intent = inferWindowCliIntent(instruction)
+  const intent = actionHint === 'write' ? 'write' : actionHint === 'read' ? 'read' : inferWindowCliIntent(instruction)
   const lessons = readTeacherLessons().filter(item => {
     if (item.appId !== appId) return false
     const spec = app.commands.find(command => command.name === item.command)
@@ -3014,9 +3014,15 @@ async function resolveIslandCuaRemoteModel(): Promise<string> {
  * 示范的规范会话名或口令写法出现在指令/话题上下文里；无会话参数的命令要求关键词重合）。
  * 命中后本轮可先交给本地小模型复用；失败仍会自动交回远端接管并复盘加固脚本。
  */
-function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, context = ''): TeacherLesson | undefined {
+function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, context = '', mode: 'read' | 'write' = 'read'): TeacherLesson | undefined {
   if (!app.verified) return undefined
-  const lessons = readTeacherLessons().filter(item => item.appId === app.id && item.risk !== 'write')
+  const lessons = readTeacherLessons().filter(item => {
+    if (item.appId !== app.id) return false
+    const spec = app.commands.find(command => command.name === item.command)
+    if (!spec) return false
+    // 写任务只复用写命令课程，读任务只复用只读/导航课程，避免错类命令。
+    return mode === 'write' ? spec.risk === 'write' : spec.risk !== 'write'
+  })
   if (!lessons.length) return undefined
   const haystack = canonicalEvidence(`${instruction}\n${context}`)
   if (!haystack) return undefined
@@ -3027,7 +3033,7 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   let best: { lesson: TeacherLesson; score: number } | undefined
   for (const lesson of lessons) {
     const spec = app.commands.find(item => item.name === lesson.command)
-    if (!spec || spec.risk === 'write') continue
+    if (!spec || (mode === 'write' ? spec.risk !== 'write' : spec.risk === 'write')) continue
     // 最近一次本地复用失败（晚于最近成功）：先交远端接管；待远端重新教/加固写入示范卡后再自动接手。
     if ((lesson.lastStudentFailAt ?? 0) > (lesson.lastStudentAt ?? 0)) continue
     const names = [lesson.canonicalChat, typeof lesson.args.chat === 'string' ? lesson.args.chat : '']
@@ -3058,12 +3064,16 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
  * 路由快速通道：文本是否强匹配某个已自测窗口脚本的教师示范（只读/导航任务）。
  * 命中时可直接按桌面操作路由，省去一次远端决策模型往返（Skydive 式本地快速路由）。
  */
-export function matchDesktopTeacherLesson(text: string, context = ''): { appId: string; appName: string; command: string } | undefined {
+export function matchDesktopTeacherLesson(
+  text: string,
+  context = '',
+  mode: 'read' | 'write' = 'read',
+): { appId: string; appName: string; command: string } | undefined {
   const trimmed = (text ?? '').trim()
   if (!trimmed) return undefined
   for (const app of listWindowCliApps()) {
     if (!app.verified) continue
-    const lesson = findTeacherLessonForTask(app, trimmed, context)
+    const lesson = findTeacherLessonForTask(app, trimmed, context, mode)
     if (lesson) return { appId: app.id, appName: app.name, command: lesson.command }
   }
   return undefined
@@ -3849,7 +3859,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const cliIntentHint = jevAction === 'read' ? 'read' : jevAction === 'write' ? 'write' : undefined
   // 教师卡命中当前任务时，推荐命令优先取教师示范里的已验证命令（避免按词面猜错命令）。
   // JEV action 头判为写任务时跳过只读/导航教师示范，避免把读命令推荐给写任务。
-  const matchedLesson = cliApp && jevAction !== 'write' ? findTeacherLessonForTask(cliApp, text, recentTopicContext) : undefined
+  const teacherMode = jevAction === 'write' ? 'write' : 'read'
+  const matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, recentTopicContext, teacherMode) : undefined
   const windowCliNote = formatWindowCliNote(
     context.processName,
     context.className,
@@ -3867,7 +3878,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const visionNote = '视觉回退通道：mcp__cua_driver__window_vision（仅空 UIA 窗口使用）——先 action:"screenshot" 取窗口截图与截图像素尺寸，再用截图像素坐标执行 focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag（scroll 的 amount 是滚轮格数，默认 3、最多 20；坐标/输入动作会自动把目标窗口置前，若仍被遮挡可先 action:"focus"）；每步操作后必须重新 screenshot 核验；不要用视觉坐标替代正常 UIA 脚本，也不要保存视觉脚本。'
   // 窗口 CLI 已可用时不再注入旧的手动 UIA 指南/案例（会误导本地小模型去 inspect/手写步骤）。
   const appProfileNote = windowCliNote ? '' : formatAppProfileNote(windowProfile, text)
-  const teacherLessonNote = cliApp && jevAction !== 'write' ? formatTeacherLessonsNote(cliApp.id, text) : ''
+  const teacherLessonNote = cliApp ? formatTeacherLessonsNote(cliApp.id, text, jevAction) : ''
   const cliGuideNote = windowCliNote && matchedGuide && (matchedGuide.tips.length || matchedGuide.pitfalls.length)
     ? [
       `🧭 窗口 CLI 经验提示（${matchedGuide.verified ? '已复验' : '候选，待本地/远端验证'}；仅供参考，以当前命令返回和界面为准）：`,

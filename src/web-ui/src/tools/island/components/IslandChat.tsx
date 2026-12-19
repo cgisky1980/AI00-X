@@ -2021,8 +2021,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         const topicUsers = (useIslandTopicStore.getState().getTopic(turn.topicId)?.messages ?? [])
           .filter(item => item.role === 'user')
         const previousUserText = topicUsers.length >= 2 ? (topicUsers.at(-2)?.text ?? '') : ''
-        // JEV action 头判为写任务时，不拿只读/导航教师卡走快速路由（写任务需走完整审批/执行路径）。
-        const teacherHit = cuaHint.action === 'write' ? undefined : matchDesktopTeacherLesson(text, previousUserText)
+        // 按 JEV action 头选择同类教师卡：写任务只匹配写命令示范，读任务只匹配只读/导航示范。
+        const teacherMode = cuaHint.action === 'write' ? 'write' : 'read'
+        const teacherHit = matchDesktopTeacherLesson(text, previousUserText, teacherMode)
         if (teacherHit) {
           noteDecisionLatency(performance.now() - routeStarted)
           decision = { kind: 'desktop', steps: [] }
