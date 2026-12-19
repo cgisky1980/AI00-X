@@ -430,8 +430,8 @@ interface ExecutionTrace {
   learningAppId?: string
   /** 本轮用户原始指令：仅本地遥测学习样本（JEV 自动进化）用，不进入远端。 */
   requestText?: string
-  /** 通用 inspect 教师卡允许本地小模型调用的 query/pane（仅在教师卡命中时设置）。 */
-  teacherInspectQuery?: string
+  /** 通用 inspect 教师卡允许本地小模型调用的 query/pane 集合（仅在教师卡命中时设置）。 */
+  teacherInspectQueries?: string[]
   /** 本地小模型本轮已调用 inspect 次数（教师卡只允许一次，防探索循环）。 */
   localInspects?: number
   /** 本轮自动复用命中的教师示范卡 id（本地失败时记一次失败，避免反复自动切本地）。 */
@@ -1466,8 +1466,20 @@ function readTeacherLessons(): TeacherLesson[] {
     if (!raw) return []
     const parsed = JSON.parse(raw) as { lessons?: unknown }
     if (!Array.isArray(parsed?.lessons)) return []
-    return (parsed.lessons as TeacherLesson[]).filter(item =>
+    const lessons = (parsed.lessons as TeacherLesson[]).filter(item =>
       item && typeof item.id === 'string' && typeof item.appId === 'string' && typeof item.command === 'string')
+    // 同一句示范的通用 inspect 只保留最近一条：一轮里多次探索查询（先宽后准）只教学最终依赖的那条，
+    // 避免旧噪声课程排前面导致小模型选了不含结果的 query。
+    const latestInspect = new Map<string, TeacherLesson>()
+    const rest: TeacherLesson[] = []
+    for (const item of lessons) {
+      if (item.appId.startsWith('inspect-') && item.command === 'inspect') {
+        latestInspect.set(`${item.appId}|${item.instruction}`, item)
+      } else {
+        rest.push(item)
+      }
+    }
+    return [...latestInspect.values(), ...rest]
   } catch {
     return []
   }
@@ -1507,7 +1519,10 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
   const id = command === 'inspect'
     ? `${app.id}|inspect|${inspectKey}`
     : `${app.id}|${command}|${canonicalChat ?? ''}|${typeof args.limit === 'number' ? args.limit : ''}`
-  const lessons = readTeacherLessons()
+  const instructionText = clipTraceText(instruction, 100)
+  const lessons = readTeacherLessons().filter(item =>
+    !(syntheticInspect && item.id !== id && item.appId === app.id
+      && item.command === 'inspect' && item.instruction === instructionText))
   const existingIndex = lessons.findIndex(item => item.id === id)
   const now = Date.now()
   const previous = existingIndex >= 0 ? lessons[existingIndex] : undefined
@@ -1516,7 +1531,7 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
     appId: app.id,
     command,
     risk: spec.risk,
-    instruction: clipTraceText(instruction, 100),
+    instruction: instructionText,
     args,
     ...(canonicalChat ? { canonicalChat } : {}),
     ...(sample.windowCliHeader ? { header: sample.windowCliHeader } : {}),
@@ -2544,27 +2559,28 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           return
         }
         // 只读教师卡任务（通用 inspect）禁止改调写命令或其它命令。
-        if (trace.teacherInspectQuery && localCommand !== 'inspect') {
+        if (trace.teacherInspectQueries?.length && localCommand !== 'inspect') {
           void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
           void dshSession.prompt(sessionId, '本轮是只读读取任务：只能调用一次教师示范的 inspect 只读命令，禁止调用写命令或其它命令；直接引用读取结果作答或说明卡点。', { mode: 'steer' }).catch(() => {})
           return
         }
         if (localCommand === 'inspect') {
-          // 通用 inspect 教师卡命中时允许本地小模型照教师 args 只读调用一次（未命中仍禁止探索）。
-          // 教师示范可能用 query（浏览器等）或 pane（文件资源管理器等）定位，两者都要认。
+          // 通用 inspect 教师卡命中时允许本地小模型照教师 args 只读调用（未命中仍禁止探索）。
+          // 教师示范可能用 query（浏览器等）或 pane（文件资源管理器等）定位，两者都要认；
+          // 同一应用可能教过多条 inspect 课程（不同 query/pane），都放行但最多调用 min(2, 课程数) 次防探索循环。
           const inner = args?.args && typeof args.args === 'object' && !Array.isArray(args.args)
             ? args.args as Record<string, unknown>
             : {}
           const query = typeof inner.query === 'string' ? inner.query.trim() : ''
           const pane = typeof inner.pane === 'string' ? inner.pane.trim() : ''
-          const taughtQuery = trace.teacherInspectQuery?.trim() ?? ''
-          const matchesTaught = (value: string) => Boolean(taughtQuery && value)
-            && canonicalEvidence(value) === canonicalEvidence(taughtQuery)
+          const taught = trace.teacherInspectQueries ?? []
+          const matchesTaught = (value: string) => Boolean(value)
+            && taught.some(item => canonicalEvidence(item) === canonicalEvidence(value))
           const allowed = (matchesTaught(query) || matchesTaught(pane))
-            && (trace.localInspects ?? 0) < 1
+            && (trace.localInspects ?? 0) < Math.min(2, Math.max(1, taught.length))
           if (!allowed) {
             void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
-            void dshSession.prompt(sessionId, '本地小模型模式禁止调用 inspect：本轮只调用一次任务书列出的 window_cli 命令（教师示范了 inspect 时必须原样使用其 args.query 且仅一次）。如果某个命令已经成功返回，立即停止调用工具并引用它的结果作答；尚未调用过命令也不要改用 inspect 试探。无法完成就停止并说明卡点。', { mode: 'steer' }).catch(() => {})
+            void dshSession.prompt(sessionId, '本地小模型模式禁止调用 inspect：本轮只调用任务书列出的 window_cli 命令（教师示范了 inspect 时必须原样使用其 args.query/pane 且最多两次）。如果某个命令已经成功返回，立即停止调用工具并引用它的结果作答；尚未调用过命令也不要改用 inspect 试探。无法完成就停止并说明卡点。', { mode: 'steer' }).catch(() => {})
             return
           }
           trace.localInspects = (trace.localInspects ?? 0) + 1
@@ -3030,8 +3046,16 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           const taskWrite = trace.cuaEntry?.jev?.action === 'write' || inferWindowCliIntent(instruction) === 'write'
           const recordedApps = new Set<string>()
           let recorded = 0
+          // 通用 inspect 同轮多次成功查询（先宽后准）只登记最后一次：最终答复依赖的通常是最后那条精准查询。
+          let lastInspectSample: TraceCallSample | undefined
+          for (const sample of trace.callLog) {
+            if (sample.tool === 'window_cli' && sample.ok && sample.windowCliCommand === 'inspect') {
+              lastInspectSample = sample
+            }
+          }
           for (const sample of trace.callLog) {
             if (sample.tool !== 'window_cli' || !sample.ok) continue
+            if (sample.windowCliCommand === 'inspect' && sample !== lastInspectSample) continue
             const recordApp = sample.windowCliCommand === 'inspect' ? (genericApp ?? baseApp) : baseApp
             if (!recordApp) continue
             const spec = recordApp.commands.find(command => command.name === sample.windowCliCommand)
@@ -3082,8 +3106,8 @@ const WINDOW_CURRENT_RE = /(?:当前|这(?:个)?|本)(?:屏幕|窗口|页面|界
 const ELEMENT_DEICTIC_RE = /这个|那个|当前|这里|那里|这儿|那儿|这边|那边/
 // 「当前目录/当前文件夹」通常是应用窗口内的位置（资源管理器、终端），只有「这个目录/当前项目」才算项目工作区指代。
 const PROJECT_DEICTIC_RE = /(?:这(?:个)?|那(?:个)?|本|该)(?:项目|工程|仓库|目录|工作区)|(?:当前|本)(?:项目|工程|仓库|工作区)|(?:项目|工程|仓库|工作区)(?:里|内)/
-// 文件指代必须带指示词（这个/那个/刚才…），避免「文件资源管理器」「文件夹」等应用界面名词误触发。
-const FILE_DEICTIC_RE = /(?:这个|那个|这份|那份|该|刚才|之前|上面)[^，。？！\s]{0,8}(?:文件|附件|表格|文档)|附件/
+// 文件指代必须带指示词（这个/那个/刚才…）且中间不能跨过「文件夹」，避免把「这个文件夹里有哪些文件」误判成文件指代。
+const FILE_DEICTIC_RE = /(?:这个|那个|这份|那份|该|刚才|之前|上面)(?:(?!文件夹)[^，。？！\s]){0,8}(?:文件(?!夹)|附件|表格|文档)|附件/
 
 /**
  * 找出句子里的口语指代。
@@ -4212,14 +4236,17 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   if (cliApp && matchedLesson) {
     trace.teacherLessonId = matchedLesson.id
     trace.teacherCommand = matchedLesson.command
-    // 通用 inspect 教师卡：本地模式放行一次与教师示范相同 query/pane 的只读 inspect。
+    // 通用 inspect 教师卡：本地模式放行教师示范过的 query/pane（同应用可有多条课程）。
     if (localTextOnly && !options.fallbackFromLocal && matchedLesson.command === 'inspect') {
-      const taught = typeof matchedLesson.args.query === 'string' && matchedLesson.args.query.trim()
-        ? matchedLesson.args.query.trim()
-        : typeof matchedLesson.args.pane === 'string' && matchedLesson.args.pane.trim()
-          ? matchedLesson.args.pane.trim()
-          : ''
-      if (taught) trace.teacherInspectQuery = taught
+      const taught = readTeacherLessons()
+        .filter(item => item.command === 'inspect' && appOwnsLesson(cliApp, item.appId)
+          && !isFlakyTeacherLesson(item)
+          && (item.lastStudentFailAt ?? 0) <= (item.lastStudentAt ?? 0))
+        .flatMap(item => [item.args.query, item.args.pane])
+        .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
+        .map(value => value.trim())
+      const unique = [...new Set(taught)]
+      if (unique.length) trace.teacherInspectQueries = unique
     }
   }
   const uiaEmptyKnown = Boolean(windowProfile?.lessons?.some(lesson => lesson.key === 'uia:empty' && (lesson.hits ?? 0) > 0))

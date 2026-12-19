@@ -61,7 +61,7 @@ vi.mock('../src/tools/island/store/conciergeStore', () => ({
   useConcierge: { getState: () => ({ desk: { tickets: [mocks.ticket] } }) },
   updateTicket: (_id: string, change: (ticket: Ticket) => Ticket) => { mocks.ticket = change(mocks.ticket) },
 }))
-import { analyzeCuaScope, answerIslandCua, startIslandCua, stopIslandCua, subscribeIslandCuaNarration } from '../src/tools/island/store/islandCua'
+import { analyzeCuaScope, answerIslandCua, detectScopeRefs, startIslandCua, stopIslandCua, subscribeIslandCuaNarration } from '../src/tools/island/store/islandCua'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -121,6 +121,12 @@ it('范围分析模型把「当前文件夹」误判成项目目录/文件时按
   const refs = await analyzeCuaScope('看看当前文件夹有哪些文件')
   expect(refs.projectRef).toBe(false)
   expect(refs.fileRef).toBe(false)
+})
+it('「这个文件夹」是窗口内目录而非文件指代，不触发项目目录追问', () => {
+  const folder = detectScopeRefs('看看资源管理器里这个文件夹都有什么文件')
+  expect(folder.projectRef).toBe(false)
+  expect(folder.fileRef).toBe(false)
+  expect(detectScopeRefs('把这个文件删掉').fileRef).toBe(true)
 })
 it('口头补充窗口后接回原指令，只启动一次', async () => {
   const original = '点击另一个窗口的按钮'

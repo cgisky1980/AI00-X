@@ -2060,6 +2060,21 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 时间/日期类问题已在上下文给出答案：直接问答，不问决策模型。
       // 实测 JEV 路由头会把「现在几点了」判成 delegate，本地决策再按家族校验拒绝、
       // 落到远端决策要 15~23s，整轮被拖到 13s+。
+      // CUA 专用头高置信命中窗口/桌面任务时优先于时钟/代码片段等问答短路：语义/结构判定
+      // 已经给出 desktop（reason=cua-route），直接进入桌面操作，不再花 4~8s 让决策模型二次确认
+      //（实测「计算器现在显示的数值是多少」cua 0.967/read 0.999，facets 误判 clockQuestion /
+      // 决策模型判回 qa 走普通聊天）。
+      if (!decision && !answering && !pending && hint === 'desktop' && result.reason === 'cua-route'
+        && (guess?.cua_route?.confidence ?? 0) >= 0.95) {
+        decision = { kind: 'desktop', steps: [] }
+        noteDecisionLatency(1)
+        recordIslandIntent({
+          source: 'cua-route',
+          label: `desktop (${cuaHint.action ?? 'read'})`,
+          confidence: guess?.cua_route?.confidence ?? 1,
+          latencyMs: 1,
+        })
+      }
       if (facets.clockQuestion && !decision) decision = { kind: 'qa', steps: [] }
       // 只要代码片段/算法示例：4B 决策仍会送工作台（提示词排除条款实测无效），宿主直接走聊天。
       if (facets.codeSnippet && !decision) decision = { kind: 'qa', steps: [] }
