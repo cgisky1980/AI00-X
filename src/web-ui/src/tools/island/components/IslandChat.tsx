@@ -78,6 +78,50 @@ import {
 
 type ForgetPlan = Awaited<ReturnType<typeof planIslandForget>>
 
+/**
+ * 真实路由分布遥测：记录每条流行请求的最终决策类型与 JEV CUA 头概率。
+ * 供自动进化按真实用户分布评估候选项（正例来自已验证 CUA 任务，负例来自这里的非桌面决策），
+ * 不再只依赖预设合成校准集。仅本机 `<user_data>/island_cua/island_cua_telemetry.ndjson`。
+ */
+function emitRoutingTelemetry(
+  text: string,
+  info: {
+    decision: string
+    hint?: string
+    reason?: string
+    guess?: {
+      label?: string
+      model_version?: string
+      semantic?: { label?: string }
+      cua_route?: { confidence?: number }
+      cua_action?: { label?: string; confidence?: number }
+      cua_args?: { label?: string; confidence?: number }
+    }
+  },
+): void {
+  const trimmed = text.trim()
+  if (!trimmed) return
+  void invoke('island_cua_telemetry', {
+    record: {
+      at: new Date().toISOString(),
+      kind: 'routing',
+      text: trimmed,
+      decision: info.decision,
+      hint: info.hint ?? null,
+      reason: info.reason ?? null,
+      jev: info.guess ? {
+        version: info.guess.model_version ?? null,
+        label: info.guess.label ?? null,
+        semantic: info.guess.semantic?.label ?? null,
+        cua_route: info.guess.cua_route?.confidence ?? null,
+        cua_action: info.guess.cua_action?.label ?? null,
+        cua_action_p: info.guess.cua_action?.confidence ?? null,
+        cua_args: info.guess.cua_args?.label ?? null,
+      } : null,
+    },
+  }).catch(() => {})
+}
+
 interface CandidateAnswer {
   askKey: string
   questionId: string
@@ -1929,6 +1973,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     // 天气问题直接查数据源：网页检索对海外/小城市天气常常只有栏目页（实测墨尔本）。
     if (facets.weatherCity && !materials.length && !targetUrl) {
+      emitRoutingTelemetry(routedText, { decision: 'qa', reason: 'weather', guess })
       appendTopic(turn.topicId, { role: 'assistant', source: '系统', kind: 'progress', text: `正在查询天气：${facets.weatherCity}` })
       const weather = await fetchWeather(facets.weatherCity)
       if (weather) {
@@ -1949,6 +1994,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     }
     // 「总结当前网页/页面」：宿主直接走网页总结路径，不让决策模型改写成追问网址。
     if (pageSummary && !materials.length && !targetUrl) {
+      emitRoutingTelemetry(routedText, { decision: 'qa', reason: 'page-summary', guess })
       const chosen: IntentGuess = { kind: 'qa', label: '网页总结', source: 'text', confidence: 1, probabilities: {} }
       const outcome = submit(baseDesk, text, source, { request: requestId, intent: chosen, semantic: true })
       const reply = await finish(baseDesk, outcome, source, turn.topicId, undefined, false, materials, history)
@@ -1981,6 +2027,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     let decision: Decision | undefined = targetUrl ? { kind: 'navigate', url: targetUrl, steps: [] } : undefined
     // 追问发生时 JEV 给出的原始 hint：补充句要按原请求的家族重新决策。
     let resolvedHint: string | undefined
+    let routeReason: string | undefined
     let route: IslandRoute | undefined
     let decidedByModel = false
     const freshFactsSearch = facets.freshFacts && !facets.clockQuestion && !materials.length && !pageSummary && !pending
@@ -1995,6 +2042,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       })
       const { hint } = result
       resolvedHint = hint
+      routeReason = result.reason
       // JEV：粗路由是工作台/动作、语义头给 cancel（且本话题没有待确认动作）——
       // 不是取消，而是「想做一件事但信息不全」（实测「订机票」route=workbench /
       // semantic=cancel）。不跑决策模型（本地 3s + 远端 8s 后仍落普通聊天），
@@ -2144,6 +2192,14 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     if (decision) {
       const kind = windowAttachmentKind(decision.kind, Boolean(attachedWindow))
       if (kind !== decision.kind) decision = { ...decision, kind: kind as Decision['kind'], steps: decision.steps ?? [] }
+    }
+    if (!targetUrl) {
+      emitRoutingTelemetry(routedText, {
+        decision: decision?.kind ?? 'none',
+        hint: resolvedHint,
+        reason: routeReason,
+        guess,
+      })
     }
     // 城市时间问题：宿主已在上下文注入世界主要城市当前时间，直接问答，不能联网检索。
     if (facets.clockQuestion && (!decision || decision.kind === 'search')) {

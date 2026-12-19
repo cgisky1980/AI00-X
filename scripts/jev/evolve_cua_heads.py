@@ -35,6 +35,8 @@ import urllib.request
 from collections import Counter
 from pathlib import Path
 
+import torch
+
 from train_cua_heads import train_all
 
 CLIENT = Path(__file__).resolve().parents[2]
@@ -326,6 +328,33 @@ def telemetry_examples(path: Path) -> list[dict]:
     return rows
 
 
+def routing_negatives(path: Path, limit: int = 300) -> list[str]:
+    """Read real non-desktop routing decisions logged by the island (user distribution negatives)."""
+    if not path.is_file():
+        return []
+    texts: list[str] = []
+    seen: set[str] = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if record.get("kind") != "routing":
+            continue
+        text = str(record.get("text", "")).strip()
+        decision = str(record.get("decision", "")).strip()
+        if not text or not decision or decision == "desktop":
+            continue
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        texts.append(text)
+    return texts[-limit:]
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -394,6 +423,121 @@ def regression_guard(report: dict, current_manifest: dict) -> list[str]:
         if new.get("precision", 0) < old.get("precision", 0) - 0.01:
             problems.append(f"route@{threshold} precision {new.get('precision')} < {old.get('precision')} - 0.01")
     return problems
+
+
+def _head_probabilities(head: dict, vectors: list[list[float]], temperature: float) -> list[list[float]]:
+    weight = torch.tensor(head["weight"], dtype=torch.float32)
+    bias = torch.tensor(head["bias"], dtype=torch.float32)
+    features = torch.tensor(vectors, dtype=torch.float32)
+    logits = (features @ weight.T + bias) / max(float(temperature or 1.0), 1e-3)
+    return torch.softmax(logits, dim=1).tolist()
+
+
+def evaluate_real_split(
+    heads_dir: Path,
+    rows: list[dict],
+    temperatures: dict[str, float],
+    negative_texts: list[str] | None = None,
+) -> dict | None:
+    """Score a candidate's CUA route/action heads on held-out real telemetry rows.
+
+    - positives: the user's actual verified CUA requests (chronological holdout,
+      never trained on by the candidates);
+    - negatives: real non-desktop routing decisions logged by the island
+      (``kind:"routing", decision != "desktop"``), so route precision / false
+      positive rate also follow the real usage distribution.
+    """
+    if not rows:
+        return None
+    route_path = heads_dir / CUA_HEADS[0]
+    action_path = heads_dir / CUA_HEADS[1]
+    if not route_path.is_file() or not action_path.is_file():
+        return None
+    from semantic_features import extract
+
+    positive_texts = [str(row["text"]) for row in rows]
+    negatives = [text for text in (negative_texts or []) if text and text not in set(positive_texts)]
+    texts = positive_texts + negatives
+    try:
+        vectors, _ = extract(texts)
+    except Exception as error:  # 特征提取失败不阻断自动进化，退回原门禁并记录原因
+        print(f"real holdout extract failed: {type(error).__name__}: {str(error)[:140]}", flush=True)
+        return None
+    route_head = json.loads(route_path.read_text(encoding="utf-8"))
+    action_head = json.loads(action_path.read_text(encoding="utf-8"))
+    route_probs = _head_probabilities(route_head, vectors, temperatures.get(CUA_HEADS[0], 1.0))
+    action_probs = _head_probabilities(action_head, vectors[:len(positive_texts)], temperatures.get(CUA_HEADS[1], 1.0))
+    route_labels = [str(label) for label in route_head.get("labels", [])]
+    action_labels = [str(label) for label in action_head.get("labels", [])]
+    cua_idx = route_labels.index("cua") if "cua" in route_labels else max(0, len(route_labels) - 1)
+    confidences = [probs[cua_idx] for probs in route_probs[:len(positive_texts)]]
+    negative_confidences = [probs[cua_idx] for probs in route_probs[len(positive_texts):]]
+    n = len(rows)
+    action_total = action_ok = task90 = task95 = 0
+    for index, row in enumerate(rows):
+        truth = str(row.get("action") or "")
+        action_correct: bool | None = None
+        if truth in action_labels:
+            action_total += 1
+            predicted = action_labels[
+                max(range(len(action_labels)), key=lambda j: action_probs[index][j])
+            ]
+            action_correct = predicted == truth
+            action_ok += int(action_correct)
+        task90 += int(confidences[index] >= 0.90 and (action_correct if action_correct is not None else True))
+        task95 += int(confidences[index] >= 0.95 and (action_correct if action_correct is not None else True))
+    result = {
+        "n": n,
+        "route_mean": round(sum(confidences) / n, 4),
+        "route_recall70": round(sum(1 for c in confidences if c >= 0.70) / n, 4),
+        "route_recall90": round(sum(1 for c in confidences if c >= 0.90) / n, 4),
+        "route_recall95": round(sum(1 for c in confidences if c >= 0.95) / n, 4),
+        "action_n": action_total,
+        "action_acc": round(action_ok / action_total, 4) if action_total else None,
+        "task_acc90": round(task90 / n, 4),
+        "task_acc95": round(task95 / n, 4),
+    }
+    neg_n = len(negative_confidences)
+    if neg_n:
+        tp90 = sum(1 for c in confidences if c >= 0.90)
+        fp90 = sum(1 for c in negative_confidences if c >= 0.90)
+        fp95 = sum(1 for c in negative_confidences if c >= 0.95)
+        fp70 = sum(1 for c in negative_confidences if c >= 0.70)
+        result.update({
+            "negative_n": neg_n,
+            "route_fpr70": round(fp70 / neg_n, 4),
+            "route_fpr90": round(fp90 / neg_n, 4),
+            "route_fpr95": round(fp95 / neg_n, 4),
+            "route_precision90": round(tp90 / (tp90 + fp90), 4) if tp90 + fp90 else None,
+        })
+    return result
+
+
+def _real_rank(metrics: dict | None) -> tuple:
+    if not metrics:
+        return (-1.0, -1.0, -1.0, -1.0, -1.0)
+    action_acc = metrics.get("action_acc")
+    return (
+        float(metrics.get("task_acc90", -1)),
+        float(1 - metrics["route_fpr90"]) if "route_fpr90" in metrics else float(metrics.get("route_recall90", -1)),
+        float(metrics.get("task_acc95", -1)),
+        float(action_acc if action_acc is not None else -1),
+        float(metrics.get("route_mean", -1)),
+    )
+
+
+def _real_floor_ok(metrics: dict | None) -> bool:
+    if not metrics:
+        return False
+    if float(metrics.get("task_acc90", 0)) < 0.6:
+        return False
+    action_acc = metrics.get("action_acc")
+    if action_acc is not None and float(action_acc) < 0.7:
+        return False
+    # 真实负例足够多时，要求真实误报率不超过 25%。
+    if int(metrics.get("negative_n", 0)) >= 5 and float(metrics.get("route_fpr90", 0)) > 0.25:
+        return False
+    return True
 
 
 def install_release(candidate: Path, version: str, models_root: Path, allow_regression: bool = False) -> str:
@@ -492,7 +636,21 @@ def auto_evolve(args) -> None:
     remote_rows: list[dict] = []
     if args.remote_generate > 0:
         remote_rows = remote_examples(args.remote_generate, [r["text"] for r in merged[:20]])
-    extra_rows = _dedup(list(merged) + remote_rows)
+    # 用户分布验证：按时间取最近的真实已验证样本作为 holdout（不参与任何候选训练）。
+    # 「真实+远端合成」与「仅真实」两种训练策略在同一份真实 holdout 上比较，由真实分布决定选谁；
+    # 预设合成校准集只保留绝对门禁（gates）作为安全底线，不再单独扮演回退裁判。
+    holdout_rows: list[dict] = []
+    if len(merged) >= 10:
+        holdout_n = min(8, max(4, round(len(merged) * 0.2)))
+        holdout_rows = merged[-holdout_n:]
+        train_real = merged[:-holdout_n]
+    else:
+        train_real = merged
+    train_real = [dict(row, split="train") for row in train_real]
+    print(f"auto real holdout: total={len(merged)} train={len(train_real)} holdout={len(holdout_rows)}", flush=True)
+    negatives = routing_negatives(telemetry)
+    print(f"auto real routing negatives: {len(negatives)}", flush=True)
+    extra_rows = _dedup(list(train_real) + remote_rows)
     print("extra rows", len(extra_rows), Counter((r["route"], r["action"]) for r in extra_rows), flush=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     base_version = args.version or _unique_version(f"cua-heads-auto-{stamp}")
@@ -506,42 +664,103 @@ def auto_evolve(args) -> None:
         print("auto gates", candidate_report["gates"], "candidate", candidate_dir, flush=True)
         return candidate_dir, candidate_report
 
-    version = base_version
-    dest, report = train_candidate(version, extra_rows)
-    gates = report["gates"]
+    candidates: list[dict] = []
+    version_aug = base_version
+    dest_aug, report_aug = train_candidate(version_aug, extra_rows)
+    candidates.append({
+        "tag": "real+remote" if remote_rows else "real-only",
+        "version": version_aug, "dest": dest_aug, "report": report_aug,
+    })
+    if remote_rows:
+        version_real = _unique_version(f"{base_version}-real")
+        dest_real, report_real = train_candidate(version_real, list(train_real))
+        candidates.append({
+            "tag": "real-only", "version": version_real,
+            "dest": dest_real, "report": report_real,
+        })
+
+    models_root = Path(args.models) if args.models else MODELS
+    manifest_path = models_root / "jev" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    for candidate in candidates:
+        temperatures = {
+            name: float((((candidate["report"].get("heads") or {}).get(name) or {}).get("calibration") or {}).get("temperature", 1.0))
+            for name in CUA_HEADS
+        }
+        candidate["real"] = evaluate_real_split(candidate["dest"], holdout_rows, temperatures, negatives) if holdout_rows else None
+    production_eval = None
+    if holdout_rows and manifest:
+        old_release = models_root / "jev" / "releases" / str(manifest.get("model_version", ""))
+        old_cal = (manifest.get("cua_heads") or {}).get("calibration") or {}
+        old_temperatures = {name: float((old_cal.get(name) or {}).get("temperature", 1.0)) for name in CUA_HEADS}
+        production_eval = evaluate_real_split(old_release, holdout_rows, old_temperatures, negatives)
+    for candidate in candidates:
+        print(f"auto candidate {candidate['version']} tag={candidate['tag']} real={candidate['real']}", flush=True)
+    if production_eval:
+        print(f"auto production baseline {manifest.get('model_version')}: {production_eval}", flush=True)
+
     installed = None
     blocked = None
-    models_root = Path(args.models) if args.models else MODELS
-    if all(gates.values()) and args.install:
-        try:
-            installed = install_release(dest, version, models_root, allow_regression=args.allow_regression)
-            print(f"auto installed {installed} restart required", flush=True)
-        except ValueError as error:
-            blocked = str(error)
-            print(f"auto install blocked: {blocked}", flush=True)
-    elif not all(gates.values()):
-        print("auto: gates failed; candidate kept, production unchanged", flush=True)
-
-    # 远端教师样本是合成数据：若它导致 gates 失败或防回归门拦截，自动退回「仅真实遥测」再训一次，
-    # 防止合成噪声长期把真实数据带来的改进挡在门外；真实样本候选仍须通过同样的 gates/防回归门。
-    if remote_rows and args.install and (not all(gates.values()) or (blocked and "regression" in blocked.lower())):
-        real_version = _unique_version(f"{base_version}-real")
-        print(f"auto: retrying real-only without {len(remote_rows)} remote samples -> {real_version}", flush=True)
-        real_dest, real_report = train_candidate(real_version, list(merged))
-        version, dest, report, gates = real_version, real_dest, real_report, real_report["gates"]
-        blocked = None
-        if all(gates.values()):
+    ranked = sorted(candidates, key=lambda item: _real_rank(item.get("real")), reverse=True)
+    chosen = ranked[0]
+    for candidate in ranked:
+        gates_ok = all(candidate["report"]["gates"].values())
+        if not gates_ok:
+            blocked = f"{candidate['version']} gates failed: {candidate['report']['gates']}"
+            print(f"auto skip {candidate['tag']}: gates failed", flush=True)
+            continue
+        if holdout_rows:
+            if candidate.get("real") is None:
+                blocked = f"{candidate['version']} real holdout evaluation unavailable"
+                print(f"auto skip {candidate['tag']}: real holdout evaluation unavailable", flush=True)
+                continue
+            if not _real_floor_ok(candidate.get("real")):
+                blocked = f"{candidate['version']} real holdout floor failed: {candidate.get('real')}"
+                print(f"auto skip {candidate['tag']}: real holdout floor failed", flush=True)
+                continue
+            warnings = regression_guard(candidate["report"], manifest) if manifest else []
+            if warnings:
+                print("auto synthetic calibration warnings (non-blocking; real holdout decides): " + "; ".join(warnings), flush=True)
+            chosen = candidate
+            if args.install:
+                try:
+                    installed = install_release(candidate["dest"], candidate["version"], models_root, allow_regression=True)
+                    print(f"auto installed {installed} ({candidate['tag']}, real-holdout selected) restart required", flush=True)
+                except ValueError as error:
+                    blocked = str(error)
+                    print(f"auto install blocked: {blocked}", flush=True)
+            break
+        # 冷启动尚无真实 holdout：沿用原合成门禁 + 防回归门（不拿真实分布做推断）。
+        chosen = candidate
+        if args.install:
             try:
-                installed = install_release(dest, version, models_root, allow_regression=args.allow_regression)
-                print(f"auto installed {installed} (real-only) restart required", flush=True)
+                installed = install_release(candidate["dest"], candidate["version"], models_root, allow_regression=args.allow_regression)
+                print(f"auto installed {installed} ({candidate['tag']}) restart required", flush=True)
             except ValueError as error:
                 blocked = str(error)
-                print(f"auto install blocked (real-only): {blocked}", flush=True)
-        else:
-            print("auto: real-only gates failed; candidates kept, production unchanged", flush=True)
+                print(f"auto install blocked: {blocked}", flush=True)
+        break
 
+    version = chosen["version"]
+    report = chosen["report"]
+    gates = report["gates"]
     state.update(last_trained=now, last_version=version, last_gates=gates,
                  trained_sample_count=len(merged), untrained_samples=0)
+    if holdout_rows:
+        state["last_real_eval"] = {
+            "holdout_n": len(holdout_rows),
+            "chosen": chosen["tag"],
+            "chosen_version": version,
+            "candidates": {
+                candidate["version"]: {
+                    "tag": candidate["tag"], "gates": candidate["report"]["gates"],
+                    "real": candidate.get("real"),
+                }
+                for candidate in candidates
+            },
+            **({"production": {"version": manifest.get("model_version"), "real": production_eval}}
+               if production_eval else {}),
+        }
     if installed:
         state.update(installed_version=installed, installed_at=now)
         state.pop("last_install_blocked", None)
