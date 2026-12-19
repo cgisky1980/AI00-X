@@ -2079,6 +2079,30 @@ async fn forward_to_ai00_salvo(
             obj.insert("session_id".to_string(), json!(sid));
         }
     }
+    // 本地 GGUF（Spark 等混合推理模型）：工具轮之后的收尾回答默认关闭 thinking。
+    // 实测开启时收尾答会隐藏生成 1000+ 推理 token（~8s/轮），dsh 只收到最终短答；
+    // 首轮带工具调用时保留 thinking（关闭后 1.7B 模型实测会漏发 tool call、只口头声称已调用）。
+    // 调用方显式传 enable_thinking 时优先。
+    let has_tool_result = body
+        .get("messages")
+        .and_then(|v| v.as_array())
+        .is_some_and(|messages| {
+            messages.iter().any(|message| {
+                message.get("role").and_then(Value::as_str) == Some("tool")
+            })
+        });
+    if actual_local && has_tool_result {
+        if let Some(obj) = body.as_object_mut() {
+            let kwargs = obj
+                .entry("chat_template_kwargs")
+                .or_insert_with(|| json!({}));
+            if let Some(kwargs) = kwargs.as_object_mut() {
+                kwargs
+                    .entry("enable_thinking")
+                    .or_insert_with(|| json!(false));
+            }
+        }
+    }
 
     // 请求标识：一次逻辑请求生成一次，401 刷新重试复用同一 id（服务端据此关联请求日志与账单）
     let request_id = format!("cli_{}", uuid::Uuid::new_v4().simple());
