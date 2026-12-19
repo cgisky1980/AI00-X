@@ -2460,6 +2460,20 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           void dshSession.prompt(sessionId, '无法确认这次 window_cli 调用的命令：本地小模型模式只允许调用任务书列出的命令一次；拿不到结果就停止并说明卡点，交远端模型接管。', { mode: 'steer' }).catch(() => {})
           return
         }
+        // 本轮已经成功执行过一次 window_cli：禁止继续调用任何命令（包括重复写操作或再 inspect 复查），
+        // 强制收敛到「引用刚才的回执作答并结束」。实测 1.7B 模型写成功后会再 inspect 或重复 input-text。
+        const localDone = trace.callLog?.some(item => item.ok && /(?:^|__)window_cli$/i.test(item.tool))
+        if (localDone) {
+          void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
+          void dshSession.prompt(sessionId, '本轮已经成功执行过一次窗口 CLI 命令：立即停止调用任何工具，直接引用刚才命令返回的结果作答，并单独一行「已核验：…」收尾；不要再次 inspect 复查或重复执行写操作。', { mode: 'steer' }).catch(() => {})
+          return
+        }
+        // 只读教师卡任务（通用 inspect）禁止改调写命令或其它命令。
+        if (trace.teacherInspectQuery && localCommand !== 'inspect') {
+          void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
+          void dshSession.prompt(sessionId, '本轮是只读读取任务：只能调用一次教师示范的 inspect 只读命令，禁止调用写命令或其它命令；直接引用读取结果作答或说明卡点。', { mode: 'steer' }).catch(() => {})
+          return
+        }
         if (localCommand === 'inspect') {
           // 通用 inspect 教师卡命中时允许本地小模型照教师 args 只读调用一次（未命中仍禁止探索）。
           const inner = args?.args && typeof args.args === 'object' && !Array.isArray(args.args)
@@ -2472,7 +2486,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
             && (trace.localInspects ?? 0) < 1
           if (!allowed) {
             void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
-            void dshSession.prompt(sessionId, '本地小模型模式禁止调用 inspect：只调用任务书列出的 window_cli 命令一次（如教师示范了 inspect，必须原样使用其 args.query，且只调用一次）；无法完成就停止并说明卡点。', { mode: 'steer' }).catch(() => {})
+            void dshSession.prompt(sessionId, '本地小模型模式禁止调用 inspect：本轮只调用一次任务书列出的 window_cli 命令（教师示范了 inspect 时必须原样使用其 args.query 且仅一次）。如果某个命令已经成功返回，立即停止调用工具并引用它的结果作答；尚未调用过命令也不要改用 inspect 试探。无法完成就停止并说明卡点。', { mode: 'steer' }).catch(() => {})
             return
           }
           trace.localInspects = (trace.localInspects ?? 0) + 1
