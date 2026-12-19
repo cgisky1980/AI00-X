@@ -56,6 +56,13 @@ pub struct IntentGuess {
     /// 独立的联网确认，仅能否决搜索，不改变其他动作。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lookup: Option<Dimension>,
+    /// CUA 专用头：是否应走电脑操作窗口（other/cua）、动作类别（read/write/control）、参数是否完整。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cua_route: Option<Dimension>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cua_action: Option<Dimension>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cua_args: Option<Dimension>,
     /// 只有本次推理实际使用了已校验的版本包时才写入版本。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_version: Option<String>,
@@ -457,6 +464,9 @@ pub async fn classify_island_with_features(
         completeness,
         semantic,
         lookup: dimension(zh.and_then(|p| p.lookup.as_ref()), &features.hidden),
+        cua_route: dimension(zh.and_then(|p| p.cua_route.as_ref()), &features.hidden),
+        cua_action: dimension(zh.and_then(|p| p.cua_action.as_ref()), &features.hidden),
+        cua_args: dimension(zh.and_then(|p| p.cua_args.as_ref()), &features.hidden),
         model_version: package.and_then(|p| p.version.clone()),
         feature_version: package.map(|_| release::FEATURE.to_owned()),
         label,

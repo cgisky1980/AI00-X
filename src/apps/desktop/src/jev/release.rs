@@ -18,6 +18,9 @@ const SEMANTIC: [&str; 10] = [
 const CONTINUATION: [&str; 2] = ["new", "followup"];
 const COMPLETENESS: [&str; 2] = ["complete", "missing"];
 const LOOKUP: [&str; 2] = ["local", "search"];
+const CUA_ROUTE: [&str; 2] = ["other", "cua"];
+const CUA_ACTION: [&str; 3] = ["read", "write", "control"];
+const CUA_ARGS: [&str; 2] = ["complete", "missing"];
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -42,6 +45,9 @@ pub(super) struct Release {
     pub continuation: Option<Head>,
     pub completeness: Option<Head>,
     pub lookup: Option<Head>,
+    pub cua_route: Option<Head>,
+    pub cua_action: Option<Head>,
+    pub cua_args: Option<Head>,
     pub errors: Vec<String>,
 }
 
@@ -134,6 +140,9 @@ impl Release {
                 "island-continuation-head.json" => (&mut self.continuation, &CONTINUATION),
                 "island-completeness-head.json" => (&mut self.completeness, &COMPLETENESS),
                 "island-lookup-head.json" => (&mut self.lookup, &LOOKUP),
+                "island-cua-route-head.json" => (&mut self.cua_route, &CUA_ROUTE),
+                "island-cua-action-head.json" => (&mut self.cua_action, &CUA_ACTION),
+                "island-cua-args-head.json" => (&mut self.cua_args, &CUA_ARGS),
                 _ => {
                     self.errors.push(format!("unknown JEV head: {name}"));
                     continue;
@@ -159,6 +168,9 @@ impl Release {
                     || self.continuation.is_some()
                     || self.completeness.is_some()
                     || self.lookup.is_some()
+                    || self.cua_route.is_some()
+                    || self.cua_action.is_some()
+                    || self.cua_args.is_some()
             } else {
                 locale.is_some_and(|s| !s.trim().is_empty()) && self.fallback_semantic.is_some()
             }
@@ -181,6 +193,9 @@ fn head_enabled(file: &str) -> bool {
         "island-completeness-head.json" => "AI00_X_JEV_COMPLETENESS",
         "island-lookup-head.json" => "AI00_X_JEV_LOOKUP",
         "island-semantic-head.json" | "island-fallback-semantic-head.json" => "AI00_X_JEV_SEMANTIC",
+        "island-cua-route-head.json"
+        | "island-cua-action-head.json"
+        | "island-cua-args-head.json" => "AI00_X_JEV_CUA",
         _ => return true,
     };
     std::env::var(key).as_deref() != Ok("0")

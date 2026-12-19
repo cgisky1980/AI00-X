@@ -45,7 +45,7 @@ import { stateArm } from '../store/islandStateExperiment'
 import { createIslandTask, followWorkbench, islandTicketKind, liveIslandTickets, type IslandTicketKind } from '../store/conciergeWorkbench'
 import { useWorkbenches } from '@/infrastructure/plugins/workbenchRegistry'
 import { runIslandNotice, useIslandNoticeStore } from '../store/islandNoticeStore'
-import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, navigationTarget, noteDecisionLatency, resolveJevDecision, windowAttachmentKind, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
+import { allowChatSearch, clarificationSlot, classifyIslandFacets, classifyIslandText, cuaRouteDecision, decideIslandRequest, emptyFacets, extractWebPage, fetchQuote, fetchWeather, isAnsweringPending, islandComplete, islandModel, navigationTarget, noteDecisionLatency, resolveJevDecision, windowAttachmentKind, navigationUrl, refineSearchKeywords, runIslandTurn, searchKeywords, searchWeb, stockQuery, suggestLinkTask, wantsSearch, type Decision, type IslandFacets, type PendingAction, type SearchOutcome, type WebSearchResult } from '../store/islandDispatch'
 import { useTodoStore } from '../../todo/store/todoStore'
 import { runEmbeddedBrowser } from '../store/embeddedBrowser'
 import { dshApproval, dshSession, foldEvents } from '@/infrastructure/api/service-api/DshAPI'
@@ -1916,8 +1916,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 先在本地 JEV 语义头取意图；若语义指向桌面操作/委托/导航，小模型 facets 的
     // pageSummary 属于误判（例如「到QQ窗口打开群看最新消息」实测被判网页总结），
     // 不在宿主短路成「读不到当前网页正文」，交给后续决策模型按桌面操作处理。
+    // CUA 专用头高置信命中窗口/桌面任务时同样视为语义动作（如「看看Chrome当前标签页的标题」
+    // 语义头只给 tasks，但实际是读浏览器窗口）。
     const guess = targetUrl ? undefined : await classifyIslandText(routedText, currentLanguage)
-    const semanticAction = ['desktop', 'delegate', 'navigate'].includes(guess?.semantic?.label ?? '')
+    const semanticAction = ['desktop', 'delegate', 'navigate'].includes(guess?.semantic?.label ?? '') ||
+      Boolean(cuaRouteDecision(guess))
     const pageSummary = facets.pageSummary && !semanticAction
     if (facets.pageSummary && semanticAction) {
       currentFacets.current = { ...currentFacets.current, pageSummary: false }

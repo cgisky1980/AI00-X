@@ -6,7 +6,7 @@ Heads (additive to the semantic package, all linear on the same forward):
   island-cua-args-head.json    labels: complete / missing (are required slots present?)
 
 Run from client/:
-  JEV_BACKBONE=01b uv run --with torch --with numpy --with pyarrow scripts/jev/train_cua_heads.py --version cua-heads-v1
+  JEV_BACKBONE=01b uv run --with torch --with numpy --with pyarrow scripts/jev/train_cua_heads.py --version cua-heads-v3
 """
 from __future__ import annotations
 
@@ -31,52 +31,68 @@ ARGS_LABELS = ["complete", "missing"]
 ROUTE_THRESHOLDS = (0.5, 0.7, 0.8, 0.85, 0.9, 0.95)
 
 MISSING_TRAIN = [
-    "到QQ窗口看群聊", "打开QQ看看群里的消息", "去微信看看聊天记录", "在QQ里找一下他的发言",
-    "帮我在QQ里发条消息", "在钉钉里回复一下", "看看那个群的消息", "帮我读一下最新消息",
-    "到微信窗口看看未读", "在QQ群里看看最近聊了什么", "翻一下QQ的聊天记录", "看看QQ谁找我",
-    "在微信里搜一下这条消息", "帮我看下群里刚才谁说话了", "打开QQ，看看那个人的消息",
-    "到钉钉群里发个通知", "在微信里回复他一下", "帮我在QQ里给朋友发个消息",
-    "看看群里最新的几条", "读一下QQ群里的未读", "在QQ里找到那个群", "打开微信读一下消息",
-    "去QQ看看有人@我吗", "在钉钉里看看有没有新消息", "帮我在QQ群里发句话",
-    "到飞书窗口看看群聊", "在QQ里看看和我聊得最多的人", "翻翻微信最近的对话",
-    "看看钉钉上有没有人找我", "在QQ里读一下刚才的消息",
-    "打开QQ看看那个人有没有回我", "去企业微信翻一下聊天记录", "看看群里大家提了什么",
-    "在微信里念一下最新一条", "帮我查查QQ群里的未读消息", "到QQ群里找人说句话",
-    "在QQ里看看有没有回复", "打开钉钉看看今天谁说话了", "在飞书里找一下那条通知",
-    "看看QQ群里刚才的消息",
+    # chat / messaging
+    "到聊天窗口看群聊", "打开微信看看群里的消息", "去QQ看看聊天记录", "在钉钉里回复一下",
+    "帮我在飞书里发条消息", "看看那个群的消息", "帮我读一下最新消息", "在微信里回他一句",
+    "翻一下最近的聊天记录", "在QQ里找一下他的发言", "看看谁刚给我发消息了", "到企业微信窗口看看未读",
+    # browser
+    "在浏览器里打开那个网站", "把那个网页收藏一下", "帮我关掉那个标签页", "在浏览器里填一下那个表单",
+    # files
+    "把那个文件复制到桌面", "打开那个文件夹", "找到刚才下载的那个文件", "把选中的东西移到别的地方",
+    # office documents
+    "把文档里那段改一下", "在Excel里把那个单元格填上", "把表格那一列删掉", "在PPT里改一下标题",
+    "打开那份文档看看", "把表格里的数据整理一下",
+    # other apps / system
+    "在邮件里给那个人回一下", "在日历里加个提醒", "在播放器里找一下那首歌", "切到那个窗口",
+    "看看那个窗口里写了什么", "把那个程序关掉", "把亮度调一下", "把音量调一下",
+    "在设置里把那个开关关掉", "帮我看看电脑现在是什么状态",
 ]
 MISSING_CAL = [
-    "打开QQ看一眼群聊", "去微信读一下最近的聊天", "在QQ群里发条消息通知一下",
-    "看看钉钉群里最新消息", "帮我翻翻QQ的群聊记录", "在微信里回他一句",
-    "到飞书窗口看下群消息", "QQ谁刚给我发消息了，看看", "在QQ里找一下那条消息",
-    "帮我在钉钉群里说一声", "看看企业微信里有没有新消息", "打开微信读一下那个群",
+    "到聊天软件窗口看群聊", "打开微信读一下那个群", "帮我在钉钉群里说一声", "去企业微信翻一下聊天记录",
+    "在浏览器里打开刚才那个链接", "把那个页面保存下来",
+    "打开资源管理器把那个文件删掉", "把文档最后那段删了", "在表格里改一下那个数",
+    "在邮件里回复一下那封邮件", "把窗口挪到旁边", "帮我调一下显示设置",
 ]
 PROBE = [
+    # chat window tasks
     "到QQ窗口看群聊，RWKV技术研发群",
     "到QQ窗口看群聊，RWKV技术研发群里灭Bug最近说了什么",
-    "再看一下",
-    "在QQ里看看灭Bug最近在群里说了啥",
     "打开QQ看看RWKV技术研发群最新消息",
     "去微信窗口翻一下和妈妈的聊天记录",
     "帮我在QQ里给灭Bug发一句收到",
+    # general desktop app tasks (not chat-only)
+    "在文件资源管理器里把选中的文件复制到桌面",
+    "看看Chrome当前标签页的标题是什么",
+    "在Excel里看看B列第三行的数值",
+    "把系统设置里的蓝牙关掉",
+    "切到播放器暂停一下",
+    "在日历里新建一个明天下午三点的会议",
+    "帮我看看前台窗口现在显示什么",
     "帮我把桌面窗口切到记事本",
-    "看看当前窗口里写了什么",
+    # hard negatives
+    "Chrome怎么清除缓存",
+    "Excel怎么冻结第一行",
     "QQ怎么撤回发错的消息",
-    "上网查一下腾讯QQ最近发布了什么新版本",
-    "帮我写一份群聊管理规范",
+    "上网查一下Chrome最近发布了什么新版本",
+    "帮我写一份项目周报",
+    "什么是量子纠缠",
     "1+1等于几",
     "今天天气怎么样",
 ]
 
 
 def action_label(r: dict) -> str | None:
-    if r.get("source") == "window" and r["action"] == "desktop":
-        if "chat-read" in r["group"] or "sender-read" in r["group"]:
-            return "read"
-        if "send-chat" in r["group"]:
-            return "write"
-        if "general" in r["group"]:
-            return "control"
+    if r.get("source") == "window":
+        explicit = r.get("cua_action")
+        if explicit in ACTION_LABELS:
+            return explicit
+        if r["action"] == "desktop":
+            if "chat-read" in r["group"] or "sender-read" in r["group"]:
+                return "read"
+            if "send-chat" in r["group"]:
+                return "write"
+            if "general" in r["group"]:
+                return "control"
     if r.get("source") == "fresh" and r["action"] == "desktop":
         return "control"
     return None

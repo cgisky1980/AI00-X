@@ -2,6 +2,7 @@
 
 Inputs:
   --episodes <jsonl>     real CUA episodes ({"text", "outcome", "command", "argsComplete"})
+  --telemetry <ndjson>   island_cua_telemetry.ndjson records carrying ``learning`` blocks
   --remote-generate N    ask an OpenAI-compatible remote model for N extra labeled examples
                          (env: AI00_EVOLVE_BASE_URL, AI00_EVOLVE_API_KEY, AI00_EVOLVE_MODEL)
 
@@ -27,18 +28,22 @@ WRITE_COMMANDS = {"send-chat", "send", "type", "reply"}
 READ_COMMANDS = {"readgroup", "group-mentions", "read", "list", "inspect"}
 
 REMOTE_PROMPT = """你是 Ai00-X 电脑操作（Computer Use）JEV 路由头的教学数据生成器。
-请生成 {count} 条中文用户口语指令样本，覆盖以下意图，类型尽量均衡，句式多样（8~30字，可含语音转写口吻）：
-- cua_read：在桌面应用窗口里查看聊天/会话/消息/当前窗口内容（例如看QQ群消息、找某人发言、读当前窗口）
-- cua_write：在桌面应用窗口里发送/回复消息、输入文字
-- cua_control：切换/打开/调整桌面窗口或系统控制（例如切窗口、开记事本、调音量）
-- qa：询问应用用法、概念、常识（例如“QQ怎么撤回消息”“1+1等于几”）
-- search：需要联网检索的公开信息（例如“查一下QQ最新版本公告”）
-- delegate：需要生成文档/交付物的任务（例如“写一份群聊管理规范”）
+请生成 {count} 条中文用户口语指令样本，必须覆盖多种桌面软件类别、不要只写聊天软件：
+浏览器、文件资源管理器、Word/WPS/Excel/PPT/PDF 等办公文档、邮件、日历、
+音乐/视频播放器、看图工具、终端/IDE、系统设置与窗口控制；
+聊天软件（QQ/微信/钉钉/飞书等）只占少量比例。
+覆盖以下意图，类型尽量均衡，句式多样（8~30字，可含语音转写口吻）：
+- cua_read：查看桌面应用窗口里的内容（网页、文件、表格、文档、邮件、当前窗口等）
+- cua_write：在桌面应用里发送/回复、输入或填写文字、修改表单或单元格内容
+- cua_control：切换/打开/调整桌面窗口、应用操作或系统控制（切窗口、开应用、调音量、排序/复制文件）
+- qa：询问软件用法、概念、常识（例如“Chrome怎么清除缓存”“Excel怎么冻结第一行”）
+- search：需要联网检索的公开信息（例如“查一下Chrome最新版本公告”）
+- delegate：需要生成文档/交付物的任务（例如“写一份项目周报”）
 每条样本给字段：
   "text": 指令文本；
   "intent": cua_read / cua_write / cua_control / qa / search / delegate；
-  "args": 若为 cua_*，判断是否缺少关键信息（缺群名/联系人/发送内容为 missing，否则 complete）；非 cua 填 null。
-只输出 JSON 数组，不要解释。示例：[{{"text":"去QQ看看项目群最新消息","intent":"cua_read","args":"complete"}}]
+  "args": 若为 cua_*，判断是否缺少关键信息（缺文件名/应用名/收件人/具体目标为 missing，否则 complete）；非 cua 填 null。
+只输出 JSON 数组，不要解释。示例：[{{"text":"在文件资源管理器里看看下载文件夹有什么","intent":"cua_read","args":"complete"}}]
 已用过的种子句式（避免重复）：{seeds}
 """
 

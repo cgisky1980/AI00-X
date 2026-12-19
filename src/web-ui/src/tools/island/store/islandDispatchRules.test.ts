@@ -151,8 +151,9 @@ describe('版本化语义头', () => {
 
   it('自然语言原文不能触发工具，中文辅助头不参与外语回退', () => {
     expect(resolveJevDecision({ ...base, text: '帮我搜搜', guess: { ...guess, semantic: dimension('qa') } }).hint).toBe('qa')
-    expect(decide({ semantic: dimension('search', 0.51) }).hint).toBe('qa')
-    expect(decide({ semantic: dimension('search', 0.89) }).hint).toBe('qa')
+    // 未确认/低置信搜索不再直接判问答，交决策模型结合上下文判断。
+    expect(decide({ semantic: dimension('search', 0.51) }).hint).toBe('model')
+    expect(decide({ semantic: dimension('search', 0.89) }).hint).toBe('model')
     expect(decide({ semantic: dimension('search', 0.90) }).hint).toBe('search')
     expect(decide({ semantic: dimension('search'), completeness: dimension('missing', 0.55, ['complete', 'missing']) }).hint).toBe('clarify')
     expect(decide({ semantic: dimension('search') }).hint).toBe('search')
@@ -167,9 +168,9 @@ describe('版本化语义头', () => {
     const semantic = dimension('search', 0.99)
     for (const lookup of [undefined, dimension('local', 0.99, ['local', 'search']),
       dimension('search', 0.94, ['local', 'search']), dimension('search', 0.99, ['qa', 'search'])]) {
-      expect(decide({ semantic, lookup }).hint).toBe('qa')
+      expect(decide({ semantic, lookup }).hint).toBe('model')
     }
-    expect(decide({ semantic, completeness: undefined }).hint).toBe('qa')
+    expect(decide({ semantic, completeness: undefined }).hint).toBe('model')
     expect(decide({ semantic: dimension('qa') }).hint).toBe('qa')
     expect(resolveJevDecision({ ...base, locale: 'en-US', guess: { ...guess, semantic, lookup: undefined } }).hint).toBe('search')
   })
@@ -182,6 +183,35 @@ describe('版本化语义头', () => {
     const actionCancel = { ...cancel, label: 'workbench' }
     expect(resolveJevDecision({ ...base, guess: actionCancel })).toMatchObject({ hint: 'clarify', reason: 'incomplete-action' })
     expect(resolveJevDecision({ ...base, guess: actionCancel, pending: 'navigate' }).hint).toBe('cancel')
+  })
+
+  it('CUA 路由头高置信时可纠正语义头的搜索/任务/低置信委托误判', () => {
+    const cua = (confidence: number, label = 'cua') => dimension(label, confidence, ['other', 'cua'])
+    const withCua = (patch: Partial<TextIntent>) => decide({ ...patch, cua_route: patch.cua_route })
+    // 窗口任务被语义头判成高置信 search（且 lookup 确认 search）时，CUA 头优先。
+    const search = { semantic: dimension('search', 0.95), lookup: dimension('search', 0.96, ['local', 'search']) }
+    expect(withCua({ ...search, cua_route: cua(0.99) })).toMatchObject({ hint: 'desktop', reason: 'cua-route' })
+    expect(withCua({ ...search, cua_route: cua(0.90) })).toMatchObject({ hint: 'search', reason: 'semantic-search' })
+    expect(withCua({ ...search, cua_route: cua(0.99, 'other') })).toMatchObject({ hint: 'search', reason: 'semantic-search' })
+    // 通用桌面操作被语义头判成低置信 tasks/projects 时归 desktop；高置信 navigate 保留。
+    expect(withCua({ semantic: dimension('tasks', 0.73), cua_route: cua(0.99) }).hint).toBe('desktop')
+    expect(withCua({ semantic: dimension('projects', 0.72), cua_route: cua(0.99) }).hint).toBe('desktop')
+    expect(withCua({ semantic: dimension('navigate', 0.96), cua_route: cua(0.99) }).hint).toBe('navigate')
+    // 低置信 clarify/qa/delegate/followup(new) 且 CUA 头高置信时归 desktop；高置信保留原语义。
+    expect(withCua({ semantic: dimension('clarify', 0.40), cua_route: cua(0.99) }).hint).toBe('desktop')
+    expect(withCua({ semantic: dimension('clarify', 0.90), cua_route: cua(0.99) }).hint).toBe('clarify')
+    expect(withCua({ semantic: dimension('qa', 0.70), cua_route: cua(0.99) }).hint).toBe('desktop')
+    expect(withCua({ semantic: dimension('qa', 0.95), cua_route: cua(0.99) }).hint).toBe('qa')
+    expect(withCua({
+      ...create, semantic: dimension('delegate', 0.50), continuation: continuation('new'), cua_route: cua(0.99),
+    }).hint).toBe('desktop')
+    expect(withCua({
+      semantic: dimension('followup', 0.50), continuation: continuation('new'), cua_route: cua(0.99),
+    }).hint).toBe('desktop')
+    // 高置信续写与文档微调不被 CUA 头抢走。
+    expect(withCua({
+      semantic: dimension('followup', 0.95), continuation: continuation('followup'), cua_route: cua(0.99),
+    })).toMatchObject({ hint: 'followup', taskId: task.id })
   })
 })
 

@@ -25,6 +25,9 @@ export interface TextIntent {
   completeness?: JevHeadResult
   semantic?: JevHeadResult
   lookup?: JevHeadResult
+  cua_route?: JevHeadResult
+  cua_action?: JevHeadResult
+  cua_args?: JevHeadResult
   model_version?: string
   feature_version?: string
 }
@@ -99,6 +102,16 @@ function validDimension(result: JevHeadResult, labels: string[]): boolean {
   return validScores(result.probabilities, result.label, labels) && result.probabilities[result.label] === result.confidence
 }
 
+/**
+ * CUA 专用路由头：高置信（≥0.95）命中窗口操作时建议桌面操作，可覆盖语义头
+ * 误判出的 search / 低置信 qa·clarify。真实检索等非窗口请求由 route 头自身否决。
+ */
+export function cuaRouteDecision(guess: TextIntent | undefined): JevDecision | undefined {
+  const route = guess?.cua_route
+  if (!route || route.label !== 'cua' || !validDimension(route, ['other', 'cua'])) return undefined
+  return confident(route.confidence, 0.95) ? { hint: 'desktop', reason: 'cua-route' } : undefined
+}
+
 /** 旧版回退才允许生成模型提出一次搜索。未分类和带材料的会话不得由模型自行联网。 */
 export function allowChatSearch(guess: TextIntent | undefined, hasMaterials: boolean): boolean {
   return !!guess && !guess.semantic && !guess.model_version && !guess.feature_version && !hasMaterials &&
@@ -116,6 +129,7 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     (completeness && !validDimension(completeness, ['complete', 'missing']))) {
     return { hint: MODEL_HINT, reason: 'invalid-model' }
   }
+  const cua = cuaRouteDecision(guess)
   if (label === 'cancel') {
     if (input.pending && confident(confidence, 0.70)) {
       return { hint: 'cancel', reason: 'pending-cancel' }
@@ -128,19 +142,27 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     }
     return { hint: 'qa', reason: 'no-pending-action' }
   }
-  if (label === 'qa') return { hint: 'qa', reason: 'semantic-chat' }
+  // 语义头低置信判 qa（如「去微信窗口翻聊天记录」0.53）而 CUA 头高置信时，按桌面操作处理。
+  if (label === 'qa') return cua && !confident(confidence, 0.90) ? cua : { hint: 'qa', reason: 'semantic-chat' }
   if (input.hasMaterials && !input.windowAttachment && (label === 'search' || label === 'desktop')) {
     return { hint: 'qa', reason: 'local-materials' }
   }
   if (label === 'clarify' || (completeness?.label === 'missing' && confident(completeness.confidence, 0.70))) {
+    // 语义头低置信判 clarify（如「在某应用里给某人发消息」）而 CUA 头高置信时，
+    // 按桌面操作处理，缺参由 CUA 流程追问或补全。
+    if (cua && label === 'clarify' && !confident(confidence, 0.70)) return cua
     return { hint: 'clarify', reason: 'missing-target' }
   }
   if (label === 'search') {
+    // CUA 专用头高置信命中窗口/桌面任务时优先于搜索判断：实测「打开某应用查看群消息」
+    // 会被语义头判 search，lookup 也可能确认 search，但真实意图是读取窗口内容。
+    // 阈值 0.95 已在 cuaRouteDecision 内保证不误伤真实检索（天气/新闻/股价等）。
+    if (cua) return cua
     // 独立的中文二分类头只能否决外联。无主语义证据、缺失对象或校验失败时不发送。
     if (completeness?.label === 'missing') return { hint: 'clarify', reason: 'missing-query' }
     if (!input.locale?.trim() || (chinese && (!completeness || !lookup ||
       !validDimension(lookup, ['local', 'search']) || lookup.label !== 'search' || !confident(lookup.confidence, 0.95)))) {
-      // 语义头低置信命中 search（语音常把「到QQ窗口看群聊」误判为搜索、lookup 也不确认）时，
+      // 语义头低置信命中 search（语音常把「去某应用窗口看聊天记录」误判为搜索、lookup 也不确认）时，
       // 不要直接当问答或联网搜索，交决策模型结合上下文判断（可能是 desktop 界面操作）。
       return { hint: MODEL_HINT, reason: 'unconfirmed-search' }
     }
@@ -148,14 +170,20 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
       : { hint: MODEL_HINT, reason: 'uncertain-search' }
   }
   if (label === 'desktop') {
-    // 粗路由已判 action 且语义头 desktop 明显领先时（实测「到QQ窗口，打开群看消息？」0.66），
-    // 放宽到 0.60 交桌面操作；其余仍按 0.70。
+    // 粗路由已判 action 且语义头 desktop 明显领先时，放宽到 0.60 交桌面操作；其余仍按 0.70。
     const threshold = guess.label === 'action' ? 0.60 : 0.70
-    return confident(confidence, threshold) ? { hint: label, reason: 'semantic-action' } : unsure
+    return confident(confidence, threshold) ? { hint: label, reason: 'semantic-action' } : (cua ?? unsure)
   }
   if (label === 'projects' || label === 'tasks' || label === 'navigate') {
-    return confident(confidence, 0.70) ? { hint: label, reason: 'semantic-action' } : unsure
+    // 语义头判成任务/项目/导航但置信不够高，而 CUA 头高置信时（如「看看当前窗口里写了什么」
+    // tasks 0.73、文件管理器 projects 0.72），按桌面操作处理。
+    if (cua && !confident(confidence, 0.95)) return cua
+    return confident(confidence, 0.70) ? { hint: label, reason: 'semantic-action' } : (cua ?? unsure)
   }
+  // 语义头低置信判 delegate/followup（新话题、非续写）而 CUA 头高置信时，按桌面操作处理；
+  // 高置信续写/文档微调保留 followup 语义，避免把「把报告图表对齐」误送 CUA。
+  if (cua && continuation?.label === 'new' && !confident(confidence, 0.85) &&
+    (label === 'delegate' || label === 'followup')) return cua
   if (label !== 'delegate' && label !== 'followup') return unsure
   // 完整性头只看到本轮文字。唯一有效的已关联任务能补齐省略的目标，
   // 不能补齐真正缺失的参数，也不能给新委托放宽条件。
@@ -198,7 +226,7 @@ export function resolveJevDecision(input: JevDecisionInput): JevDecision {
   const { guess } = input
   if (!guess) return { hint: MODEL_HINT, reason: 'unavailable' }
   if (guess.semantic) return semanticDecision(input, guess, guess.semantic)
-  return { hint: MODEL_HINT, reason: 'missing-semantic' }
+  return cuaRouteDecision(guess) ?? { hint: MODEL_HINT, reason: 'missing-semantic' }
 }
 
 /**
