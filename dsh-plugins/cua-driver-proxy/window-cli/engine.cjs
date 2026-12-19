@@ -161,13 +161,20 @@ function loadScriptModule(file) {
   return loadScriptCode(fs.readFileSync(file, 'utf8'), file)
 }
 
-function scriptRisk(declared, script) {
+function scriptRisk(_declared, script) {
   const text = String(script || '')
-  const hasWrite = /\b(?:type_text|set_value|press_key|hotkey|drag|run_steps|sendChatMessage|sendMessage)\b/.test(text)
+  // 风险只按脚本实际能力推断（不采信模型自报）：模型常把纯点击脚本保守标成 write，
+  // 导致本应 navigate 的命令触发无谓审批，并被学习遥测误标为 write（真实 control 样本缺失）。
+  // 若 callTool 的工具名不是已知字面量（动态/未知），保守升为 write。
+  let dynamicCall = false
+  for (const match of text.matchAll(/\.callTool\s*\(\s*([^,)]+)/g)) {
+    const literal = /^(['"`])([A-Za-z_]+)\1$/.exec(match[1].trim())
+    if (!literal || !SCRIPT_ALLOWED_TOOLS.has(literal[2])) dynamicCall = true
+  }
+  const hasWrite = /\b(?:type_text|set_value|press_key|hotkey|drag|run_steps|sendChatMessage|sendMessage)\b/.test(text) || dynamicCall
   const hasNavigate = /\b(?:click|double_click|right_click|scroll|move_cursor)\b/.test(text)
-  const risk = declared === 'write' || declared === 'navigate' || declared === 'read' ? declared : 'read'
-  if (hasWrite || risk === 'write') return 'write'
-  if (hasNavigate || risk === 'navigate') return 'navigate'
+  if (hasWrite) return 'write'
+  if (hasNavigate) return 'navigate'
   return 'read'
 }
 

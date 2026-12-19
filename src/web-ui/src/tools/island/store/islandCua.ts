@@ -3571,11 +3571,12 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
  */
 export type TeacherLessonMode = 'read' | 'write' | 'control'
 
-/** 按 JEV action 优先，其次指令语义（写文本 / 点击控制 / 只读）选择教师课程类型。 */
+/** 按指令语义与 JEV action 选择教师课程类型：明确的点击/清除类控制指令优先于
+ *  被模型误判为 write 的 action（写文本仍以输入/发送等写意图为准，不被控制词抢走）。 */
 export function teacherLessonModeFor(instruction: string, action?: CuaHeadsHint['action'] | TeacherLessonMode): TeacherLessonMode {
-  if (action === 'write' || action === 'control' || action === 'read') return action
   if (inferWindowCliIntent(instruction) === 'write') return 'write'
   if (isWindowCliControlInstruction(instruction)) return 'control'
+  if (action === 'write' || action === 'control' || action === 'read') return action
   return 'read'
 }
 
