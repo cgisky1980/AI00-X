@@ -24,6 +24,7 @@ export function GridDesktop() {
   const { gridItems, updateGridItem, openPath, save, addToGrid, allItems, removeFromGrid, categories, deleteCategory, plugins } = useUnderlayDesktop()
 
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const wrapperRef = useRef<HTMLDivElement | null>(null)
   const gridRef = useRef<GridStack | null>(null)
   const CELL_PX = 64
   const KEY_GRID_COLS = "ai00.desktop.grid_cols"
@@ -103,10 +104,11 @@ export function GridDesktop() {
     const el = containerRef.current
     if (!el) return
     if (!gridRef.current) {
-      if (el.clientWidth === 0) return // Wait for layout
-      console.log(`[GridDesktop] Init: clientHeight=${el.clientHeight}, clientWidth=${el.clientWidth}`)
-      const initialCols = calcGridCols(el.clientWidth)
-      const initialRows = calcGridRows(el.clientHeight)
+      const frame = wrapperRef.current ?? el // gridstack rewrites el's own height; measure the inset frame
+      if (frame.clientWidth === 0) return // Wait for layout
+      console.log(`[GridDesktop] Init: clientHeight=${frame.clientHeight}, clientWidth=${frame.clientWidth}`)
+      const initialCols = calcGridCols(frame.clientWidth)
+      const initialRows = calcGridRows(frame.clientHeight)
       gridRef.current = GridStack.init({
         float: true,
         column: initialCols,
@@ -156,7 +158,8 @@ export function GridDesktop() {
               // Check if container still exists
               if (!containerRef.current) return
 
-              const rowsFallback = calcGridRows(containerRef.current.clientHeight)
+              const frame = wrapperRef.current ?? containerRef.current
+              const rowsFallback = calcGridRows(frame.clientHeight)
               const rows = Math.max(rowsFallback, parseInt(grid.el.getAttribute('gs-current-row') || '0') || 1)
 
               if (!cols || !rows) return
@@ -321,9 +324,10 @@ export function GridDesktop() {
 
       const updateGridSize = () => {
         if (!containerRef.current || !gridRef.current) return
-        const cols = calcGridCols(containerRef.current.clientWidth)
-        const rows = calcGridRows(containerRef.current.clientHeight)
-        console.log(`[GridDesktop] Resizing: clientHeight=${containerRef.current.clientHeight}, rows=${rows}, cols=${cols}`)
+        const frame = wrapperRef.current ?? containerRef.current
+        const cols = calcGridCols(frame.clientWidth)
+        const rows = calcGridRows(frame.clientHeight)
+        console.log(`[GridDesktop] Resizing: clientHeight=${frame.clientHeight}, rows=${rows}, cols=${cols}`)
 
         const grid = gridRef.current
 
@@ -349,9 +353,9 @@ export function GridDesktop() {
 
       window.addEventListener('resize', updateGridSize)
 
-      // Container size changes when the taskbar strip (desktop insets) changes.
+      // Frame size changes when the taskbar strip (desktop insets) changes.
       const resizeObserver = new ResizeObserver(() => updateGridSize())
-      resizeObserver.observe(el)
+      resizeObserver.observe(wrapperRef.current ?? el)
 
       grid.on("change", (_e, items) => {
         if (isReservingRef.current || isSyncingRef.current) return
@@ -393,7 +397,8 @@ export function GridDesktop() {
     const grid = gridRef.current
     if (!grid) return
 
-    const currCols = Math.max(1, Math.round(el.clientWidth / CELL_PX))
+    const frame = wrapperRef.current ?? el
+    const currCols = Math.max(1, Math.round(frame.clientWidth / CELL_PX))
     const prevCols = prevColsRef.current
     if (prevCols > 0 && prevCols !== currCols) {
       const ratio = currCols / prevCols
@@ -649,17 +654,21 @@ export function GridDesktop() {
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
-        <div className="w-full h-full relative">
+        <div
+          ref={wrapperRef}
+          className="relative"
+          style={{
+            position: "absolute",
+            top: insets.top,
+            right: insets.right,
+            bottom: insets.bottom,
+            left: insets.left,
+          }}
+        >
           <div
             ref={containerRef}
-            className={cn("grid-stack absolute overflow-hidden")}
-            style={{
-              top: insets.top,
-              right: insets.right,
-              bottom: insets.bottom,
-              left: insets.left,
-              height: "auto",
-            }}
+            className={cn("grid-stack absolute inset-0 overflow-hidden")}
+            style={{ height: "100%" }}
             onContextMenu={onContextMenu}
           />
         </div>
