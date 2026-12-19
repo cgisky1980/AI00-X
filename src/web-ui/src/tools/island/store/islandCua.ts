@@ -2790,7 +2790,14 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         if (cliApp) {
           let recorded = 0
           for (const sample of trace.callLog) {
-            if (sample.tool !== 'window_cli' || !sample.ok || !sample.windowCliCanonicalChat) continue
+            if (sample.tool !== 'window_cli' || !sample.ok) continue
+            const spec = cliApp.commands.find(command => command.name === sample.windowCliCommand)
+            if (!spec) continue
+            const callArgs = sample.windowCliArgs ?? {}
+            const chatArg = typeof callArgs.chat === 'string' ? callArgs.chat.trim() : ''
+            // 带会话参数的命令必须有带「」的规范标题才能作为教师契约；通用窗口命令凭非空首行即可登记。
+            if ((chatArg || /\bchat\b/i.test(spec.usage)) && !sample.windowCliCanonicalChat) continue
+            if (!sample.windowCliHeader && !sample.windowCliCanonicalChat) continue
             recordTeacherLesson(sample, cliApp, instruction)
             recorded += 1
           }
