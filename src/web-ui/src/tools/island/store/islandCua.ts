@@ -2194,6 +2194,11 @@ function inspectEvidenceSummary(output: string, observationText: string, loose =
     for (const match of trimmed.matchAll(/[\u4e00-\u9fffA-Za-z0-9][\u4e00-\u9fffA-Za-z0-9 _()（）-]{0,30}\.[A-Za-z0-9]{2,6}/g)) {
       candidates.push(match[0].trim())
     }
+    // 短数值/键值型答复（如「显示为 0」）：中间空格把文本切碎，≥6 字连续片段和文件名规则都覆盖不到；
+    // 额外抽取「键+为/是/:/=+值」短语，仍须规范化后逐字命中 UIA 回执，避免普通叙述误命中。
+    for (const match of trimmed.matchAll(/[\u4e00-\u9fffA-Za-z0-9]{1,10}(?:为|是|=|:|：)\s*[^\s，,。；;、]{1,24}/g)) {
+      candidates.push(match[0].trim())
+    }
   }
   for (const candidate of candidates) {
     if (!candidate) continue
