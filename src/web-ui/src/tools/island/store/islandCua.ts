@@ -3510,6 +3510,15 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     return riskAllowed(spec.risk)
   })
   if (!lessons.length) return undefined
+  // 应用只有一个无参只读命令（如系统设置 settings-items）时，只读类口语改写可视为同一意图，
+  // 不再强制关键词重合；多命令应用仍需关键词/标题命中避免误触其他操作。
+  const singleReadCommands = new Set(lessons
+    .filter(item => {
+      const spec = app.commands.find(command => command.name === item.command)
+      return spec && spec.risk === 'read' && !/<[A-Za-z_][\w]*>/.test(spec.usage)
+    })
+    .map(item => item.command))
+  const singleReadApp = mode === 'read' && singleReadCommands.size === 1
   // 应用只有一个非只读控制命令（如计算器 clear-calculator）时，控制类口语改写可视为同一意图，
   // 不再强制关键词重合；多控制命令的应用仍需关键词/标题命中避免误触其他操作。
   const controlCommands = new Set(lessons
@@ -3555,9 +3564,11 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     // query，不再要求与最初那句示范的关键词重合；否则换一种问法就会匹配失败重新探索。
     const noArgCommand = !/<[A-Za-z_][\w]*>/.test(spec.usage)
     const looseInspectHit = looseInspect && mode === 'read' && lesson.command === 'inspect'
+    // 应用只有一个无参只读命令时，只读口语改写（如「系统设置现在展示了什么内容」）同样宽松复用。
+    const looseReadHit = looseInspect && singleReadApp && spec.risk === 'read' && noArgCommand
     // 应用只有一个非只读控制命令时，控制类口语改写（如「把计算器清空」）同样宽松复用。
     const looseControlHit = looseInspect && singleControlApp && spec.risk !== 'read' && noArgCommand
-    if (!looseInspectHit && !looseControlHit &&
+    if (!looseInspectHit && !looseReadHit && !looseControlHit &&
       (names.length > 0 ? !nameHit : !(overlap >= 2 || (shortTask && contextOverlap >= 2)))) continue
     // 当前指令带示范之外的额外约束（指定发送者/数量/操作内容等）时，不要拿旧课程硬套；
     // 短追问（关键词很少，如「再看一下」）依赖上下文沿用示范，不做此项收紧。
