@@ -50,6 +50,9 @@ CUA_HEADS = ("island-cua-route-head.json", "island-cua-action-head.json", "islan
 
 WRITE_COMMANDS = {"send-chat", "send", "type", "reply"}
 READ_COMMANDS = {"readgroup", "group-mentions", "read", "list", "inspect"}
+# 清空/重置类无参命令（clear-calculator、clear-document）：语义是窗口控制，
+# 即使脚本内部用 set_value 被推断成 write，也要与「清空」类指令的 control 标签保持一致。
+CLEAR_CONTROL_RE = re.compile(r"^(?:clear|reset|wipe|erase)(?:[-_]|$)", re.I)
 
 _WINDOW_CLI_ACTION_MAP: dict[str, str] | None = None
 
@@ -288,6 +291,8 @@ def command_action(command: str) -> str | None:
     name = cmd[0].lower() if cmd else ""
     if not name:
         return None
+    if CLEAR_CONTROL_RE.match(name):
+        return "control"
     known = window_cli_action_map().get(name)
     if known:
         return known
@@ -359,6 +364,10 @@ def telemetry_examples(path: Path) -> list[dict]:
             continue
         explicit = str(learn.get("action", "")).strip().lower()
         action = explicit if explicit in ("read", "write", "control") else combined_action(commands)
+        # 历史遥测里 clear-document 等清空命令曾被旧标签逻辑记成 write；按命令语义统一纠正为 control。
+        if action == "write" and any(CLEAR_CONTROL_RE.match(c.split("<", 1)[0].strip().lower()) for c in commands) \
+                and all(CLEAR_CONTROL_RE.match(c.split("<", 1)[0].strip().lower()) or command_action(c) == "read" for c in commands):
+            action = "control"
         rows.append({
             "text": text, "route": "cua", "action": action, "args": None,
             "split": "train", "group": f"telemetry-{str(record.get('ticketId', ''))[:8] or len(rows) // 4}",

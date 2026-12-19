@@ -1931,21 +1931,28 @@ function stopLoopingSession(sessionId: string, ticket: Ticket, trace: ExecutionT
  */
 /** 由实际执行的窗口 CLI 命令（按已登记脚本 risk）推导学习样本的动作标签，避免未知命令名被误标 control。 */
 function learningActionFor(commands: string[]): 'read' | 'write' | 'control' {
-  const specs = new Map<string, string>()
+  const specs = new Map<string, { risk: string; usage: string }>()
   for (const app of listWindowCliApps()) {
     for (const command of app.commands) {
       const key = command.name.trim().toLowerCase()
-      if (key && !specs.has(key)) specs.set(key, command.risk)
+      if (key && !specs.has(key)) specs.set(key, { risk: command.risk, usage: command.usage ?? '' })
     }
   }
   let control = false
   for (const raw of commands) {
     const name = raw.trim().toLowerCase()
     if (!name) continue
-    let risk = specs.get(name)
+    const spec = specs.get(name)
+    let risk: string | undefined = spec?.risk
     if (!risk) {
       if (/(?:send|type|reply|input|write)/.test(name)) risk = 'write'
       else if (/(?:inspect|read|list|view|show|get|summary|items|readout)/.test(name)) risk = 'read'
+    }
+    // 清空/重置类无参控制命令（clear-calculator、clear-document）：即使脚本内部用 set_value
+    // 被推断为 write，语义仍是窗口控制，统一按 control 标注，避免同类「清空」指令标签互相矛盾。
+    if (risk === 'write' && /^(?:clear|reset|wipe|erase)(?:[-_]|$)/.test(name)
+      && !/<[A-Za-z_][\w]*>/.test(spec?.usage ?? '')) {
+      risk = 'navigate'
     }
     if (risk === 'write') return 'write'
     if (risk !== 'read') control = true
@@ -2379,7 +2386,11 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   if (!revisionObs.length) return undefined
   // 本地小模型偶尔重复调用会被拦截成失败回执：优先取最后一条带成功 sample 的回执与命令，
   // 不因后续被拒的重复调用丢掉已成功的读取证据（否则会退回 30s+ 的验收模型并可能误判未完成）。
-  const finalObs = [...revisionObs].reverse().find(item => item.sample) ?? revisionObs[revisionObs.length - 1]
+  // 被拒调用同样会推进 revision 并留下无 sample 的失败观察（实测画图巡检：成功 inspect 在 rev1，
+  // 被拒的二次 inspect 占 rev2，finalRevision 下全是失败观察）——此时回退到本轮最近一条成功回执。
+  const finalObs = [...revisionObs].reverse().find(item => item.sample)
+    ?? [...observations].reverse().find(item => item.sample && /window_cli$/i.test(item.tool))
+    ?? revisionObs[revisionObs.length - 1]
   const last = trace.lastCall
   const lastArgs = last?.args && typeof last.args === 'object' && !Array.isArray(last.args)
     ? last.args as Record<string, unknown>
@@ -2480,7 +2491,9 @@ function fastVerifyGroundedInspect(ticket: Ticket, trace: ExecutionTrace, output
   if (trace.cuaEntry?.jev?.action === 'write' || inferWindowCliIntent(instruction) === 'write') return undefined
   const okCalls = trace.callLog.filter(item => item.tool === 'window_cli' && item.ok)
   if (!okCalls.length || okCalls.some(item => item.windowCliCommand !== 'inspect')) return undefined
-  const finalObs = [...trace.observations].reverse().find(item => item.revision === trace.revision)
+  const finalObs = [...trace.observations].reverse().find(item => item.revision === trace.revision && item.sample)
+    ?? [...trace.observations].reverse().find(item => item.revision === trace.revision)
+    ?? [...trace.observations].reverse().find(item => item.sample && /window_cli$/i.test(item.tool))
   if (!finalObs || !/window_cli$/i.test(finalObs.tool)) return undefined
   const last = trace.lastCall
   if (!last || !/window_cli$/i.test(last.name)) return undefined
@@ -2853,6 +2866,26 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
 
   if (frame.type !== 'session/event') return
   const event = frame.event
+  // 已提交的 assistant/message 是助手正文的权威来源：流式帧偶发未刷新（如被 steer 后重答）时，
+  // liveText 会停留在上一段说明文字，快速验收拿错文本会误判未完成并回退远端；
+  // 这里用落盘事件同步最终正文，保证验收看到模型真正的答复（含「已核验：」引文）。
+  if (event.type === 'assistant/message') {
+    const message = (event.data as { message?: { role?: string; content?: Array<{ type?: string; text?: string }> } } | undefined)?.message
+    if (message?.role === 'assistant') {
+      const committed = (message.content ?? [])
+        .filter(item => item?.type === 'text' && typeof item.text === 'string')
+        .map(item => item.text as string)
+        .join('')
+        .trim()
+      if (committed && committed !== ticket.cua?.liveText) {
+        updateTicket(ticket.id, t => ({
+          ...t,
+          cua: t.cua ? { ...t.cua, liveText: committed.slice(-1600) } : t.cua,
+        }))
+      }
+    }
+    return
+  }
   if (event.type === 'tool/call') {
     const callId = (event.data as {callId?: string})?.callId
     const name = String((event.data as { name?: string } | undefined)?.name ?? '')
@@ -3085,7 +3118,10 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     const hasFinalObservation = Boolean(trace?.observations.some(o => o.revision === trace.revision))
     let verifyOutcome: VerifyOutcome = { kind: 'unavailable', reason: 'verification skipped' }
     let verificationAttempted = false
-    if (!error && !trace?.calls.size && hasFinalObservation) {
+    // 本地纯文本模型整轮没有任何成功的工具调用（例如畸形 window_cli 参数被审批门拒绝后凭印象作答）：
+    // 没有可验收的回执，直接判未核实并交远端接管，跳过 30s+ 的验收模型往返（实测计算器读数浪费 32s 验收）。
+    const localNoSuccess = Boolean(trace?.localTextOnly && !trace.callLog.some(item => item.ok))
+    if (!error && !localNoSuccess && !trace?.calls.size && hasFinalObservation) {
       verificationAttempted = true
       const fastVerdict = trace
         ? fastVerifyWindowCli(ticket, trace.observations, trace.revision, trace, output)
