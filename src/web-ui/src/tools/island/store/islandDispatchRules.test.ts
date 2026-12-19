@@ -218,6 +218,31 @@ describe('版本化语义头', () => {
     })).toMatchObject({ hint: 'followup', taskId: task.id })
   })
 
+  it('点名应用的窗口控制指令即使语义头低置信续写或续写矛盾也归桌面操作', () => {
+    const cua = (confidence: number, label = 'cua') => dimension(label, confidence, ['other', 'cua'])
+    const controlText = '把记事本当前的内容清空掉'
+    const withText = (patch: Partial<TextIntent>) => resolveJevDecision({
+      ...base, text: controlText, guess: { ...guess, ...patch },
+    })
+    // 语义低置信 followup + 续写头仍判 followup（此前会落到 clarify/uncertain-intent）。
+    expect(withText({
+      semantic: dimension('followup', 0.57), continuation: continuation('followup'), cua_route: cua(0.99),
+    })).toMatchObject({ hint: 'desktop', reason: 'cua-route' })
+    // 语义 followup 高置信但与续写头 new 冲突，且口令点名了桌面应用。
+    expect(withText({
+      semantic: dimension('followup', 0.95), continuation: continuation('new'), cua_route: cua(0.99),
+    })).toMatchObject({ hint: 'desktop', reason: 'cua-route' })
+    // 未点名应用的低置信 followup 仍按原逻辑追问。
+    expect(resolveJevDecision({
+      ...base, text: '这个词怎么解释',
+      guess: { ...guess, semantic: dimension('followup', 0.57), continuation: continuation('followup'), cua_route: cua(0.99) },
+    }).hint).toBe('clarify')
+    // 高置信 followup 且续写一致时仍保留 followup（点名应用也不抢走）。
+    expect(withText({
+      semantic: dimension('followup', 0.95), continuation: continuation('followup'), cua_route: cua(0.99),
+    })).toMatchObject({ hint: 'followup', taskId: task.id })
+  })
+
   it('点名应用的粗路由动作请求在 CUA 路由头中等置信（≥0.70）也归桌面操作', () => {
     const appCua = (confidence: number, label = 'cua') => dimension(label, confidence, ['other', 'cua'])
     const appDecide = (text: string, coarse: string, confidence: number) => resolveJevDecision({
@@ -424,6 +449,34 @@ describe('通用 inspect 教师应用', () => {
     expect(note).toContain('<从用户指令提取text>')
     expect(note).not.toContain('"<文本>"')
     expect(note).toContain('写操作，需要你确认')
+  })
+
+  it('点名应用的窗口控制指令教师命中控制命令时优先推荐该命令（不被「内容」只读词面带回 inspect）', () => {
+    const app = {
+      id: 'notepad-type-last',
+      name: 'Notepad 文本输入与复读',
+      processes: ['notepad.exe'],
+      commands: [
+        { name: 'inspect', risk: 'read' as const, usage: 'inspect [query=文本编辑器]', description: '只读查看当前记事本文档' },
+        { name: 'input-text', risk: 'write' as const, usage: 'input-text <text>', description: '在当前记事本文档输入文字' },
+        { name: 'clear-document', risk: 'write' as const, usage: 'clear-document', description: '清空当前记事本文档编辑区' },
+      ],
+      verified: true,
+    }
+    const note = formatWindowCliNote(
+      'notepad.exe',
+      'Notepad',
+      30380,
+      4393820,
+      '把记事本当前的内容清空掉',
+      'clear-document',
+      undefined,
+      { app },
+    )
+    expect(note).toContain('★ clear-document')
+    expect(note).toContain('推荐命令：clear-document（教师示范命中当前任务')
+    expect(note).toContain('command: "clear-document", args: {}')
+    expect(note).not.toContain('★ inspect')
   })
 
   it('点击/清除/滚动类指令识别为控制任务，写文本与只读不误判', () => {

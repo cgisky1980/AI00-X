@@ -227,9 +227,15 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     return confident(confidence, 0.70) ? { hint: label, reason: 'semantic-action' } : (cua ?? unsure)
   }
   // 语义头低置信判 delegate/followup（新话题、非续写）而 CUA 头高置信时，按桌面操作处理；
-  // 高置信续写/文档微调保留 followup 语义，避免把「把报告图表对齐」误送 CUA。
-  if (cua && continuation?.label === 'new' && !confident(confidence, 0.85) &&
-    (label === 'delegate' || label === 'followup')) return cua
+  // 续写头偶发缺失/与语义头矛盾（语义 followup 但续写 new）且口令明确点名了桌面应用时同样归桌面，
+  // 避免高置信窗口控制指令（实测「把记事本当前的内容清空掉」，cua_route=0.99）落到 clarify 追问。
+  // 高置信续写/文档微调仍保留 followup 语义，避免把「把报告图表对齐」误送 CUA。
+  const appNamedFollowup = Boolean(mentionedAppAlias(input.text)) && !KNOWLEDGE_QUESTION.test(input.text)
+  const followupConflict = Boolean(continuation && continuation.label !== 'followup')
+  if (cua && (label === 'delegate' || label === 'followup') && (
+    (continuation?.label === 'new' && !confident(confidence, 0.85)) ||
+    (appNamedFollowup && (!confident(confidence, 0.85) || followupConflict))
+  )) return cua
   if (label !== 'delegate' && label !== 'followup') return unsure
   // 完整性头只看到本轮文字。唯一有效的已关联任务能补齐省略的目标，
   // 不能补齐真正缺失的参数，也不能给新委托放宽条件。

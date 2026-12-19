@@ -463,12 +463,19 @@ export function formatWindowCliNote(
 ): string {
   const app = options?.app ?? findWindowCliApp(processName, windowClass)
   if (!app) return ''
-  const intent = intentHint && intentHint !== 'unknown' ? intentHint : inferWindowCliIntent(instruction)
+  // 控制类指令（清空/点击/滚动等）常含「内容/列表」等只读词面，不能交给 inferWindowCliIntent 判成 read，
+  // 否则教师命中的控制命令（如记事本 clear-document）会被当成写命令过滤掉，回退推荐 inspect：
+  // 实测「把记事本当前的内容清空掉」任务书因此推荐了 inspect，本地模型照做后白跑一轮。
+  const controlInstruction = isWindowCliControlInstruction(instruction)
+  const intent = intentHint && intentHint !== 'unknown'
+    ? intentHint
+    : controlInstruction ? 'unknown' : inferWindowCliIntent(instruction)
   // 教师卡命中当前任务时，优先推荐大模型验证过的命令（小模型跟着示范走，不被词面启发式带偏）；
-  // 写任务不能推荐只读课程，读任务不能推荐写命令，避免任务书自相矛盾。
+  // 写任务不能推荐只读课程，读任务不能推荐写命令，避免任务书自相矛盾；控制任务只接受非只读命令。
   const preferred = preferredCommand
     ? app.commands.find(command => command.name === preferredCommand
-      && (intent === 'write' ? command.risk === 'write' : intent === 'read' ? command.risk !== 'write' : true))
+      && (controlInstruction ? command.risk !== 'read'
+        : intent === 'write' ? command.risk === 'write' : intent === 'read' ? command.risk !== 'write' : true))
     : undefined
   const recommended = preferred ?? pickWindowCliCommand(app, instruction, intent)
   const teacherPick = Boolean(preferred && recommended === preferred)
