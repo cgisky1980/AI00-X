@@ -132,6 +132,17 @@ function stableTitleHash(value: string): string {
   return hash.toString(16).padStart(8, '0')
 }
 
+/**
+ * 软件档案（操作经验/能力教训）的窗口类作用域：共用宿主进程按窗口标题应用段隔离，
+ * 避免计算器的经验/失败教训被设置或照片等 UWP 应用复用。
+ */
+export function profileWindowScope(processName?: string, windowClass?: string, windowTitle?: string): string | undefined {
+  if (!windowClass) return windowClass
+  if (!isSharedWindowHost(processName)) return windowClass
+  const identity = windowTitleIdentity(windowTitle)
+  return `${windowClass}#${identity || 'shared'}`
+}
+
 /** 为没有专用窗口 CLI 脚本的应用合成只读 inspect 应用（教师卡命中时才挂到任务书/路由上）。 */
 export function genericInspectApp(processName?: string, windowClass?: string, windowTitle?: string): WindowCliAppInfo | undefined {
   const raw = (processName ?? '').trim()

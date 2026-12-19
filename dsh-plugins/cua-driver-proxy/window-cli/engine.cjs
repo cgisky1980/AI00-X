@@ -43,6 +43,47 @@ function normalize(value) {
   return String(value || '').trim().toLowerCase()
 }
 
+/** UWP 等共用宿主进程：进程/窗口类相同，必须结合窗口标题区分具体应用，避免跨应用串用脚本。 */
+const SHARED_WINDOW_HOSTS = new Set(['applicationframehost'])
+
+function isSharedHostProcess(name) {
+  return SHARED_WINDOW_HOSTS.has(normalize(name).replace(/\.exe$/i, ''))
+}
+
+/** 窗口标题里的应用身份：取「文档 - 应用」最后一段并规范化。 */
+function windowTitleIdentity(title) {
+  const trimmed = String(title || '').trim()
+  if (!trimmed) return ''
+  const parts = trimmed.split(/\s+[-–—]\s+/)
+  const segment = (parts[parts.length - 1] || '').trim() || trimmed
+  return normalize(segment).replace(/\s+/g, ' ')
+}
+
+/** FNV-1a 32 位哈希：为共用宿主进程的窗口标题生成稳定短标识（与前端 inspect- 身份一致）。 */
+function stableTitleHash(value) {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(16).padStart(8, '0')
+}
+
+function expectedSharedHostAppId(processName, identity) {
+  const slug = normalize(processName).replace(/\.exe$/i, '').replace(/[^a-z0-9_-]/g, '')
+  return `${slug}-${stableTitleHash(identity)}`
+}
+
+/** 清单是否属于当前窗口标题对应的共用宿主应用（新清单看 source.windowApp，旧清单按名称保守匹配）。 */
+function sharedHostAppMatchesTitle(app, identity) {
+  if (!identity) return false
+  const saved = normalize(app?.manifest?.source?.windowApp)
+  if (saved) return saved === identity
+  const name = normalize(app?.manifest?.name)
+  if (!name) return false
+  return name.includes(identity) || identity.includes(name)
+}
+
 function clip(text, max = 300) {
   const value = String(text || '').replace(/\s+/g, ' ').trim()
   const chars = Array.from(value)
@@ -481,9 +522,19 @@ function appMatchesKey(app, key) {
   return app.processes.some(proc => proc === wanted || proc.replace(/\.exe$/i, '') === bare)
 }
 
-function matchWindowApp(apps, windowAppName) {
+function matchWindowApp(apps, windowAppName, windowTitle) {
   const name = normalize(windowAppName)
   const bare = name.replace(/\.exe$/i, '')
+  if (isSharedHostProcess(name)) {
+    const identity = windowTitleIdentity(windowTitle)
+    if (!identity) return null
+    const expectedId = expectedSharedHostAppId(name, identity)
+    for (const app of apps.values()) {
+      if (!app.processes.some(proc => proc === name || proc.replace(/\.exe$/i, '') === bare)) continue
+      if (app.id === expectedId || sharedHostAppMatchesTitle(app, identity)) return app
+    }
+    return null
+  }
   for (const app of apps.values()) {
     if (app.processes.some(proc => proc === name || proc.replace(/\.exe$/i, '') === bare)) return app
   }
@@ -639,7 +690,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       const windows = parseWindowLines(listText)
       const hit = windows.find(item => item.pid === pid && (windowId <= 0 || item.windowId === windowId)) || windows[0]
       if (hit) {
-        app = matchWindowApp(apps, hit.app)
+        app = matchWindowApp(apps, hit.app, hit.title)
         if (!windowId && hit.windowId > 0) windowId = hit.windowId
       }
     }
@@ -661,6 +712,13 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       const resolved = await resolveTarget(app, { pid, window_id: windowId })
       pid = resolved.pid
       windowId = resolved.windowId
+    }
+    if (app.processes.some(isSharedHostProcess) && pid > 0 && windowId > 0) {
+      const listText = await upstreamText('list_windows', { pid })
+      const hit = parseWindowLines(listText).find(item => item.pid === pid && item.windowId === windowId)
+      if (hit && !sharedHostAppMatchesTitle(app, windowTitleIdentity(hit.title))) {
+        throw new WindowCliError(`应用 ${app.id} 不属于当前窗口「${hit.title || '未知'}」：共用宿主进程需按窗口标题使用对应的窗口 CLI 应用`)
+      }
     }
     if (pid > 0 && windowId > 0) targetAppCache.set(targetKey(pid, windowId), app.id)
     const commandSpec = app.commands.get(command)
@@ -692,15 +750,30 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     const windowHit = windows.find(item => item.pid === pid && item.windowId === windowId)
       || windows.find(item => item.pid === pid)
     const processName = windowHit ? normalize(windowHit.app) : ''
-    // 同一窗口进程只保留一个 CLI 应用：优先复用按进程匹配到的已有应用 id，
-    // 避免多个应用匹配同一进程导致后续调用/任务书指向旧脚本。
-    const processApp = processName ? matchWindowApp(apps, processName) : null
+    const sharedHost = isSharedHostProcess(processName)
+    const windowApp = sharedHost ? windowTitleIdentity(windowHit?.title) : ''
     const requestedId = typeof request.id === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/i.test(request.id.trim())
       ? request.id.trim().toLowerCase()
       : ''
-    const base = processApp || (requestedId ? [...apps.values()].find(item => item.id === requestedId) || null : null)
     const processId = processName ? processName.replace(/\.exe$/i, '').replace(/[^a-z0-9_-]/g, '') : ''
-    const id = processApp?.id || requestedId || processId
+    let base = null
+    let id = ''
+    if (sharedHost) {
+      // 共用宿主（ApplicationFrameHost）不能按进程复用旧脚本：按窗口标题隔离到独立 app id，
+      // 忽略模型从旧注册表里误带的其它 UWP 应用 id，避免把设置脚本写进计算器脚本。
+      if (!windowApp) throw new WindowCliError('共用宿主窗口缺少标题，无法隔离窗口 CLI 应用（请提供 pid/window_id 对应的窗口标题）')
+      const expectedId = expectedSharedHostAppId(processName, windowApp)
+      base = [...apps.values()].find(item =>
+        item.processes.some(proc => normalize(proc) === processName)
+        && (item.id === expectedId || sharedHostAppMatchesTitle(item, windowApp))) || null
+      id = base?.id || expectedId
+    } else {
+      // 同一窗口进程只保留一个 CLI 应用：优先复用按进程匹配到的已有应用 id，
+      // 避免多个应用匹配同一进程导致后续调用/任务书指向旧脚本。
+      const processApp = processName ? matchWindowApp(apps, processName) : null
+      base = processApp || (requestedId ? [...apps.values()].find(item => item.id === requestedId) || null : null)
+      id = processApp?.id || requestedId || processId
+    }
     if (!id) throw new WindowCliError('无法确定窗口 CLI 应用 id（请传 id 或确保目标窗口可被 list_windows 列出）')
     const rawCommands = Array.isArray(request.commands) ? request.commands.slice(0, 8) : []
     const manifestCommands = []
@@ -883,6 +956,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         version,
         generatedAt: Date.now(),
         verified: Boolean(runSpec),
+        ...(windowApp ? { windowApp } : {}),
         ...(typeof request.instruction === 'string' && request.instruction.trim()
           ? { task: request.instruction.trim().replace(/\s+/g, ' ').slice(0, 120) }
           : {}),

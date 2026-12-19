@@ -37,7 +37,7 @@ import {
 } from './islandCuaPolicy'
 import {
   GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent,
-  isGenericInspectApp, isKnownWindowCliCommand, isSharedWindowHost, listWindowCliApps, syncWindowCliOverrides,
+  isGenericInspectApp, isKnownWindowCliCommand, isSharedWindowHost, listWindowCliApps, profileWindowScope, syncWindowCliOverrides,
   type WindowCliAppInfo,
 } from './windowCliCatalog'
 
@@ -145,6 +145,8 @@ type Observation = {
   /** 产生这条观察时的写操作修订号：最后修订号的观察才算最终状态。 */
   revision: number
   text: string
+  /** 成功的 window_cli 调用样本：教师卡按最终证据选择真正有用的 inspect query。 */
+  sample?: TraceCallSample
 }
 
 /** 一次工具调用的跟踪：独立计时与独立超时，一个卡住的工具不再拖垮整轮。 */
@@ -529,10 +531,11 @@ function recordAppLessonOnce(
   windowClass: string | undefined,
   lesson: { key: string; kind: CuaLessonKind; text: string },
 ) {
-  const guard = `${profileKey(processName ?? '', windowClass ?? '')}|${lesson.key}`
+  const scopedClass = profileWindowScope(processName, windowClass, trace.windowTitle)
+  const guard = `${profileKey(processName ?? '', scopedClass ?? '')}|${lesson.key}`
   if (trace.profileLessons.has(guard)) return
   trace.profileLessons.add(guard)
-  recordAppLesson(processName, windowClass, lesson)
+  recordAppLesson(processName, scopedClass, lesson)
 }
 /** 追加本轮任务成败记录。 */
 function recordAppRun(processName: string | undefined, windowClass: string | undefined, run: { ok: boolean; instruction: string; outcome: string }) {
@@ -643,9 +646,10 @@ function recordVerifiedRecipe(
   windowClass: string | undefined,
   instruction: string,
   evidenceText: string,
-  options: { weak?: boolean } = {},
+  options: { weak?: boolean; windowTitle?: string } = {},
 ) {
   if (!processName?.trim() || !windowClass?.trim()) return
+  const scopedClass = profileWindowScope(processName, windowClass, options.windowTitle)
   const samples = trace.callLog.filter(item => item.ok)
   if (!samples.length) return
   const steps = [...new Set(samples.map(item => item.tool))].slice(0, 8)
@@ -659,7 +663,7 @@ function recordVerifiedRecipe(
   const evidence = options.weak ? '' : evidenceText.replace(/\s+/g, ' ').trim().slice(0, 60)
   const skill = compileCuaSkill(samples, keywords, queries, evidence || undefined)
   const now = Date.now()
-  withAppProfile(processName, windowClass, profile => {
+  withAppProfile(processName, scopedClass ?? windowClass, profile => {
     let next = mergeRecipe(profile, { steps, queries, delivery, usedScreenshot }, now)
     for (const query of queries) next = mergeQueryHint(next, query, now)
     if (keywords.length && caseSteps.length) {
@@ -762,6 +766,7 @@ interface RemoteSummaryInput {
   instruction: string
   processName: string
   windowClass: string
+  windowTitle?: string
   evidenceText: string
   trace: ExecutionTrace
   model?: string
@@ -810,7 +815,7 @@ async function summarizeRemoteExperience(input: RemoteSummaryInput): Promise<voi
   if (!summary) return
   const keywords = extractIntentKeywords(input.instruction)
   const now = Date.now()
-  withAppProfile(input.processName, input.windowClass, profile => {
+  withAppProfile(input.processName, profileWindowScope(input.processName, input.windowClass, input.windowTitle) ?? input.windowClass, profile => {
     let next = mergeCuaGuide(profile, {
       keywords,
       tips: summary.tips,
@@ -838,6 +843,7 @@ function scheduleRemoteExperienceSummary(trace: ExecutionTrace, processName: str
     instruction,
     processName,
     windowClass,
+    ...(trace.windowTitle ? { windowTitle: trace.windowTitle } : {}),
     evidenceText,
     trace,
     ...(model ? { model } : {}),
@@ -1216,7 +1222,7 @@ async function fallbackToRemoteIfPossible(ticket: Ticket, trace: ExecutionTrace,
   trace.fallbackAttempted = true
   markTeacherLessonFail(trace)
   const processName = trace.processName ?? current.cua?.processName
-  const windowClass = trace.windowClass
+  const windowClass = profileWindowScope(processName, trace.windowClass, trace.windowTitle)
   const acted = localActionTaken(trace)
   const shortReason = String(reason).replace(/\s+/g, ' ').trim().slice(0, 120) || '未完成'
   recordAppLesson(processName, windowClass, {
@@ -1426,9 +1432,16 @@ function syntheticInspectAppById(appId: string): WindowCliAppInfo | undefined {
   }
 }
 
-/** 专用应用对应的通用 inspect 应用 id（按进程名）。 */
+/** 专用应用对应的通用 inspect 应用 id（按进程名；共用宿主按标题哈希出的专用 app id 映射为 inspect-<appId>）。 */
 function genericInspectIdFor(app: WindowCliAppInfo): string | undefined {
   for (const proc of app.processes) {
+    if (isSharedWindowHost(proc)) {
+      if (app.id.startsWith('inspect-')) return app.id
+      // 引擎为共用宿主保存的标题隔离应用 id 形如 applicationframehost-<8位哈希>；
+      // 同一窗口的通用 inspect 教师卡 id 为 inspect-applicationframehost-<哈希>。
+      if (/^[a-z0-9_]+-[0-9a-f]{8}$/.test(app.id)) return `inspect-${app.id}`
+      continue
+    }
     const generic = genericInspectApp(proc)
     if (generic) return generic.id
   }
@@ -1450,9 +1463,19 @@ function withGenericInspect(app: WindowCliAppInfo): WindowCliAppInfo {
   return hasLesson ? { ...app, commands: [...app.commands, GENERIC_INSPECT_COMMAND] } : app
 }
 
+/** 共用宿主（ApplicationFrameHost）按窗口标题哈希绑定的专用脚本应用（如设置页 settings-readout）。 */
+function sharedHostDedicatedApp(processName?: string, windowClass?: string, windowTitle?: string): WindowCliAppInfo | undefined {
+  if (!isSharedWindowHost(processName) || !windowTitle?.trim()) return undefined
+  const generic = genericInspectApp(processName, windowClass, windowTitle)
+  if (!generic) return undefined
+  const expectedId = generic.id.slice('inspect-'.length)
+  return listWindowCliApps().find(app => app.id === expectedId)
+}
+
 /** 专用 CLI 优先；没有专用脚本时，仅当存在通用 inspect 教师卡才合成只读 inspect 应用。 */
 function resolveTeacherCliApp(processName?: string, windowClass?: string, windowTitle?: string): WindowCliAppInfo | undefined {
   const dedicated = findWindowCliApp(processName, windowClass)
+    ?? sharedHostDedicatedApp(processName, windowClass, windowTitle)
   if (dedicated) return withGenericInspect(dedicated)
   const generic = genericInspectApp(processName, windowClass, windowTitle)
   if (!generic) return undefined
@@ -1693,7 +1716,7 @@ const idempotentTool = /(?:^|__)(?:get_window_state|verify_state|snapshot|browse
  * 操作后的窗口树/截图文本（包含刚发送的消息），必须收进观察窗；否则模型以最后
  * 一步 `run_steps observe` 完成核验时，验收端看不到任何观察，会被误判失败。
  */
-function recordObservation(trace: ExecutionTrace, call: ToolCallTracker, id: string, tool: string, value: string) {
+function recordObservation(trace: ExecutionTrace, call: ToolCallTracker, id: string, tool: string, value: string, ok = true, sample?: TraceCallSample) {
   if (call.revision !== trace.revision || !value.trim()) return
   // `run_steps` 的 observe 块可能跟在上一步结果同一行（"1. click ok ... observation: ..."），
   // 不能要求 observation: 必须在行首，否则最后一步的观察会被漏掉。
@@ -1702,6 +1725,7 @@ function recordObservation(trace: ExecutionTrace, call: ToolCallTracker, id: str
   trace.observations.push({
     id, tool, index: trace.tools.length, revision: call.revision,
     text: value.slice(0, FINAL_OBSERVATION_CAP),
+    ...(ok && sample ? { sample } : {}),
   })
   trace.observations = trace.observations.slice(-OBSERVATION_KEEP)
 }
@@ -1775,11 +1799,12 @@ function monitor(sessionId: string, ticket: Ticket) {
     reportTelemetry(trace, 'timeout')
     const finishTimeout = () => {
       const processName = trace.processName ?? ticket.cua?.processName
-      if (trace.localTextOnly) recordLocalUiaAttempt(processName, trace.windowClass, 'fail')
-      else recordRemoteAttempt(processName, trace.windowClass, 'fail')
-      recordCaseMisses(processName, trace.windowClass, trace.matchedCases)
-      recordSkillMisses(processName, trace.windowClass, trace.matchedSkills)
-      recordGuideMiss(processName, trace.windowClass, trace.matchedGuide)
+      const scopedClass = profileWindowScope(processName, trace.windowClass, trace.windowTitle)
+      if (trace.localTextOnly) recordLocalUiaAttempt(processName, scopedClass, 'fail')
+      else recordRemoteAttempt(processName, scopedClass, 'fail')
+      recordCaseMisses(processName, scopedClass, trace.matchedCases)
+      recordSkillMisses(processName, scopedClass, trace.matchedSkills)
+      recordGuideMiss(processName, scopedClass, trace.matchedGuide)
       updateTicket(ticket.id, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message] }, 'failed'))
       publish(ticket, message, 'chat', elapsedSince(ticket))
       narrate('等了好久还没结果，我先停下来了。' + reason, { interrupt: true })
@@ -1806,11 +1831,12 @@ function stopLoopingSession(sessionId: string, ticket: Ticket, trace: ExecutionT
   reportTelemetry(trace, 'loop-guard')
   const finishLoop = () => {
     const processName = trace.processName ?? ticket.cua?.processName
-    if (trace.localTextOnly) recordLocalUiaAttempt(processName, trace.windowClass, 'fail')
-    else recordRemoteAttempt(processName, trace.windowClass, 'fail')
-    recordCaseMisses(processName, trace.windowClass, trace.matchedCases)
-    recordSkillMisses(processName, trace.windowClass, trace.matchedSkills)
-    recordGuideMiss(processName, trace.windowClass, trace.matchedGuide)
+    const scopedClass = profileWindowScope(processName, trace.windowClass, trace.windowTitle)
+    if (trace.localTextOnly) recordLocalUiaAttempt(processName, scopedClass, 'fail')
+    else recordRemoteAttempt(processName, scopedClass, 'fail')
+    recordCaseMisses(processName, scopedClass, trace.matchedCases)
+    recordSkillMisses(processName, scopedClass, trace.matchedSkills)
+    recordGuideMiss(processName, scopedClass, trace.matchedGuide)
     updateTicket(ticket.id, t => transition({
       ...t,
       waiting: undefined,
@@ -2283,7 +2309,15 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   }
   if (spec.risk !== 'read' && spec.risk !== 'navigate') return undefined
   const body = finalObs.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(1)
-  if (!body.length) return undefined
+  if (!body.length) {
+    // 紧凑单行只读脚本（如设置页 settings-items）整条返回就是标题+内容，首行本身即证据；
+    // 多行脚本仍走下面的正文校验。
+    if (command === 'inspect' || Array.from(parsed.header).length < 4) return undefined
+    markTeacherLessonHit(lesson.id, Boolean(trace.localTextOnly))
+    trace.teacherHitMarked = true
+    log.info(`cua fast verify hit: app=${app.id} command=${command} kind=single-line student=${Boolean(trace.localTextOnly)}`)
+    return { kind: 'verified', summary: parsed.header.slice(0, 200) }
+  }
   let summary = parsed.header
   if (command === 'inspect') {
     // 通用 inspect 读的是原始界面树：必须有模型已核验且确实出现在回执里的引文才算完成。
@@ -2819,7 +2853,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           waiting: PROGRESS_PREFIX + '部分步骤已完成，正在继续处理…',
           notes: [...t.notes, `⚠ 部分步骤失败（已完成 ${okSteps} 步）`].slice(-20),
         }))
-        recordObservation(trace, call, id, tool, value)
+        recordObservation(trace, call, id, tool, value, false)
       } else {
         trace.error = friendlyTool(tool) + '：' + errorText
         narrate('嗯，这一步没成功，我调整一下')
@@ -2835,7 +2869,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           })
         }
         // 有些动作报错后界面其实已经变化，观察仍送给验收，避免把成功操作判死。
-        recordObservation(trace, call, id, tool, value)
+        recordObservation(trace, call, id, tool, value, false)
       }
     } else {
       // 后续动作已成功时清掉旧的瞬时失败，避免最终说明引用已被恢复的旧错误。
@@ -2881,7 +2915,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       }))
       measureFeedback(trace, arrivedAt)
       publish(ticket, summary)
-      recordObservation(trace, call, id, tool, value)
+      recordObservation(trace, call, id, tool, value, true, addedSamples.find(item => item.tool === 'window_cli'))
     }
     return
   }
@@ -3006,7 +3040,8 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       { interrupt: true, maxChars: 500 },
     )
     // 本轮成败记入该软件的操作档案（下次任务注入，逐步沉淀为类似 Skill 的经验）。
-    recordAppRun(processName, windowClass, {
+    const profileClass = profileWindowScope(processName, windowClass, trace?.windowTitle)
+    recordAppRun(processName, profileClass, {
       ok: !failureNote,
       instruction,
       outcome: failureNote ? String(failureNote) : softDone ? softResult : (report || evidenceText || '已完成'),
@@ -3017,14 +3052,14 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     // 记为远端「弱经验」，允许难窗口（QQ/计算器）进入本地带经验试跑，并蒸馏脱敏查询词/案例/配方。
     const weakExperience = weakSuccess && verificationAttempted && verifyOutcome.kind === 'unavailable'
     if (trace && !trace.localTextOnly) {
-      recordRemoteAttempt(processName, windowClass, verifiedSuccess ? 'ok' : weakExperience ? 'weak' : 'fail')
+      recordRemoteAttempt(processName, profileClass, verifiedSuccess ? 'ok' : weakExperience ? 'weak' : 'fail')
     }
     if (trace?.localTextOnly) {
       const result = verifiedSuccess ? 'ok' : weakSuccess ? 'weak' : 'fail'
-      recordLocalUiaAttempt(processName, windowClass, result)
+      recordLocalUiaAttempt(processName, profileClass, result)
       if (result !== 'ok') markTeacherLessonFail(trace)
       if (verifiedSuccess) {
-        recordGuideConfirmed(processName, windowClass, trace.matchedGuide)
+        recordGuideConfirmed(processName, profileClass, trace.matchedGuide)
         // 快速验收未命中、但本地教师卡复用最终经模型验收通过：同样回写学生成功次数。
         if (trace.teacherLessonId && !trace.teacherHitMarked) {
           markTeacherLessonHit(trace.teacherLessonId, true)
@@ -3032,7 +3067,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         }
       }
       if (result !== 'weak') {
-        recordAppLesson(processName, windowClass, {
+        recordAppLesson(processName, profileClass, {
           key: result === 'ok' ? 'local-uia:ok' : 'local-uia:fail',
           kind: result === 'ok' ? 'success' : 'capability',
           text: result === 'ok'
@@ -3042,16 +3077,16 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       }
     }
     if (!verifiedSuccess && !weakSuccess) {
-      recordCaseMisses(processName, windowClass, trace?.matchedCases)
-      recordSkillMisses(processName, windowClass, trace?.matchedSkills)
-      recordGuideMiss(processName, windowClass, trace?.matchedGuide)
+      recordCaseMisses(processName, profileClass, trace?.matchedCases)
+      recordSkillMisses(processName, profileClass, trace?.matchedSkills)
+      recordGuideMiss(processName, profileClass, trace?.matchedGuide)
     }
     if (verifiedSuccess && trace) {
-      recordVerifiedRecipe(trace, processName, windowClass, instruction, evidenceText)
+      recordVerifiedRecipe(trace, processName, windowClass, instruction, evidenceText, { windowTitle: trace.windowTitle })
       // 远端验收成功（含本地失败后的远端接管）→ 复盘/复验经验，供下次本地带经验试跑；
       // 接管轮若远端没有顺手保存加固脚本，再追加一个「只保存加固」的跟随轮（不阻塞回执）。
       if (!trace.localTextOnly) {
-        recordGuideConfirmed(processName, windowClass, trace.matchedGuide)
+        recordGuideConfirmed(processName, profileClass, trace.matchedGuide)
         // 大模型教小模型：把本轮窗口 CLI 成功调用抽成教师示范卡（零额外模型调用）。
         // 没有专用脚本的应用只要有成功的通用 inspect，也可登记教师卡供后续本地复用；
         // 专用脚本保存后同一轮也会登记：inspect 归通用只读课程，专用命令归专用应用课程。
@@ -3061,16 +3096,31 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           const taskWrite = trace.cuaEntry?.jev?.action === 'write' || inferWindowCliIntent(instruction) === 'write'
           const recordedApps = new Set<string>()
           let recorded = 0
-          // 通用 inspect 同轮多次成功查询（先宽后准）只登记最后一次：最终答复依赖的通常是最后那条精准查询。
-          let lastInspectSample: TraceCallSample | undefined
-          for (const sample of trace.callLog) {
-            if (sample.tool === 'window_cli' && sample.ok && sample.windowCliCommand === 'inspect') {
-              lastInspectSample = sample
-            }
+          // 通用 inspect 同轮多次成功查询：优先登记最终答复/验收证据真正引用的那条，
+          // 而不是盲取最后一次（实测设置页第一次查询有正文、最后一次「页面」只有标题/菜单）。
+          const inspectSamples = trace.callLog.filter(sample =>
+            sample.tool === 'window_cli' && sample.ok && sample.windowCliCommand === 'inspect')
+          let chosenInspectSample: TraceCallSample | undefined
+          if (inspectSamples.length) {
+            const evidenceCanon = canonicalEvidence(evidenceText)
+            let best: { sample: TraceCallSample; score: number; order: number } | undefined
+            trace.observations.forEach((item, order) => {
+              const sample = item.sample
+              if (!sample || !inspectSamples.includes(sample)) return
+              let score = 0
+              if (evidenceCanon.length >= 4 && canonicalEvidence(item.text).includes(evidenceCanon)) score += 3
+              if (inspectEvidenceSummary(output, item.text)) score += 2
+              if (!best || score > best.score || (score === best.score && order > best.order)) {
+                best = { sample, score, order }
+              }
+            })
+            chosenInspectSample = best && best.score > 0
+              ? best.sample
+              : inspectSamples[inspectSamples.length - 1]
           }
           for (const sample of trace.callLog) {
             if (sample.tool !== 'window_cli' || !sample.ok) continue
-            if (sample.windowCliCommand === 'inspect' && sample !== lastInspectSample) continue
+            if (sample.windowCliCommand === 'inspect' && sample !== chosenInspectSample) continue
             const recordApp = sample.windowCliCommand === 'inspect' ? (genericApp ?? baseApp) : baseApp
             if (!recordApp) continue
             const spec = recordApp.commands.find(command => command.name === sample.windowCliCommand)
@@ -3096,7 +3146,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       }
     } else if (weakExperience && trace && !trace.localTextOnly) {
       // 验收超时/不可用但执行无报错：沉淀弱经验（查询词/配方/案例/技能，不写证据、不触发远端总结）。
-      recordVerifiedRecipe(trace, processName, windowClass, instruction, '', { weak: true })
+      recordVerifiedRecipe(trace, processName, windowClass, instruction, '', { weak: true, windowTitle: trace.windowTitle })
     }
     // 系统自优化：按这次运行的真实轨迹（慢命令/失败/重复调用/未通过/新版本例行复核）在后台自动复盘并改进窗口脚本。
     if (trace && trace.windowCliAppId) {
@@ -3391,8 +3441,9 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     const extraCurrent = taskKeywords.filter(token => !hitKeyword(lessonKeywords, token))
     const extraLesson = lessonKeywords.filter(token => !hitKeyword(taskKeywords, token))
     // 通用 inspect 只是只读 UIA 查询，语义由本地模型按返回内容作答；同类任务允许沿用教师 query，
-    // 不像专用窗口脚本那样受严格额外约束限制（验收仍要求引文确实来自回执）。
-    const lenientLesson = isGenericInspectApp(app) || lesson.command === 'inspect'
+    // 无必填参数（usage 不含 <arg>）的只读/导航脚本同样不依赖具体措辞，疑问句改写不应阻止复用。
+    const noArgCommand = !/<[A-Za-z_][\w]*>/.test(spec.usage)
+    const lenientLesson = isGenericInspectApp(app) || lesson.command === 'inspect' || noArgCommand
     if (!lenientLesson && taskKeywords.length >= 4 && extraCurrent.length + extraLesson.length > 3) continue
     // 短追问（如「再看一下」）优先最近用过的示范，重复上一轮的命令；完整任务按命中/使用/学生成功加权。
     const score = shortTask
@@ -3456,7 +3507,7 @@ async function resolveIslandCuaModel(
   if (explicit === 'local') return 'local'
   const explicitRemote = explicit && !isLocalEngineModel(explicit) ? explicit : undefined
   try {
-    const profile = readAppProfile(processName, windowClass)
+    const profile = readAppProfile(processName, profileWindowScope(processName, windowClass, windowTitle))
     const target = `${processName ?? '?'}/${windowClass ?? '?'}`
     // 已知 UIA 为空的窗口（如微信 4.x Qt 自定义绘制窗口）本地纯文本模型和 UIA 脚本都无法操作，
     // 直接交给远端走视觉回退通道，不再让本地盲试或误用旧脚本。
@@ -4008,7 +4059,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   if (!ticket) return
   const text = entry.instruction
-  const windowProfile = readAppProfile(context.processName, context.className)
+  const windowProfile = readAppProfile(context.processName, profileWindowScope(context.processName, context.className, context.title))
   const matchedCases = findSimilarCuaCases(windowProfile, text)
   const matchedSkills = findSimilarCuaSkills(windowProfile, text)
   const matchedGuide = findSimilarCuaGuide(windowProfile, text)
@@ -4290,7 +4341,12 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const modeNote = localTextOnly
     ? inspectTeacher
       ? '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli inspect 只读命令，直接照用教师示范里的 args（query 关键词与 max_elements/max_depth 原样传入），不要改写 query、不要探索其他关键词，也不要写脚本、调用 window_cli_save_script/window_vision 或其他未列出的命令。args 必须非空并包含 query；pid/window_id 用上面的值。拿到返回后必须立即回复并结束，禁止再次调用 inspect 或其他工具（运行时只放行 1 次 inspect，继续调用会被直接拒绝）；先用 1~2 句自然语言直接回答用户的问题（列出关键条目或数值，使用用户的语言；不要把 UIA 节点树、大段原始回执或代码块贴进正文，也不要只回复「已核验」），再单独一行「已核验：…」把能回答用户的界面原文逐字放在反引号 `…` 里引用（不要引用 window_id=… / snapshot_id=… 这一行）；返回错误或空结果就停止并说明卡点，交给远端模型接管。'
-      : '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli 命令（写命令会请用户确认），不要写脚本、不要调用 window_cli_save_script/inspect/window_vision 或其他未列出的命令。args 必填参数按用户指令原样提取填好（禁止空 {}），pid/window_id 用上面的值；已保存命令内部会自动处理会话是否已打开、复用快照。参数只能来自本轮「用户指令」：冒号/引号后的正文就是要写入或发送的内容，禁止照抄最近对话上下文里的旧文字；也不要往 args 里塞 delivery_mode 等命令不认识的字段。拿到返回立即结束并单独一行「已核验：…」逐字引用；返回缺参就修正重试一次，连续两次失败或没有合适命令就停止并说明卡点，交给远端模型接管。ASR 名称不严谨：chat 按指令原样填；命令报未找到/多个相近并列出候选标题时，用语言理解选最像的候选原名重试一次，不确定（尤其写操作）先停下问用户。若调用多次，最终只引用最后一次返回。'
+      : `本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli 命令（写命令会请用户确认），不要写脚本、不要调用 window_cli_save_script/inspect/window_vision 或其他未列出的命令。${(() => {
+        const spec = cliApp?.commands.find(command => command.name === (matchedLesson?.command ?? ''))
+        return spec && !/<[A-Za-z_][\w]*>/.test(spec.usage)
+          ? '该命令没有必填参数，args 传 {}（不要臆造参数）；'
+          : 'args 必填参数按用户指令原样提取填好（禁止空 {}），参数只能来自本轮「用户指令」：冒号/引号后的正文就是要写入或发送的内容，禁止照抄最近对话上下文里的旧文字，也不要往 args 里塞命令不认识的字段；'
+      })()}pid/window_id 用上面的值；已保存命令内部会自动处理会话是否已打开、复用快照。拿到返回立即结束并单独一行「已核验：…」逐字引用；返回缺参就修正重试一次，连续两次失败或没有合适命令就停止并说明卡点，交给远端模型接管。ASR 名称不严谨：chat 按指令原样填；命令报未找到/多个相近并列出候选标题时，用语言理解选最像的候选原名重试一次，不确定（尤其写操作）先停下问用户。若调用多次，最终只引用最后一次返回。`
     : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具和 window_vision 视觉回退，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击且与后续 paneMessages 共用同一次窗口快照，会话名忽略空格匹配；它返回对象，不要拼接/字符串化，直接 await 后用 ctx.paneMessages/ctx.sendChatMessage 取文本）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。已有命令能完成就直接用，不要重复保存同功能命令；保存自测必须用真实参数并返回真实紧凑内容（空结果或含 [object Object] 会被拒绝）。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。用户指令来自语音识别（ASR），群名/联系人名可能有同音错字、漏字、多空格或口头语：需要定位会话时，用你的语言理解把指令里的名称与界面真实标题（可 inspect({pane:"会话列表"}) 查看）对应起来；拿不准时列候选或向用户确认，写操作绝不在歧义时硬猜。脚本不要把会话名写死，把 args.chat 传给 ctx.openConversation/ctx.sendChatMessage；不要自己写同音字表或相似度规则去猜名称，名称无法匹配时让脚本抛出列出候选标题的中文错误，由模型判断选择。若任务书含「接管说明」，本轮预算放宽到 ≤5 步：完成用户任务并核验后，必须再调用 1 次 window_cli_save_script 按接管说明加固脚本（只读/导航带 run 自测，仅写命令不传 run，保存后不要再执行写命令）。窗口类型与 Pane 检查：默认会话 Pane「会话列表/消息列表」只适用于 QQ；其他应用写脚本前先 inspect 实际 Pane，发送/读取时给 ctx.openConversation/ctx.sendChatMessage 显式传 {listPane, messagePane}（例如微信实际 Pane 名）并验证存在；若当前窗口没有会话列表/聊天输入区（例如公众号文章、内置浏览器窗口），不要保存或运行聊天脚本，直接说明目标窗口不是聊天主窗口。视觉回退：仅当 UIA 为空/不可用（inspect 返回 elements=0 或只有空 Pane，典型是微信 4.x 这类 Qt 自定义绘制窗口）时，改用 mcp__cua_driver__window_vision：先 action:"screenshot" 看截图和像素尺寸，按截图像素坐标 click/type_text/press_key/hotkey/scroll/drag，每步后重新 screenshot 核验（不受上面 ≤3 步脚本预算限制，但禁止无脑重复点击）；如果 driver 报 background_unavailable 或确认没生效，改传 delivery_mode:"foreground" 重试一次。UIA 可用时必须继续走 window_cli 脚本，不要用视觉坐标替代脚本；视觉回退完成后不要调用 window_cli_save_script 保存视觉脚本。'
   const jevActionNote = jevAction === 'read'
     ? 'JEV 动作预判：只读（read）。除非用户明确要求发送/输入/修改，禁止任何写操作与发送消息。'

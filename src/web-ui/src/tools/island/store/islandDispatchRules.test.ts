@@ -3,7 +3,7 @@ import {
   allowChatSearch, clarificationSlot, cuaHeadsHint, islandEngineModel, isLocalEngineModel, matchWindowsByMention, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 import {
-  GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, isGenericInspectApp, syncWindowCliOverrides,
+  GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, isGenericInspectApp, profileWindowScope, syncWindowCliOverrides,
 } from './windowCliCatalog'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -357,6 +357,13 @@ describe('通用 inspect 教师应用', () => {
     const paint2 = genericInspectApp('ApplicationFrameHost.exe', 'ApplicationFrameWindow', '图1 - 画图')
     expect(paint1?.id).toBe(paint2?.id)
     expect(genericInspectApp('ApplicationFrameHost.exe', 'ApplicationFrameWindow')).toBeUndefined()
+  })
+
+  it('共用宿主软件档案按窗口标题应用段隔离，普通进程保持窗口类不变', () => {
+    expect(profileWindowScope('chrome.exe', 'Chrome_WidgetWin_1', '任意标题')).toBe('Chrome_WidgetWin_1')
+    expect(profileWindowScope('ApplicationFrameHost.exe', 'ApplicationFrameWindow', '计算器')).toBe('ApplicationFrameWindow#计算器')
+    expect(profileWindowScope('ApplicationFrameHost.exe', 'ApplicationFrameWindow', '无标题 - 画图')).toBe('ApplicationFrameWindow#画图')
+    expect(profileWindowScope('ApplicationFrameHost.exe', 'ApplicationFrameWindow', '')).toBe('ApplicationFrameWindow#shared')
   })
 
   it('共用宿主上的专用脚本不再按进程/窗口类命中其他 UWP 应用', () => {
