@@ -2356,13 +2356,21 @@ async function verifyGoal(
  */
 function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalRevision: number, trace: ExecutionTrace, output: string): VerifyOutcome | undefined {
   if (!trace.windowCliAppId) return undefined
-  const finalObs = [...observations].reverse().find(item => item.revision === finalRevision)
-  if (!finalObs || !/window_cli$/i.test(finalObs.tool)) return undefined
+  const revisionObs = observations.filter(item => item.revision === finalRevision && /window_cli$/i.test(item.tool))
+  if (!revisionObs.length) return undefined
+  // 本地小模型偶尔重复调用会被拦截成失败回执：优先取最后一条带成功 sample 的回执与命令，
+  // 不因后续被拒的重复调用丢掉已成功的读取证据（否则会退回 30s+ 的验收模型并可能误判未完成）。
+  const finalObs = [...revisionObs].reverse().find(item => item.sample) ?? revisionObs[revisionObs.length - 1]
   const last = trace.lastCall
-  if (!last || !/window_cli$/i.test(last.name)) return undefined
-  const args = last.args && typeof last.args === 'object' && !Array.isArray(last.args)
+  const lastArgs = last?.args && typeof last.args === 'object' && !Array.isArray(last.args)
     ? last.args as Record<string, unknown>
-    : {}
+    : undefined
+  const sampleCommand = finalObs.sample?.windowCliCommand ?? ''
+  const sameAsLast = Boolean(lastArgs && last && /window_cli$/i.test(last.name)
+    && String(lastArgs.command ?? '').trim() === sampleCommand)
+  const args = finalObs.sample && !sameAsLast
+    ? { command: sampleCommand, args: finalObs.sample.windowCliArgs ?? {} }
+    : (lastArgs ?? {})
   const command = typeof args.command === 'string' ? args.command.trim() : ''
   if (!command) return undefined
   const app = resolveTeacherCliApp(trace.processName, trace.windowClass, trace.windowTitle)
