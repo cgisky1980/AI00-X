@@ -128,6 +128,12 @@ def examples() -> list[dict]:
         "在{app}里打开下载内容看看刚才那个文件下完没有",
         "看看{app}现在打开的是哪个网页",
         "在{app}里看看当前网页有没有加载完",
+        "{app}标签页列表里有哪些页面",
+        "{app}现在开着哪些标签页",
+        "{app}里现在一共有几个标签页",
+        "看看{app}第二个标签页叫什么",
+        "看看{app}现在有哪些标签页开着",
+        "在{app}里看看当前打开了哪些标签页",
     ], browser_train, cua_action="read")
     _family(result, "browser-read", "calibration", [
         "在{app}里看看当前页面显示的是什么",

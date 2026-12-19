@@ -218,6 +218,28 @@ describe('版本化语义头', () => {
     })).toMatchObject({ hint: 'followup', taskId: task.id })
   })
 
+  it('点名应用的粗路由动作请求在 CUA 路由头中等置信（≥0.70）也归桌面操作', () => {
+    const appCua = (confidence: number, label = 'cua') => dimension(label, confidence, ['other', 'cua'])
+    const appDecide = (text: string, coarse: string, confidence: number) => resolveJevDecision({
+      ...base,
+      text,
+      guess: { ...guess, label: coarse, semantic: dimension('tasks', 0.52), cua_route: appCua(confidence) },
+    })
+    expect(appDecide('Chrome标签页列表里有哪些页面', 'action', 0.74)).toMatchObject({
+      hint: 'desktop', reason: 'cua-route-app-mention',
+    })
+    expect(appDecide('在Excel里看看B列第三行的数值', 'workbench', 0.70).hint).toBe('desktop')
+    // 未点名应用、置信不足、粗路由不是动作/工作台、或 route 头否决时都不放宽。
+    expect(appDecide('帮我看看里面有哪些内容', 'action', 0.74).reason).not.toBe('cua-route-app-mention')
+    expect(appDecide('Chrome标签页列表里有哪些页面', 'action', 0.69).reason).not.toBe('cua-route-app-mention')
+    expect(appDecide('Chrome标签页列表里有哪些页面', 'chat', 0.80).reason).not.toBe('cua-route-app-mention')
+    expect(resolveJevDecision({
+      ...base,
+      text: 'Chrome怎么清除缓存',
+      guess: { ...guess, label: 'action', semantic: dimension('qa', 0.95), cua_route: appCua(0.92, 'other') },
+    }).hint).toBe('qa')
+  })
+
   it('CUA action/args 提示头只在置信足够且维度有效时输出', () => {
     const action = (label: string, confidence: number) => dimension(label, confidence, ['read', 'write', 'control'])
     const args = (label: string, confidence: number) => dimension(label, confidence, ['complete', 'missing'])

@@ -1921,7 +1921,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     // 语义头只给 tasks，但实际是读浏览器窗口）。
     const guess = targetUrl ? undefined : await classifyIslandText(routedText, currentLanguage)
     const semanticAction = ['desktop', 'delegate', 'navigate'].includes(guess?.semantic?.label ?? '') ||
-      Boolean(cuaRouteDecision(guess))
+      Boolean(cuaRouteDecision(guess, routedText))
     const cuaHint = cuaHeadsHint(guess)
     const pageSummary = facets.pageSummary && !semanticAction
     if (facets.pageSummary && semanticAction) {

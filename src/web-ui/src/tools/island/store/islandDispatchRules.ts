@@ -107,10 +107,18 @@ function validDimension(result: JevHeadResult, labels: string[]): boolean {
  * 误判出的 search / tasks·projects / 低置信 qa·clarify 等（v6 校准 @0.90 P0.958/R0.902）；
  * 真实检索等非窗口请求由 route 头自身否决。
  */
-export function cuaRouteDecision(guess: TextIntent | undefined): JevDecision | undefined {
+export function cuaRouteDecision(guess: TextIntent | undefined, text = ''): JevDecision | undefined {
   const route = guess?.cua_route
   if (!route || route.label !== 'cua' || !validDimension(route, ['other', 'cua'])) return undefined
-  return confident(route.confidence, 0.90) ? { hint: 'desktop', reason: 'cua-route' } : undefined
+  if (confident(route.confidence, 0.90)) return { hint: 'desktop', reason: 'cua-route' }
+  // 口语点名了桌面应用、粗路由判为动作/工作台、CUA 路由头已明显倾向 cua（≥0.70）：
+  // 覆盖「Chrome标签页列表里有哪些页面」这类被语义头判 tasks、置信略低于 0.90 的窗口任务；
+  // 未点名应用的请求仍须 ≥0.90，避免把检索/问答误送桌面操作。
+  const coarse = guess?.label
+  if (confident(route.confidence, 0.70) && (coarse === 'action' || coarse === 'workbench') && mentionedAppLabel(text)) {
+    return { hint: 'desktop', reason: 'cua-route-app-mention' }
+  }
+  return undefined
 }
 
 export type CuaActionLabel = 'read' | 'write' | 'control'
@@ -157,7 +165,7 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     (completeness && !validDimension(completeness, ['complete', 'missing']))) {
     return { hint: MODEL_HINT, reason: 'invalid-model' }
   }
-  const cua = cuaRouteDecision(guess)
+  const cua = cuaRouteDecision(guess, input.text)
   if (label === 'cancel') {
     if (input.pending && confident(confidence, 0.70)) {
       return { hint: 'cancel', reason: 'pending-cancel' }
@@ -254,7 +262,7 @@ export function resolveJevDecision(input: JevDecisionInput): JevDecision {
   const { guess } = input
   if (!guess) return { hint: MODEL_HINT, reason: 'unavailable' }
   if (guess.semantic) return semanticDecision(input, guess, guess.semantic)
-  return cuaRouteDecision(guess) ?? { hint: MODEL_HINT, reason: 'missing-semantic' }
+  return cuaRouteDecision(guess, input.text) ?? { hint: MODEL_HINT, reason: 'missing-semantic' }
 }
 
 /**
