@@ -3042,6 +3042,8 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   if (!haystack) return undefined
   const keywords = extractIntentKeywords(instruction)
   const taskKeywords = extractIntentKeywords(instruction, 60)
+  const contextKeywords = extractIntentKeywords(context, 60)
+  const shortTask = taskKeywords.length < 4
   const hitKeyword = (pool: string[], token: string) =>
     pool.some(item => item === token || item.includes(token) || token.includes(item))
   let best: { lesson: TeacherLesson; score: number } | undefined
@@ -3055,17 +3057,21 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
       .filter(value => value.length >= 2)
     // 带会话参数的只读命令：指令/上下文必须命中规范标题或口令写法，避免拿旧示范去读错会话。
     const nameHit = names.length > 0 && names.some(name => haystack.includes(name))
+    const lessonKeywords = extractIntentKeywords(lesson.instruction, 60)
     const overlap = extractIntentKeywords(lesson.instruction)
       .reduce((count, token) => count + (keywords.includes(token) ? 1 : 0), 0)
-    if (names.length > 0 ? !nameHit : overlap < 2) continue
+    // 无会话参数的通用窗口命令：完整任务要求指令关键词重合；短追问（如「再看一下」）
+    // 允许按上下文关键词重合沿用最近的示范。
+    const contextOverlap = lessonKeywords
+      .reduce((count, token) => count + (contextKeywords.includes(token) ? 1 : 0), 0)
+    if (names.length > 0 ? !nameHit : !(overlap >= 2 || (shortTask && contextOverlap >= 2))) continue
     // 当前指令带示范之外的额外约束（指定发送者/数量/操作内容等）时，不要拿旧课程硬套；
     // 短追问（关键词很少，如「再看一下」）依赖上下文沿用示范，不做此项收紧。
-    const lessonKeywords = extractIntentKeywords(lesson.instruction, 60)
     const extraCurrent = taskKeywords.filter(token => !hitKeyword(lessonKeywords, token))
     const extraLesson = lessonKeywords.filter(token => !hitKeyword(taskKeywords, token))
     if (taskKeywords.length >= 4 && extraCurrent.length + extraLesson.length > 3) continue
     // 短追问（如「再看一下」）优先最近用过的示范，重复上一轮的命令；完整任务按命中/使用/学生成功加权。
-    const score = taskKeywords.length < 4
+    const score = shortTask
       ? Math.max(lesson.lastStudentAt ?? 0, lesson.updatedAt ?? 0)
       : (nameHit ? 10 : 0) + overlap
         + Math.min(1, (lesson.studentHits ?? 0) * 0.5) + Math.min(1, lesson.uses / 10)
