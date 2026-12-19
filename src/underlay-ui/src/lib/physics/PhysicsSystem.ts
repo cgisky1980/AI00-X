@@ -326,6 +326,22 @@ export class PhysicsSystem {
     }
 
     /**
+     * 更新默认地面高度（任务栏/顶栏占位适配）。
+     * 已有自定义草地地形时只记录配置，不替换地形。
+     */
+    setGroundHeight(height: number): void {
+        if (!Number.isFinite(height) || height < 0) return
+        if (Math.abs(this.config.groundHeight - height) < 0.5) return
+        this.config.groundHeight = height
+        if (this.groundBody && this.groundBody.parts.length > 1) return
+        if (this.groundBody) {
+            Matter.World.remove(this.world, this.groundBody)
+            this.groundBody = null
+        }
+        this.createGround()
+    }
+
+    /**
      * 创建地面碰撞体（任务栏区域）
      */
     private createGround(): void {

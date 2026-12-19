@@ -3,6 +3,7 @@ import { Check, Palette, X } from 'lucide-react';
 import { Button } from '@ai00-x/design-system/react';
 import { useBackground } from './DynamicBackground';
 import { storage } from '../lib/storage';
+import { useDesktopInsets } from '../desktop/useDesktopInsets';
 import './WallpaperSwitcher.css';
 
 interface WallpaperProjectItem {
@@ -53,6 +54,8 @@ function errorMessage(error: unknown): string {
 
 export function WallpaperSwitcher() {
   const { config, cliff, selectCliff } = useBackground();
+  const insets = useDesktopInsets();
+  const bottomClearance = insets.available ? insets.bottom : 0;
   const rootRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [projects, setProjects] = useState<WallpaperProjectItem[]>([]);
@@ -180,6 +183,7 @@ export function WallpaperSwitcher() {
     <div ref={rootRef} className="wallpaper-switcher">
       <Button
         className="wallpaper-switch-button"
+        style={bottomClearance > 0 ? { bottom: `calc(var(--size-gap-16) + var(--size-gap-10) + ${bottomClearance}px)` } : undefined}
         onClick={() => setOpen((prev) => !prev)}
         aria-label={t.trigger}
         aria-expanded={open}
@@ -190,7 +194,12 @@ export function WallpaperSwitcher() {
       </Button>
 
       {open && (
-        <div className="wallpaper-switch-panel" role="dialog" aria-label={t.title}>
+        <div
+          className="wallpaper-switch-panel"
+          style={bottomClearance > 0 ? { bottom: `calc(var(--size-gap-16) + var(--size-gap-16) + ${bottomClearance}px)` } : undefined}
+          role="dialog"
+          aria-label={t.title}
+        >
           <div className="wallpaper-switch-panel__head">
             <span className="wallpaper-switch-panel__title">{t.title}</span>
             <button

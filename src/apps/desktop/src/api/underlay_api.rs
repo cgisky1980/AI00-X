@@ -47,6 +47,11 @@ pub struct MonitorInfo {
     pub width: i32,
     pub height: i32,
     pub is_primary: bool,
+    /// Work area rectangle (the monitor minus the taskbar strip), physical px.
+    pub work_x: i32,
+    pub work_y: i32,
+    pub work_width: i32,
+    pub work_height: i32,
 }
 
 /// Get monitor layout information for multi-monitor background support
@@ -58,13 +63,17 @@ pub fn get_monitors() -> Vec<MonitorInfo> {
         monitors
             .into_iter()
             .enumerate()
-            .map(|(i, (l, t, r, b, primary))| MonitorInfo {
+            .map(|(i, m)| MonitorInfo {
                 id: i as u32,
-                x: l,
-                y: t,
-                width: r - l,
-                height: b - t,
-                is_primary: primary,
+                x: m.left,
+                y: m.top,
+                width: m.right - m.left,
+                height: m.bottom - m.top,
+                is_primary: m.primary,
+                work_x: m.work_left,
+                work_y: m.work_top,
+                work_width: m.work_right - m.work_left,
+                work_height: m.work_bottom - m.work_top,
             })
             .collect()
     }
@@ -80,6 +89,10 @@ pub fn get_monitors() -> Vec<MonitorInfo> {
             width: 1920,
             height: 1080,
             is_primary: true,
+            work_x: 0,
+            work_y: 0,
+            work_width: 1920,
+            work_height: 1080,
         }]
     }
 }

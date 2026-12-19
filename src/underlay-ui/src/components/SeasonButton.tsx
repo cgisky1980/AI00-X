@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Flower2, Leaf, Snowflake, Sun } from 'lucide-react';
 import { Button } from '@ai00-x/design-system/react';
 import { storage } from '../lib/storage';
+import { useDesktopInsets } from '../desktop/useDesktopInsets';
 import { seasons, type Season } from './landscape/seasons';
 
 const icons = { spring: Flower2, summer: Sun, autumn: Leaf, winter: Snowflake };
@@ -11,6 +12,8 @@ const labels = {
 };
 
 export function SeasonButton({ season, onChange }: { season: Season; onChange: (next: Season) => void }) {
+    const insets = useDesktopInsets();
+    const bottomClearance = insets.available ? insets.bottom : 0;
     const [english, setEnglish] = useState(document.documentElement.lang.startsWith('en'));
     const busy = useRef(false);
     useEffect(() => {
@@ -41,6 +44,7 @@ export function SeasonButton({ season, onChange }: { season: Season; onChange: (
     }
     return (
         <Button className="garden-season-button" data-season={season} onClick={advance}
+            style={bottomClearance > 0 ? { bottom: `calc(var(--size-gap-16) + ${bottomClearance}px)` } : undefined}
             aria-label={t[season] + ' · ' + t.change + t[next]} title={t.change + t[next]}>
             <Icon aria-hidden="true" strokeWidth={1.5} />
             <span>{t[season]}</span>

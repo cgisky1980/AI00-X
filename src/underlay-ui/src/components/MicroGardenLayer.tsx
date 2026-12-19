@@ -22,6 +22,7 @@ import { openUnderlayProfileAvatar } from '../lib/avatar/avatarHostService';
 import { AVATAR_GROUND_SINK, InstalledAvatarView } from '../lib/avatar/InstalledAvatarView';
 import { withBenchActions } from '../lib/avatar/benchActions';
 import { StandingSpace } from '../lib/world/StandingSpace';
+import { getDesktopInsets } from '../desktop/useDesktopInsets';
 
 interface GardenContextType {
     app: PIXI.Application | null;
@@ -372,15 +373,21 @@ export const MicroGardenLayer: React.FC<{ children?: React.ReactNode }> = ({ chi
         const manager = platformManagerRef.current;
         if (!manager) return;
         const CELL_PX = 64;
-        const TASKBAR_OFFSET = 60;
-        const TOP_OFFSET = 60;
         const sync = () => {
-            const cols = Math.max(1, Math.floor(window.innerWidth / CELL_PX));
-            const rows = Math.max(1, Math.floor((window.innerHeight - TASKBAR_OFFSET - TOP_OFFSET) / CELL_PX));
+            const insets = getDesktopInsets();
+            const bottomInset = insets.available ? insets.bottom : 60;
+            const topOffset = insets.available ? insets.top : 0;
+            const leftOffset = insets.available ? insets.left : 0;
+            const rightOffset = insets.available ? insets.right : 0;
+            // Legacy fallback shrank rows by an extra 60px band (mirrors GridDesktop).
+            const rowTopDeduction = insets.available ? insets.top : 60;
+            const cols = Math.max(1, Math.floor((window.innerWidth - leftOffset - rightOffset) / CELL_PX));
+            const rows = Math.max(1, Math.floor((window.innerHeight - bottomInset - rowTopDeduction) / CELL_PX));
             manager.setGridDimensions(cols, rows);
-            manager.setOffsets(0, 0, TASKBAR_OFFSET + 30);
+            manager.setOffsets(topOffset, leftOffset, bottomInset + 30);
             manager.setFixedCellHeight(CELL_PX);
             manager.setInset(6, 6, 4);
+            physicsSystemRef.current?.setGroundHeight(insets.available ? insets.bottom : 48);
             manager.updatePlatforms(gridItems, categories);
             const platforms = manager.getPlatforms();
             vineSystemRef.current?.updatePlatforms(platforms);

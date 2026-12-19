@@ -9,6 +9,7 @@ import { Category, DesktopContextType, DesktopItem, GridItem } from "@underlay/d
 import { getIcons, setIcons } from "@underlay/lib/idb"
 import { listGrid as idbListGrid, setGridItem as idbSetGridItem, removeGridItem as idbRemoveGridItem, listCategories as idbListCategories, setCategory as idbSetCategory, removeCategory as idbRemoveCategory } from "@underlay/lib/griddb"
 import { storage } from "@underlay/lib/storage"
+import { getDesktopInsets } from "@underlay/desktop/useDesktopInsets"
 
 const Ctx = createContext<DesktopContextType | null>(null)
 
@@ -453,9 +454,11 @@ export function UnderlayDesktopProvider({ children }: { children: React.ReactNod
 
   const findNextPosition = useCallback((currentItems: GridItem[], desired?: { w?: number; h?: number }) => {
     const CELL_PX = 64
-    const TASKBAR_OFFSET = 60
+    const insets = getDesktopInsets()
+    const bottomInset = insets.available ? insets.bottom : 60
+    const topInset = insets.available ? insets.top : 60
     const rowsSetting = gridDimsRef.current.rows
-    const maxRows = rowsSetting > 0 ? rowsSetting : Math.max(1, Math.floor((window.innerHeight - TASKBAR_OFFSET - 60) / CELL_PX))
+    const maxRows = rowsSetting > 0 ? rowsSetting : Math.max(1, Math.floor((window.innerHeight - bottomInset - topInset) / CELL_PX))
     const maxColsRaw = gridDimsRef.current.cols
     const maxCols = maxColsRaw > 0 ? maxColsRaw : 100
 

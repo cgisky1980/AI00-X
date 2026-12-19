@@ -52,15 +52,28 @@ extern "system" {
 // Monitor enumeration (Windows)
 // ---------------------------------------------------------------------------
 
-/// Enumerate all monitors and return their geometry.
-///
-/// Returns tuples of `(x, y, width, height, is_primary)`.
+/// Geometry of one monitor: its full rectangle and its work area
+/// (the full rectangle minus the taskbar strip reserved by Windows / WinRust).
+#[derive(Debug, Clone, Copy)]
+pub struct MonitorGeometry {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub work_left: i32,
+    pub work_top: i32,
+    pub work_right: i32,
+    pub work_bottom: i32,
+    pub primary: bool,
+}
+
+/// Enumerate all monitors and return their geometry and work areas.
 ///
 /// # Safety
 ///
 /// 调用 Win32 `EnumDisplayMonitors`，要求在 GUI 线程上调用。
 #[cfg(target_os = "windows")]
-pub unsafe fn list_monitors() -> Vec<(i32, i32, i32, i32, bool)> {
+pub unsafe fn list_monitors() -> Vec<MonitorGeometry> {
     extern "system" fn enum_cb(
         hmon: HMONITOR,
         _hdc: HDC,
@@ -85,21 +98,24 @@ pub unsafe fn list_monitors() -> Vec<(i32, i32, i32, i32, bool)> {
                 dwFlags: 0,
             };
             let _ = GetMonitorInfoW(hmon, &mut info);
-            let vec_ptr = data.0 as *mut Vec<(i32, i32, i32, i32, bool)>;
+            let vec_ptr = data.0 as *mut Vec<MonitorGeometry>;
             if !vec_ptr.is_null() {
-                let primary = info.dwFlags & 0x00000001 != 0;
-                (*vec_ptr).push((
-                    info.rcMonitor.left,
-                    info.rcMonitor.top,
-                    info.rcMonitor.right,
-                    info.rcMonitor.bottom,
-                    primary,
-                ));
+                (*vec_ptr).push(MonitorGeometry {
+                    left: info.rcMonitor.left,
+                    top: info.rcMonitor.top,
+                    right: info.rcMonitor.right,
+                    bottom: info.rcMonitor.bottom,
+                    work_left: info.rcWork.left,
+                    work_top: info.rcWork.top,
+                    work_right: info.rcWork.right,
+                    work_bottom: info.rcWork.bottom,
+                    primary: info.dwFlags & 0x00000001 != 0,
+                });
             }
             windows::core::BOOL(1)
         }
     }
-    let mut out: Vec<(i32, i32, i32, i32, bool)> = Vec::new();
+    let mut out: Vec<MonitorGeometry> = Vec::new();
     let _ = EnumDisplayMonitors(
         None,
         None,

@@ -18,6 +18,7 @@ import { isIframeHook } from "@ai00-x/shared"
 import { ItemWrapper } from "@underlay/components/ItemWrapper"
 import { storage } from "@underlay/lib/storage"
 import { PLATFORM_DRAG_EVENT, type PlatformDrag } from "@underlay/lib/physics/PlatformManager"
+import { getDesktopInsets, useDesktopInsets } from "@underlay/desktop/useDesktopInsets"
 
 export function GridDesktop() {
   const { gridItems, updateGridItem, openPath, save, addToGrid, allItems, removeFromGrid, categories, deleteCategory, plugins } = useUnderlayDesktop()
@@ -27,8 +28,15 @@ export function GridDesktop() {
   const CELL_PX = 64
   const KEY_GRID_COLS = "ai00.desktop.grid_cols"
   const KEY_GRID_ROWS = "ai00.desktop.grid_rows"
-  const TASKBAR_OFFSET = 60 // Reserve space for taskbar
-  const TOP_OFFSET = 60
+  // The taskbar strip now comes from the desktop work area (grid container insets).
+  const insets = useDesktopInsets()
+  const calcGridRows = (height: number) => {
+    const latest = getDesktopInsets()
+    // Legacy fallback only shrank the row count by a 60px band; keep that on fallback.
+    const topReserve = latest.available ? 0 : 60
+    return Math.max(1, Math.floor((height - topReserve) / CELL_PX))
+  }
+  const calcGridCols = (width: number) => Math.max(1, Math.floor(width / CELL_PX))
 
   const [contextMenu, setContextMenu] = useState<{ path: string, locked: boolean, kind: "shortcut" | "category" | "widget", categoryItems?: any[] } | null>(null)
   const [tooltipData, setTooltipData] = useState<{ x: number, y: number, label: string } | null>(null)
@@ -97,8 +105,8 @@ export function GridDesktop() {
     if (!gridRef.current) {
       if (el.clientWidth === 0) return // Wait for layout
       console.log(`[GridDesktop] Init: clientHeight=${el.clientHeight}, clientWidth=${el.clientWidth}`)
-      const initialCols = Math.max(1, Math.floor(el.clientWidth / CELL_PX))
-      const initialRows = Math.max(1, Math.floor((el.clientHeight - TASKBAR_OFFSET - TOP_OFFSET) / CELL_PX))
+      const initialCols = calcGridCols(el.clientWidth)
+      const initialRows = calcGridRows(el.clientHeight)
       gridRef.current = GridStack.init({
         float: true,
         column: initialCols,
@@ -148,7 +156,7 @@ export function GridDesktop() {
               // Check if container still exists
               if (!containerRef.current) return
 
-              const rowsFallback = Math.max(1, Math.floor((containerRef.current.clientHeight - TASKBAR_OFFSET - TOP_OFFSET) / CELL_PX))
+              const rowsFallback = calcGridRows(containerRef.current.clientHeight)
               const rows = Math.max(rowsFallback, parseInt(grid.el.getAttribute('gs-current-row') || '0') || 1)
 
               if (!cols || !rows) return
@@ -313,8 +321,8 @@ export function GridDesktop() {
 
       const updateGridSize = () => {
         if (!containerRef.current || !gridRef.current) return
-        const cols = Math.max(1, Math.floor(containerRef.current.clientWidth / CELL_PX))
-        const rows = Math.max(1, Math.floor((containerRef.current.clientHeight - TASKBAR_OFFSET - TOP_OFFSET) / CELL_PX))
+        const cols = calcGridCols(containerRef.current.clientWidth)
+        const rows = calcGridRows(containerRef.current.clientHeight)
         console.log(`[GridDesktop] Resizing: clientHeight=${containerRef.current.clientHeight}, rows=${rows}, cols=${cols}`)
 
         const grid = gridRef.current
@@ -340,6 +348,10 @@ export function GridDesktop() {
       }
 
       window.addEventListener('resize', updateGridSize)
+
+      // Container size changes when the taskbar strip (desktop insets) changes.
+      const resizeObserver = new ResizeObserver(() => updateGridSize())
+      resizeObserver.observe(el)
 
       grid.on("change", (_e, items) => {
         if (isReservingRef.current || isSyncingRef.current) return
@@ -640,8 +652,14 @@ export function GridDesktop() {
         <div className="w-full h-full relative">
           <div
             ref={containerRef}
-            className={cn("grid-stack absolute inset-0 overflow-hidden")}
-            style={{ height: "100%" }}
+            className={cn("grid-stack absolute overflow-hidden")}
+            style={{
+              top: insets.top,
+              right: insets.right,
+              bottom: insets.bottom,
+              left: insets.left,
+              height: "auto",
+            }}
             onContextMenu={onContextMenu}
           />
         </div>
