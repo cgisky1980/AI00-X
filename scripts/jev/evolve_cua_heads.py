@@ -118,12 +118,14 @@ def remote_examples(count: int, seeds: list[str]) -> list[dict]:
 
 
 def command_action(command: str) -> str | None:
-    cmd = command.strip().lower()
-    if not cmd:
+    # 旧遥测里命令名可能带模型输出的参数片段（如 readGroup<arg_key>…）：只取命令名本身。
+    cmd = command.strip().split("<", 1)[0].strip().split()
+    name = cmd[0].lower() if cmd else ""
+    if not name:
         return None
-    if cmd in WRITE_COMMANDS or any(token in cmd for token in ("send", "type", "reply", "input", "write")):
+    if name in WRITE_COMMANDS or any(token in name for token in ("send", "type", "reply", "input", "write")):
         return "write"
-    if cmd in READ_COMMANDS or any(token in cmd for token in ("read", "mention", "list", "inspect", "get", "view", "show")):
+    if name in READ_COMMANDS or any(token in name for token in ("read", "mention", "list", "inspect", "get", "view", "show")):
         return "read"
     return "control"
 

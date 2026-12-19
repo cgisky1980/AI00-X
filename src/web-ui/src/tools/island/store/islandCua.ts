@@ -36,7 +36,8 @@ import {
   type CuaAppProfile, type CuaCase, type CuaGuide, type CuaLessonKind, type CuaSkill,
 } from './islandCuaPolicy'
 import {
-  findWindowCliApp, formatWindowCliNote, inferWindowCliIntent, isKnownWindowCliCommand, listWindowCliApps, syncWindowCliOverrides,
+  GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent,
+  isGenericInspectApp, isKnownWindowCliCommand, listWindowCliApps, syncWindowCliOverrides,
   type WindowCliAppInfo,
 } from './windowCliCatalog'
 
@@ -426,8 +427,14 @@ interface ExecutionTrace {
   savesOk?: number
   /** 本轮可用窗口 CLI 应用 id（接管成功未保存时用于追加加固轮）。 */
   windowCliAppId?: string
+  /** 遥测学习样本归属的应用 id（含没有专用脚本的通用 inspect 应用，供 JEV 自动进化）。 */
+  learningAppId?: string
   /** 本轮用户原始指令：仅本地遥测学习样本（JEV 自动进化）用，不进入远端。 */
   requestText?: string
+  /** 通用 inspect 教师卡允许本地小模型调用的 query（仅在教师卡命中时设置）。 */
+  teacherInspectQuery?: string
+  /** 本地小模型本轮已调用 inspect 次数（教师卡只允许一次，防探索循环）。 */
+  localInspects?: number
   /** 本轮自动复用命中的教师示范卡 id（本地失败时记一次失败，避免反复自动切本地）。 */
   teacherLessonId?: string
   /** 是否已为本次失败记过教师卡失败标记（防重复累加）。 */
@@ -1400,6 +1407,31 @@ interface TeacherLesson {
 const TEACHER_LESSONS_KEY = 'ai00-x:cua-teacher-lessons'
 const TEACHER_LESSON_MAX_PER_APP = 12
 
+/** 合成只读 inspect 应用：没有专用脚本但已有通用 inspect 教师示范的窗口。 */
+function syntheticInspectAppById(appId: string): WindowCliAppInfo | undefined {
+  if (!appId.startsWith('inspect-')) return undefined
+  const processName = appId.slice('inspect-'.length)
+  if (!processName) return undefined
+  return {
+    id: appId,
+    name: `${processName}（通用 inspect）`,
+    processes: [processName],
+    verified: true,
+    commands: [GENERIC_INSPECT_COMMAND],
+  }
+}
+
+/** 专用 CLI 优先；没有专用脚本时，仅当存在通用 inspect 教师卡才合成只读 inspect 应用。 */
+function resolveTeacherCliApp(processName?: string, windowClass?: string): WindowCliAppInfo | undefined {
+  const dedicated = findWindowCliApp(processName, windowClass)
+  if (dedicated) return dedicated
+  const generic = genericInspectApp(processName, windowClass)
+  if (!generic) return undefined
+  return readTeacherLessons().some(item => item.appId === generic.id && item.command === 'inspect')
+    ? generic
+    : undefined
+}
+
 function readTeacherLessons(): TeacherLesson[] {
   try {
     if (typeof localStorage === 'undefined') return []
@@ -1440,7 +1472,14 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
   if (!spec) return
   const args = sample.windowCliArgs ?? {}
   const canonicalChat = sample.windowCliCanonicalChat
-  const id = `${app.id}|${command}|${canonicalChat ?? ''}|${typeof args.limit === 'number' ? args.limit : ''}`
+  const syntheticInspect = isGenericInspectApp(app)
+  const inspectKey = command === 'inspect'
+    ? clipTraceText(String(args.query ?? args.pane ?? ''), 24).toLowerCase()
+    : ''
+  // inspect 课程按 query/pane 区分；其余保持旧 id 格式兼容已存教师卡。
+  const id = command === 'inspect'
+    ? `${app.id}|inspect|${inspectKey}`
+    : `${app.id}|${command}|${canonicalChat ?? ''}|${typeof args.limit === 'number' ? args.limit : ''}`
   const lessons = readTeacherLessons()
   const existingIndex = lessons.findIndex(item => item.id === id)
   const now = Date.now()
@@ -1459,8 +1498,9 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
     ...(previous?.studentHits ? { studentHits: previous.studentHits } : {}),
     ...(previous?.studentFails ? { studentFails: previous.studentFails } : {}),
     ...(previous?.lastStudentAt ? { lastStudentAt: previous.lastStudentAt } : {}),
-    // 最近失败时间保留：脚本未加固前暂停自动接手，等窗口脚本保存成功后再解除（clearTeacherLessonFails）。
-    ...(previous?.lastStudentFailAt ? { lastStudentFailAt: previous.lastStudentFailAt } : {}),
+    // 最近失败时间保留：脚本未加固前暂停自动接手，等窗口脚本保存成功后再解除（clearTeacherLessonFails）；
+    // 通用 inspect 没有脚本可加固，大模型重新做成即视为重新教会，解除暂停。
+    ...(!syntheticInspect && previous?.lastStudentFailAt ? { lastStudentFailAt: previous.lastStudentFailAt } : {}),
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
   }
@@ -1517,12 +1557,10 @@ function clearTeacherLessonFails(appId?: string) {
 }
 
 /** 为任务书挑 2 条最相关的教师示范（零额外模型调用，纯本地检索）。 */
-function formatTeacherLessonsNote(appId: string, instruction: string, actionHint?: 'read' | 'write' | 'control'): string {
-  const app = listWindowCliApps().find(item => item.id === appId)
-  if (!app) return ''
+function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, actionHint?: 'read' | 'write' | 'control'): string {
   const intent = actionHint === 'write' ? 'write' : actionHint === 'read' ? 'read' : inferWindowCliIntent(instruction)
   const lessons = readTeacherLessons().filter(item => {
-    if (item.appId !== appId) return false
+    if (item.appId !== app.id) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec) return false
     // 课程最近一次学生复用失败晚于成功：先暂停注入，等远端重新教/加固脚本后再示范。
@@ -1556,7 +1594,10 @@ function formatTeacherLessonsNote(appId: string, instruction: string, actionHint
       : ''
     return `- 指令「${item.instruction}」→ window_cli({command:"${item.command}", args:${args}, pid, window_id}) → 返回首行「${item.header ?? ''}」${alias}`
   })
-  return `🎓 教师示范（大模型此前在该应用做成的真实调用；学习调用格式、参数提取与命名对应，不要照抄示例里的具体会话名/文本）：\n${lines.join('\n')}`
+  const inspectHint = isGenericInspectApp(app)
+    ? '\n（通用 inspect 课程：直接照用示范里的 args 传给 window_cli command="inspect"，这是大模型已验证有效的 UIA 查询关键词；不要再探索其他关键词。）'
+    : ''
+  return `🎓 教师示范（大模型此前在该应用做成的真实调用；学习调用格式、参数提取与命名对应，不要照抄示例里的具体会话名/文本）：\n${lines.join('\n')}${inspectHint}`
 }
 /** P1.5：验收观察窗保留条数。 */
 const OBSERVATION_KEEP = 8
@@ -1737,8 +1778,9 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       + ` outcome=${outcome} envelope=${trace.envelopeHits}/${trace.envelopeHits + trace.envelopeFallbacks}`,
   )
   const cliCommands = trace.callLog
-    .map(item => item.windowCliCommand)
-    .filter((command): command is string => typeof command === 'string' && Boolean(command.trim()))
+    .filter(item => item.ok && typeof item.windowCliCommand === 'string' && Boolean(item.windowCliCommand.trim()))
+    .map(item => item.windowCliCommand!.trim().split(/[\s<]/)[0])
+    .filter(Boolean)
   emitTelemetry({
     at: new Date().toISOString(),
     ticketId: trace.ticketId,
@@ -1746,11 +1788,12 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     model: trace.model ?? null,
     localTextOnly: trace.localTextOnly ?? false,
     fallbackFromLocal: trace.fallbackFromLocal ?? false,
-    // 本地学习样本（JEV CUA 决策头自动进化用）：只存用户指令、应用与命令名，不存消息正文/截图。
-    ...(trace.requestText && trace.windowCliAppId ? {
+    // 本地学习样本（JEV CUA 决策头自动进化用）：只存用户指令、应用与失败后的成功命令名，
+    // 不存消息正文/截图/参数，且只取成功调用，避免失败尝试污染动作标签。
+    ...(trace.requestText && trace.learningAppId && cliCommands.length > 0 ? {
       learning: {
         text: trace.requestText,
-        appId: trace.windowCliAppId,
+        appId: trace.learningAppId,
         verified: outcome === 'verified',
         commands: cliCommands.slice(-4),
       },
@@ -2072,7 +2115,7 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
     : {}
   const command = typeof args.command === 'string' ? args.command.trim() : ''
   if (!command) return undefined
-  const app = findWindowCliApp(trace.processName, trace.windowClass)
+  const app = resolveTeacherCliApp(trace.processName, trace.windowClass)
   if (!app || app.id !== trace.windowCliAppId) return undefined
   const spec = app.commands.find(item => item.name === command)
   if (!spec) return undefined
@@ -2342,11 +2385,23 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           ? (args as { command: string }).command.trim().toLowerCase()
           : ''
         if (localCommand === 'inspect') {
-          void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
-          void dshSession.prompt(sessionId, '本地小模型模式禁止调用 inspect：只调用任务书列出的 window_cli 命令一次；无法完成就停止并说明卡点。', { mode: 'steer' }).catch(() => {})
-          return
-        }
-        if (localCommand && !isKnownWindowCliCommand(localCommand)) {
+          // 通用 inspect 教师卡命中时允许本地小模型照教师 args 只读调用一次（未命中仍禁止探索）。
+          const inner = args?.args && typeof args.args === 'object' && !Array.isArray(args.args)
+            ? args.args as Record<string, unknown>
+            : {}
+          const query = typeof inner.query === 'string' ? inner.query.trim() : ''
+          const taughtQuery = trace.teacherInspectQuery?.trim() ?? ''
+          const allowed = Boolean(taughtQuery && query)
+            && trace.windowCliAppId?.startsWith('inspect-')
+            && canonicalEvidence(query) === canonicalEvidence(taughtQuery)
+            && (trace.localInspects ?? 0) < 1
+          if (!allowed) {
+            void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
+            void dshSession.prompt(sessionId, '本地小模型模式禁止调用 inspect：只调用任务书列出的 window_cli 命令一次（如教师示范了 inspect，必须原样使用其 args.query，且只调用一次）；无法完成就停止并说明卡点。', { mode: 'steer' }).catch(() => {})
+            return
+          }
+          trace.localInspects = (trace.localInspects ?? 0) + 1
+        } else if (localCommand && !isKnownWindowCliCommand(localCommand)) {
           void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
           void dshSession.prompt(sessionId, `本地小模型模式没有命令「${localCommand}」：只调用任务书列出的 window_cli 命令；无法完成就停止并说明卡点。`, { mode: 'steer' }).catch(() => {})
           return
@@ -2509,12 +2564,11 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     const addedSamples = sampleToolCalls(trace, tool, call.args, !failed, durationMs)
     if (!failed && /window_cli$/i.test(tool)) {
       const parsedHeader = parseWindowCliHeader(value)
-      if (parsedHeader.canonicalChat) {
-        for (const sample of addedSamples) {
-          if (sample.tool !== 'window_cli') continue
-          sample.windowCliCanonicalChat = parsedHeader.canonicalChat
-          if (parsedHeader.header) sample.windowCliHeader = parsedHeader.header
-        }
+      for (const sample of addedSamples) {
+        if (sample.tool !== 'window_cli') continue
+        if (parsedHeader.canonicalChat) sample.windowCliCanonicalChat = parsedHeader.canonicalChat
+        // 通用命令（无「」会话名，如 inspect / 读当前窗口）也保留首行，供通用 inspect 教师卡登记。
+        if (parsedHeader.header) sample.windowCliHeader = parsedHeader.header
       }
     }
     trace.callLog.push(...addedSamples)
@@ -2786,13 +2840,15 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
       if (!trace.localTextOnly) {
         recordGuideConfirmed(processName, windowClass, trace.matchedGuide)
         // 大模型教小模型：把本轮窗口 CLI 成功调用抽成教师示范卡（零额外模型调用）。
-        const cliApp = findWindowCliApp(processName, windowClass)
+        // 没有专用脚本的应用只要有成功的通用 inspect，也可登记教师卡供后续本地复用。
+        const cliApp = resolveTeacherCliApp(processName, windowClass) ?? genericInspectApp(processName, windowClass)
         if (cliApp) {
           let recorded = 0
           for (const sample of trace.callLog) {
             if (sample.tool !== 'window_cli' || !sample.ok) continue
             const spec = cliApp.commands.find(command => command.name === sample.windowCliCommand)
             if (!spec) continue
+            if (isGenericInspectApp(cliApp) && sample.windowCliCommand !== 'inspect') continue
             const callArgs = sample.windowCliArgs ?? {}
             const chatArg = typeof callArgs.chat === 'string' ? callArgs.chat.trim() : ''
             // 带会话参数的命令必须有带「」的规范标题才能作为教师契约；通用窗口命令凭非空首行即可登记。
@@ -3096,6 +3152,16 @@ export function matchDesktopTeacherLesson(
     const lesson = findTeacherLessonForTask(app, trimmed, context, mode)
     if (lesson) return { appId: app.id, appName: app.name, command: lesson.command }
   }
+  // 没有专用脚本但有通用 inspect 教师卡的应用（浏览器/编辑器/办公软件等）同样支持快速路由。
+  const seen = new Set(listWindowCliApps().map(app => app.id))
+  for (const item of readTeacherLessons()) {
+    if (seen.has(item.appId)) continue
+    seen.add(item.appId)
+    const app = syntheticInspectAppById(item.appId)
+    if (!app) continue
+    const lesson = findTeacherLessonForTask(app, trimmed, context, mode)
+    if (lesson) return { appId: app.id, appName: app.name, command: lesson.command }
+  }
   return undefined
 }
 
@@ -3134,7 +3200,7 @@ async function resolveIslandCuaModel(
     }
     if (!uiaEmpty && !profile?.needsVision && (profile?.localUia?.consecutiveFails ?? 0) < LOCAL_TRIAL_FAIL_LIMIT) {
       await ensureCatalog()
-      const cliApp = findWindowCliApp(processName, windowClass)
+      const cliApp = resolveTeacherCliApp(processName, windowClass)
       // 按 JEV action 选择同类教师卡：读任务用只读/导航课程，写任务用已验证写命令课程
       // （写命令仍必须经过用户审批，审批通知展示实际 chat/text 参数；本地失败会暂停课程并交远端接管）。
       const teacherMode = cuaAction === 'write' ? 'write' : 'read'
@@ -3168,7 +3234,7 @@ async function resolveIslandCuaModel(
       // 本地小模型只能复用已有窗口 CLI 脚本：没有脚本可复用、或写任务缺少写命令时，
       // 先交给远端模型学习/补齐脚本，避免本地模型空转或拿只读结果凑答案。
       await ensureCatalog()
-      const cliApp = findWindowCliApp(processName, windowClass)
+      const cliApp = resolveTeacherCliApp(processName, windowClass)
       if (!cliApp) {
         log.info(`cua backend routing -> remote (no-window-cli-script): ${target}`)
         return resolveIslandCuaRemoteModel()
@@ -3876,7 +3942,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   // 窗口 CLI 脚本专用模式：先同步磁盘上的最新命令目录（远端模型可能已通过
   // window_cli_save_script 保存/更新脚本），再把当前可用命令与模式写入任务书。
   await syncWindowCliCatalogFromDisk()
-  const cliApp = findWindowCliApp(context.processName, context.className)
+  const cliApp = resolveTeacherCliApp(context.processName, context.className)
+  trace.learningAppId = cliApp?.id ?? genericInspectApp(context.processName, context.className)?.id
   const jevAction = entry.jev?.action
   const cliIntentHint = jevAction === 'read' ? 'read' : jevAction === 'write' ? 'write' : undefined
   // 教师卡命中当前任务时，推荐命令优先取教师示范里的已验证命令（避免按词面猜错命令）。
@@ -3891,16 +3958,26 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     text,
     matchedLesson?.command,
     cliIntentHint,
+    cliApp
+      ? {
+          app: cliApp,
+          ...(matchedLesson?.args ? { preferredArgs: matchedLesson.args } : {}),
+        }
+      : undefined,
   )
   if (cliApp) trace.windowCliAppId = cliApp.id
   if (cliApp && localTextOnly && !options.fallbackFromLocal && matchedLesson) {
     trace.teacherLessonId = matchedLesson.id
+    // 通用 inspect 教师卡：放行一次与教师示范相同 query 的只读 inspect。
+    if (matchedLesson.command === 'inspect' && typeof matchedLesson.args.query === 'string' && matchedLesson.args.query.trim()) {
+      trace.teacherInspectQuery = matchedLesson.args.query.trim()
+    }
   }
   const uiaEmptyKnown = Boolean(windowProfile?.lessons?.some(lesson => lesson.key === 'uia:empty' && (lesson.hits ?? 0) > 0))
   const visionNote = '视觉回退通道：mcp__cua_driver__window_vision（仅空 UIA 窗口使用）——先 action:"screenshot" 取窗口截图与截图像素尺寸，再用截图像素坐标执行 focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag（scroll 的 amount 是滚轮格数，默认 3、最多 20；坐标/输入动作会自动把目标窗口置前，若仍被遮挡可先 action:"focus"）；每步操作后必须重新 screenshot 核验；不要用视觉坐标替代正常 UIA 脚本，也不要保存视觉脚本。'
   // 窗口 CLI 已可用时不再注入旧的手动 UIA 指南/案例（会误导本地小模型去 inspect/手写步骤）。
   const appProfileNote = windowCliNote ? '' : formatAppProfileNote(windowProfile, text)
-  const teacherLessonNote = cliApp ? formatTeacherLessonsNote(cliApp.id, text, jevAction) : ''
+  const teacherLessonNote = cliApp ? formatTeacherLessonsNote(cliApp, text, jevAction) : ''
   const cliGuideNote = windowCliNote && matchedGuide && (matchedGuide.tips.length || matchedGuide.pitfalls.length)
     ? [
       `🧭 窗口 CLI 经验提示（${matchedGuide.verified ? '已复验' : '候选，待本地/远端验证'}；仅供参考，以当前命令返回和界面为准）：`,
@@ -3916,8 +3993,11 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
         ? '该窗口已知 UIA 树为空（elements=0，常见于 Qt 自定义绘制窗口如微信 4.x）：不要继续试 Pane 或保存 UIA 脚本，直接使用 window_vision：先 screenshot 看界面，再按截图像素坐标操作，每步后重新 screenshot 核验。'
         : '需要观察界面时先调用 window_cli({ command:"inspect", args:{ query? 或 pane?, max_elements?, max_depth? }, pid, window_id }) 读取聚焦 UIA 文本（必须带 query 或 pane；会话列表只返回标题）。若 inspect 返回 elements=0 或只有空 Pane（UIA 不可用，如微信 4.x Qt 窗口），立即改用 window_vision 视觉回退：先 screenshot，再按截图像素坐标操作、每步重新 screenshot 核验；不要保存基于空 UIA 的脚本。')
       + `\n${visionNote}`
+  const inspectTeacher = Boolean(cliApp && isGenericInspectApp(cliApp))
   const modeNote = localTextOnly
-    ? '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli 命令（写命令会请用户确认），不要写脚本、不要调用 window_cli_save_script/inspect/window_vision 或其他未列出的命令。args 必填参数按用户指令原样提取填好（禁止空 {}），pid/window_id 用上面的值；已保存命令内部会自动处理会话是否已打开、复用快照。拿到返回立即结束并单独一行「已核验：…」逐字引用；返回缺参就修正重试一次，连续两次失败或没有合适命令就停止并说明卡点，交给远端模型接管。ASR 名称不严谨：chat 按指令原样填；命令报未找到/多个相近并列出候选标题时，用语言理解选最像的候选原名重试一次，不确定（尤其写操作）先停下问用户。若调用多次，最终只引用最后一次返回。'
+    ? inspectTeacher
+      ? '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli inspect 只读命令，直接照用教师示范里的 args（query 关键词与 max_elements/max_depth 原样传入），不要改写 query、不要探索其他关键词，也不要写脚本、调用 window_cli_save_script/window_vision 或其他未列出的命令。args 必须非空并包含 query；pid/window_id 用上面的值。拿到返回立即结束并单独一行「已核验：…」逐字引用返回里能回答用户的界面原文（不要引用 window_id=… 这一行）；返回错误或空结果就停止并说明卡点，交给远端模型接管。'
+      : '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli 命令（写命令会请用户确认），不要写脚本、不要调用 window_cli_save_script/inspect/window_vision 或其他未列出的命令。args 必填参数按用户指令原样提取填好（禁止空 {}），pid/window_id 用上面的值；已保存命令内部会自动处理会话是否已打开、复用快照。拿到返回立即结束并单独一行「已核验：…」逐字引用；返回缺参就修正重试一次，连续两次失败或没有合适命令就停止并说明卡点，交给远端模型接管。ASR 名称不严谨：chat 按指令原样填；命令报未找到/多个相近并列出候选标题时，用语言理解选最像的候选原名重试一次，不确定（尤其写操作）先停下问用户。若调用多次，最终只引用最后一次返回。'
     : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具和 window_vision 视觉回退，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击且与后续 paneMessages 共用同一次窗口快照，会话名忽略空格匹配；它返回对象，不要拼接/字符串化，直接 await 后用 ctx.paneMessages/ctx.sendChatMessage 取文本）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。已有命令能完成就直接用，不要重复保存同功能命令；保存自测必须用真实参数并返回真实紧凑内容（空结果或含 [object Object] 会被拒绝）。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。用户指令来自语音识别（ASR），群名/联系人名可能有同音错字、漏字、多空格或口头语：需要定位会话时，用你的语言理解把指令里的名称与界面真实标题（可 inspect({pane:"会话列表"}) 查看）对应起来；拿不准时列候选或向用户确认，写操作绝不在歧义时硬猜。脚本不要把会话名写死，把 args.chat 传给 ctx.openConversation/ctx.sendChatMessage；不要自己写同音字表或相似度规则去猜名称，名称无法匹配时让脚本抛出列出候选标题的中文错误，由模型判断选择。若任务书含「接管说明」，本轮预算放宽到 ≤5 步：完成用户任务并核验后，必须再调用 1 次 window_cli_save_script 按接管说明加固脚本（只读/导航带 run 自测，仅写命令不传 run，保存后不要再执行写命令）。窗口类型与 Pane 检查：默认会话 Pane「会话列表/消息列表」只适用于 QQ；其他应用写脚本前先 inspect 实际 Pane，发送/读取时给 ctx.openConversation/ctx.sendChatMessage 显式传 {listPane, messagePane}（例如微信实际 Pane 名）并验证存在；若当前窗口没有会话列表/聊天输入区（例如公众号文章、内置浏览器窗口），不要保存或运行聊天脚本，直接说明目标窗口不是聊天主窗口。视觉回退：仅当 UIA 为空/不可用（inspect 返回 elements=0 或只有空 Pane，典型是微信 4.x 这类 Qt 自定义绘制窗口）时，改用 mcp__cua_driver__window_vision：先 action:"screenshot" 看截图和像素尺寸，按截图像素坐标 click/type_text/press_key/hotkey/scroll/drag，每步后重新 screenshot 核验（不受上面 ≤3 步脚本预算限制，但禁止无脑重复点击）；如果 driver 报 background_unavailable 或确认没生效，改传 delivery_mode:"foreground" 重试一次。UIA 可用时必须继续走 window_cli 脚本，不要用视觉坐标替代脚本；视觉回退完成后不要调用 window_cli_save_script 保存视觉脚本。'
   const jevActionNote = jevAction === 'read'
     ? 'JEV 动作预判：只读（read）。除非用户明确要求发送/输入/修改，禁止任何写操作与发送消息。'

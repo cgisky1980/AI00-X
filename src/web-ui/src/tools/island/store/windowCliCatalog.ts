@@ -99,6 +99,36 @@ export interface WindowCliAppInfo {
 
 export const BUILTIN_WINDOW_CLI_APPS: WindowCliAppInfo[] = []
 
+/** 内置 inspect 通用只读命令：任意窗口都可用（需带 query 或 pane），可作为教师示范被小模型复用。 */
+export const GENERIC_INSPECT_COMMAND: WindowCliCommandInfo = {
+  name: 'inspect',
+  risk: 'read',
+  usage: 'inspect (query|pane)',
+  description: '内置通用窗口 UIA 聚焦读取（需带 query 或 pane，只读无截图）',
+}
+
+/** 为没有专用窗口 CLI 脚本的应用合成只读 inspect 应用（教师卡命中时才挂到任务书/路由上）。 */
+export function genericInspectApp(processName?: string, windowClass?: string): WindowCliAppInfo | undefined {
+  const raw = (processName ?? '').trim()
+  if (!raw) return undefined
+  const slug = raw.toLowerCase().replace(/\.exe$/i, '').replace(/[^a-z0-9_-]/g, '')
+  if (!slug) return undefined
+  const display = raw.replace(/\.exe$/i, '')
+  const cls = (windowClass ?? '').trim().toLowerCase()
+  return {
+    id: `inspect-${slug}`,
+    name: `${display}（通用 inspect）`,
+    processes: [raw.toLowerCase()],
+    ...(cls ? { windowClasses: [cls] } : {}),
+    verified: true,
+    commands: [GENERIC_INSPECT_COMMAND],
+  }
+}
+
+export function isGenericInspectApp(app: Pick<WindowCliAppInfo, 'id'> | undefined): boolean {
+  return Boolean(app?.id?.startsWith('inspect-'))
+}
+
 const RISK_LABEL: Record<WindowCliRisk, string> = {
   read: '只读，自动放行',
   navigate: '界面导航，自动放行',
@@ -362,8 +392,9 @@ export function formatWindowCliNote(
   instruction = '',
   preferredCommand?: string,
   intentHint?: WindowCliIntent,
+  options?: { app?: WindowCliAppInfo; preferredArgs?: Record<string, string | number | boolean> },
 ): string {
-  const app = findWindowCliApp(processName, windowClass)
+  const app = options?.app ?? findWindowCliApp(processName, windowClass)
   if (!app) return ''
   const intent = intentHint && intentHint !== 'unknown' ? intentHint : inferWindowCliIntent(instruction)
   // 教师卡命中当前任务时，优先推荐大模型验证过的命令（小模型跟着示范走，不被词面启发式带偏）。
@@ -376,7 +407,8 @@ export function formatWindowCliNote(
     ? [recommended, ...app.commands.filter(command => command.name !== recommended.name)]
     : [...app.commands]
   const version = app.version ? ` v${app.version}` : ''
-  const verified = app.verified ? '，已通过自测' : ''
+  const genericInspect = isGenericInspectApp(app)
+  const verified = app.verified && !genericInspect ? '，已通过自测' : ''
   const stats = app.stats
   const usageStats = stats
     ? `，成功调用 ${stats.ok} 次${stats.fails > 0
@@ -386,7 +418,12 @@ export function formatWindowCliNote(
   const hasWriteCommand = app.commands.some(command => command.risk === 'write')
   const needsWriteScript = intent === 'write' && !hasWriteCommand
   const exampleCommand = recommended ?? (needsWriteScript ? undefined : ordered[0])
-  const exampleArgs = exampleCommand ? exampleArgsFor(exampleCommand, instruction) : {}
+  const teacherArgs = options?.preferredArgs && Object.keys(options.preferredArgs).length
+    ? options.preferredArgs
+    : undefined
+  const exampleArgs = teacherArgs && exampleCommand
+    ? { ...teacherArgs }
+    : exampleCommand ? exampleArgsFor(exampleCommand, instruction) : {}
   const requestedCount = extractRequestedMessageCount(instruction)
   const lines = [
     `🪟 窗口专用 CLI（优先使用）：mcp__cua_driver__window_cli 已为当前窗口注册 ${app.name}${version}${verified}${usageStats}；`

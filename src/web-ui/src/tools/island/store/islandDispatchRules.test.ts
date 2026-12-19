@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   allowChatSearch, clarificationSlot, cuaHeadsHint, islandEngineModel, isLocalEngineModel, matchWindowsByMention, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
+import {
+  GENERIC_INSPECT_COMMAND, formatWindowCliNote, genericInspectApp, isGenericInspectApp,
+} from './windowCliCatalog'
 
 describe('resolveJevDecision 只认模型证据', () => {
   const base = { text: '怎么打开浏览器的无痕模式？', tasks: [], hasMaterials: false }
@@ -287,5 +290,34 @@ describe('navigationUrl URL 规范化', () => {
   it('只接受请求中的显式 URL', () => {
     expect(navigationUrl('', '打开这个网址 https://example.com/a')).toBe('https://example.com/a')
     expect(navigationUrl(undefined, '打开百度')).toBeUndefined()
+  })
+})
+
+describe('通用 inspect 教师应用', () => {
+  it('任意进程可合成只读 inspect 应用，空进程不合成', () => {
+    const app = genericInspectApp('chrome.exe', 'Chrome_WidgetWin_1')
+    expect(app).toMatchObject({ id: 'inspect-chrome', verified: true })
+    expect(isGenericInspectApp(app)).toBe(true)
+    expect(app?.commands).toEqual([GENERIC_INSPECT_COMMAND])
+    expect(genericInspectApp('')).toBeUndefined()
+    expect(isGenericInspectApp(undefined)).toBe(false)
+  })
+
+  it('教师示范的 inspect 参数直接成为任务书示例参数，且不冒充已自测脚本', () => {
+    const app = genericInspectApp('chrome.exe', 'Chrome_WidgetWin_1')!
+    const note = formatWindowCliNote(
+      'chrome.exe',
+      'Chrome_WidgetWin_1',
+      12096,
+      264478,
+      '看看Chrome当前标签页的标题是什么',
+      'inspect',
+      'read',
+      { app, preferredArgs: { query: 'Tab', max_elements: 60, max_depth: 14 } },
+    )
+    expect(note).toContain('★ inspect')
+    expect(note).toContain('"query":"Tab"')
+    expect(note).toContain('"max_elements":60')
+    expect(note).not.toContain('已通过自测')
   })
 })
