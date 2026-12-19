@@ -871,6 +871,8 @@ export const dshSession = {
       return { items };
     }),
 
+  // session/create 冷启动/并发预热时实测可超过 30s：默认 30s RPC 超时会误杀并报
+  // `TimeoutError: signal timed out`；调用方另有 240s 兜底，这里单独放宽到 120s。
   create: (opts?: { cwd?: string; agentPreset?: string }) =>
     rpc<{ sessionId: string; agentPreset?: string }>('session/create', {
       request: {
@@ -878,7 +880,7 @@ export const dshSession = {
         ...(opts?.cwd ? { cwd: opts.cwd } : {}),
         ...(opts?.agentPreset ? { agentPreset: opts.agentPreset } : {}),
       },
-    }).then(res => {
+    }, 120_000).then(res => {
       // R2-11b：新建会话即刻登记工作区（list 尚未含该会话时也能命中持久白名单）
       noteSessionWorkspace(res.sessionId, opts?.cwd);
       return res;
