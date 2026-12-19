@@ -464,6 +464,13 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   useEffect(() => {
     if (visible && isTauri()) warmIslandCuaSessionOnOpen()
   }, [visible])
+  // 应用启动后也提前预热一次：把引擎就绪与 session/create 的冷启动藏到启动后空闲时间，
+  // 重启后首次打开岛直接复用预热会话（已预热/无教师卡时函数内部自动跳过）。
+  useEffect(() => {
+    if (!isTauri()) return
+    const timer = setTimeout(() => warmIslandCuaSessionOnOpen(), 2500)
+    return () => clearTimeout(timer)
+  }, [])
   const historyLog = useRef<HTMLDivElement>(null)
   const historyDrag = useRef<{ y: number; top: number } | null>(null)
   const stickToEnd = useRef(true)
