@@ -112,6 +112,33 @@ export function cuaRouteDecision(guess: TextIntent | undefined): JevDecision | u
   return confident(route.confidence, 0.95) ? { hint: 'desktop', reason: 'cua-route' } : undefined
 }
 
+export type CuaActionLabel = 'read' | 'write' | 'control'
+export type CuaArgsLabel = 'complete' | 'missing'
+
+export interface CuaHeadsHint {
+  action?: CuaActionLabel
+  args?: CuaArgsLabel
+}
+
+const CUA_ACTION_LABELS = ['read', 'write', 'control']
+const CUA_ARGS_LABELS = ['complete', 'missing']
+
+/** 从 CUA 专用 action/args 头提取高置信提示；只供执行层参考，不绕过目标门禁与写审批。 */
+export function cuaHeadsHint(guess: TextIntent | undefined): CuaHeadsHint {
+  const hint: CuaHeadsHint = {}
+  const action = guess?.cua_action
+  if (action && validDimension(action, CUA_ACTION_LABELS) && confident(action.confidence, 0.85) &&
+    (action.label === 'read' || action.label === 'write' || action.label === 'control')) {
+    hint.action = action.label
+  }
+  const args = guess?.cua_args
+  if (args && validDimension(args, CUA_ARGS_LABELS) && confident(args.confidence, 0.90) &&
+    (args.label === 'complete' || args.label === 'missing')) {
+    hint.args = args.label
+  }
+  return hint
+}
+
 /** 旧版回退才允许生成模型提出一次搜索。未分类和带材料的会话不得由模型自行联网。 */
 export function allowChatSearch(guess: TextIntent | undefined, hasMaterials: boolean): boolean {
   return !!guess && !guess.semantic && !guess.model_version && !guess.feature_version && !hasMaterials &&

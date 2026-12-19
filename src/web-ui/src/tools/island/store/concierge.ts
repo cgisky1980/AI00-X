@@ -1,4 +1,5 @@
 import type { IslandRoute, LaunchTarget } from './desktop'
+import type { CuaHeadsHint } from './islandDispatchRules'
 
 // Local, deterministic transport for the island prototype. Only acknowledged assignments may advance.
 export const assistants = ['执行助手', '资料助手', '写作助手'] as const
@@ -77,6 +78,8 @@ export interface Ticket {
     targetFile?: string
     /** 目录是用户手选的，不是项目绑定或岛内工作区。 */
     dirPicked?: boolean
+    /** JEV CUA 专用头提示（动作类别 / 参数完整性），仅执行层参考。 */
+    jev?: CuaHeadsHint
     liveText?: string
     /** 已完成步骤的一句话回显（最多保留最近 8 条），供岛上实时展示进度。 */
     progressSteps?: string[]

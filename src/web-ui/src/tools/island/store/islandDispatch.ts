@@ -131,7 +131,8 @@ export interface SearchOutcome {
 
 /** 调度入口仅导出模型决策和参数校验。 */
 export {
-  navigationUrl, resolveJevDecision, allowChatSearch, clarificationSlot, cuaRouteDecision, windowAttachmentKind, islandEngineModel, isLocalEngineModel, type PendingAction,
+  navigationUrl, resolveJevDecision, allowChatSearch, clarificationSlot, cuaRouteDecision, cuaHeadsHint, windowAttachmentKind, islandEngineModel, isLocalEngineModel,
+  type CuaActionLabel, type CuaArgsLabel, type CuaHeadsHint, type PendingAction,
 } from './islandDispatchRules'
 
 /**

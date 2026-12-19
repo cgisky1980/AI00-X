@@ -47,9 +47,9 @@ export function inferWindowCliIntent(instruction: string): WindowCliIntent {
   return 'unknown'
 }
 
-function pickWindowCliCommand(app: WindowCliAppInfo, instruction: string): WindowCliCommandInfo | undefined {
+function pickWindowCliCommand(app: WindowCliAppInfo, instruction: string, intentHint?: WindowCliIntent): WindowCliCommandInfo | undefined {
   if (!app.commands.length) return undefined
-  const intent = inferWindowCliIntent(instruction)
+  const intent = intentHint && intentHint !== 'unknown' ? intentHint : inferWindowCliIntent(instruction)
   // 写任务但窗口 CLI 还没有写命令：不要推荐只读命令凑答案（没有 return 让调用方走写脚本模板）。
   if (intent === 'write' && !app.commands.some(command => command.risk === 'write')) return undefined
   const lower = (instruction ?? '').toLowerCase()
@@ -361,15 +361,16 @@ export function formatWindowCliNote(
   windowId: number | string,
   instruction = '',
   preferredCommand?: string,
+  intentHint?: WindowCliIntent,
 ): string {
   const app = findWindowCliApp(processName, windowClass)
   if (!app) return ''
-  const intent = inferWindowCliIntent(instruction)
+  const intent = intentHint && intentHint !== 'unknown' ? intentHint : inferWindowCliIntent(instruction)
   // 教师卡命中当前任务时，优先推荐大模型验证过的命令（小模型跟着示范走，不被词面启发式带偏）。
   const preferred = preferredCommand
     ? app.commands.find(command => command.name === preferredCommand)
     : undefined
-  const recommended = preferred ?? pickWindowCliCommand(app, instruction)
+  const recommended = preferred ?? pickWindowCliCommand(app, instruction, intent)
   const teacherPick = Boolean(preferred && recommended === preferred)
   const ordered = recommended
     ? [recommended, ...app.commands.filter(command => command.name !== recommended.name)]

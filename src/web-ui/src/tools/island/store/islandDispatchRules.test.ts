@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  allowChatSearch, clarificationSlot, islandEngineModel, isLocalEngineModel, matchWindowsByMention, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
+  allowChatSearch, clarificationSlot, cuaHeadsHint, islandEngineModel, isLocalEngineModel, matchWindowsByMention, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -212,6 +212,20 @@ describe('版本化语义头', () => {
     expect(withCua({
       semantic: dimension('followup', 0.95), continuation: continuation('followup'), cua_route: cua(0.99),
     })).toMatchObject({ hint: 'followup', taskId: task.id })
+  })
+
+  it('CUA action/args 提示头只在置信足够且维度有效时输出', () => {
+    const action = (label: string, confidence: number) => dimension(label, confidence, ['read', 'write', 'control'])
+    const args = (label: string, confidence: number) => dimension(label, confidence, ['complete', 'missing'])
+    expect(cuaHeadsHint(undefined)).toEqual({})
+    expect(cuaHeadsHint({ ...guess, cua_action: action('write', 0.98), cua_args: args('missing', 0.95) }))
+      .toEqual({ action: 'write', args: 'missing' })
+    expect(cuaHeadsHint({ ...guess, cua_action: action('write', 0.60), cua_args: args('missing', 0.70) })).toEqual({})
+    expect(cuaHeadsHint({
+      ...guess, cua_action: action('write', 0.99),
+      cua_args: { label: 'missing', confidence: 0.99, probabilities: { missing: 0.99 } },
+    })).toEqual({ action: 'write' })
+    expect(cuaHeadsHint({ ...guess, cua_action: action('other', 0.99) })).toEqual({})
   })
 })
 
