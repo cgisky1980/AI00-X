@@ -2447,9 +2447,16 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
     ?? [...observations].reverse().find(item => item.sample && /window_cli$/i.test(item.tool))
     ?? revisionObs[revisionObs.length - 1]
   const last = trace.lastCall
-  const lastArgs = last?.args && typeof last.args === 'object' && !Array.isArray(last.args)
+  const rawLastArgs = last?.args && typeof last.args === 'object' && !Array.isArray(last.args)
     ? last.args as Record<string, unknown>
     : undefined
+  // lastCall.args 是引擎传入的原始参数：本地 1.7B 的畸形 command（含 <arg_key>/<arg_value> 标记）
+  // 必须先规范化，否则命令名对不上 sample，写任务会退到被脱敏成 <文本> 的 sample args，
+  // 导致 sent=<文本> 找不到正文而错过快速验收（实测 input-text 畸形参数白花 1.8s 本地验收）。
+  const lastNormalized = rawLastArgs ? normalizeWindowCliCallArgs(rawLastArgs) : undefined
+  const lastArgs = rawLastArgs && lastNormalized
+    ? { ...rawLastArgs, command: lastNormalized.command, args: lastNormalized.args }
+    : rawLastArgs
   const sampleCommand = finalObs.sample?.windowCliCommand ?? ''
   const sameAsLast = Boolean(lastArgs && last && /window_cli$/i.test(last.name)
     && String(lastArgs.command ?? '').trim() === sampleCommand)
@@ -2464,7 +2471,10 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   if (!spec) return undefined
   const instruction = ticket.cua?.instruction ?? ticket.goal?.request ?? ''
   const context = ticket.goal?.context ?? ''
-  const lesson = findTeacherLessonForTask(app, instruction, context, spec.risk === 'write' ? 'write' : 'read', true)
+  // 导航/控制类命令（如计算器 clear-calculator，risk=navigate）的教师课程按 control 模式匹配；
+  // 若仍按 read 模式查询，riskAllowed 会把 navigate 课程过滤掉，错失快速验收退回本地验收模型。
+  const verifyMode: 'read' | 'write' | 'control' = spec.risk === 'write' ? 'write' : spec.risk === 'navigate' ? 'control' : 'read'
+  const lesson = findTeacherLessonForTask(app, instruction, context, verifyMode, true)
   if (!lesson || lesson.command !== command) return undefined
   const parsed = parseWindowCliHeader(finalObs.text)
   if (!parsed.header) return undefined
