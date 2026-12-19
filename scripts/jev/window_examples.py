@@ -291,7 +291,7 @@ def examples() -> list[dict]:
     ], pdf_cal, cua_action="control")
 
     # ---------------- media / mail / calendar / terminal / IDE ----------------
-    player_train = [("播放器",), ("PotPlayer",), ("VLC",), ("网易云音乐",), ("QQ音乐",), ("酷狗音乐",), ("foobar2000",), ("迅雷影音",)]
+    player_train = [("播放器",), ("PotPlayer",), ("VLC",), ("网易云音乐",), ("QQ音乐",), ("酷狗音乐",), ("foobar2000",), ("迅雷影音",), ("媒体播放器",), ("视频播放器",)]
     player_cal = [("MPV",), ("Windows Media Player",)]
     _family(result, "player-read", "train", [
         "看看{app}现在播放的是哪首歌",
@@ -320,7 +320,8 @@ def examples() -> list[dict]:
         "用{app}打开桌面上的那个视频",
     ], player_cal, cua_action="control")
 
-    photo_train, photo_cal = [("照片",), ("画图",), ("光影看图",), ("Honeyview",)], [("看图王",), ("IrfanView",)]
+    photo_train = [("照片",), ("画图",), ("光影看图",), ("Honeyview",), ("图片查看器",), ("看图",)]
+    photo_cal = [("看图王",), ("IrfanView",)]
     _family(result, "photo-read", "train", [
         "在{app}里看看这张图的尺寸是多少",
     ], photo_train, cua_action="read")
@@ -345,7 +346,7 @@ def examples() -> list[dict]:
         "在{app}里把图片裁剪一下",
     ], photo_cal, cua_action="control")
 
-    mail_train = [("Outlook",), ("Foxmail",), ("邮件",), ("QQ邮箱",), ("阿里邮箱",)]
+    mail_train = [("Outlook",), ("Foxmail",), ("邮件",), ("QQ邮箱",), ("阿里邮箱",), ("邮箱",)]
     mail_cal = [("Thunderbird",), ("网易邮箱大师",)]
     _family(result, "mail-read", "train", [
         "在{app}里看看今天收到的邮件",
@@ -377,12 +378,14 @@ def examples() -> list[dict]:
         "在{app}里切到已发送邮件看看",
     ], mail_cal, cua_action="control")
 
-    cal_train = [("日历",), ("Outlook 日历",), ("飞书日历",), ("钉钉日历",), ("提醒事项",), ("微软待办",)]
+    cal_train = [("日历",), ("Outlook 日历",), ("飞书日历",), ("钉钉日历",), ("提醒事项",), ("微软待办",),
+                 ("待办清单",), ("每日清单",), ("日程提醒",)]
     cal_cal = [("滴答清单",), ("Google 日历",)]
     _family(result, "calendar-read", "train", [
         "在{app}里看看明天有什么安排",
         "打开{app}看一下下周的日程",
         "在{app}里看看这个月有哪几场会议",
+        "在{app}里查看本月有哪些会议安排",
     ], cal_train, cua_action="read")
     _family(result, "calendar-read", "calibration", [
         "在{app}里看看这个月有哪些会议",
@@ -594,7 +597,8 @@ def examples() -> list[dict]:
                   "退出夜间模式", "把蓝牙关掉", "把系统音量调小一点", "复制当前文件路径到剪贴板",
                   "把屏幕分辨率调高一些", "把音量调低一点", "把亮度调高一些",
                   "麻烦把蓝牙关掉", "立即关闭蓝牙", "帮我马上复制路径", "把当前路径复制下来",
-                  "麻烦改一下屏幕分辨率", "调整一下屏幕分辨率", "立即退出夜间模式", "把电脑的声音调小一些"),
+                  "麻烦改一下屏幕分辨率", "调整一下屏幕分辨率", "立即退出夜间模式", "把电脑的声音调小一些",
+                  "请关闭夜间模式", "能帮我关掉蓝牙吗", "可以帮我复制一下路径吗", "帮忙调一下屏幕分辨率"),
         "calibration": ("麻烦把蓝牙关掉好吗", "帮我立即复制一下路径", "麻烦帮我改一下屏幕分辨率好吗",
                         "请把电脑音量调小一点", "把夜间模式关掉", "帮我复制一下这个文件路径"),
     }
