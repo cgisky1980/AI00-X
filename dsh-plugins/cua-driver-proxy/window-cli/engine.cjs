@@ -1041,8 +1041,21 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     return { text: savedText, app: id, command: 'save-script' }
   }
 
+  // 解析模板标记里内嵌的 args JSON：兼容 1.7B 把引号二次转义（{\"query\":\"Tab\"}）的变体。
+  function parseInlineArgsObject(value) {
+    for (const candidate of [value, value.replace(/\\"/g, '"')]) {
+      try {
+        const parsed = JSON.parse(candidate)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+      } catch {
+        // 尝试下一种候选形式。
+      }
+    }
+    return undefined
+  }
+
   // 本地小模型偶发把原生工具调用模板标记混进 command（实测 `inspect<arg_key>query</arg_key><arg_value>显示`
-  // 与 `inspect<arg_key>args</arg_key><arg_value>{"query":...}</arg_value>`）：还原成纯命令名与合并后的 args，
+  // 与 `inspect<arg_key>args</arg_key><arg_value>{"query":...}</arg_value>`，偶发缺 `</arg_value>` 收尾或引号二次转义）：还原成纯命令名与合并后的 args，
   // 保证审批通过后引擎能真正执行修复后的调用，而不是报「没有命令」后整轮回退远端。
   function repairToolSyntaxParams(rawParams) {
     const raw = rawParams && typeof rawParams === 'object' ? rawParams : {}
@@ -1058,18 +1071,14 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
         // 非 JSON 参数字符串忽略，按空对象处理。
       }
     }
-    for (const match of raw.command.matchAll(/<arg_key>\s*([\s\S]*?)\s*<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/gi)) {
+    for (const match of raw.command.matchAll(/<arg_key>\s*([\s\S]*?)\s*<\/arg_key>\s*<arg_value>([\s\S]*?)(?:<\/arg_value>|$)/gi)) {
       const key = match[1].trim()
       const value = match[2].trim()
       if (!key) continue
       const lower = key.toLowerCase()
       if (lower === 'args' || lower === 'arguments') {
-        try {
-          const parsed = JSON.parse(value)
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = { ...parsed, ...args }
-        } catch {
-          // 非 JSON 的 args 值忽略。
-        }
+        const parsed = parseInlineArgsObject(value)
+        if (parsed) args = { ...parsed, ...args }
       } else if (!(key in args)) {
         args[key] = value
       }

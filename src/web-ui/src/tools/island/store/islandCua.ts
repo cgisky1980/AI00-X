@@ -262,9 +262,26 @@ interface TraceCallSample {
 }
 
 /**
+ * 解析模型内嵌在 `<arg_value>` 里的 args JSON：兼容 1.7B 把引号二次转义
+ * （`{\"query\":\"Tab\"}`，直接 JSON.parse 会失败）的变体，先原样解析再尝试去转义。
+ */
+function parseInlineArgsObject(value: string): Record<string, unknown> | undefined {
+  for (const candidate of [value, value.replace(/\\"/g, '"')]) {
+    try {
+      const parsed: unknown = JSON.parse(candidate)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
+    } catch {
+      // 尝试下一种候选形式。
+    }
+  }
+  return undefined
+}
+
+/**
  * 修复本地 1.7B 偶发的原生工具调用标记泄漏：command 字段里混入
  * `<arg_key>query</arg_key><arg_value>显示</arg_value>` 或
- * `<arg_key>args</arg_key><arg_value>{"query":...}</arg_value>`（实测计算器/记事本读取各一次）。
+ * `<arg_key>args</arg_key><arg_value>{"query":...}</arg_value>`（实测计算器/记事本/Chrome 读取各一次），
+ * 偶发还会缺 `</arg_value>` 收尾或把引号二次转义成 `{\"query\":\"Tab\"}`（实测 Chrome 计数一次）。
  * 还原成纯命令名 + 合并后的 args；正常格式原样返回。
  */
 function normalizeWindowCliCallArgs(rawArgs: Record<string, unknown>): { command: string; args: Record<string, unknown> } {
@@ -283,18 +300,14 @@ function normalizeWindowCliCallArgs(rawArgs: Record<string, unknown>): { command
   if (!rawCommand || !rawCommand.includes('<')) return { command: rawCommand, args: inner }
   const pure = rawCommand.split('<', 1)[0].trim()
   if (!pure) return { command: rawCommand, args: inner }
-  for (const match of rawCommand.matchAll(/<arg_key>\s*([\s\S]*?)\s*<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/gi)) {
+  for (const match of rawCommand.matchAll(/<arg_key>\s*([\s\S]*?)\s*<\/arg_key>\s*<arg_value>([\s\S]*?)(?:<\/arg_value>|$)/gi)) {
     const key = match[1].trim()
     const value = match[2].trim()
     if (!key) continue
     const lower = key.toLowerCase()
     if (lower === 'args' || lower === 'arguments') {
-      try {
-        const parsed = JSON.parse(value)
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) inner = { ...(parsed as Record<string, unknown>), ...inner }
-      } catch {
-        // 非 JSON 的 args 值忽略，保留原有参数。
-      }
+      const parsed = parseInlineArgsObject(value)
+      if (parsed) inner = { ...parsed, ...inner }
     } else if (!(key in inner)) {
       inner[key] = value
     }
