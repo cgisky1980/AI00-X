@@ -137,6 +137,46 @@ async function summonMentionedWindow(matchText: string, appLabel: string): Promi
 
 let mux: DshMuxConnection | null = null
 const watched = new Set<string>()
+
+/**
+ * 岛内 CUA 预热会话池：实测 `session/create`（island-cua-local preset）稳定耗时 ~17s，
+ * 本地模型复用任务本身执行仅 ~8s。每轮任务拿到会话后立刻后台预热下一轮同 preset/模型的
+ * 空白会话，下一轮直接接手，把创建耗时藏到上一轮之后/用户思考间隙。
+ */
+const WARM_CUA_TTL_MS = 10 * 60_000
+interface WarmCuaEntry {
+  createdAt: number
+  promise: Promise<{ sessionId: string; cwd: string }>
+}
+const warmCuaSessions = new Map<string, WarmCuaEntry>()
+const warmCuaKey = (preset: string, model?: string) => `${preset}|${model ?? ''}`
+
+async function buildWarmCuaSession(preset: string, model?: string): Promise<{ sessionId: string; cwd: string }> {
+  const cwd = await invoke<string>('island_cua_workspace', { requestId: `warm-${crypto.randomUUID()}` })
+  const sessionId = await createWorkbenchPresetSession(cwd, preset, model)
+  return { sessionId, cwd }
+}
+
+function scheduleWarmCuaSession(preset: string, model?: string) {
+  const key = warmCuaKey(preset, model)
+  if (warmCuaSessions.has(key)) return
+  const promise = buildWarmCuaSession(preset, model).catch(error => {
+    warmCuaSessions.delete(key)
+    throw error
+  })
+  // 预热失败只影响下一轮是否免等待，不能冒成未处理拒绝。
+  promise.catch(() => undefined)
+  warmCuaSessions.set(key, { createdAt: Date.now(), promise })
+}
+
+function takeWarmCuaSession(preset: string, model?: string): Promise<{ sessionId: string; cwd: string }> | undefined {
+  const key = warmCuaKey(preset, model)
+  const entry = warmCuaSessions.get(key)
+  if (!entry) return undefined
+  warmCuaSessions.delete(key)
+  if (Date.now() - entry.createdAt > WARM_CUA_TTL_MS) return undefined
+  return entry.promise
+}
 type Observation = {
   id: string
   tool: string
@@ -4048,7 +4088,7 @@ export async function aimIslandCuaWindow(ticketId: string): Promise<WindowContex
 /** 门禁已通过：建会话、发任务书，进度只写回岛上票据。 */
 async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fallbackFromLocal?: boolean; takeover?: LocalTakeoverContext } = {}): Promise<void> {
   const context = entry.context
-  const projectDir = entry.projectDir
+  let projectDir = entry.projectDir
   if (!context || !projectDir) {
     reportAbortTelemetry(ticketId, 'aborted-preflight', '界面操作缺少目标窗口或工作目录。', {
       intent_ms: takeDecisionLatency(), capture_ms: entry.spans?.capture_ms, scope_ms: entry.spans?.scope_ms,
@@ -4124,7 +4164,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   let sessionId: string | undefined
   let createError: unknown
   // Project directories can be shared. Only a ticket-owned cwd identifies this creation.
-  const sessionDir = entry.projectId || entry.dirPicked
+  let sessionDir = entry.projectId || entry.dirPicked
     ? await invoke<string>('island_cua_workspace', { requestId: ticketId })
     : projectDir
   const pathKey = (dir: string) => dir.replaceAll('\\', '/').replace(/\/$/, '').toLowerCase()
@@ -4149,37 +4189,61 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     ? await resolveIslandCuaRemoteModel()
     : await resolveIslandCuaModel(context.processName, context.className, text, recentTopicContext, entry.jev?.action, context.title)
   const localTextOnly = cuaModel === 'local'
+  const cuaPreset = localTextOnly ? 'island-cua-local' : 'island-cua'
   log.info(`cua run ${ticketId} model=${cuaModel ?? 'default'} localTextOnly=${localTextOnly}${options.fallbackFromLocal ? ' fallbackFromLocal=true' : ''}${options.takeover ? ' takeover=true' : ''}`)
   if (entry.jev?.action || entry.jev?.args) {
     log.info(`cua run ${ticketId} jev action=${entry.jev.action ?? '-'} args=${entry.jev.args ?? '-'}`)
   }
   const createStarted = performance.now()
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      // createWorkbenchPresetSession 内部还会 await dshEngine.ensureReady()（同样无总
-      // 超时），外层再压一道上限；超时按目录认领已建会话，不留孤儿也不丢进度。
-      sessionId = await withDeadline(
-        // 本地小模型用精简 preset：只挂 window_cli + 极简 persona，缩小提示词/工具 schema。
-        createWorkbenchPresetSession(sessionDir, localTextOnly ? 'island-cua-local' : 'island-cua', cuaModel, recoverCreate),
-        240_000,
-        'timeout: 创建界面代理会话超时。',
-      )
-      break
-    } catch (error) {
-      createError = error
-      if (error instanceof DeadlineError) {
-        try {
-          sessionId = (await recoverCreate(`timeout: ${String(error)}`)).sessionId
-        } catch (adoptError) {
-          createError = adoptError
-        }
-        break
+  let warmedSession = false
+  const usesTicketWorkspace = !entry.projectId && !entry.dirPicked
+  if (usesTicketWorkspace) {
+    const pendingWarm = takeWarmCuaSession(cuaPreset, cuaModel)
+    if (pendingWarm) {
+      try {
+        const warm = await withDeadline(pendingWarm, 45_000, 'timeout: 等待预热界面代理会话超时。')
+        sessionId = warm.sessionId
+        projectDir = warm.cwd
+        sessionDir = warm.cwd
+        warmedSession = true
+        log.info(`cua run ${ticketId} adopted warm session ${warm.sessionId} (${Math.round(performance.now() - createStarted)}ms)`)
+      } catch (error) {
+        log.info(`cua run ${ticketId} warm session unavailable: ${String(error)}`)
       }
-      if (!/401|unauthorized/i.test(String(error))) break
-      await new Promise(resolve => setTimeout(resolve, 1200))
+    }
+  }
+  if (!warmedSession) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        // createWorkbenchPresetSession 内部还会 await dshEngine.ensureReady()（同样无总
+        // 超时），外层再压一道上限；超时按目录认领已建会话，不留孤儿也不丢进度。
+        sessionId = await withDeadline(
+          // 本地小模型用精简 preset：只挂 window_cli + 极简 persona，缩小提示词/工具 schema。
+          createWorkbenchPresetSession(sessionDir, cuaPreset, cuaModel, recoverCreate),
+          240_000,
+          'timeout: 创建界面代理会话超时。',
+        )
+        break
+      } catch (error) {
+        createError = error
+        if (error instanceof DeadlineError) {
+          try {
+            sessionId = (await recoverCreate(`timeout: ${String(error)}`)).sessionId
+          } catch (adoptError) {
+            createError = adoptError
+          }
+          break
+        }
+        if (!/401|unauthorized/i.test(String(error))) break
+        await new Promise(resolve => setTimeout(resolve, 1200))
+      }
     }
   }
   const sessionCreateMs = Math.round(performance.now() - createStarted)
+  if (sessionId && usesTicketWorkspace) {
+    // 后台预热下一轮同 preset/模型的空白会话：创建 ~17s，等用户下一次说话时通常已就绪。
+    scheduleWarmCuaSession(cuaPreset, cuaModel)
+  }
   if (!sessionId) {
     if (stopped(ticketId)) return
     reportAbortTelemetry(ticketId, 'session-create-failed', String(createError), {

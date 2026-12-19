@@ -296,13 +296,17 @@ export async function createWorkbenchPresetSession(
   modelOverride?: string,
   recoverCreate?: (error: unknown) => Promise<{ sessionId: string }>,
 ): Promise<string> {
+  const startedAt = performance.now();
   // workbench preset：指令根发现止于工程自身（AGENTS.local.md 作 rootMarker），
   // 不向上递归收集宿主仓库的 AGENTS.md
   const creating = dshSession.create({ cwd, agentPreset });
   const { sessionId } = await (recoverCreate ? creating.catch(recoverCreate) : creating);
+  const createMs = Math.round(performance.now() - startedAt);
   if (modelOverride && modelOverride !== 'primary') {
     try {
+      const selectStarted = performance.now();
       await dshSession.selectModel(sessionId, 'ai00-x', modelOverride);
+      console.info(`[workbenchSession] preset=${agentPreset} create=${createMs}ms select=${Math.round(performance.now() - selectStarted)}ms`);
       return sessionId;
     } catch {
       // 选中的模型不在引擎目录（如旧别名 fast/ai00-salvo）：回落到应用主模型，不留无模型会话。
@@ -310,7 +314,9 @@ export async function createWorkbenchPresetSession(
   }
   try {
     const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models');
+    const selectStarted = performance.now();
     await dshSession.selectModel(sessionId, 'ai00-x', toEngineModelRef(defaults?.primary));
+    console.info(`[workbenchSession] preset=${agentPreset} create=${createMs}ms select=${Math.round(performance.now() - selectStarted)}ms (default)`);
   } catch {
     // 配置或模型目录暂不可用时保持引擎默认，用户可在输入区自己选
   }
