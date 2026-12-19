@@ -355,6 +355,18 @@ def routing_negatives(path: Path, limit: int = 300) -> list[str]:
     return texts[-limit:]
 
 
+def split_real_negatives(negatives: list[str]) -> tuple[list[str], list[str]]:
+    """Chronological train/eval split for real routing negatives.
+
+    With very few negatives (<4) all of them stay in the eval set so they are never
+    trained on by the candidate that is being compared on them.
+    """
+    if len(negatives) < 4:
+        return [], list(negatives)
+    holdout_n = min(8, max(2, round(len(negatives) * 0.2)))
+    return negatives[:-holdout_n], negatives[-holdout_n:]
+
+
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -649,8 +661,17 @@ def auto_evolve(args) -> None:
     train_real = [dict(row, split="train") for row in train_real]
     print(f"auto real holdout: total={len(merged)} train={len(train_real)} holdout={len(holdout_rows)}", flush=True)
     negatives = routing_negatives(telemetry)
-    print(f"auto real routing negatives: {len(negatives)}", flush=True)
-    extra_rows = _dedup(list(train_real) + remote_rows)
+    negative_train, negative_eval = split_real_negatives(negatives)
+    print(f"auto real routing negatives: total={len(negatives)} train={len(negative_train)} eval={len(negative_eval)}", flush=True)
+    negative_rows = [
+        {
+            "text": text, "route": "other", "action": None, "args": None,
+            "split": "train", "group": f"real-negative-{index // 2}", "source": "real-negative",
+        }
+        for index, text in enumerate(negative_train)
+    ]
+    real_extra_rows = _dedup(list(train_real) + negative_rows)
+    extra_rows = _dedup(list(real_extra_rows) + remote_rows)
     print("extra rows", len(extra_rows), Counter((r["route"], r["action"]) for r in extra_rows), flush=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     base_version = args.version or _unique_version(f"cua-heads-auto-{stamp}")
@@ -673,7 +694,7 @@ def auto_evolve(args) -> None:
     })
     if remote_rows:
         version_real = _unique_version(f"{base_version}-real")
-        dest_real, report_real = train_candidate(version_real, list(train_real))
+        dest_real, report_real = train_candidate(version_real, list(real_extra_rows))
         candidates.append({
             "tag": "real-only", "version": version_real,
             "dest": dest_real, "report": report_real,
@@ -687,13 +708,13 @@ def auto_evolve(args) -> None:
             name: float((((candidate["report"].get("heads") or {}).get(name) or {}).get("calibration") or {}).get("temperature", 1.0))
             for name in CUA_HEADS
         }
-        candidate["real"] = evaluate_real_split(candidate["dest"], holdout_rows, temperatures, negatives) if holdout_rows else None
+        candidate["real"] = evaluate_real_split(candidate["dest"], holdout_rows, temperatures, negative_eval) if holdout_rows else None
     production_eval = None
     if holdout_rows and manifest:
         old_release = models_root / "jev" / "releases" / str(manifest.get("model_version", ""))
         old_cal = (manifest.get("cua_heads") or {}).get("calibration") or {}
         old_temperatures = {name: float((old_cal.get(name) or {}).get("temperature", 1.0)) for name in CUA_HEADS}
-        production_eval = evaluate_real_split(old_release, holdout_rows, old_temperatures, negatives)
+        production_eval = evaluate_real_split(old_release, holdout_rows, old_temperatures, negative_eval)
     for candidate in candidates:
         print(f"auto candidate {candidate['version']} tag={candidate['tag']} real={candidate['real']}", flush=True)
     if production_eval:
