@@ -2188,6 +2188,12 @@ function inspectEvidenceSummary(output: string, observationText: string, loose =
       if (/^(?:window|snapshot|revision|elements|ui|tree|id|s\d+|\d+)$/i.test(run[0])) continue
       candidates.push(run[0])
     }
+    // 带空格/括号/扩展名的文件名片段（如「取11 (1).flac」）会被上面的连续字符切碎成 <6 字碎片而失配
+    // （实测资源管理器本地答复只给文件短名，verify_ms=20070 才经模型验收通过）；按「以扩展名结尾的
+    // 文件名」整段抽取，仍要求规范化后逐字命中 UIA 回执，避免短片段误命中。
+    for (const match of trimmed.matchAll(/[\u4e00-\u9fffA-Za-z0-9][\u4e00-\u9fffA-Za-z0-9 _()（）-]{0,30}\.[A-Za-z0-9]{2,6}/g)) {
+      candidates.push(match[0].trim())
+    }
   }
   for (const candidate of candidates) {
     if (!candidate) continue
