@@ -21,6 +21,7 @@ import intent_pairs
 import goal_examples
 import dialogue_examples
 import short_utterances
+import window_examples
 from audit_route_features import CACHE, DATA, digest, verify
 from multidim_scenarios import DOMAINS, FAMILIES, dataset, normalized
 from semantic_features import (CLIENT, FEATURE, HIDDEN_DIM, LABELS, MODEL_SHA, VOCAB_SHA,
@@ -95,7 +96,8 @@ def sources(include_brief=False):
             raise ValueError("Auxiliary feature alignment")
         yield kind, [dict(r, action=task_label(r)) for r in items], matrix, {path.name: digest(path)}
     for name, records in (("v3-v4", boundaries()), ("massive", massive_requests.examples()),
-                          ("fresh", zh_requests.examples()), ("contrast", contrast_requests.examples()),
+                          ("fresh", zh_requests.examples()), ("window", window_examples.examples()),
+                          ("contrast", contrast_requests.examples()),
                           ("pairs", intent_pairs.examples()), ("general", historical_fallback()),
                           ("goals", goal_examples.examples()), ("dialogue", dialogue_examples.examples()),
                           ("brief", short_utterances.examples())):

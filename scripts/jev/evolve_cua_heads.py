@@ -1,0 +1,165 @@
+"""Evolve the CUA JEV heads with real trajectories and optional remote teacher help.
+
+Inputs:
+  --episodes <jsonl>     real CUA episodes ({"text", "outcome", "command", "argsComplete"})
+  --remote-generate N    ask an OpenAI-compatible remote model for N extra labeled examples
+                         (env: AI00_EVOLVE_BASE_URL, AI00_EVOLVE_API_KEY, AI00_EVOLVE_MODEL)
+
+The script never overwrites production weights; it writes a new candidate under
+``client/.ai00-x-dev/models/jev/candidates/<version>/`` with calibration gates.
+Run from client/:
+  JEV_BACKBONE=01b uv run --with torch --with numpy --with pyarrow scripts/jev/evolve_cua_heads.py --episodes x.jsonl
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import urllib.request
+from collections import Counter
+from pathlib import Path
+
+from train_cua_heads import train_all
+
+CANDIDATES = Path(__file__).resolve().parents[2] / ".ai00-x-dev" / "models" / "jev" / "candidates"
+
+WRITE_COMMANDS = {"send-chat", "send", "type", "reply"}
+READ_COMMANDS = {"readgroup", "group-mentions", "read", "list", "inspect"}
+
+REMOTE_PROMPT = """你是 Ai00-X 电脑操作（Computer Use）JEV 路由头的教学数据生成器。
+请生成 {count} 条中文用户口语指令样本，覆盖以下意图，类型尽量均衡，句式多样（8~30字，可含语音转写口吻）：
+- cua_read：在桌面应用窗口里查看聊天/会话/消息/当前窗口内容（例如看QQ群消息、找某人发言、读当前窗口）
+- cua_write：在桌面应用窗口里发送/回复消息、输入文字
+- cua_control：切换/打开/调整桌面窗口或系统控制（例如切窗口、开记事本、调音量）
+- qa：询问应用用法、概念、常识（例如“QQ怎么撤回消息”“1+1等于几”）
+- search：需要联网检索的公开信息（例如“查一下QQ最新版本公告”）
+- delegate：需要生成文档/交付物的任务（例如“写一份群聊管理规范”）
+每条样本给字段：
+  "text": 指令文本；
+  "intent": cua_read / cua_write / cua_control / qa / search / delegate；
+  "args": 若为 cua_*，判断是否缺少关键信息（缺群名/联系人/发送内容为 missing，否则 complete）；非 cua 填 null。
+只输出 JSON 数组，不要解释。示例：[{{"text":"去QQ看看项目群最新消息","intent":"cua_read","args":"complete"}}]
+已用过的种子句式（避免重复）：{seeds}
+"""
+
+
+def remote_examples(count: int, seeds: list[str]) -> list[dict]:
+    base = os.environ.get("AI00_EVOLVE_BASE_URL", "").rstrip("/")
+    key = os.environ.get("AI00_EVOLVE_API_KEY", "")
+    model = os.environ.get("AI00_EVOLVE_MODEL", "")
+    if not (base and key and model) or count <= 0:
+        print("remote-generate skipped: set AI00_EVOLVE_BASE_URL/API_KEY/MODEL", flush=True)
+        return []
+    prompt = REMOTE_PROMPT.format(count=count, seeds="；".join(seeds[:20]))
+    payload = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.8,
+        "max_tokens": max(800, count * 80),
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        f"{base}/chat/completions",
+        data=payload,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+    )
+    with urllib.request.urlopen(request, timeout=90) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    content = body["choices"][0]["message"]["content"]
+    start, end = content.find("["), content.rfind("]")
+    if start < 0 or end <= start:
+        raise ValueError("remote response did not contain a JSON array")
+    items = json.loads(content[start:end + 1])
+    rows = []
+    for index, item in enumerate(items):
+        text = str(item.get("text", "")).strip()
+        intent = str(item.get("intent", "")).strip()
+        if not text or intent not in ("cua_read", "cua_write", "cua_control", "qa", "search", "delegate"):
+            continue
+        if intent == "cua_read":
+            action, route = "read", "cua"
+        elif intent == "cua_write":
+            action, route = "write", "cua"
+        elif intent == "cua_control":
+            action, route = "control", "cua"
+        else:
+            action, route = None, "other"
+        args = item.get("args") if action else None
+        rows.append({
+            "text": text, "route": route, "action": action,
+            "args": args if args in ("complete", "missing") else None,
+            "split": "train", "group": f"remote-gen-{index // 4}", "source": "remote",
+        })
+    print(f"remote-generate got {len(rows)} rows", flush=True)
+    return rows
+
+
+def episode_examples(path: Path) -> list[dict]:
+    rows = []
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        item = json.loads(line)
+        text = str(item.get("text", "")).strip()
+        if not text:
+            continue
+        verified = item.get("verified")
+        outcome = str(item.get("outcome", "")).lower()
+        ok = verified is True or outcome in ("verified", "ok", "success")
+        if not ok:
+            continue
+        command = str(item.get("command", "")).strip().lower()
+        if command in READ_COMMANDS or "read" in command or "mention" in command:
+            action = "read"
+        elif command in WRITE_COMMANDS or "send" in command or "type" in command or "reply" in command:
+            action = "write"
+        elif command:
+            action = "control"
+        else:
+            action = None
+        args = item.get("argsComplete")
+        rows.append({
+            "text": text, "route": "cua", "action": action,
+            "args": "complete" if args is True else ("missing" if args is False else None),
+            "split": item.get("split", "train"), "group": item.get("group", f"episode-{len(rows) // 4}"),
+            "source": "episode",
+        })
+    print(f"episodes loaded {len(rows)} verified rows from {path}", flush=True)
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version", default=None)
+    parser.add_argument("--episodes", default="")
+    parser.add_argument("--remote-generate", type=int, default=0)
+    args = parser.parse_args()
+
+    rows: list[dict] = []
+    if args.episodes:
+        rows += episode_examples(Path(args.episodes))
+    if args.remote_generate > 0:
+        seeds = [row["text"] for row in rows[:30]]
+        rows += remote_examples(args.remote_generate, seeds)
+    # Deduplicate by text (keep first); count groups for split isolation hygiene.
+    seen: dict[str, dict] = {}
+    for row in rows:
+        key = row["text"].strip().lower()
+        if key and key not in seen:
+            seen[key] = row
+    rows = list(seen.values())
+    print("extra rows", len(rows), Counter((r["route"], r["action"]) for r in rows), flush=True)
+
+    version = args.version or f"cua-heads-evolve-{len(rows)}"
+    if args.episodes or rows:
+        dest = CANDIDATES / version
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "evolved_inputs.jsonl").write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    report = train_all(version, extra=rows)
+    print("gates", report["gates"], "candidate", CANDIDATES / version, flush=True)
+
+
+if __name__ == "__main__":
+    main()
