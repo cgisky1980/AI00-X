@@ -345,7 +345,12 @@ def routing_negatives(path: Path, limit: int = 300) -> list[str]:
             continue
         text = str(record.get("text", "")).strip()
         decision = str(record.get("decision", "")).strip()
+        reason = str(record.get("reason", "")).strip()
         if not text or not decision or decision == "desktop":
+            continue
+        # JEV route 头自己判了 cua-route（desktop）但被下游决策模型/旧短路判回非桌面：
+        # 这是决策层覆盖，不是 route 头的真实负例，计入会让 FPR 虚高并把桌面表达标成 other。
+        if reason.startswith("cua-route"):
             continue
         key = text.lower()
         if key in seen:
