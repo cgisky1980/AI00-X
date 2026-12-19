@@ -61,6 +61,31 @@ function App() {
     return () => window.clearTimeout(watchdog);
   }, []);
 
+  // overlay 看门狗心跳：告诉 Rust 侧页面仍存活。页面/渲染进程崩溃时心跳停止，
+  // 看门狗超时后会销毁并重建 overlay 窗口（仅 overlay 入口加载本组件）。
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('__TAURI__' in window)) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const beat = async () => {
+      if (stopped) return;
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('overlay_heartbeat');
+      } catch {
+        // 旧版 Rust 未注册该命令时静默
+      }
+      if (!stopped) {
+        timer = window.setTimeout(beat, 2000);
+      }
+    };
+    void beat();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, []);
+
   useEffect(() => {
     const initIdeControl = async () => {
       try {

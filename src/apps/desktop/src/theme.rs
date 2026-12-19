@@ -144,6 +144,40 @@ impl ThemeConfig {
     }
 }
 
+/// 按标准属性创建 overlay 窗口（不做「已存在」判断）。
+///
+/// `open_overlay_force` 与 overlay 看门狗共用，保证意外销毁后重建的窗口
+/// 与首次创建的属性完全一致（透明、无边框、置顶、不抢焦点、不进任务栏）。
+pub fn build_overlay_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    let overlay_url = format!(
+        "{}/main/",
+        ai00_x_core::service::config::server_endpoints::local_web_origin()
+    );
+    let url = tauri::WebviewUrl::External(
+        overlay_url
+            .parse()
+            .map_err(|e| format!("invalid overlay url: {}", e))?,
+    );
+
+    let window = tauri::WebviewWindowBuilder::new(app, "overlay", url)
+        .title(" ")
+        .inner_size(800.0, 600.0)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .resizable(true)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .closable(false)
+        .visible(false)
+        .focused(false)
+        .build()
+        .map_err(|e| format!("build overlay failed: {}", e))?;
+
+    crate::overlay::fit_overlay_to_monitor(&window);
+    Ok(window)
+}
+
 #[tauri::command]
 pub async fn open_overlay_force(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
@@ -160,32 +194,13 @@ pub async fn open_overlay_force(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("overlay") {
         crate::overlay::fit_overlay_to_monitor(&window);
         let _ = window.eval(&reload_js);
-        crate::overlay::spawn_overlay_thread(app);
+        crate::overlay::spawn_overlay_thread(app.clone());
+        crate::overlay::spawn_overlay_watchdog(app);
         Ok(())
     } else {
-        let url = tauri::WebviewUrl::External(
-            overlay_url
-                .parse()
-                .map_err(|e| format!("invalid overlay url: {}", e))?,
-        );
-
-        let window = tauri::WebviewWindowBuilder::new(&app, "overlay", url)
-            .title(" ")
-            .inner_size(800.0, 600.0)
-            .transparent(true)
-            .decorations(false)
-            .shadow(false)
-            .resizable(true)
-            .skip_taskbar(true)
-            .always_on_top(true)
-            .closable(false)
-            .visible(false)
-            .focused(false)
-            .build()
-            .map_err(|e| format!("build overlay failed: {}", e))?;
-
-        crate::overlay::fit_overlay_to_monitor(&window);
-        crate::overlay::spawn_overlay_thread(app);
+        build_overlay_window(&app)?;
+        crate::overlay::spawn_overlay_thread(app.clone());
+        crate::overlay::spawn_overlay_watchdog(app);
         Ok(())
     }
 }

@@ -6,11 +6,17 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
 
+/// 应用是否已进入全量退出清理（看门狗等后台任务据此停止恢复动作）。
+static CLEANUP_DONE: AtomicBool = AtomicBool::new(false);
+
+pub fn is_shutting_down() -> bool {
+    CLEANUP_DONE.load(Ordering::SeqCst)
+}
+
 /// 全量退出：使用统计落盘 → 级联关标准窗口 → underlay 清理 →
 /// 子进程清理（含 dsh sidecar Job Object）→ exit(0)。
 /// 幂等：CLEANUP_DONE 保证只执行一次，重复调用（双路径竞态）静默返回。
 pub fn shutdown_app(app: &tauri::AppHandle) {
-    static CLEANUP_DONE: AtomicBool = AtomicBool::new(false);
     if CLEANUP_DONE
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()

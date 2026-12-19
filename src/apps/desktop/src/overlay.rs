@@ -1,8 +1,8 @@
 use device_query::{DeviceQuery, DeviceState};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
 use tauri::Manager;
 
@@ -46,6 +46,10 @@ pub struct OverlayState {
     pub overlay_thread_running: AtomicBool,
     pub regions_initialized: AtomicBool,
     pub underlay_visible: AtomicBool,
+    /// overlay 页面最近一次心跳（Unix 毫秒；0 = 本次窗口实例尚未上报）。
+    pub last_heartbeat_ms: AtomicU64,
+    /// overlay 看门狗是否已在运行（保证只启动一个）。
+    pub watchdog_running: AtomicBool,
 }
 
 impl Default for OverlayState {
@@ -56,6 +60,8 @@ impl Default for OverlayState {
             overlay_thread_running: AtomicBool::new(false),
             regions_initialized: AtomicBool::new(false),
             underlay_visible: AtomicBool::new(false),
+            last_heartbeat_ms: AtomicU64::new(0),
+            watchdog_running: AtomicBool::new(false),
         }
     }
 }
@@ -67,6 +73,163 @@ pub fn fit_overlay_to_monitor(window: &tauri::WebviewWindow) {
         let _ = window.set_size(tauri::Size::Physical(*size));
         let _ = window.set_position(tauri::Position::Physical(*position));
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// overlay 窗口应始终铺满当前显示器；尺寸/位置漂移（分辨率/DPI 变化、换屏）
+/// 时返回 false，由看门狗重新贴合。
+fn overlay_geometry_matches_monitor(window: &tauri::WebviewWindow) -> bool {
+    let (Ok(pos), Ok(size), Ok(Some(monitor))) = (
+        window.outer_position(),
+        window.outer_size(),
+        window.current_monitor(),
+    ) else {
+        return true;
+    };
+    let mp = monitor.position();
+    let ms = monitor.size();
+    pos.x == mp.x && pos.y == mp.y && size.width == ms.width && size.height == ms.height
+}
+
+/// 重建 overlay 窗口前清空命中区：新页面挂载前保持鼠标穿透，
+/// 避免旧页面残留的命中区吞掉点击。
+fn reset_overlay_penetration(app: &tauri::AppHandle) {
+    let state = app.state::<OverlayState>();
+    if let Ok(mut regions) = state.no_penetrate_regions.try_lock() {
+        regions.clear();
+    }
+    if let Ok(mut last) = state.last_penetrate.try_lock() {
+        *last = None;
+    }
+    state.regions_initialized.store(false, Ordering::SeqCst);
+}
+
+const OVERLAY_WATCHDOG_INTERVAL: Duration = Duration::from_secs(2);
+const OVERLAY_WATCHDOG_RECREATE_COOLDOWN: Duration = Duration::from_secs(3);
+/// 页面每 2s 上报心跳，连续 5 次未上报（>10s）判定为页面卡死/渲染进程异常。
+/// overlay 是全屏置顶透明窗口，webview 卡死时整层会变成黑屏遮住整个桌面，
+/// 因此超时必须压到秒级，不能等几十秒。
+const OVERLAY_HEARTBEAT_STALE_MS: u64 = 10_000;
+const OVERLAY_RESTORE_HEARTBEAT_GRACE: Duration = Duration::from_secs(15);
+/// 看门狗自身单次循环耗时超过该值，视为系统休眠/挂起后恢复（页面定时器与心跳
+/// 同时被暂停），给一个宽限期避免醒来立刻重建 overlay。
+const OVERLAY_SUSPEND_GAP: Duration = Duration::from_secs(8);
+
+/// overlay 窗口看门狗：overlay 是常驻透明置顶层，不显示 = 灵动岛/工灵/歌词/提醒
+/// 全部消失。每 2s 检查一次，异常时自动恢复：
+/// 1. 窗口被销毁/丢失 → 按标准属性重建（新页面挂载后会自行 show_main_window）
+/// 2. 窗口被隐藏/最小化/脱离显示器 → 还原显示并重新贴合当前显示器
+/// 3. 页面心跳超时（webview 渲染进程崩溃/卡死）→ 销毁后重建
+///
+/// 退出流程（`shutdown::shutdown_app`）开始后自动停止，不会在退出时复活窗口。
+pub fn spawn_overlay_watchdog(app: tauri::AppHandle) {
+    let state = app.state::<OverlayState>();
+    if state.watchdog_running.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    tauri::async_runtime::spawn(async move {
+        // 观察到窗口曾经可见后，才把「不可见」当异常：
+        // 初始建窗 .visible(false) → 页面挂载后 show_main_window 是正常流程。
+        let mut seen_visible = false;
+        let mut last_recreate: Option<Instant> = None;
+        let mut heartbeat_grace_until: Option<Instant> = None;
+        let mut last_tick = Instant::now();
+
+        loop {
+            tokio::time::sleep(OVERLAY_WATCHDOG_INTERVAL).await;
+            if crate::shutdown::is_shutting_down() {
+                break;
+            }
+
+            let now = Instant::now();
+            if now.duration_since(last_tick) > OVERLAY_SUSPEND_GAP {
+                heartbeat_grace_until = Some(now + OVERLAY_RESTORE_HEARTBEAT_GRACE);
+            }
+            last_tick = now;
+
+            if let Some(win) = app.get_webview_window("overlay") {
+                let visible = win.is_visible().unwrap_or(true);
+                let minimized = win.is_minimized().unwrap_or(false);
+
+                if visible && !minimized {
+                    seen_visible = true;
+                } else if seen_visible {
+                    log::warn!(
+                        "[overlay-watchdog] overlay window not visible (visible={visible}, minimized={minimized}), restoring"
+                    );
+                    let _ = win.unminimize();
+                    let _ = win.show();
+                    fit_overlay_to_monitor(&win);
+                    // 隐藏期间页面定时器可能被节流，给心跳一个恢复宽限期，
+                    // 避免刚还原就被误判超时重建。
+                    heartbeat_grace_until = Some(Instant::now() + OVERLAY_RESTORE_HEARTBEAT_GRACE);
+                    continue;
+                }
+
+                if seen_visible && !overlay_geometry_matches_monitor(&win) {
+                    log::warn!(
+                        "[overlay-watchdog] overlay geometry drifted from monitor, refitting"
+                    );
+                    fit_overlay_to_monitor(&win);
+                }
+
+                let state = app.state::<OverlayState>();
+                let last = state.last_heartbeat_ms.load(Ordering::SeqCst);
+                let in_grace = heartbeat_grace_until.is_some_and(|until| Instant::now() < until);
+                let stale = last != 0
+                    && !in_grace
+                    && now_ms().saturating_sub(last) > OVERLAY_HEARTBEAT_STALE_MS;
+                if stale
+                    && last_recreate
+                        .is_none_or(|t| t.elapsed() >= OVERLAY_WATCHDOG_RECREATE_COOLDOWN)
+                {
+                    log::warn!(
+                        "[overlay-watchdog] overlay page heartbeat stale ({}ms), recreating window",
+                        now_ms().saturating_sub(last)
+                    );
+                    reset_overlay_penetration(&app);
+                    match win.destroy() {
+                        Ok(()) => {
+                            state.last_heartbeat_ms.store(0, Ordering::SeqCst);
+                            // 销毁成功后下一轮（2s 内）立刻重建，不等冷却。
+                            last_recreate = None;
+                            seen_visible = false;
+                        }
+                        Err(e) => {
+                            log::error!("[overlay-watchdog] destroy overlay failed: {e}");
+                        }
+                    }
+                }
+            } else if last_recreate
+                .is_none_or(|t| t.elapsed() >= OVERLAY_WATCHDOG_RECREATE_COOLDOWN)
+            {
+                last_recreate = Some(Instant::now());
+                log::warn!("[overlay-watchdog] overlay window missing, recreating");
+                let state = app.state::<OverlayState>();
+                state.last_heartbeat_ms.store(0, Ordering::SeqCst);
+                reset_overlay_penetration(&app);
+                match crate::theme::build_overlay_window(&app) {
+                    Ok(_) => {
+                        seen_visible = false;
+                        heartbeat_grace_until = None;
+                        spawn_overlay_thread(app.clone());
+                    }
+                    Err(e) => log::error!("[overlay-watchdog] recreate overlay failed: {e}"),
+                }
+            }
+        }
+
+        app.state::<OverlayState>()
+            .watchdog_running
+            .store(false, Ordering::SeqCst);
+    });
 }
 
 pub fn spawn_overlay_thread(app_handle: tauri::AppHandle) {
@@ -214,6 +377,15 @@ pub fn set_no_penetrate_regions(app: tauri::AppHandle, regions: Vec<Rect>) -> Re
 
 #[tauri::command]
 pub fn init_overlay(app: tauri::AppHandle) -> Result<(), String> {
-    spawn_overlay_thread(app);
+    spawn_overlay_thread(app.clone());
+    spawn_overlay_watchdog(app);
     Ok(())
+}
+
+/// overlay 页面心跳：页面存活时每 5s 上报一次，看门狗据此发现 webview
+/// 渲染进程崩溃/卡死（窗口句柄可能还在，但页面已经不工作）。
+#[tauri::command]
+pub fn overlay_heartbeat(app: tauri::AppHandle) {
+    let state = app.state::<OverlayState>();
+    state.last_heartbeat_ms.store(now_ms(), Ordering::SeqCst);
 }

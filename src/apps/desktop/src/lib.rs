@@ -439,6 +439,13 @@ pub async fn run() {
         })
         .on_window_event({
             move |window, event| {
+                if let tauri::WindowEvent::Destroyed = event {
+                    if window.label() == "overlay" && !shutdown::is_shutting_down() {
+                        log::warn!(
+                            "Overlay window destroyed unexpectedly; overlay watchdog will recreate it"
+                        );
+                    }
+                }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     let label = window.label();
                     if label == "overlay" {
@@ -512,6 +519,7 @@ pub async fn run() {
             winrust::winrust_apply_skin,
             overlay::set_no_penetrate_regions,
             overlay::init_overlay,
+            overlay::overlay_heartbeat,
             underlay::open_underlay_force,
             underlay::close_underlay,
             underlay::is_underlay_open,
