@@ -1709,7 +1709,7 @@ function clearTeacherLessonFails(appId?: string) {
 
 /** 为任务书挑 2 条最相关的教师示范（零额外模型调用，纯本地检索）。 */
 function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, actionHint?: 'read' | 'write' | 'control'): string {
-  const intent = actionHint === 'write' ? 'write' : actionHint === 'read' ? 'read' : inferWindowCliIntent(instruction)
+  const intent = actionHint === 'write' ? 'write' : actionHint === 'control' ? 'control' : actionHint === 'read' ? 'read' : inferWindowCliIntent(instruction)
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
     const spec = app.commands.find(command => command.name === item.command)
@@ -1718,8 +1718,9 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
     if ((item.lastStudentFailAt ?? 0) > (item.lastStudentAt ?? 0)) return false
     // 长期低转化课程不再示范，避免持续误导小模型。
     if (isFlakyTeacherLesson(item)) return false
-    // 写任务只注入写命令示范、读任务不注入写命令示范，避免小模型照抄错类命令。
+    // 写任务只注入写命令示范、控制任务只注入 navigate 示范、读任务不注入写命令示范，避免小模型照抄错类命令。
     if (intent === 'write') return spec.risk === 'write'
+    if (intent === 'control') return spec.risk === 'navigate'
     if (intent === 'read') return spec.risk !== 'write'
     return true
   })
@@ -3481,15 +3482,17 @@ function teacherMatchText(text: string, freeText: boolean): string {
  * 示范的规范会话名或口令写法出现在指令/话题上下文里；无会话参数的命令要求关键词重合）。
  * 命中后本轮可先交给本地小模型复用；失败仍会自动交回远端接管并复盘加固脚本。
  */
-function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, context = '', mode: 'read' | 'write' = 'read', looseInspect = false): TeacherLesson | undefined {
+function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, context = '', mode: 'read' | 'write' | 'control' = 'read', looseInspect = false): TeacherLesson | undefined {
   // 写命令脚本按设计不跑自测（app.verified 可能为 false），但教师卡只在远端验收成功后登记，
   // 因此以「同应用/同命令教师卡存在」为准，写操作仍由审批门把关。
+  // control（点击/滚动类导航任务）只复用 risk=navigate 的教师课程，避免被通用 inspect 只读课程抢走。
+  const riskAllowed = (risk: string) =>
+    mode === 'write' ? risk === 'write' : mode === 'control' ? risk === 'navigate' : risk !== 'write'
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec) return false
-    // 写任务只复用写命令课程，读任务只复用只读/导航课程，避免错类命令。
-    return mode === 'write' ? spec.risk === 'write' : spec.risk !== 'write'
+    return riskAllowed(spec.risk)
   })
   if (!lessons.length) return undefined
   const haystack = canonicalEvidence(`${instruction}\n${context}`)
@@ -3500,7 +3503,7 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   let best: { lesson: TeacherLesson; score: number } | undefined
   for (const lesson of lessons) {
     const spec = app.commands.find(item => item.name === lesson.command)
-    if (!spec || (mode === 'write' ? spec.risk !== 'write' : spec.risk === 'write')) continue
+    if (!spec || !riskAllowed(spec.risk)) continue
     // 最近一次本地复用失败（晚于最近成功）：先交远端接管；待远端重新教/加固写入示范卡后再自动接手。
     if ((lesson.lastStudentFailAt ?? 0) > (lesson.lastStudentAt ?? 0)) continue
     // 累计失败 ≥3 且成功率 <1/3 的课程不再自动切本地（脚本加固保存会把 studentFails 清零重新给机会）。
@@ -3526,7 +3529,7 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     // 通用 inspect 是「按应用教一次」的只读课程：当目标窗口已确定（looseInspect=true：本地路由/
     // 任务书/快速验收，而不是按文本遍历应用的快速路由）时，任何同应用只读任务都可复用该课程的
     // query，不再要求与最初那句示范的关键词重合；否则换一种问法就会匹配失败重新探索。
-    const looseInspectHit = looseInspect && mode !== 'write' && lesson.command === 'inspect'
+    const looseInspectHit = looseInspect && mode === 'read' && lesson.command === 'inspect'
     if (!looseInspectHit && (names.length > 0 ? !nameHit : !(overlap >= 2 || (shortTask && contextOverlap >= 2)))) continue
     // 当前指令带示范之外的额外约束（指定发送者/数量/操作内容等）时，不要拿旧课程硬套；
     // 短追问（关键词很少，如「再看一下」）依赖上下文沿用示范，不做此项收紧。
@@ -3554,7 +3557,7 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
 export function matchDesktopTeacherLesson(
   text: string,
   context = '',
-  mode: 'read' | 'write' = 'read',
+  mode: 'read' | 'write' | 'control' = 'read',
 ): { appId: string; appName: string; command: string } | undefined {
   const trimmed = (text ?? '').trim()
   if (!trimmed) return undefined
@@ -3616,11 +3619,13 @@ async function resolveIslandCuaModel(
       // 按 JEV action 选择同类教师卡：读任务用只读/导航课程，写任务用已验证写命令课程
       // （写命令仍必须经过用户审批，审批通知展示实际 chat/text 参数；本地失败会暂停课程并交远端接管）。
       // JEV action 有值时以它为准；缺失/低置信时退回指令意图，写指令不会误匹配只读 inspect 课程。
-      const teacherMode = cuaAction === 'write'
+      const teacherMode: 'read' | 'write' | 'control' = cuaAction === 'write'
         ? 'write'
-        : cuaAction === 'read'
-          ? 'read'
-          : inferWindowCliIntent(instruction) === 'write' ? 'write' : 'read'
+        : cuaAction === 'control'
+          ? 'control'
+          : cuaAction === 'read'
+            ? 'read'
+            : inferWindowCliIntent(instruction) === 'write' ? 'write' : 'read'
       const lesson = cliApp ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext, teacherMode, true) : undefined
       // 新课程允许小模型试一次；失败会记入教师卡暂停自动接手，直到远端加固/优化脚本保存后解除。
       if (cliApp && lesson) {
@@ -4391,11 +4396,13 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const cliIntentHint = jevAction === 'read' ? 'read' : jevAction === 'write' ? 'write' : undefined
   // 教师卡命中当前任务时，推荐命令优先取教师示范里的已验证命令（避免按词面猜错命令）。
   // JEV action 头判为写任务时跳过只读/导航教师示范，避免把读命令推荐给写任务。
-  const teacherMode = jevAction === 'write'
+  const teacherMode: 'read' | 'write' | 'control' = jevAction === 'write'
     ? 'write'
-    : jevAction === 'read'
-      ? 'read'
-      : inferWindowCliIntent(text) === 'write' ? 'write' : 'read'
+    : jevAction === 'control'
+      ? 'control'
+      : jevAction === 'read'
+        ? 'read'
+        : inferWindowCliIntent(text) === 'write' ? 'write' : 'read'
   const matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, recentTopicContext, teacherMode, true) : undefined
   const windowCliNote = formatWindowCliNote(
     context.processName,

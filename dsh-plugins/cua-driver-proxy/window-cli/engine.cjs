@@ -529,9 +529,13 @@ function matchWindowApp(apps, windowAppName, windowTitle) {
     const identity = windowTitleIdentity(windowTitle)
     if (!identity) return null
     const expectedId = expectedSharedHostAppId(name, identity)
+    const sameHost = app => app.processes.some(proc => proc === name || proc.replace(/\.exe$/i, '') === bare)
+    // 标题哈希精确 id 优先，旧版遗留 id（如 calculator-display）仅作兼容回退。
     for (const app of apps.values()) {
-      if (!app.processes.some(proc => proc === name || proc.replace(/\.exe$/i, '') === bare)) continue
-      if (app.id === expectedId || sharedHostAppMatchesTitle(app, identity)) return app
+      if (sameHost(app) && app.id === expectedId) return app
+    }
+    for (const app of apps.values()) {
+      if (sameHost(app) && sharedHostAppMatchesTitle(app, identity)) return app
     }
     return null
   }
@@ -761,12 +765,12 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     if (sharedHost) {
       // 共用宿主（ApplicationFrameHost）不能按进程复用旧脚本：按窗口标题隔离到独立 app id，
       // 忽略模型从旧注册表里误带的其它 UWP 应用 id，避免把设置脚本写进计算器脚本。
+      // 必须固定落到 expectedId（applicationframehost-<hash>），不能沿用 calculator-display
+      // 这类旧版遗留 id，否则前端按标题哈希找不到脚本、无法登记教师卡/按命令审批。
       if (!windowApp) throw new WindowCliError('共用宿主窗口缺少标题，无法隔离窗口 CLI 应用（请提供 pid/window_id 对应的窗口标题）')
       const expectedId = expectedSharedHostAppId(processName, windowApp)
-      base = [...apps.values()].find(item =>
-        item.processes.some(proc => normalize(proc) === processName)
-        && (item.id === expectedId || sharedHostAppMatchesTitle(item, windowApp))) || null
-      id = base?.id || expectedId
+      base = [...apps.values()].find(item => item.id === expectedId) || null
+      id = expectedId
     } else {
       // 同一窗口进程只保留一个 CLI 应用：优先复用按进程匹配到的已有应用 id，
       // 避免多个应用匹配同一进程导致后续调用/任务书指向旧脚本。
@@ -1628,6 +1632,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       'ctx.callTool(name, args) calls cua-driver with pid/window_id auto-injected; allowed tools: get_window_state, verify_state, list_windows, list_apps, bring_to_front, click, double_click, right_click, set_value, type_text, press_key, hotkey, scroll, drag, move_cursor. get_window_state results are sanitized (conversation-list previews removed, titles kept). If the target window is minimized/offscreen (blank tree), get_window_state automatically calls bring_to_front once and re-reads.',
       'Tree helpers: ctx.readTree(opts) calls get_window_state (screenshot-free, defaults max_elements 1600/max_depth 34); ctx.parseTree(text) -> {all, snapshotId, partial} nodes with fields index/role/name/value/id/selected/actions/indent. Node.value is the control current value (e.g. an editor Document body) — read node.value, do NOT regex node.name for value=...; node.actions lists supported actions like set_value/invoke. ctx.tokenOf(node, snapshotId); ctx.findPaneRange(tree, paneName); ctx.sleep(ms) waits up to 3000ms.',
       'EDITOR / TEXT-FIELD WRITE EXAMPLE (Notepad, Word, text fields): read ctx.readTree({query:"文本编辑器"}) (or without query), find the node with role "Document"/"Edit" and actions containing set_value, call ctx.callTool("set_value",{element_token:ctx.tokenOf(node,tree.snapshotId),value:text}), then read back with ctx.readTree({query:text,fresh:true}) and verify node.value===text (or the returned tree contains the text) before returning a compact confirmation. Prefer set_value over hotkey/type_text for document controls; if set_value is rejected, fall back to bring_to_front + click the editor + hotkey ctrl+a + type_text({delivery_mode:"foreground"}) and read back. Do not hardcode stale text.',
+      'CLICK / NAVIGATION EXAMPLE (buttons, tabs, menu items / 清除、确定、标签页等；此类脚本 risk 用 "navigate")：const tree = ctx.parseTree(await ctx.readTree({query:"清除"})); const node = tree.all.find(n => /清除/.test(n.name || "") && (n.role === "Button" || (n.actions || []).includes("invoke") || (n.actions || []).includes("click"))); if (!node) throw new Error("未找到「清除」按钮"); await ctx.callTool("click", { element_token: ctx.tokenOf(node, tree.snapshotId) }); const after = await ctx.readTree({query:"显示", fresh:true}); return String(after).split("\\n").filter(line => /Text |Button /.test(line)).slice(0, 6).join("\\n"); 必须用 ctx.tokenOf(node, tree.snapshotId) 取 token，禁止从 get_window_state 文本正则/拼接 element_token（会产生 undefined:18 无效 token 导致调用失败）；纯点击/滚动脚本不要声明 risk:"write"（否则无谓触发审批），只有输入/发送/按键修改类才用 "write"。',
       'HIGH-LEVEL HELPERS (USE THESE — do not hand-write filters): ctx.openConversation(chat, {listPane?, messagePane?}) safely opens a conversation (skips clicking when already open, verifies the message pane appears, and returns an OBJECT {ok, matched, snapshot, alreadyOpen} — never stringify it; clicking an already-active QQ conversation toggles the right panel closed); ctx.paneMessages(paneName, {limit=10}) returns the deepest text/image rows of a pane (`sender：text`, badges excluded) and reuses the snapshot just read by openConversation in the same command (1 tree read total when the chat is already open); ctx.paneLines(paneName, {limit=20, skip?}) returns tail text lines of a pane; ctx.sendChatMessage(chat, text, opts) one-step sends a message (accepts the same {listPane?, messagePane?, sendLabel?} opts; opens chat, focuses input before the Send button, foreground type_text, clicks send, reads back the message pane and returns compact confirmation or {isError}); ctx.clickText(text, {pane?, expectPane?}) single-clicks the nearest clickable ancestor and skips if already open. Missing panes report available pane names.',
       'PANE NAMES ARE APP-SPECIFIC: defaults "会话列表"/"消息列表" are QQ-only. For any other app (WeChat etc.) inspect the window/panes first and pass the real pane names explicitly via {listPane, messagePane}; never assume QQ defaults. If the target window has no conversation list / input area (e.g. a WeChat article or embedded-browser window), do NOT save or run a chat script — stop and report that the target window is not the chat main window.',
       'OUTPUT CONTRACT: return ONLY compact target text (for a chat: the target message lines, usually <800 chars; mention [图片]/[表情] placeholders). Raw UIA tree output (5+ lines like `- [12] Text "..."`) is REJECTED at runtime, and whole trees/unrelated conversations trigger upstream content inspection 400 errors. Results are capped at 2600 chars (head+tail kept).',
