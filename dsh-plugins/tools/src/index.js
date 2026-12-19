@@ -3956,11 +3956,12 @@ function apply(ctx, config) {
 
   // 桌面 CUA 工具（cua-driver-proxy MCP）默认不经过 DSH 审批流；在 pre-execute 统一发起 ask，
   // 交给宿主灵动岛按命令风险分级：只读/导航自动放行，写命令/敏感视觉输入弹出确认卡片。
+  // inspect 也必须经过审批流：灵动岛本地小模型模式要靠这一步拿到调用参数，执行
+  // 「教师卡只允许一次只读 inspect」的硬约束（否则本地模型会连续试探多次）。
   ctx.on("tools/pre-execute", (exec, next) => {
     const tool = String(exec?.name ?? "");
     if (/(?:^|__)window_cli$/i.test(tool)) {
       const command = String(exec?.arguments?.command ?? "").trim().toLowerCase();
-      if (command === "inspect") return next();
       return Promise.resolve({ kind: "ask", reason: `窗口 CLI 命令：${command || "未知"}` });
     }
     if (/(?:^|__)window_vision$/i.test(tool)) {

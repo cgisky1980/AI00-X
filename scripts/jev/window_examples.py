@@ -500,6 +500,43 @@ def examples() -> list[dict]:
         "帮我翻一下当前窗口的下一页", "把现在这个窗口放大一点", "把这个窗口关掉",
     ], cua_action="control")
 
+    # ---------------- app content read / note write (generic, non-chat) ----------------
+    # 实测「看看记事本里现在写了什么」route 仅 0.866 被当成闲聊；补齐「点名应用 + 看内容」句式，
+    # 以及便笺/写字板等轻量编辑器的写入句式，避免 action 头把写入误判成 control。
+    note_apps_train = [("记事本",), ("便笺",), ("写字板",), ("Word",), ("WPS文字",),
+                       ("计算器",), ("终端",), ("命令提示符",), ("Chrome",), ("文件资源管理器",)]
+    note_apps_cal = [("Notepad++",), ("Typora",), ("OneNote",), ("文本编辑器",)]
+    _family(result, "app-read", "train", [
+        "看看{app}里现在写了什么",
+        "看看{app}里写了什么",
+        "{app}里现在写了什么",
+        "帮我看看{app}里面有什么内容",
+        "读一下{app}的正文",
+        "读一下{app}里显示的内容",
+        "在{app}里看看现在写的什么",
+        "看看{app}窗口里现在写着什么",
+        "帮我读读{app}里现在显示的内容",
+        "{app}窗口里显示的是什么",
+    ], note_apps_train, cua_action="read")
+    _family(result, "app-read", "calibration", [
+        "看看{app}里现在的内容是什么",
+        "读一下{app}窗口里显示的文字",
+        "帮我看看{app}里写着什么",
+    ], note_apps_cal, cua_action="read")
+    _family(result, "note-write", "train", [
+        "在{app}里写几个字",
+        "在{app}里写一句话",
+        "在{app}里写测试",
+        "在{app}里写一段测试文字",
+        "在{app}里输入一句话",
+        "在{app}里打几个字",
+        "在{app}里写点东西",
+    ], note_apps_train, cua_action="write")
+    _family(result, "note-write", "calibration", [
+        "在{app}里写两行字",
+        "在{app}里输入一小段文字",
+    ], note_apps_cal, cua_action="write")
+
     # ---------------- hard negatives ----------------
     chat_howto_train = [("QQ",), ("微信",), ("钉钉",), ("飞书",), ("企业微信",)]
     chat_howto_cal = [("Telegram",), ("Slack",)]
