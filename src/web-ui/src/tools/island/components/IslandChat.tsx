@@ -2011,7 +2011,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 跳过远端决策模型往返（对齐 Skydive 的本地 System One 路由）。
       if (!decision && !answering && !pending) {
         const routeStarted = performance.now()
-        const teacherHit = matchDesktopTeacherLesson(text)
+        // 短追问（「再看一下」）用话题时间线上一条真实用户消息做上下文匹配，沿用上一轮已教的窗口任务；
+        // 不能用筛选过的 history（会跳过短消息，残留更早的窗口任务导致误触发）。
+        const topicUsers = (useIslandTopicStore.getState().getTopic(turn.topicId)?.messages ?? [])
+          .filter(item => item.role === 'user')
+        const previousUserText = topicUsers.length >= 2 ? (topicUsers.at(-2)?.text ?? '') : ''
+        const teacherHit = matchDesktopTeacherLesson(text, previousUserText)
         if (teacherHit) {
           noteDecisionLatency(performance.now() - routeStarted)
           decision = { kind: 'desktop', steps: [] }

@@ -3008,8 +3008,11 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     const extraCurrent = taskKeywords.filter(token => !hitKeyword(lessonKeywords, token))
     const extraLesson = lessonKeywords.filter(token => !hitKeyword(taskKeywords, token))
     if (taskKeywords.length >= 4 && extraCurrent.length + extraLesson.length > 3) continue
-    const score = (nameHit ? 10 : 0) + overlap
-      + Math.min(1, (lesson.studentHits ?? 0) * 0.5) + Math.min(1, lesson.uses / 10)
+    // 短追问（如「再看一下」）优先最近用过的示范，重复上一轮的命令；完整任务按命中/使用/学生成功加权。
+    const score = taskKeywords.length < 4
+      ? Math.max(lesson.lastStudentAt ?? 0, lesson.updatedAt ?? 0)
+      : (nameHit ? 10 : 0) + overlap
+        + Math.min(1, (lesson.studentHits ?? 0) * 0.5) + Math.min(1, lesson.uses / 10)
     if (!best || score > best.score) best = { lesson, score }
   }
   return best?.lesson
@@ -3019,12 +3022,12 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
  * 路由快速通道：文本是否强匹配某个已自测窗口脚本的教师示范（只读/导航任务）。
  * 命中时可直接按桌面操作路由，省去一次远端决策模型往返（Skydive 式本地快速路由）。
  */
-export function matchDesktopTeacherLesson(text: string): { appId: string; appName: string; command: string } | undefined {
+export function matchDesktopTeacherLesson(text: string, context = ''): { appId: string; appName: string; command: string } | undefined {
   const trimmed = (text ?? '').trim()
   if (!trimmed) return undefined
   for (const app of listWindowCliApps()) {
     if (!app.verified) continue
-    const lesson = findTeacherLessonForTask(app, trimmed)
+    const lesson = findTeacherLessonForTask(app, trimmed, context)
     if (lesson) return { appId: app.id, appName: app.name, command: lesson.command }
   }
   return undefined
