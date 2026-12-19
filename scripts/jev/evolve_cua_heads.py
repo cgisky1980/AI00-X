@@ -346,15 +346,18 @@ def auto_evolve(args) -> None:
         print(f"auto: telemetry not found: {telemetry}", flush=True)
     previous_rows = _read_jsonl(SAMPLES_FILE) if SAMPLES_FILE.is_file() else []
     merged = _dedup(previous_rows + fresh_rows)
-    new_count = max(0, len(merged) - len(previous_rows))
-    if merged:
-        _write_jsonl(SAMPLES_FILE, merged)
     now = datetime.now(timezone.utc).isoformat()
     state = json.loads(STATE_FILE.read_text(encoding="utf-8")) if STATE_FILE.is_file() else {}
-    state.update(last_check=now, sample_count=len(merged), last_new=new_count)
-    print(f"auto samples total={len(merged)} new={new_count} min_new={args.min_new}", flush=True)
+    # 按「距上次训练的累计新增样本」计数：定时任务每 6 小时跑一次，
+    # 不能让未达阈值的样本在下一次检查时被当成旧样本清零，否则永远攒不够。
+    trained_count = min(len(merged), max(0, int(state.get("trained_sample_count", 0) or 0)))
+    new_count = max(0, len(merged) - trained_count)
+    if merged:
+        _write_jsonl(SAMPLES_FILE, merged)
+    state.update(last_check=now, sample_count=len(merged), last_new=new_count, untrained_samples=new_count)
+    print(f"auto samples total={len(merged)} trained={trained_count} new={new_count} min_new={args.min_new}", flush=True)
     if new_count < args.min_new and not args.force:
-        state["last_skipped"] = f"new={new_count} < min_new={args.min_new}"
+        state["last_skipped"] = f"new={new_count} < min_new={args.min_new} (total={len(merged)}, trained={trained_count})"
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
         STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         print("auto: not enough new verified samples; skip training", flush=True)
@@ -383,7 +386,8 @@ def auto_evolve(args) -> None:
             print(f"auto install blocked: {blocked}", flush=True)
     elif not all(gates.values()):
         print("auto: gates failed; candidate kept, production unchanged", flush=True)
-    state.update(last_trained=now, last_version=version, last_gates=gates)
+    state.update(last_trained=now, last_version=version, last_gates=gates,
+                 trained_sample_count=len(merged), untrained_samples=0)
     if installed:
         state.update(installed_version=installed, installed_at=now)
         state.pop("last_install_blocked", None)
