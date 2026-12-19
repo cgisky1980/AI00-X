@@ -261,6 +261,47 @@ interface TraceCallSample {
   windowCliHeader?: string
 }
 
+/**
+ * 修复本地 1.7B 偶发的原生工具调用标记泄漏：command 字段里混入
+ * `<arg_key>query</arg_key><arg_value>显示</arg_value>` 或
+ * `<arg_key>args</arg_key><arg_value>{"query":...}</arg_value>`（实测计算器/记事本读取各一次）。
+ * 还原成纯命令名 + 合并后的 args；正常格式原样返回。
+ */
+function normalizeWindowCliCallArgs(rawArgs: Record<string, unknown>): { command: string; args: Record<string, unknown> } {
+  const rawCommand = typeof rawArgs?.command === 'string' ? rawArgs.command.trim() : ''
+  let inner: Record<string, unknown> = {}
+  if (rawArgs?.args && typeof rawArgs.args === 'object' && !Array.isArray(rawArgs.args)) {
+    inner = { ...(rawArgs.args as Record<string, unknown>) }
+  } else if (typeof rawArgs?.args === 'string') {
+    try {
+      const parsed = JSON.parse(rawArgs.args)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) inner = parsed as Record<string, unknown>
+    } catch {
+      inner = {}
+    }
+  }
+  if (!rawCommand || !rawCommand.includes('<')) return { command: rawCommand, args: inner }
+  const pure = rawCommand.split('<', 1)[0].trim()
+  if (!pure) return { command: rawCommand, args: inner }
+  for (const match of rawCommand.matchAll(/<arg_key>\s*([\s\S]*?)\s*<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/gi)) {
+    const key = match[1].trim()
+    const value = match[2].trim()
+    if (!key) continue
+    const lower = key.toLowerCase()
+    if (lower === 'args' || lower === 'arguments') {
+      try {
+        const parsed = JSON.parse(value)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) inner = { ...(parsed as Record<string, unknown>), ...inner }
+      } catch {
+        // 非 JSON 的 args 值忽略，保留原有参数。
+      }
+    } else if (!(key in inner)) {
+      inner[key] = value
+    }
+  }
+  return { command: pure, args: inner }
+}
+
 /** 把 window_cli 调用压成脱敏摘要：命令名 + 参数（文本类参数替换为 <文本>，不记录输入原文）。 */
 function summarizeWindowCliCall(name: string, args: Record<string, unknown>): string {
   if (/window_cli_save_script$/i.test(name)) {
@@ -334,11 +375,10 @@ function sampleAction(trace: ExecutionTrace, tool: string, args: Record<string, 
     sample.windowCli = summarizeWindowCliCall(name, args)
   }
   if (name === 'window_cli') {
-    const command = typeof args.command === 'string' ? args.command.trim() : ''
+    const normalized = normalizeWindowCliCallArgs(args)
+    const command = normalized.command
     if (command) sample.windowCliCommand = command
-    const inner = args.args && typeof args.args === 'object' && !Array.isArray(args.args)
-      ? args.args as Record<string, unknown>
-      : {}
+    const inner = normalized.args
     const sanitized: Record<string, string | number | boolean> = {}
     for (const [key, value] of Object.entries(inner)) {
       if (typeof value === 'number' || typeof value === 'boolean') sanitized[key] = value
@@ -2726,6 +2766,14 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         if (reasonCommand && reasonCommand !== '未知') args = { ...args, command: reasonCommand }
       }
     }
+    // 修复 1.7B 偶发的原生工具调用标记泄漏（command 里混入 <arg_key>…</arg_key><arg_value>…</arg_value>）：
+    // 审批分级、教师课程校验与轨迹采样统一使用修复后的纯命令名与 args。
+    const normalizedCli = /(?:^|__)window_cli$/i.test(frame.toolName)
+      ? normalizeWindowCliCallArgs(args)
+      : undefined
+    const approvalArgs = normalizedCli
+      ? { ...args, command: normalizedCli.command, args: normalizedCli.args }
+      : args
     // 本地小模型只允许调用任务书列出的窗口 CLI 命令：禁止写脚本（会覆盖已验证脚本）、禁止 inspect/未知命令（会陷入探索循环）。
     if (trace?.localTextOnly) {
       if (/(?:^|__)window_vision$/i.test(frame.toolName)) {
@@ -2739,9 +2787,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         return
       }
       if (/(?:^|__)window_cli$/i.test(frame.toolName)) {
-        const localCommand = typeof (args as { command?: unknown })?.command === 'string'
-          ? (args as { command: string }).command.trim().toLowerCase()
-          : ''
+        const localCommand = normalizedCli ? normalizedCli.command.toLowerCase() : ''
         if (!localCommand) {
           void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
           void dshSession.prompt(sessionId, '无法确认这次 window_cli 调用的命令：本地小模型模式只允许调用任务书列出的命令一次；拿不到结果就停止并说明卡点，交远端模型接管。', { mode: 'steer' }).catch(() => {})
@@ -2749,9 +2795,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         }
         // 通用 inspect 教师卡参数：可能用 query（浏览器等）或 pane（文件资源管理器等）定位，两者都认；
         // 同一应用可教过多条 inspect 课程（不同 query/pane），都放行但最多调用 min(2, 课程数) 次防探索循环。
-        const inner = args?.args && typeof args.args === 'object' && !Array.isArray(args.args)
-          ? args.args as Record<string, unknown>
-          : {}
+        const inner = normalizedCli?.args ?? {}
         const inspectQuery = typeof inner.query === 'string' ? inner.query.trim() : ''
         const inspectPane = typeof inner.pane === 'string' ? inner.pane.trim() : ''
         const taught = trace.teacherInspectQueries ?? []
@@ -2838,7 +2882,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     // 参数帧迟到时不能按「空命令 = 只读」自动放行，宁可请人确认一次。
     const decision = missingCommand
       ? { required: true, reason: '窗口 CLI 命令参数未就绪，请确认' }
-      : requiresApproval(frame.toolName, args, frame.reason)
+      : requiresApproval(frame.toolName, approvalArgs, frame.reason)
     if (decision.required) {
       clearTimeout(trace?.timer)
       pauseCalls(trace)

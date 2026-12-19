@@ -1041,8 +1041,44 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     return { text: savedText, app: id, command: 'save-script' }
   }
 
+  // 本地小模型偶发把原生工具调用模板标记混进 command（实测 `inspect<arg_key>query</arg_key><arg_value>显示`
+  // 与 `inspect<arg_key>args</arg_key><arg_value>{"query":...}</arg_value>`）：还原成纯命令名与合并后的 args，
+  // 保证审批通过后引擎能真正执行修复后的调用，而不是报「没有命令」后整轮回退远端。
+  function repairToolSyntaxParams(rawParams) {
+    const raw = rawParams && typeof rawParams === 'object' ? rawParams : {}
+    if (typeof raw.command !== 'string' || !raw.command.includes('<')) return raw
+    const pure = raw.command.split('<', 1)[0].trim()
+    if (!pure) return raw
+    let args = raw.args && typeof raw.args === 'object' && !Array.isArray(raw.args) ? { ...raw.args } : {}
+    if (typeof raw.args === 'string') {
+      try {
+        const parsed = JSON.parse(raw.args)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed
+      } catch {
+        // 非 JSON 参数字符串忽略，按空对象处理。
+      }
+    }
+    for (const match of raw.command.matchAll(/<arg_key>\s*([\s\S]*?)\s*<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/gi)) {
+      const key = match[1].trim()
+      const value = match[2].trim()
+      if (!key) continue
+      const lower = key.toLowerCase()
+      if (lower === 'args' || lower === 'arguments') {
+        try {
+          const parsed = JSON.parse(value)
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = { ...parsed, ...args }
+        } catch {
+          // 非 JSON 的 args 值忽略。
+        }
+      } else if (!(key in args)) {
+        args[key] = value
+      }
+    }
+    return { ...raw, command: pure, args }
+  }
+
   async function run(params) {
-    const request = params && typeof params === 'object' ? params : {}
+    const request = repairToolSyntaxParams(params)
     const wantedCommand = typeof request.command === 'string' ? request.command.trim() : ''
     if (!wantedCommand) throw new WindowCliError(`缺少 command 参数（已注册应用：${appListText()}）`)
     if (wantedCommand === 'inspect') {
