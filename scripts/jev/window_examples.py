@@ -38,7 +38,7 @@ def examples() -> list[dict]:
     result: list[dict] = []
 
     # ---------------- chat apps (one category among many) ----------------
-    chat_apps_train = ("QQ", "微信", "钉钉", "飞书", "企业微信", "TIM", "Discord")
+    chat_apps_train = ("QQ", "微信", "钉钉", "飞书", "企业微信", "TIM", "Discord", "Skype", "WhatsApp")
     chat_groups_train = ("RWKV技术研发群", "项目讨论群", "客服工作群")
     chat_apps_cal = ("Telegram", "Slack")
     chat_groups_cal = ("设计评审群", "客户沟通群")
@@ -57,6 +57,8 @@ def examples() -> list[dict]:
         "帮我翻一下{app}中{chat}的聊天记录",
         "{app}的{chat}里有人说话吗，去看看",
         "到{app}里扫一眼{chat}最近的消息",
+        "麻烦翻一下{app}里{chat}的历史消息",
+        "帮我读读{app}里{chat}今天的消息",
     ], [(a, g) for a in chat_apps_train for g in chat_groups_train],
         cua_action="read", keys=("app", "chat"))
     _family(result, "chat-read", "calibration", [
@@ -78,6 +80,9 @@ def examples() -> list[dict]:
         "去{app}找找{chat}里{sender}说了什么",
         "在{app}的{chat}里看看{sender}最近回复没有",
         "到{app}查查{chat}里{sender}的发言记录",
+        "在{app}里查查{chat}里{sender}最近说过话没有",
+        "到{app}翻翻{chat}里{sender}发过什么",
+        "在{app}的{chat}里找找{sender}回过什么",
     ], [(a, c, s) for a, c in (("QQ", "RWKV技术研发群"), ("微信", "项目讨论群"),
                                ("钉钉", "客服工作群"), ("飞书", "产品体验群"),
                                ("企业微信", "同学群"))
@@ -115,7 +120,7 @@ def examples() -> list[dict]:
         cua_action="write", keys=("app", "chat", "sender"))
 
     # ---------------- browser ----------------
-    browser_train = [("Chrome",), ("Edge",), ("浏览器",), ("夸克浏览器",)]
+    browser_train = [("Chrome",), ("Edge",), ("浏览器",), ("夸克浏览器",), ("Opera",), ("QQ浏览器",)]
     browser_cal = [("Firefox",), ("360浏览器",)]
     _family(result, "browser-read", "train", [
         "帮我看看{app}当前标签页的标题是什么",
@@ -152,7 +157,7 @@ def examples() -> list[dict]:
     ], browser_cal, cua_action="control")
 
     # ---------------- file manager ----------------
-    folder_train = [("下载文件夹",), ("桌面文件夹",), ("D盘目录",), ("文档文件夹",)]
+    folder_train = [("下载文件夹",), ("桌面文件夹",), ("D盘目录",), ("文档文件夹",), ("视频文件夹",), ("F盘目录",)]
     folder_cal = [("图片文件夹",), ("E盘目录",), ("临时文件夹",)]
     _family(result, "file-read", "train", [
         "在文件资源管理器里打开{folder}看看里面有什么",
@@ -179,11 +184,12 @@ def examples() -> list[dict]:
     ], folder_cal, cua_action="control", keys=("folder",))
 
     # ---------------- office documents ----------------
-    word_train, word_cal = [("Word",), ("WPS文字",)], [("LibreOffice Writer",)]
+    word_train, word_cal = [("Word",), ("WPS文字",), ("写字板",), ("OnlyOffice 文档",)], [("LibreOffice Writer",)]
     _family(result, "doc-read", "train", [
         "看看{app}里这份文档的第三段写了什么",
         "在{app}里读一下最后一页的内容",
         "打开{app}看看这份合同的截止日期",
+        "在{app}里读一下这段文字说了什么",
     ], word_train, cua_action="read")
     _family(result, "doc-read", "calibration", [
         "在{app}里看看文档开头写了什么",
@@ -195,6 +201,7 @@ def examples() -> list[dict]:
         "在{app}里把标题字号调大",
         "在{app}里把最后一段替换成新的结尾",
         "在{app}里给这份报告补上落款",
+        "在{app}里写一段话加到文档末尾",
     ], word_train, cua_action="write")
     _family(result, "doc-write", "calibration", [
         "在{app}里给这份文档加上页脚",
@@ -209,7 +216,7 @@ def examples() -> list[dict]:
         "在{app}里新建一份空白文档",
     ], word_cal, cua_action="control")
 
-    sheet_train, sheet_cal = [("Excel",), ("WPS表格",)], [("LibreOffice Calc",)]
+    sheet_train, sheet_cal = [("Excel",), ("WPS表格",), ("OnlyOffice 表格",), ("腾讯文档表格",)], [("LibreOffice Calc",)]
     _family(result, "sheet-read", "train", [
         "在{app}里看看B列第三行的数值",
         "看看{app}表格里合计是多少",
@@ -239,7 +246,7 @@ def examples() -> list[dict]:
         "在{app}里把第三列隐藏掉",
     ], sheet_cal, cua_action="control")
 
-    slide_train, slide_cal = [("PowerPoint",), ("WPS演示",)], [("LibreOffice Impress",)]
+    slide_train, slide_cal = [("PowerPoint",), ("WPS演示",), ("OnlyOffice 演示",)], [("LibreOffice Impress",)]
     _family(result, "slide-read", "train", [
         "看看{app}里第二页幻灯片写了什么",
         "在{app}里读一下最后一页的备注",
@@ -264,7 +271,7 @@ def examples() -> list[dict]:
         "用{app}打开昨天做的演示文稿",
     ], slide_cal, cua_action="control")
 
-    pdf_train, pdf_cal = [("PDF阅读器",), ("Adobe Acrobat",)], [("福昕阅读器",)]
+    pdf_train, pdf_cal = [("PDF阅读器",), ("Adobe Acrobat",), ("SumatraPDF",), ("极速PDF阅读器",)], [("福昕阅读器",)]
     _family(result, "pdf-read", "train", [
         "在{app}里翻到第五页看看条款",
         "用{app}看看这份报告的目录",
@@ -284,11 +291,12 @@ def examples() -> list[dict]:
     ], pdf_cal, cua_action="control")
 
     # ---------------- media / mail / calendar / terminal / IDE ----------------
-    player_train = [("播放器",), ("PotPlayer",), ("VLC",), ("网易云音乐",)]
+    player_train = [("播放器",), ("PotPlayer",), ("VLC",), ("网易云音乐",), ("QQ音乐",), ("酷狗音乐",), ("foobar2000",), ("迅雷影音",)]
     player_cal = [("MPV",), ("Windows Media Player",)]
     _family(result, "player-read", "train", [
         "看看{app}现在播放的是哪首歌",
         "在{app}里看一下播放列表里有什么",
+        "看看{app}里正在播放的是哪个视频",
     ], player_train, cua_action="read")
     _family(result, "player-read", "calibration", [
         "看看{app}里正在放的视频叫什么",
@@ -312,7 +320,7 @@ def examples() -> list[dict]:
         "用{app}打开桌面上的那个视频",
     ], player_cal, cua_action="control")
 
-    photo_train, photo_cal = [("照片",), ("画图",)], [("看图王",), ("IrfanView",)]
+    photo_train, photo_cal = [("照片",), ("画图",), ("光影看图",), ("Honeyview",)], [("看图王",), ("IrfanView",)]
     _family(result, "photo-read", "train", [
         "在{app}里看看这张图的尺寸是多少",
     ], photo_train, cua_action="read")
@@ -337,7 +345,7 @@ def examples() -> list[dict]:
         "在{app}里把图片裁剪一下",
     ], photo_cal, cua_action="control")
 
-    mail_train = [("Outlook",), ("Foxmail",), ("邮件",)]
+    mail_train = [("Outlook",), ("Foxmail",), ("邮件",), ("QQ邮箱",), ("阿里邮箱",)]
     mail_cal = [("Thunderbird",), ("网易邮箱大师",)]
     _family(result, "mail-read", "train", [
         "在{app}里看看今天收到的邮件",
@@ -350,6 +358,8 @@ def examples() -> list[dict]:
         "在{app}里给张经理回复一封邮件说收到",
         "在{app}里新建邮件填上主题和收件人",
         "在{app}里在邮件正文里写上会议时间",
+        "在{app}里写一封邮件通知同事明天开会",
+        "在{app}里写封邮件告诉大家会议时间",
     ], mail_train, cua_action="write")
     _family(result, "mail-write", "calibration", [
         "在{app}里回复最新那封邮件说附件已收到",
@@ -361,15 +371,18 @@ def examples() -> list[dict]:
         "在{app}里把选中的邮件移到已删除",
         "在{app}里给这封邮件加上星标",
         "在{app}里把全部未读邮件标为已读",
+        "在{app}里切换到已发送文件夹看看",
     ], mail_train, cua_action="control")
     _family(result, "mail-control", "calibration", [
         "在{app}里切到已发送邮件看看",
     ], mail_cal, cua_action="control")
 
-    cal_train, cal_cal = [("日历",), ("Outlook 日历",)], [("滴答清单",), ("Google 日历",)]
+    cal_train = [("日历",), ("Outlook 日历",), ("飞书日历",), ("钉钉日历",), ("提醒事项",), ("微软待办",)]
+    cal_cal = [("滴答清单",), ("Google 日历",)]
     _family(result, "calendar-read", "train", [
         "在{app}里看看明天有什么安排",
         "打开{app}看一下下周的日程",
+        "在{app}里看看这个月有哪几场会议",
     ], cal_train, cua_action="read")
     _family(result, "calendar-read", "calibration", [
         "在{app}里看看这个月有哪些会议",
@@ -381,6 +394,8 @@ def examples() -> list[dict]:
         "在{app}里把明天会议的时间填上",
         "在{app}里修改周五会议的标题",
         "在{app}里在日程备注里写上会议链接",
+        "在{app}里新增一个明天的日程",
+        "在{app}里加一个到点提醒",
     ], cal_train, cua_action="write")
     _family(result, "calendar-write", "calibration", [
         "在{app}里新建一个后天的提醒",
@@ -397,7 +412,8 @@ def examples() -> list[dict]:
         "在{app}里把视图切换成按天显示",
     ], cal_cal, cua_action="control")
 
-    term_train, term_cal = [("命令提示符",), ("PowerShell",), ("CMD",)], [("Windows Terminal",), ("终端",)]
+    term_train = [("命令提示符",), ("PowerShell",), ("CMD",), ("Git Bash",), ("Windows PowerShell",)]
+    term_cal = [("Windows Terminal",), ("终端",)]
     _family(result, "terminal-read", "train", [
         "在{app}里看看刚才报了什么错",
         "看看{app}里最新的输出是什么",
@@ -410,6 +426,8 @@ def examples() -> list[dict]:
         "在{app}里输入要执行的命令",
         "在{app}的命令行里输入指令",
         "在{app}里输入启动服务的命令",
+        "在{app}里输入刚才那条命令",
+        "在{app}里输入上一条命令",
     ], term_train, cua_action="write")
     _family(result, "terminal-write", "calibration", [
         "在{app}里输入刚才那段命令",
@@ -421,7 +439,8 @@ def examples() -> list[dict]:
         "把{app}窗口最大化",
     ], term_cal, cua_action="control")
 
-    ide_train, ide_cal = [("VS Code",), ("PyCharm",)], [("WebStorm",), ("Sublime Text",)]
+    ide_train = [("VS Code",), ("PyCharm",), ("IntelliJ IDEA",), ("Cursor",)]
+    ide_cal = [("WebStorm",), ("Sublime Text",)]
     _family(result, "ide-read", "train", [
         "在{app}里看看这个文件的报错信息",
         "看看{app}里打开的是哪个项目",
@@ -451,6 +470,7 @@ def examples() -> list[dict]:
         "帮我看看前台窗口现在显示什么", "切换到记事本窗口看看里面的内容",
         "在记事本里看看刚才记的那段话", "在便笺里读一下第一条记录",
         "在任务管理器里看看哪个程序占内存", "切到画图窗口看看刚才画的图",
+        "看看现在最前面这个窗口里是什么内容", "帮我看看当前前台的窗口显示什么",
     ], cua_action="read")
     _texts(result, "general-control", "train", [
         "在文件资源管理器里打开下载文件夹", "把当前窗口往下翻一页",
@@ -479,7 +499,9 @@ def examples() -> list[dict]:
     ], chat_howto_cal, action="qa")
 
     tool_apps_train = [("Chrome",), ("Edge",), ("Excel",), ("WPS",), ("Word",), ("PowerPoint",),
-                       ("Photoshop",), ("OBS",), ("剪映",), ("Steam",), ("网易云音乐",), ("Notion",)]
+                       ("Photoshop",), ("OBS",), ("剪映",), ("Steam",), ("网易云音乐",), ("Notion",),
+                       ("OnlyOffice",), ("IntelliJ IDEA",), ("Cursor",), ("QQ音乐",), ("酷狗音乐",),
+                       ("SumatraPDF",), ("光影看图",), ("钉钉日历",), ("飞书日历",)]
     tool_apps_cal = [("Firefox",), ("Illustrator",), ("DaVinci Resolve",), ("Figma",), ("Blender",), ("OneNote",)]
     _family(result, "app-howto", "train", [
         "{app}怎么更新到最新版本", "{app}的缓存怎么清理", "{app}忘记密码怎么办",
@@ -499,7 +521,9 @@ def examples() -> list[dict]:
     ], action="qa")
 
     online_apps_train = [("QQ",), ("微信",), ("钉钉",), ("Chrome",), ("Edge",), ("Excel",), ("WPS",),
-                         ("Notion",), ("OBS",), ("Steam",), ("剪映",), ("Photoshop",)]
+                         ("Notion",), ("OBS",), ("Steam",), ("剪映",), ("Photoshop",),
+                         ("OnlyOffice",), ("IntelliJ IDEA",), ("Cursor",), ("QQ音乐",), ("酷狗音乐",),
+                         ("SumatraPDF",), ("光影看图",), ("钉钉日历",), ("飞书日历",)]
     online_apps_cal = [("Telegram",), ("Slack",), ("Firefox",), ("Figma",), ("Blender",)]
     _family(result, "online-info", "train", [
         "上网查一下{app}最近发布了什么新版本", "帮我搜下今年{app}的更新公告",
@@ -524,7 +548,7 @@ def examples() -> list[dict]:
     ], artifact_cal, action="delegate")
 
     about_train = [("Notion",), ("飞书文档",), ("企业微信",), ("钉钉",), ("Slack",), ("Trello",),
-                   ("Obsidian",), ("印象笔记",)]
+                   ("Obsidian",), ("印象笔记",), ("语雀",), ("石墨文档",), ("Logseq",), ("Heptabase",)]
     about_cal = [("Linear",), ("Asana",), ("Craft",), ("OneNote",)]
     _family(result, "app-about", "train", [
         "{app}一般是干什么用的",
@@ -549,12 +573,14 @@ def examples() -> list[dict]:
         _texts(result, "doc-edit", split, texts, action="followup")
 
     control_targets = {
-        "train": ("文件资源管理器", "任务管理器", "计算器", "记事本", "画图程序", "日历", "录音机", "设置", "相机"),
+        "train": ("文件资源管理器", "任务管理器", "计算器", "记事本", "画图程序", "日历", "录音机", "设置", "相机",
+                  "Microsoft Store", "时钟", "邮件", "放大镜"),
         "calibration": ("控制面板", "便笺", "闹钟", "截图工具"),
     }
     control_patterns = (
         ("帮我在电脑上运行{app}程序", "我想打开{app}程序", "打开电脑上的{app}", "帮我把{app}窗口切到前台",
-         "把{app}窗口最小化一下", "把{app}调到屏幕左边", "关闭{app}窗口"),
+         "把{app}窗口最小化一下", "把{app}调到屏幕左边", "关闭{app}窗口",
+         "帮我打开{app}", "请把{app}切到前台", "麻烦把{app}窗口打开"),
         ("在电脑上运行{app}", "我想打开{app}程序", "帮我把{app}窗口放到最前面", "请打开{app}并切到前台"),
     )
     for split, patterns in (("train", control_patterns[0]), ("calibration", control_patterns[1])):
@@ -566,7 +592,9 @@ def examples() -> list[dict]:
                   "复制一下当前文件路径", "把文件路径复制到剪贴板", "把屏幕亮度调低一点",
                   "帮我把音量开大一些", "打开飞行模式", "关闭夜间模式", "把电脑静音", "打开任务视图",
                   "退出夜间模式", "把蓝牙关掉", "把系统音量调小一点", "复制当前文件路径到剪贴板",
-                  "把屏幕分辨率调高一些", "把音量调低一点", "把亮度调高一些"),
+                  "把屏幕分辨率调高一些", "把音量调低一点", "把亮度调高一些",
+                  "麻烦把蓝牙关掉", "立即关闭蓝牙", "帮我马上复制路径", "把当前路径复制下来",
+                  "麻烦改一下屏幕分辨率", "调整一下屏幕分辨率", "立即退出夜间模式", "把电脑的声音调小一些"),
         "calibration": ("麻烦把蓝牙关掉好吗", "帮我立即复制一下路径", "麻烦帮我改一下屏幕分辨率好吗",
                         "请把电脑音量调小一点", "把夜间模式关掉", "帮我复制一下这个文件路径"),
     }
