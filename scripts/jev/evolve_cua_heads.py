@@ -489,22 +489,30 @@ def auto_evolve(args) -> None:
         STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
         print("auto: not enough new verified samples; skip training", flush=True)
         return
-    extra_rows = list(merged)
+    remote_rows: list[dict] = []
     if args.remote_generate > 0:
-        extra_rows += remote_examples(args.remote_generate, [r["text"] for r in merged[:20]])
-    extra_rows = _dedup(extra_rows)
+        remote_rows = remote_examples(args.remote_generate, [r["text"] for r in merged[:20]])
+    extra_rows = _dedup(list(merged) + remote_rows)
     print("extra rows", len(extra_rows), Counter((r["route"], r["action"]) for r in extra_rows), flush=True)
-    version = args.version or _unique_version(f"cua-heads-auto-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
-    dest = CANDIDATES / version
-    dest.mkdir(parents=True, exist_ok=True)
-    _write_jsonl(dest / "evolved_inputs.jsonl", extra_rows)
-    report = train_all(version, extra=extra_rows)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    base_version = args.version or _unique_version(f"cua-heads-auto-{stamp}")
+
+    def train_candidate(candidate_version: str, rows: list[dict]) -> tuple[Path, dict]:
+        candidate_dir = CANDIDATES / candidate_version
+        candidate_dir.mkdir(parents=True, exist_ok=True)
+        _write_jsonl(candidate_dir / "evolved_inputs.jsonl", rows)
+        print(f"auto training {candidate_version} with {len(rows)} extra rows", flush=True)
+        candidate_report = train_all(candidate_version, extra=rows)
+        print("auto gates", candidate_report["gates"], "candidate", candidate_dir, flush=True)
+        return candidate_dir, candidate_report
+
+    version = base_version
+    dest, report = train_candidate(version, extra_rows)
     gates = report["gates"]
-    print("auto gates", gates, "candidate", dest, flush=True)
     installed = None
     blocked = None
+    models_root = Path(args.models) if args.models else MODELS
     if all(gates.values()) and args.install:
-        models_root = Path(args.models) if args.models else MODELS
         try:
             installed = install_release(dest, version, models_root, allow_regression=args.allow_regression)
             print(f"auto installed {installed} restart required", flush=True)
@@ -513,6 +521,25 @@ def auto_evolve(args) -> None:
             print(f"auto install blocked: {blocked}", flush=True)
     elif not all(gates.values()):
         print("auto: gates failed; candidate kept, production unchanged", flush=True)
+
+    # 远端教师样本是合成数据：若它导致 gates 失败或防回归门拦截，自动退回「仅真实遥测」再训一次，
+    # 防止合成噪声长期把真实数据带来的改进挡在门外；真实样本候选仍须通过同样的 gates/防回归门。
+    if remote_rows and args.install and (not all(gates.values()) or (blocked and "regression" in blocked.lower())):
+        real_version = _unique_version(f"{base_version}-real")
+        print(f"auto: retrying real-only without {len(remote_rows)} remote samples -> {real_version}", flush=True)
+        real_dest, real_report = train_candidate(real_version, list(merged))
+        version, dest, report, gates = real_version, real_dest, real_report, real_report["gates"]
+        blocked = None
+        if all(gates.values()):
+            try:
+                installed = install_release(dest, version, models_root, allow_regression=args.allow_regression)
+                print(f"auto installed {installed} (real-only) restart required", flush=True)
+            except ValueError as error:
+                blocked = str(error)
+                print(f"auto install blocked (real-only): {blocked}", flush=True)
+        else:
+            print("auto: real-only gates failed; candidates kept, production unchanged", flush=True)
+
     state.update(last_trained=now, last_version=version, last_gates=gates,
                  trained_sample_count=len(merged), untrained_samples=0)
     if installed:
