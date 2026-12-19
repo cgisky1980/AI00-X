@@ -4532,7 +4532,14 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const localWriteSelfContained = localTextOnly && teacherMode === 'write'
     && (/[：:]\s*\S/.test(text) || /[「『“"]\S+[」』”"]/.test(text))
     && Array.from(text.trim()).length >= 8
-  const briefContext = localWriteSelfContained ? '' : recentTopicContext
+  // 本地教师卡复用且指令已点名应用/窗口时，同样不带最近上下文：教师卡已固定命令与 args，
+  // 去掉历史（含旧 snapshot_id/旧任务正文）既省提示词 token，也避免小模型照抄旧上下文。
+  const localTeacherSelfContained = localTextOnly && Boolean(matchedLesson) && (
+    Boolean(mentionedAppLabel(text))
+    || Boolean(context.title?.trim() && text.includes(context.title.trim()))
+    || Boolean(context.processName && text.toLowerCase().includes(context.processName.replace(/\.exe$/i, '').toLowerCase()))
+  )
+  const briefContext = localWriteSelfContained || localTeacherSelfContained ? '' : recentTopicContext
   const brief = [
     `用户指令：${text}`,
     ...(briefContext ? [
