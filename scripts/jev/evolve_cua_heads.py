@@ -724,6 +724,7 @@ def auto_evolve(args) -> None:
     blocked = None
     ranked = sorted(candidates, key=lambda item: _real_rank(item.get("real")), reverse=True)
     chosen = ranked[0]
+    baseline_rank = _real_rank(production_eval) if production_eval else None
     for candidate in ranked:
         gates_ok = all(candidate["report"]["gates"].values())
         if not gates_ok:
@@ -738,6 +739,19 @@ def auto_evolve(args) -> None:
             if not _real_floor_ok(candidate.get("real")):
                 blocked = f"{candidate['version']} real holdout floor failed: {candidate.get('real')}"
                 print(f"auto skip {candidate['tag']}: real holdout floor failed", flush=True)
+                continue
+            # 同一真实 holdout 上生产基线也是干净前瞻评估：候选至少要打平基线，
+            # 避免「新样本训练反而略退化」也被自动安装（首次真实部署 r14 即 route_mean 0.9974 < r13 0.9979）。
+            if baseline_rank is not None and production_eval and _real_rank(candidate.get("real")) < baseline_rank:
+                blocked = (
+                    f"{candidate['version']} real holdout rank below production "
+                    f"{manifest.get('model_version')} baseline"
+                )
+                print(
+                    f"auto skip {candidate['tag']}: below production baseline "
+                    f"{manifest.get('model_version')} real={production_eval}",
+                    flush=True,
+                )
                 continue
             warnings = regression_guard(candidate["report"], manifest) if manifest else []
             if warnings:

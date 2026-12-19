@@ -2550,10 +2550,23 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           void dshSession.prompt(sessionId, '无法确认这次 window_cli 调用的命令：本地小模型模式只允许调用任务书列出的命令一次；拿不到结果就停止并说明卡点，交远端模型接管。', { mode: 'steer' }).catch(() => {})
           return
         }
+        // 通用 inspect 教师卡参数：可能用 query（浏览器等）或 pane（文件资源管理器等）定位，两者都认；
+        // 同一应用可教过多条 inspect 课程（不同 query/pane），都放行但最多调用 min(2, 课程数) 次防探索循环。
+        const inner = args?.args && typeof args.args === 'object' && !Array.isArray(args.args)
+          ? args.args as Record<string, unknown>
+          : {}
+        const inspectQuery = typeof inner.query === 'string' ? inner.query.trim() : ''
+        const inspectPane = typeof inner.pane === 'string' ? inner.pane.trim() : ''
+        const taught = trace.teacherInspectQueries ?? []
+        const matchesTaught = (value: string) => Boolean(value)
+          && taught.some(item => canonicalEvidence(item) === canonicalEvidence(value))
+        const allowedTaughtInspect = (matchesTaught(inspectQuery) || matchesTaught(inspectPane))
+          && (trace.localInspects ?? 0) < Math.min(2, Math.max(1, taught.length))
         // 本轮已经成功执行过一次 window_cli：禁止继续调用任何命令（包括重复写操作或再 inspect 复查），
         // 强制收敛到「引用刚才的回执作答并结束」。实测 1.7B 模型写成功后会再 inspect 或重复 input-text。
+        // 例外：教师卡教过多条 inspect 课程时，允许在第一次只读结果不足后再补查一次同应用已教 query/pane。
         const localDone = trace.callLog?.some(item => item.ok && /(?:^|__)window_cli$/i.test(item.tool))
-        if (localDone) {
+        if (localDone && !(localCommand === 'inspect' && allowedTaughtInspect)) {
           void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
           void dshSession.prompt(sessionId, '本轮已经成功执行过一次窗口 CLI 命令：立即停止调用任何工具，直接引用刚才命令返回的结果作答，并单独一行「已核验：…」收尾；不要再次 inspect 复查或重复执行写操作。', { mode: 'steer' }).catch(() => {})
           return
@@ -2565,20 +2578,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           return
         }
         if (localCommand === 'inspect') {
-          // 通用 inspect 教师卡命中时允许本地小模型照教师 args 只读调用（未命中仍禁止探索）。
-          // 教师示范可能用 query（浏览器等）或 pane（文件资源管理器等）定位，两者都要认；
-          // 同一应用可能教过多条 inspect 课程（不同 query/pane），都放行但最多调用 min(2, 课程数) 次防探索循环。
-          const inner = args?.args && typeof args.args === 'object' && !Array.isArray(args.args)
-            ? args.args as Record<string, unknown>
-            : {}
-          const query = typeof inner.query === 'string' ? inner.query.trim() : ''
-          const pane = typeof inner.pane === 'string' ? inner.pane.trim() : ''
-          const taught = trace.teacherInspectQueries ?? []
-          const matchesTaught = (value: string) => Boolean(value)
-            && taught.some(item => canonicalEvidence(item) === canonicalEvidence(value))
-          const allowed = (matchesTaught(query) || matchesTaught(pane))
-            && (trace.localInspects ?? 0) < Math.min(2, Math.max(1, taught.length))
-          if (!allowed) {
+          if (!allowedTaughtInspect) {
             void dshApproval.respond(rpcId, sessionId, frame.approvalId, 'rejected')
             void dshSession.prompt(sessionId, '本地小模型模式禁止调用 inspect：本轮只调用任务书列出的 window_cli 命令（教师示范了 inspect 时必须原样使用其 args.query/pane 且最多两次）。如果某个命令已经成功返回，立即停止调用工具并引用它的结果作答；尚未调用过命令也不要改用 inspect 试探。无法完成就停止并说明卡点。', { mode: 'steer' }).catch(() => {})
             return
