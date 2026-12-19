@@ -320,10 +320,13 @@ def examples() -> list[dict]:
         "用{app}打开桌面上的那个视频",
     ], player_cal, cua_action="control")
 
-    photo_train = [("照片",), ("画图",), ("光影看图",), ("Honeyview",), ("图片查看器",), ("看图",)]
+    photo_train = [("照片",), ("画图",), ("光影看图",), ("Honeyview",), ("图片查看器",), ("看图",),
+                   ("快速看图",), ("看图助手",)]
     photo_cal = [("看图王",), ("IrfanView",)]
     _family(result, "photo-read", "train", [
         "在{app}里看看这张图的尺寸是多少",
+        "用{app}看看这张照片的尺寸",
+        "用{app}看看这张图的分辨率",
     ], photo_train, cua_action="read")
     _family(result, "photo-read", "calibration", [
         "用{app}看看这张照片的分辨率",
@@ -333,6 +336,8 @@ def examples() -> list[dict]:
         "在{app}里给照片添加文字说明",
         "在{app}里在图上写一行字",
         "在{app}里在图片上加个日期水印",
+        "在{app}里给这张图写一句说明",
+        "在{app}里给图片写个说明",
     ], photo_train, cua_action="write")
     _family(result, "photo-write", "calibration", [
         "在{app}里给这张图写个说明",
@@ -379,7 +384,8 @@ def examples() -> list[dict]:
     ], mail_cal, cua_action="control")
 
     cal_train = [("日历",), ("Outlook 日历",), ("飞书日历",), ("钉钉日历",), ("提醒事项",), ("微软待办",),
-                 ("待办清单",), ("每日清单",), ("日程提醒",)]
+                 ("待办清单",), ("每日清单",), ("日程提醒",), ("任务清单",), ("学习清单",),
+                 ("工作清单",), ("购物清单",), ("生活清单",)]
     cal_cal = [("滴答清单",), ("Google 日历",)]
     _family(result, "calendar-read", "train", [
         "在{app}里看看明天有什么安排",
