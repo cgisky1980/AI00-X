@@ -607,6 +607,15 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
   // 目标窗口 → 应用缓存：模型调用 window_cli 通常只传 pid/window_id，缓存后不再每次先 list_windows 反查进程。
   const targetAppCache = new Map()
   const targetKey = (pid, windowId) => `${pid}|${windowId}`
+  // 代理进程启动时只读一次清单；远端/其它会话随后保存的新脚本（如 clear-document）对已启动进程、
+  // 尤其是复用预热会话的本地小模型不可见（实测报「没有命令 clear-document」）。未命中时按磁盘重载一次。
+  const refreshApps = () => {
+    const loaded = loadApps(baseDir, env)
+    for (const warning of loaded.warnings) process.stderr.write(`cua-driver-proxy window-cli: ${warning}\n`)
+    apps.clear()
+    for (const [id, app] of loaded.apps) apps.set(id, app)
+    return apps
+  }
 
   const appListText = () => [...apps.values()]
     .map(app => `${app.id} (${app.manifest.name || app.id})`)
@@ -680,13 +689,21 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     return { pid: chosen.pid, windowId: chosen.windowId, app }
   }
 
-  async function resolveAppAndTarget(params) {
+  async function resolveAppAndTarget(params, refreshed = false) {
+    const reloadOnce = () => {
+      if (refreshed) return false
+      refreshApps()
+      return true
+    }
     const command = typeof params.command === 'string' ? params.command.trim() : ''
     if (!command) throw new WindowCliError(`缺少 command 参数（已注册应用：${appListText()}）`)
     let app = null
     if (typeof params.app === 'string' && params.app.trim()) {
       app = [...apps.values()].find(item => appMatchesKey(item, params.app)) || null
-      if (!app) throw new WindowCliError(`未注册窗口 CLI 应用「${params.app}」（已注册：${appListText()}）`)
+      if (!app) {
+        if (reloadOnce()) return resolveAppAndTarget(params, true)
+        throw new WindowCliError(`未注册窗口 CLI 应用「${params.app}」（已注册：${appListText()}）`)
+      }
     }
     let pid = Number(params.pid) || 0
     let windowId = Number(params.window_id) || 0
@@ -717,6 +734,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       }
     }
     if (!app) {
+      if (reloadOnce()) return resolveAppAndTarget(params, true)
       throw new WindowCliError(`无法识别目标窗口对应的窗口 CLI 应用（已注册：${appListText()}；请提供已注册窗口的 pid/window_id 或 app）`)
     }
     if (pid <= 0 || windowId <= 0) {
@@ -734,6 +752,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     if (pid > 0 && windowId > 0) targetAppCache.set(targetKey(pid, windowId), app.id)
     const commandSpec = app.commands.get(command)
     if (!commandSpec) {
+      if (reloadOnce()) return resolveAppAndTarget(params, true)
       const available = [...app.commands.values()].map(usageOf).join('；')
       throw new WindowCliError(`应用 ${app.id} 没有命令「${command}」（可用：${available}）`)
     }
@@ -767,6 +786,8 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
       ? request.id.trim().toLowerCase()
       : ''
     const processId = processName ? processName.replace(/\.exe$/i, '').replace(/[^a-z0-9_-]/g, '') : ''
+    // 保存前按磁盘刷新清单：避免长驻代理沿用旧 base 丢失其它会话刚保存的命令/版本号。
+    refreshApps()
     let base = null
     let id = ''
     if (sharedHost) {
