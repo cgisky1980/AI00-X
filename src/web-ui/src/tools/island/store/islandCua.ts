@@ -3510,6 +3510,15 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     return riskAllowed(spec.risk)
   })
   if (!lessons.length) return undefined
+  // 应用只有一个非只读控制命令（如计算器 clear-calculator）时，控制类口语改写可视为同一意图，
+  // 不再强制关键词重合；多控制命令的应用仍需关键词/标题命中避免误触其他操作。
+  const controlCommands = new Set(lessons
+    .filter(item => {
+      const spec = app.commands.find(command => command.name === item.command)
+      return spec && spec.risk !== 'read'
+    })
+    .map(item => item.command))
+  const singleControlApp = mode === 'control' && controlCommands.size === 1
   const haystack = canonicalEvidence(`${instruction}\n${context}`)
   if (!haystack) return undefined
   const contextKeywords = extractIntentKeywords(context, 60)
@@ -3544,15 +3553,18 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     // 通用 inspect 是「按应用教一次」的只读课程：当目标窗口已确定（looseInspect=true：本地路由/
     // 任务书/快速验收，而不是按文本遍历应用的快速路由）时，任何同应用只读任务都可复用该课程的
     // query，不再要求与最初那句示范的关键词重合；否则换一种问法就会匹配失败重新探索。
+    const noArgCommand = !/<[A-Za-z_][\w]*>/.test(spec.usage)
     const looseInspectHit = looseInspect && mode === 'read' && lesson.command === 'inspect'
-    if (!looseInspectHit && (names.length > 0 ? !nameHit : !(overlap >= 2 || (shortTask && contextOverlap >= 2)))) continue
+    // 应用只有一个非只读控制命令时，控制类口语改写（如「把计算器清空」）同样宽松复用。
+    const looseControlHit = looseInspect && singleControlApp && spec.risk !== 'read' && noArgCommand
+    if (!looseInspectHit && !looseControlHit &&
+      (names.length > 0 ? !nameHit : !(overlap >= 2 || (shortTask && contextOverlap >= 2)))) continue
     // 当前指令带示范之外的额外约束（指定发送者/数量/操作内容等）时，不要拿旧课程硬套；
     // 短追问（关键词很少，如「再看一下」）依赖上下文沿用示范，不做此项收紧。
     const extraCurrent = taskKeywords.filter(token => !hitKeyword(lessonKeywords, token))
     const extraLesson = lessonKeywords.filter(token => !hitKeyword(taskKeywords, token))
     // 通用 inspect 只是只读 UIA 查询，语义由本地模型按返回内容作答；同类任务允许沿用教师 query，
     // 无必填参数（usage 不含 <arg>）的只读/导航脚本同样不依赖具体措辞，疑问句改写不应阻止复用。
-    const noArgCommand = !/<[A-Za-z_][\w]*>/.test(spec.usage)
     const lenientLesson = isGenericInspectApp(app) || lesson.command === 'inspect' || noArgCommand
     if (!lenientLesson && taskKeywords.length >= 4 && extraCurrent.length + extraLesson.length > 3) continue
     // 短追问（如「再看一下」）优先最近用过的示范，重复上一轮的命令；完整任务按命中/使用/学生成功加权。
