@@ -948,7 +948,16 @@ interface JevStatus {
     chosen_version?: string | null;
     candidates?: Record<string, {
       tag?: string | null;
-      real?: { task_acc90?: number | null; route_fpr90?: number | null } | null;
+      real?: {
+        task_acc90?: number | null;
+        route_fpr90?: number | null;
+        by_app?: Record<string, {
+          n?: number | null;
+          task_acc90?: number | null;
+          action_acc?: number | null;
+          route_mean?: number | null;
+        }> | null;
+      } | null;
     }> | null;
     production?: {
       version?: string | null;
@@ -1374,6 +1383,24 @@ export const IslandDiagnosticsPage: React.FC = () => {
                 </span>
               </ConfigPageRow>
             )
+          })()}
+          {jev?.real_eval?.chosen_version && (() => {
+            const chosenReal = jev.real_eval?.candidates?.[jev.real_eval.chosen_version]?.real
+            const appRows = Object.entries(chosenReal?.by_app ?? {})
+              .sort((a, b) => (b[1]?.n ?? 0) - (a[1]?.n ?? 0))
+              .slice(0, 4)
+            return appRows.map(([appId, metrics]) => (
+              <ConfigPageRow key={`real-by-app:${appId}`} label={`${t('islandDiagnostics.jev.realEvalByApp')} · ${appId}`}>
+                <span className="ai00-x-island-assistant-config__mono">
+                  {t('islandDiagnostics.jev.realEvalByAppStats', {
+                    n: metrics?.n ?? 0,
+                    task: formatRatioPercent(metrics?.task_acc90),
+                    action: formatRatioPercent(metrics?.action_acc),
+                    route: formatRatioPercent(metrics?.route_mean),
+                  })}
+                </span>
+              </ConfigPageRow>
+            ))
           })()}
           {jev?.error && <Alert type="error" message={jev.error} />}
           {rollbackResult && <Alert type={rollbackResult.type} message={rollbackResult.text} />}
