@@ -728,6 +728,10 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '把计算器显示的数字换算成十六进制',
       '计算器显示的数值翻译成英文',
       '总结一下计算器现在显示的数字',
+      '计算器显示的数字加1是多少',
+      '把计算器显示的值乘以2是多少',
+      '把计算器显示的数字除以2是多少',
+      '计算器显示的结果四舍五入是多少',
     ]) {
       expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBeNull()
     }
@@ -991,6 +995,8 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '把Chrome当前标签页标题翻译成中文',
       '把资源管理器里的文件列表整理成表格',
       '解释一下记事本里写的这句话是什么意思',
+      '把计算器显示的数字加1是多少',
+      '把Chrome当前标签页数量乘以2是多少',
     ]) {
       expect(isDirectLessonReadInstruction(instruction), instruction).toBe(false)
     }
