@@ -275,6 +275,7 @@
       "runs": "Runs and verification",
       "runStats": "Runs {{runs}} · Verified {{verified}} · Zero-gen {{zeroGeneration}} · Local-independent {{localIndependent}} · Remote {{remoteInterventions}}",
       "skillStats": "{{stage}} · bound {{wouldBind}} · independent pass {{passes}}/{{runs}}",
+      "teachingGap": "Teaching gap {{stage}}/{{reason}} · {{count}} tasks",
       "stages": {
         "shadow": "Shadow",
         "ready": "Ready",

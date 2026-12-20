@@ -2217,7 +2217,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
   const evidenceKind = trace.audit?.evidenceKind ?? (outcome === 'verified' ? 'unknown' : 'none')
   const eligibleForTraining = outcome === 'verified' && !trace.audit?.hardFailure
   const zeroGeneration = Boolean(trace.directSkill || trace.directLesson)
-  const localIndependent = zeroGeneration || (trace.model === 'local' && !trace.fallbackFromLocal)
+  const localIndependent = zeroGeneration || Boolean(trace.model && isLocalEngineModel(trace.model) && !trace.fallbackFromLocal)
   const remoteInvoked = Boolean(trace.fallbackFromLocal) || Boolean(trace.model && !isLocalEngineModel(trace.model))
   const skillVersion = trace.shadowSkill ? `${trace.shadowSkill.skillId}@${trace.shadowSkill.skillVersion}` : null
   emitTelemetry({

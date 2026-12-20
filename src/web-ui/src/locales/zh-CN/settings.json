@@ -275,6 +275,7 @@
       "runs": "运行与验证",
       "runStats": "运行 {{runs}} · 验证通过 {{verified}} · 零生成 {{zeroGeneration}} · 本地独立 {{localIndependent}} · 远端介入 {{remoteInterventions}}",
       "skillStats": "{{stage}} · 绑定 {{wouldBind}} · 独立通过 {{passes}}/{{runs}}",
+      "teachingGap": "教学缺口 {{stage}}/{{reason}} · {{count}} 个任务",
       "stages": {
         "shadow": "影子",
         "ready": "已就绪",

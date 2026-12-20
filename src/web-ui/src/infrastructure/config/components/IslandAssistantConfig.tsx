@@ -1014,6 +1014,12 @@ export const IslandDiagnosticsPage: React.FC = () => {
       ? t('islandDiagnostics.checking')
       : t(`islandDiagnostics.${key}.${value}`)
   );
+  const teachingGaps = supervisor
+    ? Object.values(supervisor.teaching ?? {})
+        .slice()
+        .sort((a, b) => (b.distinctTasks ?? b.count) - (a.distinctTasks ?? a.count) || b.lastAt - a.lastAt)
+        .slice(0, 5)
+    : [];
   return (
     <ConfigPageLayout className="ai00-x-island-assistant-config ai00-x-island-assistant-config--diagnostics">
       <ConfigPageHeader
@@ -1121,6 +1127,17 @@ export const IslandDiagnosticsPage: React.FC = () => {
                       wouldBind: skill.wouldBind,
                       passes: skill.independentPass,
                       runs: skill.runs,
+                    })}
+                  </span>
+                </ConfigPageRow>
+              ))}
+              {teachingGaps.map(gap => (
+                <ConfigPageRow key={gap.key} label={`${gap.appId} · ${gap.action}`}>
+                  <span className="ai00-x-island-assistant-config__mono">
+                    {t('islandDiagnostics.supervisor.teachingGap', {
+                      stage: gap.failureStage,
+                      reason: gap.reason,
+                      count: gap.distinctTasks ?? gap.count,
                     })}
                   </span>
                 </ConfigPageRow>
