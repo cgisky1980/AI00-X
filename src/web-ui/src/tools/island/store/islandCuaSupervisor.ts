@@ -32,6 +32,9 @@ export interface SkillSupervisorState {
   decisionDisagree?: number
   /** 执行前预测会绑定但实际未执行该技能命令的次数（预测未命中，阻断晋级）。 */
   predictionMissed?: number
+  /** 最近一次原生适配器失败原因（native-error / verify-* / precondition:*，供监督与后续修复）。 */
+  lastAdapterFailure?: string
+  lastAdapterFailureAt?: number
 }
 
 export interface EvidenceSupervisorTotals {
@@ -446,11 +449,13 @@ export function markSkillAdapterFailure(
   skillId: string,
   skillVersion: number,
   now = Date.now(),
+  reason?: string,
 ): SupervisorUpdate | undefined {
   if (!previous || previous.version !== SUPERVISOR_VERSION) return undefined
   const key = skillKey(skillId, skillVersion)
   const skill = previous.skills[key]
   if (!skill || skill.stage !== 'ready') return undefined
+  const clipped = reason?.trim().slice(0, 120)
   const state: SupervisorState = {
     ...previous,
     skills: {
@@ -463,6 +468,7 @@ export function markSkillAdapterFailure(
         wouldBind: skill.wouldBind + 1,
         independentUnknown: skill.independentUnknown + 1,
         lastRunAt: now,
+        ...(clipped ? { lastAdapterFailure: clipped, lastAdapterFailureAt: now } : {}),
       },
     },
     updatedAt: now,
@@ -474,9 +480,10 @@ export function markSkillAdapterFailure(
 export function recordSkillAdapterFailure(
   skillId: string,
   skillVersion: number,
+  reason?: string,
   now = Date.now(),
 ): SupervisorUpdate | undefined {
-  const update = markSkillAdapterFailure(readSupervisorState(), skillId, skillVersion, now)
+  const update = markSkillAdapterFailure(readSupervisorState(), skillId, skillVersion, now, reason)
   if (update) writeSupervisorState(update.state)
   return update
 }
@@ -499,6 +506,8 @@ export interface SupervisorTelemetrySummary {
     promotedAt?: number
     demotedAt?: number
     pausedReason?: string
+    lastAdapterFailure?: string
+    lastAdapterFailureAt?: number
   }>
   /** 失败驱动教学队列 Top（按次数降序；只含应用/动作/阶段/原因码/计数）。 */
   teachingQueue: TeachingGap[]
@@ -526,6 +535,8 @@ export function summarizeSupervisor(state: SupervisorState): SupervisorTelemetry
       ...(skill.promotedAt ? { promotedAt: skill.promotedAt } : {}),
       ...(skill.demotedAt ? { demotedAt: skill.demotedAt } : {}),
       ...(skill.pausedReason ? { pausedReason: skill.pausedReason } : {}),
+      ...(skill.lastAdapterFailure ? { lastAdapterFailure: skill.lastAdapterFailure } : {}),
+      ...(skill.lastAdapterFailureAt ? { lastAdapterFailureAt: skill.lastAdapterFailureAt } : {}),
     }
   }
   const teachingQueue = Object.values(state.teaching ?? {})

@@ -4972,7 +4972,7 @@ function finishDirectSkill(ticketId: string, ticket: Ticket, skill: Deterministi
 /** 原生直达适配器失配/核验失败：已 ready 技能退回 shadow 并发 supervisor 摘要，交回教师/会话链路重新累计。 */
 function demoteDirectSkillAdapter(skill: DeterministicSkill, reason: string) {
   try {
-    const update = recordSkillAdapterFailure(skill.id, skill.version)
+    const update = recordSkillAdapterFailure(skill.id, skill.version, reason)
     if (!update) return
     log.warn(`cua direct skill adapter failure: ${skill.id}@${skill.version} reason=${reason} -> demoted shadow`)
     if (shouldEmitSupervisorTelemetry(update)) emitTelemetry(supervisorTelemetryPayload(update))

@@ -556,11 +556,13 @@ describe('产品内自我优化监督器', () => {
     const key = skillKey('calculator.read-current-value', 1)
     const promoted = applyMany(SKILL_PROMOTION_GATE.minWouldBind, i => shadowPass(i + 1))
     expect(promoted.state.skills[key]?.stage).toBe('ready')
-    const failed = markSkillAdapterFailure(promoted.state, 'calculator.read-current-value', 1, 100)
+    const failed = markSkillAdapterFailure(promoted.state, 'calculator.read-current-value', 1, 100, 'verify-failed')
     expect(failed).toBeDefined()
     expect(failed!.demoted).toEqual([key])
     expect(failed!.state.skills[key]).toMatchObject({
       stage: 'shadow',
+      lastAdapterFailure: 'verify-failed',
+      lastAdapterFailureAt: 100,
       demotedAt: 100,
       runs: 6,
       wouldBind: 6,

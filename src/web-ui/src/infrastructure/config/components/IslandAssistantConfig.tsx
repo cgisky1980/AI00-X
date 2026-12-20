@@ -1142,6 +1142,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
                       passes: skill.independentPass,
                       runs: skill.runs,
                     })}
+                    {skill.lastAdapterFailure ? ` · ${skill.lastAdapterFailure}` : ''}
                   </span>
                 </ConfigPageRow>
               ))}
