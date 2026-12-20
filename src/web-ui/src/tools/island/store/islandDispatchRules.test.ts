@@ -3,7 +3,7 @@ import {
   allowChatSearch, clarificationSlot, cuaHeadsHint, islandEngineModel, isKnowledgeQuestion, isLocalEngineModel, matchWindowsByMention, mentionMatchesApp, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 import {
-  GENERIC_INSPECT_COMMAND, controlActionCompatible, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent, isGenericInspectApp, isWindowCliControlInstruction, profileWindowScope, syncWindowCliOverrides,
+  GENERIC_INSPECT_COMMAND, controlActionCompatible, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent, isGenericInspectApp, isGroundedInspectOnly, isWindowCliControlInstruction, profileWindowScope, syncWindowCliOverrides,
 } from './windowCliCatalog'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -546,5 +546,35 @@ describe('无参控制课程的语义相容守卫', () => {
     expect(controlActionCompatible('new-tab', '在Chrome里按一下Ctrl+T打开新标签页')).toBe(true)
     expect(controlActionCompatible('new-tab', '在Chrome里关闭当前标签页')).toBe(false)
     expect(controlActionCompatible('close-tab', '在Chrome里关闭当前标签页')).toBe(true)
+  })
+})
+
+describe('通用 inspect 引文快速验收只接受纯只读轨迹', () => {
+  const inspectOk = { tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }
+
+  it('只读任务且全部 window_cli 调用都是成功的 inspect 才放行', () => {
+    expect(isGroundedInspectOnly('看看Chrome当前标签页标题', [inspectOk])).toBe(true)
+    expect(isGroundedInspectOnly('看看Chrome当前标签页标题', [inspectOk, { ...inspectOk }])).toBe(true)
+  })
+
+  it('控制/写任务即使只剩 inspect 成功调用也不能凭引文验收', () => {
+    expect(isGroundedInspectOnly('在Chrome窗口里按下Ctrl+W关闭当前标签页', [inspectOk])).toBe(false)
+    expect(isGroundedInspectOnly('在Chrome里新建一个标签页', [inspectOk])).toBe(false)
+    expect(isGroundedInspectOnly('在记事本里输入：你好', [inspectOk])).toBe(false)
+  })
+
+  it('含失败或被拒的非 inspect 调用、或没有任何成功的 inspect，都不算纯只读', () => {
+    expect(isGroundedInspectOnly('看看Chrome当前标签页标题', [
+      inspectOk,
+      { tool: 'window_cli', ok: false, windowCliCommand: 'close-tab' },
+    ])).toBe(false)
+    expect(isGroundedInspectOnly('看看Chrome当前标签页标题', [
+      inspectOk,
+      { tool: 'window_cli', ok: true, windowCliCommand: 'read' },
+    ])).toBe(false)
+    expect(isGroundedInspectOnly('看看Chrome当前标签页标题', [
+      { tool: 'window_cli', ok: false, windowCliCommand: 'inspect' },
+    ])).toBe(false)
+    expect(isGroundedInspectOnly('看看Chrome当前标签页标题', [])).toBe(false)
   })
 })

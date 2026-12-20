@@ -60,6 +60,21 @@ export function inferWindowCliIntent(instruction: string): WindowCliIntent {
 }
 
 /**
+ * 通用 inspect 引文快速验收的前提：非写/控制任务的纯只读轨迹。
+ * 本轮所有 window_cli 尝试（含失败/被拒）都必须是 inspect 且至少成功一次；
+ * 控制任务（如关闭标签页）失败后只剩 inspect 成功，也不能凭只读引文验收为完成。
+ */
+export function isGroundedInspectOnly(
+  instruction: string,
+  calls: Array<{ tool: string; ok: boolean; windowCliCommand?: string }>,
+): boolean {
+  if (inferWindowCliIntent(instruction) === 'write' || isWindowCliControlInstruction(instruction)) return false
+  const windowCliCalls = calls.filter(item => item.tool === 'window_cli')
+  if (!windowCliCalls.some(item => item.ok)) return false
+  return windowCliCalls.every(item => (item.windowCliCommand ?? '').trim() === 'inspect')
+}
+
+/**
  * 无参控制课程与指令的控制语义是否相容：单控制课程宽松匹配时防止「关闭标签页」套到 new-tab、
  * 「点一下保存」套到 clear-document 这类张冠李戴（同应用出现第二种控制动作时也靠它兜底）。
  */

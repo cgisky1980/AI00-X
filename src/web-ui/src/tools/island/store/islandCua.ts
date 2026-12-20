@@ -39,7 +39,7 @@ import {
 } from './islandCuaPolicy'
 import {
   GENERIC_INSPECT_COMMAND, controlActionCompatible, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent,
-  isGenericInspectApp, isKnownWindowCliCommand, isSharedWindowHost, isWindowCliControlInstruction, listWindowCliApps, profileWindowScope, syncWindowCliOverrides,
+  isGenericInspectApp, isGroundedInspectOnly, isKnownWindowCliCommand, isSharedWindowHost, isWindowCliControlInstruction, listWindowCliApps, profileWindowScope, syncWindowCliOverrides,
   type WindowCliAppInfo,
 } from './windowCliCatalog'
 
@@ -2500,6 +2500,9 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   const spec = app.commands.find(item => item.name === command)
   if (!spec) return undefined
   const instruction = ticket.cua?.instruction ?? ticket.goal?.request ?? ''
+  // 只读课程只能验收只读任务：控制任务（关闭标签页等）或写任务失败后只剩 inspect 成功回执时，
+  // 若按命令 risk=read 走 read 模式匹配到 inspect 教师卡，会把未完成的操作误验收为 verified。
+  if (spec.risk === 'read' && (isWindowCliControlInstruction(instruction) || inferWindowCliIntent(instruction) === 'write')) return undefined
   const context = ticket.goal?.context ?? ''
   // 导航/控制类命令（如计算器 clear-calculator，risk=navigate）的教师课程按 control 模式匹配；
   // 若仍按 read 模式查询，riskAllowed 会把 navigate 课程过滤掉，错失快速验收退回本地验收模型。
@@ -2583,9 +2586,9 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
  */
 function fastVerifyGroundedInspect(ticket: Ticket, trace: ExecutionTrace, output: string): VerifyOutcome | undefined {
   const instruction = ticket.cua?.instruction ?? ticket.goal?.request ?? ''
-  if (trace.cuaEntry?.jev?.action === 'write' || inferWindowCliIntent(instruction) === 'write') return undefined
-  const okCalls = trace.callLog.filter(item => item.tool === 'window_cli' && item.ok)
-  if (!okCalls.length || okCalls.some(item => item.windowCliCommand !== 'inspect')) return undefined
+  // 控制/导航任务（新建/关闭标签页、清空、点击等）与含非 inspect 尝试（含失败/被拒）的轨迹
+  // 都不能凭只读 inspect 引文验收：实测失败的关闭标签页任务只剩 inspect 成功调用，被误判 verified。
+  if (trace.cuaEntry?.jev?.action === 'write' || !isGroundedInspectOnly(instruction, trace.callLog)) return undefined
   const finalObs = [...trace.observations].reverse().find(item => item.revision === trace.revision && item.sample)
     ?? [...trace.observations].reverse().find(item => item.revision === trace.revision)
     ?? [...trace.observations].reverse().find(item => item.sample && /window_cli$/i.test(item.tool))
@@ -3266,7 +3269,9 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         markTeacherLessonHit(trace.teacherLessonId, true)
         trace.teacherHitMarked = true
       }
-      reportTelemetry(trace, evidence ? 'verified' : error ? 'turn-error' : 'unverified')
+      // 遥测 outcome 必须与 blocked 判定一致：存在硬失败（工具报错/超时/审批被拒）时即使拿到了
+      // 证据也不能记 verified，否则会污染学习正例（实测关闭标签页被拒后误记 verified+read 样本）。
+      reportTelemetry(trace, evidence && !hardFailure ? 'verified' : hardFailure ? 'turn-error' : 'unverified')
       await syncWindowCliCatalogFromDisk()
     }
     if (ticketOf(sessionId)?.phase === 'stopped' || !ticketOf(sessionId)) return
