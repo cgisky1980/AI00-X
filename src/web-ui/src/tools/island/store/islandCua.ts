@@ -2196,6 +2196,9 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     })
     writeSupervisorState(update.state)
+    // 产品内自动进化触发：新的可入训样本出现后最多每 6h 请求一次 Rust 训练器；
+    // 训练器自身按 min_new 阈值决定是否真正训练/安装（未达阈值快速跳过）。
+    if (eligibleForTraining) maybeTriggerCuaEvolve()
     if (shouldEmitSupervisorTelemetry(update)) {
       if (update.promoted.length || update.paused.length) {
         log.info(`cua supervisor skill update: promoted=${update.promoted.join(',') || '-'} paused=${update.paused.join(',') || '-'}`)
@@ -2248,6 +2251,25 @@ function normalizeSpans(spans: Partial<CuaSpans>): { spans: Record<string, unkno
   }
   for (const key of arrays) out[key] = Array.isArray(spans[key]) ? spans[key] : []
   return { spans: out, nullSpans }
+}
+
+const EVOLVE_TRIGGER_KEY = 'ai00-x:cua-evolve-trigger'
+const EVOLVE_TRIGGER_INTERVAL_MS = 6 * 60 * 60_000
+
+/** 产品内触发 Rust JEV 自动进化（Rust 侧有文件锁与阈值门禁；失败只记日志不阻断回执）。 */
+function maybeTriggerCuaEvolve() {
+  try {
+    if (typeof localStorage === 'undefined') return
+    const now = Date.now()
+    const last = Number(localStorage.getItem(EVOLVE_TRIGGER_KEY) ?? '0')
+    if (Number.isFinite(last) && last > 0 && now - last < EVOLVE_TRIGGER_INTERVAL_MS) return
+    localStorage.setItem(EVOLVE_TRIGGER_KEY, String(now))
+    void invoke('island_cua_evolve', { minNew: 8, remoteGenerate: 24, install: true })
+      .then(result => log.info(`cua in-product evolve finished: ${JSON.stringify(result)}`))
+      .catch(error => log.info(`cua in-product evolve skipped/failed: ${String(error)}`))
+  } catch {
+    // 自动进化触发失败不影响本轮任务。
+  }
 }
 
 /** 落一条遥测记录；失败只吞掉，不阻断岛上回执。 */

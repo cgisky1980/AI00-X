@@ -323,6 +323,7 @@ dependencies = [
  "image 0.24.9",
  "include_dir",
  "indicatif 0.18.4",
+ "jev-evolve",
  "kbnf",
  "leptess",
  "libloading 0.9.0",

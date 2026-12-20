@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-fn telemetry_path() -> PathBuf {
+pub fn telemetry_path() -> PathBuf {
     if let Some(path) = std::env::var_os("AI00_X_ISLAND_CUA_DIR") {
         return PathBuf::from(path).join("island_cua_telemetry.ndjson");
     }
@@ -43,4 +43,37 @@ pub async fn island_cua_telemetry(record: Value) -> Result<(), String> {
     })
     .await
     .map_err(|error| format!("island telemetry task failed: {error}"))?
+}
+
+/// 产品内自动进化（Rust `jev-evolve` 训练器）：由灵动岛监督器在后台按需触发。
+/// 训练/评估/安装在阻塞线程执行；未达 `min_new` 时快速跳过返回 skipped。
+#[tauri::command]
+pub async fn island_cua_evolve(
+    min_new: Option<usize>,
+    remote_generate: Option<usize>,
+    install: Option<bool>,
+    force: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let models_root = crate::runtime::get_models_dir();
+    let telemetry = telemetry_path();
+    let request = jev_evolve::AutoEvolveRequest {
+        models_root: Some(models_root),
+        telemetry: Some(telemetry),
+        install: install.unwrap_or(true),
+        min_new: min_new.unwrap_or(8),
+        remote_generate: remote_generate.unwrap_or(24),
+        force: force.unwrap_or(false),
+    };
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        match jev_evolve::run_auto(request) {
+            Ok(()) => Ok(serde_json::json!({
+                "ok": true,
+                "elapsed_ms": started.elapsed().as_millis() as u64,
+            })),
+            Err(error) => Err(format!("jev evolve failed: {error}")),
+        }
+    })
+    .await
+    .map_err(|error| format!("jev evolve task failed: {error}"))?
 }

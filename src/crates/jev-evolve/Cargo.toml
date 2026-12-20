@@ -3,6 +3,10 @@ name = "jev-evolve"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "jev_evolve"
+path = "src/lib.rs"
+
 [[bin]]
 name = "jev-cua-evolve"
 path = "src/main.rs"

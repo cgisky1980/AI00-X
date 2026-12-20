@@ -31,6 +31,7 @@ ai00-x-events = { path = "../../crates/events" }
 ai00-x-acestep = { path = "../../crates/acestep" }
 ai00-x-agent-host = { path = "../../crates/agent-host" }
 ai00-x-browser-cdp = { path = "../../crates/browser-cdp" }
+jev-evolve = { path = "../../crates/jev-evolve" }
 
 # 划词翻译：源语言检测（纯 Rust，离线）
 whatlang = "0.16"
