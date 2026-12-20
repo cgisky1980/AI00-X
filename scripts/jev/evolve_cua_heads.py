@@ -53,6 +53,12 @@ READ_COMMANDS = {"readgroup", "group-mentions", "read", "list", "inspect"}
 # 清空/重置类无参命令（clear-calculator、clear-document）：语义是窗口控制，
 # 即使脚本内部用 set_value 被推断成 write，也要与「清空」类指令的 control 标签保持一致。
 CLEAR_CONTROL_RE = re.compile(r"^(?:clear|reset|wipe|erase)(?:[-_]|$)", re.I)
+# 标签页/窗口控制类无参命令（new-tab 等）：脚本内部用 hotkey 被记为 write，语义仍是 control；
+# 与清空类命令同样按控制动作标注，避免 action 头把「新建标签页」学成写文本。
+CONTROL_COMMAND_RE = re.compile(
+    r"^(?:clear|reset|wipe|erase)(?:[-_]|$)|^(?:new|open|switch|close|next|prev)[-_](?:tab|tabs|window)$",
+    re.I,
+)
 
 _WINDOW_CLI_ACTION_MAP: dict[str, str] | None = None
 
@@ -291,7 +297,7 @@ def command_action(command: str) -> str | None:
     name = cmd[0].lower() if cmd else ""
     if not name:
         return None
-    if CLEAR_CONTROL_RE.match(name):
+    if CONTROL_COMMAND_RE.match(name):
         return "control"
     known = window_cli_action_map().get(name)
     if known:
@@ -365,8 +371,8 @@ def telemetry_examples(path: Path) -> list[dict]:
         explicit = str(learn.get("action", "")).strip().lower()
         action = explicit if explicit in ("read", "write", "control") else combined_action(commands)
         # 历史遥测里 clear-document 等清空命令曾被旧标签逻辑记成 write；按命令语义统一纠正为 control。
-        if action == "write" and any(CLEAR_CONTROL_RE.match(c.split("<", 1)[0].strip().lower()) for c in commands) \
-                and all(CLEAR_CONTROL_RE.match(c.split("<", 1)[0].strip().lower()) or command_action(c) == "read" for c in commands):
+        if action == "write" and any(CONTROL_COMMAND_RE.match(c.split("<", 1)[0].strip().lower()) for c in commands) \
+                and all(CONTROL_COMMAND_RE.match(c.split("<", 1)[0].strip().lower()) or command_action(c) == "read" for c in commands):
             action = "control"
         rows.append({
             "text": text, "route": "cua", "action": action, "args": None,

@@ -2029,9 +2029,11 @@ function learningActionFor(commands: string[]): 'read' | 'write' | 'control' {
       if (/(?:send|type|reply|input|write)/.test(name)) risk = 'write'
       else if (/(?:inspect|read|list|view|show|get|summary|items|readout)/.test(name)) risk = 'read'
     }
-    // 清空/重置类无参控制命令（clear-calculator、clear-document）：即使脚本内部用 set_value
-    // 被推断为 write，语义仍是窗口控制，统一按 control 标注，避免同类「清空」指令标签互相矛盾。
-    if (risk === 'write' && /^(?:clear|reset|wipe|erase)(?:[-_]|$)/.test(name)
+    // 清空/重置/标签页控制类无参命令（clear-calculator、clear-document、new-tab 等）：即使脚本内部用
+    // set_value/hotkey/press_key 被推断为 write，语义仍是窗口控制，统一按 control 标注，
+    // 避免同类「清空/新建标签页」指令标签与动作头语义互相矛盾（实测 new-tab 标成 write 让 action 头误判）。
+    if (risk === 'write' && (/^(?:clear|reset|wipe|erase)(?:[-_]|$)/.test(name)
+      || /^(?:new|open|switch|close|next|prev)[-_](?:tab|tabs|window)$/.test(name))
       && !/<[A-Za-z_][\w]*>/.test(spec?.usage ?? '')) {
       risk = 'navigate'
     }
