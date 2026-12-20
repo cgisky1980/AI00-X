@@ -73,6 +73,7 @@ export interface ShadowSkillInput {
 
 const CALCULATOR_APP_ID = 'applicationframehost-3cc345eb'
 const CHROME_APP_ID = 'chrome'
+const NOTEPAD_APP_ID = 'notepad-type-last'
 const ERROR_RECEIPT_RE = /未找到|没有找到|找不到|未识别|未能|缺少|失败|错误|异常|无法|ambiguous|not found|error/i
 
 /**
@@ -131,7 +132,36 @@ export function verifyChromeReloadReceipt(receipt: string): SkillVerifyResult {
   return { status: 'unknown', reason: 'reload-needs-load-evidence' }
 }
 
+/**
+ * 记事本只读文档独立验证器：解析专用脚本回执
+ * 「记事本只读检查｜文档数量：1｜窗口标题：X」+「文档内容（N 字符）：\n正文」。
+ * 要求文档数量显式为 1、正文声明的字符数与实际一致（不一致判 fail，超长/可能被截断记 unknown），
+ * 错误回执判 fail；抽取正文前缀供影子记录（不存整篇文档）。
+ */
+export function verifyNotepadDocumentReceipt(receipt: string): SkillVerifyResult {
+  const raw = String(receipt ?? '')
+  if (!raw.trim()) return { status: 'unknown', reason: 'empty-receipt' }
+  if (ERROR_RECEIPT_RE.test(raw)) return { status: 'fail', reason: 'error-receipt' }
+  if (!/记事本只读检查｜文档数量：1｜窗口标题：/.test(raw)) {
+    return { status: 'unknown', reason: 'missing-notepad-header' }
+  }
+  const match = /(?:^|\r?\n)文档内容（(\d+)\s*字符）：\r?\n([\s\S]*)$/.exec(raw)
+  if (!match) return { status: 'unknown', reason: 'missing-document-content' }
+  const declared = Number(match[1])
+  const content = match[2]
+  if (!Number.isFinite(declared)) return { status: 'unknown', reason: 'invalid-length' }
+  if (declared !== content.length) {
+    return declared > 5000
+      ? { status: 'unknown', reason: 'content-too-long-or-clipped' }
+      : { status: 'fail', reason: 'length-mismatch' }
+  }
+  if (content.length > 5000) return { status: 'unknown', reason: 'content-too-long' }
+  return { status: 'pass', value: content.length > 80 ? `${content.slice(0, 80)}…` : content }
+}
+
 const CALCULATOR_READ_INTENT_RE = /(?:显示|读数|数字|结果|当前值|现在显示|现在是多少|是多少|多少)/u
+const NOTEPAD_RE = /记事本|notepad/i
+const NOTEPAD_READ_INTENT_RE = /(?:写了什么|写的什么|写的是什么|写了哪些|有哪些内容|现在写|当前写|显示|内容|文字|文本|是什么)/u
 const CHROME_TAB_RE = /标签页|标签|网页|页面|tab/i
 const CHROME_NEXT_TAB_RE = /(?:下一个|下个|后一个|切换到下一|切到下一|next)/i
 const CHROME_RELOAD_RE = /(?:刷新|重新加载|重新载入|reload)/i
@@ -153,6 +183,13 @@ function matchesChromeReload(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || isKnowledgeQuestion(text)) return false
   return CHROME_RELOAD_RE.test(text)
+}
+
+function matchesNotepadRead(instruction: string): boolean {
+  const text = (instruction ?? '').trim()
+  if (!text || !NOTEPAD_RE.test(text) || isKnowledgeQuestion(text)) return false
+  if (isWindowCliControlInstruction(text) || inferWindowCliIntent(text) === 'write') return false
+  return NOTEPAD_READ_INTENT_RE.test(text)
 }
 
 export const CALCULATOR_READ_SKILL: DeterministicSkill = {
@@ -194,10 +231,24 @@ export const CHROME_RELOAD_SKILL: DeterministicSkill = {
   verify: verifyChromeReloadReceipt,
 }
 
+export const NOTEPAD_READ_SKILL: DeterministicSkill = {
+  id: 'notepad.read-document',
+  version: 1,
+  appId: NOTEPAD_APP_ID,
+  adapter: 'notepad-document-v1',
+  command: 'inspect',
+  risk: 'read',
+  requires: ['uniqueDocumentControl', 'readableDocumentValue', 'consistentContentLength'],
+  expected: 'singleDocumentContent',
+  matches: matchesNotepadRead,
+  verify: verifyNotepadDocumentReceipt,
+}
+
 export const DETERMINISTIC_SKILLS: DeterministicSkill[] = [
   CALCULATOR_READ_SKILL,
   CHROME_NEXT_TAB_SKILL,
   CHROME_RELOAD_SKILL,
+  NOTEPAD_READ_SKILL,
 ]
 
 function baseWindowCliCommand(item: { tool: string; ok: boolean; windowCliCommand?: string }): string {

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   CALCULATOR_READ_SKILL,
+  NOTEPAD_READ_SKILL,
   verifyCalculatorDisplayReceipt,
   verifyChromeNextTabReceipt,
   verifyChromeReloadReceipt,
+  verifyNotepadDocumentReceipt,
   decideSkillMatch,
   evaluateSkillShadow,
 } from './islandCuaSkills'
@@ -42,6 +44,65 @@ describe('Chrome 控制技能验证器（影子）', () => {
     expect(verifyChromeReloadReceipt(receipt)).toMatchObject({ status: 'unknown', reason: 'reload-needs-load-evidence' })
     expect(verifyChromeReloadReceipt('已向当前激活标签页发送 Ctrl+R')).toMatchObject({ status: 'unknown', reason: 'missing-before-after-readback' })
     expect(verifyChromeReloadReceipt('刷新失败：无法连接')).toMatchObject({ status: 'fail', reason: 'error-receipt' })
+  })
+})
+
+describe('记事本只读文档技能验证器（影子）', () => {
+  const receipt = (content: string, declared = content.length, title = '无标题 - 记事本') =>
+    `记事本只读检查｜文档数量：1｜窗口标题：${title}\n文档内容（${declared} 字符）：\n${content}`
+
+  it('声明字符数与正文一致时通过并抽取正文前缀', () => {
+    expect(verifyNotepadDocumentReceipt(receipt('你好abc'))).toEqual({ status: 'pass', value: '你好abc' })
+    expect(verifyNotepadDocumentReceipt(receipt(''))).toEqual({ status: 'pass', value: '' })
+    const long = '一'.repeat(100)
+    expect(verifyNotepadDocumentReceipt(receipt(long))).toEqual({ status: 'pass', value: `${'一'.repeat(80)}…` })
+  })
+
+  it('字符数不符判 fail；缺标题/正文或超长判 unknown；错误回执判 fail', () => {
+    expect(verifyNotepadDocumentReceipt(receipt('abcdef', 5))).toMatchObject({ status: 'fail', reason: 'length-mismatch' })
+    expect(verifyNotepadDocumentReceipt(receipt('abcdef', 6000))).toMatchObject({ status: 'unknown', reason: 'content-too-long-or-clipped' })
+    expect(verifyNotepadDocumentReceipt('记事本只读检查｜文档数量：1｜窗口标题：X')).toMatchObject({ status: 'unknown', reason: 'missing-document-content' })
+    expect(verifyNotepadDocumentReceipt('随便什么输出')).toMatchObject({ status: 'unknown', reason: 'missing-notepad-header' })
+    expect(verifyNotepadDocumentReceipt('未找到可读的记事本文档（X）')).toMatchObject({ status: 'fail', reason: 'error-receipt' })
+  })
+
+  it('记事本读数影子绑定；清空/知识问法不绑定', () => {
+    const obs = (text: string) => ({
+      text,
+      sample: { tool: 'window_cli', ok: true, windowCliCommand: 'inspect' },
+    })
+    const shadow = evaluateSkillShadow({
+      instruction: '记事本里现在写的是什么文字',
+      appId: 'notepad-type-last',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs(receipt('明天开会'))],
+      verified: true,
+      actionHint: 'read',
+    })
+    expect(shadow).toMatchObject({
+      skillId: NOTEPAD_READ_SKILL.id,
+      skillVersion: NOTEPAD_READ_SKILL.version,
+      command: 'inspect',
+      independentVerify: 'pass',
+      extractedValue: '明天开会',
+      bindingMismatch: false,
+      evidenceGap: false,
+      decision: { choice: NOTEPAD_READ_SKILL.id, abstain: false, agreed: true },
+    })
+    expect(evaluateSkillShadow({
+      instruction: '把记事本里的内容清空',
+      appId: 'notepad-type-last',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs(receipt('明天开会'))],
+      verified: true,
+    })).toBeUndefined()
+    expect(evaluateSkillShadow({
+      instruction: '记事本怎么查看内容',
+      appId: 'notepad-type-last',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs(receipt('明天开会'))],
+      verified: true,
+    })).toBeUndefined()
   })
 })
 
@@ -206,7 +267,7 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
     })).toBeUndefined()
     expect(evaluateSkillShadow({
       instruction: '记事本里写了什么',
-      appId: 'notepad-type-last',
+      appId: 'notepad-classic',
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
       observations: [obs('x')],
       verified: true,
