@@ -60,8 +60,8 @@ import {
   isDeclarativeVersionStale, isParameterizedDeclarativeSkill, matchesDeclarativeSkill,
   predictDeclarativeComposition, predictDeclarativeSkill, readDeclarativeSkills,
   recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome, registerDeclarativeCompositionFromSteps,
-  registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill, verifyDeclarativeSkillReceipt,
-  type DeclarativeSkill,
+  registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill, resolveTeacherSlotArgs,
+  verifyDeclarativeSkillReceipt, type DeclarativeSkill,
 } from './islandDeclarativeSkills'
 import { decide } from './islandDecision'
 
@@ -1935,6 +1935,9 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
   // 混进示范让小模型照抄成「清空」而不是「写入」。
   const payloadWrite = intent === 'write'
     && (/[：:]\s*\S/.test(instruction) || /[「『“"]\S+[」』”"]/.test(instruction))
+  // 参数化教师卡示范的静态参数不能直接展示：能按本轮指令绑定槽位就用绑定参数示范；
+  // 无法安全绑定时不再展示该旧示范，避免模型照抄示范里的旧数量/旧对象。
+  const slotResolutions = new Map<string, ReturnType<typeof resolveTeacherSlotArgs>>()
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
     const spec = app.commands.find(command => command.name === item.command)
@@ -1945,11 +1948,14 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
     if (isFlakyTeacherLesson(item)) return false
     // 写任务只注入写命令示范、控制任务只注入非只读示范（且不带自由文本参数的写命令如 input-text
     // 不是控制命令，避免清空/点击类任务示范成文本输入）、读任务不注入写命令示范，避免小模型照抄错类命令。
-    if (intent === 'write') return spec.risk === 'write' && (!payloadWrite || hasFreeTextArg(spec))
-    if (intent === 'control') return spec.risk !== 'read' && !hasFreeTextArg(spec)
+    if (intent === 'write' && !(spec.risk === 'write' && (!payloadWrite || hasFreeTextArg(spec)))) return false
+    if (intent === 'control' && !(spec.risk !== 'read' && !hasFreeTextArg(spec))) return false
     // 只读任务只注入只读示范：navigate/write 命令（如 clear-calculator）不能被当读任务示范，
     // 否则「任务管理器…」这类新任务落到其他窗口时会把清空命令推荐给只读本地模型（实测误点计算器清除）。
-    if (intent === 'read') return spec.risk === 'read'
+    if (intent === 'read' && spec.risk !== 'read') return false
+    const slotResolution = resolveTeacherSlotArgs(item, app, instruction)
+    if (slotResolution && !slotResolution.bound) return false
+    slotResolutions.set(item.id, slotResolution)
     return true
   })
   if (!lessons.length) return ''
@@ -1969,7 +1975,8 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
     .map(entry => entry.item)
   if (!picked.length) return ''
   const lines = picked.map(item => {
-    const args = JSON.stringify(item.args)
+    const slotResolution = slotResolutions.get(item.id)
+    const args = JSON.stringify(slotResolution?.bound ? slotResolution.args : item.args)
     const alias = item.canonicalChat
       && typeof item.args.chat === 'string'
       && item.args.chat !== '<文本>'
@@ -4333,9 +4340,15 @@ async function resolveIslandCuaModel(
       const teacherMode = teacherLessonModeFor(instruction, cuaAction)
       const lesson = cliApp ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext, teacherMode, true) : undefined
       // 新课程允许小模型试一次；失败会记入教师卡暂停自动接手，直到远端加固/优化脚本保存后解除。
+      // 参数化教师卡若本轮指令无法安全绑定槽位（如换了数量/引号文本），交远端重新教学，禁止本地沿用旧静态参数。
       if (cliApp && lesson) {
-        log.info(`cua backend routing -> local (teacher-lesson): ${target} app=${cliApp.id} command=${lesson.command} studentHits=${lesson.studentHits ?? 0} studentFails=${lesson.studentFails ?? 0}`)
-        return 'local'
+        const slotResolution = resolveTeacherSlotArgs(lesson, cliApp, instruction)
+        if (!slotResolution || slotResolution.bound) {
+          log.info(`cua backend routing -> local (teacher-lesson): ${target} app=${cliApp.id} command=${lesson.command} studentHits=${lesson.studentHits ?? 0} studentFails=${lesson.studentFails ?? 0}`)
+          return 'local'
+        }
+        log.info(`cua backend routing -> remote (teacher-slot-unbound): ${target} app=${cliApp.id} command=${lesson.command}`)
+        pausedTeacherLesson = true
       }
       // 没有可复用课程、但同类课程被暂停/低转化：先交远端重教/加固，避免无示范盲试本地后再次失败形成循环。
       if (cliApp && !lesson && hasPausedTeacherLesson(cliApp, teacherMode)) pausedTeacherLesson = true
@@ -6218,6 +6231,11 @@ async function tryDirectLessonRead(
         : {}
       canonicalChat = lesson.canonicalChat
       lessonId = lesson.id
+      // 参数化槽位：教师卡示范参数可槽位化时必须按本轮指令绑定（如「最近5条」不能沿用示范的 3 条）；
+      // 无法安全绑定时不得用旧静态参数硬套，交回会话重新教学。
+      const slotResolution = resolveTeacherSlotArgs(lesson, cliApp, entry.instruction)
+      if (slotResolution && !slotResolution.bound) return 'skip'
+      if (slotResolution?.bound) rawArgs = slotResolution.args
     } else {
       // 教师卡缺失时由声明式技能契约接管执行：同应用 + 只读护栏 + 关键词唯一命中 + 已晋级 ready 才执行。
       const readSkills = filterFreshDeclarativeSkills(readDeclarativeSkills()).filter(skill => skill.risk === 'read')
@@ -6698,7 +6716,19 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const lessonMatchContext = teacherMode === 'write' && (/[：:]\s*\S/.test(text) || /[「『“"]\S+[」』”"]/.test(text))
     ? ''
     : recentTopicContext
-  const matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, lessonMatchContext, teacherMode, true) : undefined
+  let matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, lessonMatchContext, teacherMode, true) : undefined
+  let matchedLessonArgs = matchedLesson?.args
+  if (matchedLesson && cliApp) {
+    // 参数化教师卡：按本轮指令绑定槽位后作为推荐参数；无法安全绑定时不把旧示范参数推给模型。
+    const slotResolution = resolveTeacherSlotArgs(matchedLesson, cliApp, text)
+    if (slotResolution && !slotResolution.bound) {
+      log.info(`cua teacher lesson slot binding failed: app=${cliApp.id} lesson=${matchedLesson.id} -> no lesson hint`)
+      matchedLesson = undefined
+      matchedLessonArgs = undefined
+    } else if (slotResolution?.bound) {
+      matchedLessonArgs = slotResolution.args
+    }
+  }
   let windowCliNote = formatWindowCliNote(
     context.processName,
     context.className,
@@ -6710,7 +6740,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     cliApp
       ? {
           app: cliApp,
-          ...(matchedLesson?.args ? { preferredArgs: matchedLesson.args } : {}),
+          ...(matchedLessonArgs ? { preferredArgs: matchedLessonArgs } : {}),
         }
       : undefined,
   )
@@ -6749,7 +6779,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     // 通用 inspect 教师卡：本地模式只放行本轮命中的这一条课程的 query/pane，
     // 与任务书「只放行 1 次 inspect」严格一致；多条旧课程不再放宽成 2 次，避免 1.7B 模型二次探索被拒。
     if (localTextOnly && !options.fallbackFromLocal && matchedLesson.command === 'inspect') {
-      const taught = [matchedLesson.args.query, matchedLesson.args.pane]
+      const taught = [matchedLessonArgs?.query, matchedLessonArgs?.pane]
         .filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
         .map(value => value.trim())
       const unique = [...new Set(taught)]
@@ -6785,7 +6815,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   // 本地 inspect 教师分支的参数名以教师示范为准：内置 inspect 用 query/pane，专用脚本也可能恰好叫
   // inspect（如资源管理器 explorer-current-folder 的 `inspect <pane>`）。任务书不能再硬写「必须包含 query」，
   // 否则与本轮「调用示例」里的 pane 矛盾，诱导小模型改参数/重复调用（实测「资源管理器窗口里目前有什么」）。
-  const teacherArgKeys = Object.keys(matchedLesson?.args ?? {})
+  const teacherArgKeys = Object.keys(matchedLessonArgs ?? {})
     .filter(key => key !== 'max_elements' && key !== 'max_depth')
   const inspectArgsRule = teacherArgKeys.length
     ? `必须非空并包含 ${teacherArgKeys.join('/')}（直接照用上面「调用示例」里的 args，不要改参数名或值）`

@@ -22,6 +22,7 @@ import {
   registerDeclarativeCompositionFromSteps,
   registerDeclarativeSkillFromLesson,
   registerTransferredDeclarativeSkill,
+  resolveTeacherSlotArgs,
   summarizeDeclarativeCapability,
   transferDeclarativeSkillToApp,
   verifyDeclarativeSkillReceipt,
@@ -881,6 +882,55 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
       args: { query: '会议' },
     }, slotApp, 100).skill as DeclarativeSkill
     expect(repeated.slots).toBeUndefined()
+  })
+
+  it('教师卡槽位解析：能绑定时返回本轮参数，无法绑定时显式拒绝（禁止沿用旧静态示范参数）', () => {
+    const numericLesson: DeclarativeLessonSource = {
+      id: 'slotapp|recent-items|最近3条',
+      appId: 'slotapp',
+      command: 'recent-items',
+      risk: 'read',
+      instruction: '看看最近3条条目',
+      args: { limit: 3 },
+    }
+    expect(resolveTeacherSlotArgs(numericLesson, slotApp, '看看最近5条条目')).toEqual({
+      bound: true,
+      args: { limit: 5 },
+    })
+    // 换数量但换成中文数字（模板不匹配）：不能沿用示范的 limit=3。
+    expect(resolveTeacherSlotArgs(numericLesson, slotApp, '看看最近五条条目')).toEqual({ bound: false })
+    expect(resolveTeacherSlotArgs(numericLesson, slotApp, '看看条目列表')).toEqual({ bound: false })
+    const quotedLesson: DeclarativeLessonSource = {
+      id: 'slotapp|search-item|会议',
+      appId: 'slotapp',
+      command: 'search-item',
+      risk: 'read',
+      instruction: '看看条目里「会议」相关信息',
+      args: { query: '会议' },
+    }
+    expect(resolveTeacherSlotArgs(quotedLesson, slotApp, '看看条目里「预算」相关信息')).toEqual({
+      bound: true,
+      args: { query: '预算' },
+    })
+    expect(resolveTeacherSlotArgs(quotedLesson, slotApp, '看看条目里预算相关信息')).toEqual({ bound: false })
+    // 非参数化教师卡与写命令教师卡返回 undefined，保持原静态参数路径。
+    const plainRead: DeclarativeLessonSource = {
+      id: 'slotapp|search-item|静态',
+      appId: 'slotapp',
+      command: 'search-item',
+      risk: 'read',
+      instruction: '看看条目里有什么',
+      args: { query: '条目' },
+    }
+    expect(resolveTeacherSlotArgs(plainRead, slotApp, '看看条目里有什么')).toBeUndefined()
+    expect(resolveTeacherSlotArgs({
+      ...numericLesson,
+      id: 'slotapp|toggle|飞行模式',
+      command: 'toggle',
+      risk: 'write',
+      instruction: '把设置里的「飞行模式」打开',
+      args: { name: '飞行模式' },
+    }, slotApp, '把「飞行模式」打开')).toBeUndefined()
   })
 
   it('写命令与 chat 参数不参数化；会话命令仅数字槽位可参数化且规范会话名校验保持不变', () => {

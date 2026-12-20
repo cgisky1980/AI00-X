@@ -353,6 +353,30 @@ export function bindDeclarativeSlots(
   return { args: { ...skill.args, ...values }, values }
 }
 
+export type TeacherSlotArgsResolution =
+  | { bound: true; args: Record<string, string | number | boolean> }
+  | { bound: false }
+
+/**
+ * 教师卡参数槽位解析（只读）：把教师卡示范直接编译为声明式契约并尝试按当前指令绑定槽位。
+ * - 返回 undefined：非只读或示范参数无法槽位化 → 沿用教师卡原静态参数；
+ * - 返回 { bound: true, args }：槽位绑定成功 → 本次执行必须使用返回参数（禁止沿用旧静态参数）；
+ * - 返回 { bound: false }：该教师卡是参数化示范但当前指令无法安全绑定 → 调用方不得用旧静态参数硬套，
+ *   应回退会话重新教学（避免「最近5条」命中「最近3条」示范却只读 3 条）。
+ */
+export function resolveTeacherSlotArgs(
+  lesson: DeclarativeLessonSource,
+  app: DeclarativeCatalogApp,
+  instruction: string,
+  now = Date.now(),
+): TeacherSlotArgsResolution | undefined {
+  if (lesson.risk !== 'read') return undefined
+  const compiled = compileDeclarativeSkillFromLesson(lesson, app, now).skill
+  if (!compiled || !isParameterizedDeclarativeSkill(compiled)) return undefined
+  const binding = bindDeclarativeSlots(compiled, instruction)
+  return binding ? { bound: true, args: binding.args } : { bound: false }
+}
+
 /**
  * 把一条教师示范卡自动编译成声明式技能契约：
  * - 风险由窗口 CLI 目录命令解析，教师卡自述风险不作为依据；
