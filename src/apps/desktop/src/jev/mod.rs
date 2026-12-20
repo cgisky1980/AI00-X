@@ -171,6 +171,11 @@ pub fn status() -> JevStatus {
     }
 }
 
+/// 自动进化安装新版本后热重载活动版本包，返回 (活动版本, 告警)；无需重启进程。
+pub fn reload_release() -> (Option<String>, Vec<String>) {
+    release::reload()
+}
+
 /// 岛打开时的预热：本地模型/意图头不齐就直接跳过，失败不阻塞调用方。
 pub fn warmup() {
     if !configured() {
@@ -372,7 +377,7 @@ pub async fn classify_island_with_features(
     let started = Instant::now();
     let prompt = format!("{PROMPT_PREFIX}{payload}{PROMPT_SUFFIX}");
     let installed = release::installed();
-    let package = installed.applies(locale).then_some(installed);
+    let package = installed.applies(locale).then_some(installed.as_ref());
     // 独立 0.1B 引擎：与聊天模型（Spark/RWKV 3B）解耦，分类始终用 768 维。
     let (hidden, tokens) = engine::mean_hidden(prompt, MAX_TOKENS).await?;
     let features = crate::rwkv_llm::MeanHidden { hidden, tokens };

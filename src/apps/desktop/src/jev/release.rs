@@ -6,7 +6,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, RwLock};
 
 pub(super) const FEATURE: &str = "spec-base-seedq";
 const G1N: &str = "d6f7507f3ab62f8ca66de55e27d37455b7ea739141cc73810ef38b2ac9d5e483";
@@ -58,48 +58,100 @@ enum Source {
     Preview,
 }
 
-pub(super) fn installed() -> &'static Release {
-    static RELEASE: OnceLock<Release> = OnceLock::new();
-    RELEASE.get_or_init(|| {
-        let enabled = std::env::var("AI00_X_JEV_MULTIDIM");
-        if enabled.as_deref() == Ok("0") {
-            return Release::default();
+fn load_active() -> Release {
+    let enabled = std::env::var("AI00_X_JEV_MULTIDIM");
+    if enabled.as_deref() == Ok("0") {
+        return Release::default();
+    }
+    let explicit = std::env::var_os("AI00_X_JEV_MANIFEST").map(PathBuf::from);
+    let active = crate::runtime::get_models_dir()
+        .join("jev")
+        .join("manifest.json");
+    if explicit.is_none() && !active.is_file() {
+        if let Some(mut fallback) = previous_usable_manifest(&active) {
+            fallback.errors.insert(
+                0,
+                "active JEV manifest missing; fell back to previous snapshot".into(),
+            );
+            return fallback;
         }
-        let explicit = std::env::var_os("AI00_X_JEV_MANIFEST").map(PathBuf::from);
-        let active = crate::runtime::get_models_dir()
-            .join("jev")
-            .join("manifest.json");
-        if explicit.is_none() && !active.is_file() {
-            if let Some(mut fallback) = previous_usable_manifest(&active) {
-                fallback.errors.insert(
-                    0,
-                    "active JEV manifest missing; fell back to previous snapshot".into(),
-                );
-                for error in &fallback.errors {
-                    log::warn!("[jev] {error}");
-                }
-                return fallback;
+        return Release::default();
+    }
+    let path = explicit.as_deref().unwrap_or(&active);
+    let source = if path == active {
+        Source::Installed
+    } else if enabled.as_deref() == Ok("1") {
+        Source::Preview
+    } else {
+        Source::External
+    };
+    if source == Source::Installed {
+        load_installed_manifest(path)
+    } else {
+        load_release(path, source)
+    }
+}
+
+fn log_errors(release: &Release) {
+    for error in &release.errors {
+        log::warn!("[jev] {error}");
+    }
+}
+
+/// 当前活动版本包的读写缓存：默认首次访问懒加载，自动进化安装新版本后可整体替换，
+/// 下一次分类立即使用新头而无需重启进程。
+struct ReleaseCache {
+    slot: RwLock<Option<Arc<Release>>>,
+}
+
+impl ReleaseCache {
+    const fn new() -> Self {
+        Self {
+            slot: RwLock::new(None),
+        }
+    }
+
+    fn get_or_init(&self, load: impl FnOnce() -> Release) -> Arc<Release> {
+        if let Ok(guard) = self.slot.read() {
+            if let Some(release) = guard.as_ref() {
+                return Arc::clone(release);
             }
-            return Release::default();
         }
-        let path = explicit.as_deref().unwrap_or(&active);
-        let source = if path == active {
-            Source::Installed
-        } else if enabled.as_deref() == Ok("1") {
-            Source::Preview
-        } else {
-            Source::External
-        };
-        let release = if source == Source::Installed {
-            load_installed_manifest(path)
-        } else {
-            load_release(path, source)
-        };
-        for error in &release.errors {
-            log::warn!("[jev] {error}");
+        let mut guard = self.slot.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(release) = guard.as_ref() {
+            return Arc::clone(release);
         }
+        let release = Arc::new(load());
+        *guard = Some(Arc::clone(&release));
+        release
+    }
+
+    fn replace(&self, release: Release) -> Arc<Release> {
+        let release = Arc::new(release);
+        let mut guard = self.slot.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(Arc::clone(&release));
+        release
+    }
+}
+
+static RELEASE: ReleaseCache = ReleaseCache::new();
+
+pub(super) fn installed() -> Arc<Release> {
+    RELEASE.get_or_init(|| {
+        let release = load_active();
+        log_errors(&release);
         release
     })
+}
+
+/// 热重载活动版本包：自动进化安装新版本后立即生效（无需重启进程）。
+pub(super) fn reload() -> (Option<String>, Vec<String>) {
+    let release = load_active();
+    log_errors(&release);
+    let version = release.version.clone();
+    let errors = release.errors.clone();
+    RELEASE.replace(release);
+    (version, errors)
 }
 
 fn load_release(path: &Path, source: Source) -> Release {
@@ -466,6 +518,40 @@ mod tests {
             let result = dimension(package.semantic_for(locale), &vec![0.0; HIDDEN_DIM]);
             assert_eq!(result.as_ref().map(|r| r.label.as_str()), expected);
         }
+    }
+
+    #[test]
+    fn release_cache_loads_once_and_hot_replaces_snapshot() {
+        let cache = ReleaseCache::new();
+        let mut loads = 0;
+        let first = cache.get_or_init(|| {
+            loads += 1;
+            Release {
+                version: Some("test-r1".into()),
+                ..Release::default()
+            }
+        });
+        let cached = cache.get_or_init(|| {
+            loads += 1;
+            Release {
+                version: Some("test-r2".into()),
+                ..Release::default()
+            }
+        });
+        assert_eq!(loads, 1);
+        assert_eq!(first.version.as_deref(), Some("test-r1"));
+        assert_eq!(cached.version.as_deref(), Some("test-r1"));
+        let replaced = cache.replace(Release {
+            version: Some("test-r2".into()),
+            ..Release::default()
+        });
+        assert_eq!(replaced.version.as_deref(), Some("test-r2"));
+        let after = cache.get_or_init(|| {
+            loads += 1;
+            Release::default()
+        });
+        assert_eq!(loads, 1);
+        assert_eq!(after.version.as_deref(), Some("test-r2"));
     }
 
     #[test]

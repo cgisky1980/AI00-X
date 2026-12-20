@@ -125,6 +125,25 @@ pub async fn island_cua_evolve(
                             result[key] = value.clone();
                         }
                     }
+                    // 自动进化安装并冒烟通过新版本后，热切换当前进程的活动版本包（无需重启即可用新头）。
+                    let before_installed = before
+                        .as_ref()
+                        .and_then(|value| value.get("installed_version"))
+                        .and_then(Value::as_str);
+                    let after_installed = state.get("installed_version").and_then(Value::as_str);
+                    if after_installed.is_some() && before_installed != after_installed {
+                        let (active_version, errors) = crate::jev::reload_release();
+                        log::info!(
+                            "[jev] evolve installed {:?}, active version now {:?}",
+                            after_installed,
+                            active_version
+                        );
+                        result["active_version"] =
+                            active_version.map(Value::String).unwrap_or(Value::Null);
+                        if !errors.is_empty() {
+                            result["reload_errors"] = serde_json::json!(errors);
+                        }
+                    }
                 }
                 Ok(result)
             }
