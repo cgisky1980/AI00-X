@@ -5440,11 +5440,24 @@ async function tryDirectLessonRead(
     }
     const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
     if (!current || current.phase === 'stopped') return 'handled'
+    // 若该任务已存在匹配的确定性技能预测（只是尚未达到 supervisor ready 门槛），
+    // 依然冻结预测并用本次教师脚本回执做影子评估，保证直达不绕过影子样本累积。
+    const deterministicPrediction = predictSkillBinding({
+      instruction: entry.instruction,
+      appId: cliApp.id,
+      ...(entry.jev?.action ? { actionHint: entry.jev.action } : {}),
+      ...(entry.jev?.args ? { argsHint: entry.jev.args } : {}),
+    })
+    const deterministicSkill = deterministicPrediction.skillId
+      ? DETERMINISTIC_SKILLS.find(item =>
+        item.id === deterministicPrediction.skillId && item.version === deterministicPrediction.skillVersion)
+      : undefined
     const trace = directSkillTrace({
       ticketId, ticket, entry, context,
       skill: { id: `teacher:${cliApp.id}:${lesson.command}`, version: 1, command: lesson.command },
       appId: cliApp.id,
       directLesson: { lessonId: lesson.id, appId: cliApp.id, command: lesson.command },
+      ...(deterministicSkill ? { prediction: deterministicPrediction } : {}),
       receipt, elapsedMs, startedAt, executed: true,
     })
     trace.audit = {
@@ -5453,6 +5466,16 @@ async function tryDirectLessonRead(
       evidenceKind: 'teacher-contract-receipt',
       evidenceRef: receipt.slice(0, 120),
       hardFailure: false,
+    }
+    if (deterministicSkill) {
+      trace.shadowSkill = evaluateSkillShadow({
+        instruction: entry.instruction,
+        appId: cliApp.id,
+        callLog: trace.callLog,
+        observations: trace.observations,
+        verified: true,
+        prediction: deterministicPrediction,
+      })
     }
     // 教师脚本直达同样计入教师卡命中观测（fastHits/teacher.hit），用于「一次教学复用率」统计。
     trace.teacherLessonId = lesson.id
