@@ -44,7 +44,7 @@ import {
 } from './windowCliCatalog'
 import {
   CALCULATOR_CLEAR_SKILL, CALCULATOR_READ_SKILL, CHROME_INSPECT_SKILL, CHROME_NEW_TAB_SKILL, CHROME_NEXT_TAB_SKILL,
-  DETERMINISTIC_SKILLS, NOTEPAD_CLEAR_SKILL, NOTEPAD_READ_SKILL, evaluateSkillShadow, predictSkillBinding,
+  DETERMINISTIC_SKILLS, NOTEPAD_CLEAR_SKILL, NOTEPAD_READ_SKILL, evaluateSkillShadow, isDirectLessonReadInstruction, predictSkillBinding,
   type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
@@ -5395,7 +5395,7 @@ async function tryDirectLessonRead(
   context: WindowContext,
 ): Promise<'handled' | 'try-remote' | 'skip'> {
   try {
-    if (isKnowledgeQuestion(entry.instruction)) return 'skip'
+    if (!isDirectLessonReadInstruction(entry.instruction)) return 'skip'
     await syncWindowCliCatalogFromDisk()
     const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
     if (!cliApp) return 'skip'

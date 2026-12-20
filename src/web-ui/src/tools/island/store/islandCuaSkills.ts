@@ -371,6 +371,20 @@ function matchesNotepadClear(instruction: string): boolean {
   return NOTEPAD_CLEAR_RE.test(text)
 }
 
+const DIRECT_LESSON_READ_EXCLUDE_RE = /历史|内存|缓存|版本|快捷键|字体|字号|主题|颜色|编码|路径|行号|按钮|按键|扩展|插件|书签|下载|刷新率|刷新频率|恢复|撤销|找回|占用|磁盘|设置(?:里|中|内|页|菜单|面板|选项)|配置(?:里|中|内|页|菜单|面板|选项)|浏览记录|访问记录|搜索记录|最近文件/
+
+/**
+ * 教师卡只读零生成直连的指令护栏：
+ * 宽松匹配的只读教师卡只应处理「看窗口/读内容」类任务，排除应用元信息、设置、历史记录、恢复等问题，
+ * 避免像「计算器历史记录里有多少条」被固定 query 的 inspect 课程误答。
+ */
+export function isDirectLessonReadInstruction(instruction: string): boolean {
+  const text = (instruction ?? '').trim()
+  if (!text || isKnowledgeQuestion(text)) return false
+  if (DIRECT_LESSON_READ_EXCLUDE_RE.test(text)) return false
+  return true
+}
+
 export const CALCULATOR_READ_SKILL: DeterministicSkill = {
   id: 'calculator.read-current-value',
   version: 1,

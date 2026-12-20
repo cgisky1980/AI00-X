@@ -18,6 +18,7 @@ import {
   verifyNotepadDocumentReceipt,
   decideSkillMatch,
   evaluateSkillShadow,
+  isDirectLessonReadInstruction,
   predictSkillBinding,
 } from './islandCuaSkills'
 
@@ -683,6 +684,35 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '记事本怎么清空内容啊',
     ]) {
       expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBeNull()
+    }
+  })
+
+  it('教师脚本只读直达护栏：仅放行看界面/读内容任务，元信息/设置/历史类问题不直连', () => {
+    for (const instruction of [
+      '设置窗口里都有哪些项目',
+      '资源管理器窗口里目前有什么',
+      '计算器现在显示多少',
+      '记事本里现在写的是什么文字',
+      '看看Chrome当前打开了哪些标签页',
+      '看看群里最近聊天记录',
+    ]) {
+      expect(isDirectLessonReadInstruction(instruction), instruction).toBe(true)
+    }
+    for (const instruction of [
+      '计算器历史记录里有多少条',
+      '计算器上有多少个按钮',
+      '计算器用了多少内存',
+      '计算器字体大小是多少',
+      'Chrome设置里有哪些标签页选项',
+      'Chrome缓存占了多少磁盘',
+      '记事本字体是什么',
+      '记事本有没有显示行号',
+      '记事本清空后还能恢复吗',
+      '设置里有哪些辅助功能',
+      '看看这个软件版本号是多少',
+      '记事本怎么清空内容啊',
+    ]) {
+      expect(isDirectLessonReadInstruction(instruction), instruction).toBe(false)
     }
   })
 })
