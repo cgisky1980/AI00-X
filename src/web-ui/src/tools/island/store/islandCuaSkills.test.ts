@@ -777,6 +777,12 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '设置里有哪些辅助功能',
       '看看这个软件版本号是多少',
       '记事本怎么清空内容啊',
+      'Chrome窗口标题是什么',
+      'Chrome窗口大小是多少',
+      '记事本窗口位置在哪',
+      '记事本里有多少字',
+      '记事本一共几行',
+      'Chrome窗口是否置顶',
     ]) {
       expect(isDirectLessonReadInstruction(instruction), instruction).toBe(false)
     }
