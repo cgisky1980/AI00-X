@@ -290,9 +290,10 @@
     },
     "declarative": {
       "title": "Declarative skill contracts",
-      "description": "Contracts auto-extracted from read-only teacher lessons (risk from the command catalog, verifier from the registry) without hand-written adapters.",
+      "description": "Contracts auto-extracted from teacher lessons (risk from the command catalog, verifier from the registry), with cross-app transfer for promoted skills, without hand-written adapters.",
       "empty": "No auto-extracted declarative skills yet",
-      "stats": "{{stage}} · {{risk}} · {{verifier}} · pass {{passes}}/{{runs}}"
+      "stats": "{{stage}} · {{risk}} · {{verifier}} · pass {{passes}}/{{runs}}",
+      "transferredFrom": "transferred from {{app}}"
     },
     "samples": {
       "title": "Revocable learning samples",

@@ -290,9 +290,10 @@
     },
     "declarative": {
       "title": "声明式技能契约",
-      "description": "从只读教师卡自动提取的声明式技能（风险来自命令目录、验证器来自登记表），无需手写适配器即可复用。",
+      "description": "从教师卡自动提取的声明式技能契约（风险来自命令目录、验证器来自登记表），并支持把已晋级技能迁移到同族应用，无需手写适配器即可复用。",
       "empty": "还没有自动提取的声明式技能",
-      "stats": "{{stage}} · {{risk}} · {{verifier}} · 通过 {{passes}}/{{runs}}"
+      "stats": "{{stage}} · {{risk}} · {{verifier}} · 通过 {{passes}}/{{runs}}",
+      "transferredFrom": "迁移自 {{app}}"
     },
     "samples": {
       "title": "可撤销学习样本",

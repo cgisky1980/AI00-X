@@ -1247,7 +1247,12 @@ export const IslandDiagnosticsPage: React.FC = () => {
           {declarativeSkills.length === 0 ? (
             <div className="ai00-x-island-assistant-config__empty">{t('islandDiagnostics.declarative.empty')}</div>
           ) : declarativeSkills.slice().reverse().slice(0, 8).map(skill => (
-            <ConfigPageRow key={skill.id} label={`${skill.appId} · ${skill.command}`}>
+            <ConfigPageRow
+              key={skill.id}
+              label={`${skill.appId} · ${skill.command}${skill.transferredFromAppId
+                ? ` · ${t('islandDiagnostics.declarative.transferredFrom', { app: skill.transferredFromAppId })}`
+                : ''}`}
+            >
               <span className="ai00-x-island-assistant-config__mono">
                 {t('islandDiagnostics.declarative.stats', {
                   stage: t(`islandDiagnostics.supervisor.stages.${skill.stage}`),

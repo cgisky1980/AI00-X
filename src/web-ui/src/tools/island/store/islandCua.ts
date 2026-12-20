@@ -56,8 +56,9 @@ import {
   type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
-  matchesDeclarativeSkill, predictDeclarativeSkill, readDeclarativeSkills, recordDeclarativeOutcomeForSourceLesson,
-  recordDeclarativeSkillOutcome, registerDeclarativeSkillFromLesson, verifyDeclarativeSkillReceipt,
+  findTransferSource, isDeclarativeExecutable, matchesDeclarativeSkill, predictDeclarativeSkill, readDeclarativeSkills,
+  recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome, registerDeclarativeSkillFromLesson,
+  registerTransferredDeclarativeSkill, verifyDeclarativeSkillReceipt,
   type DeclarativeSkill,
 } from './islandDeclarativeSkills'
 import { decide } from './islandDecision'
@@ -5677,38 +5678,46 @@ async function tryDeclarativeControlSkill(
   syncDeclarativeSkillsFromTeacherLessons()
   const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
   if (!cliApp) return false
-  const declarative = predictDeclarativeSkill(
+  const nonReadSkills = readDeclarativeSkills().filter(skill => skill.risk !== 'read')
+  let declarative = predictDeclarativeSkill(
     entry.instruction,
     cliApp.id,
-    readDeclarativeSkills().filter(skill => skill.risk !== 'read'),
+    nonReadSkills,
     { requireReady: true },
   )
+  if (!declarative) {
+    // 跨应用迁移：其它应用已晋级 ready 的写/控制契约，在目标应用存在同名同风险命令时迁移为 shadow 副本。
+    const source = findTransferSource(entry.instruction, cliApp, nonReadSkills)
+    const transferred = source ? registerTransferredDeclarativeSkill(source, cliApp) : undefined
+    if (transferred && isDeclarativeExecutable(transferred, { requireReady: true })) declarative = transferred
+  }
   if (!declarative) return false
-  const spec = cliApp.commands.find(command => command.name === declarative.command)
+  const resolvedDeclarative: DeclarativeSkill = declarative
+  const spec = cliApp.commands.find(command => command.name === resolvedDeclarative.command)
   if (!spec || spec.risk === 'read') return false
   const dynamicSkill: DeterministicSkill = {
-    id: declarative.id,
-    version: declarative.version,
+    id: resolvedDeclarative.id,
+    version: resolvedDeclarative.version,
     appId: cliApp.id,
     adapter: 'declarative-window-cli-v1',
-    command: declarative.command,
-    risk: declarative.risk,
+    command: resolvedDeclarative.command,
+    risk: resolvedDeclarative.risk,
     requires: ['window-cli-command', 'pre-post-state-observation'],
     expected: 'pre-post-state-changed',
-    matches: instruction => matchesDeclarativeSkill(instruction, declarative),
-    verify: (receipt, verifyContext) => verifyDeclarativeSkillReceipt(declarative, receipt, {
+    matches: instruction => matchesDeclarativeSkill(instruction, resolvedDeclarative),
+    verify: (receipt, verifyContext) => verifyDeclarativeSkillReceipt(resolvedDeclarative, receipt, {
       preState: verifyContext?.preState,
       postState: verifyContext?.postState,
     }),
   }
   const prediction: SkillPrediction = {
-    skillId: declarative.id,
-    skillVersion: declarative.version,
-    command: declarative.command,
-    reason: 'declarative-ready-match',
+    skillId: resolvedDeclarative.id,
+    skillVersion: resolvedDeclarative.version,
+    command: resolvedDeclarative.command,
+    reason: resolvedDeclarative.origin === 'transfer' ? 'declarative-transfer-match' : 'declarative-ready-match',
     confidence: 0.8,
     abstain: false,
-    candidateIds: [declarative.id],
+    candidateIds: [resolvedDeclarative.id],
     decision: decide({
       instruction: entry.instruction,
       ...(entry.jev?.action ? { actionHint: entry.jev.action } : {}),
@@ -5726,10 +5735,10 @@ async function tryDeclarativeControlSkill(
       windowId,
     },
   })
-  const argSummary = Object.keys(declarative.args).length
-    ? clipTraceText(JSON.stringify(declarative.args), 160)
+  const argSummary = Object.keys(resolvedDeclarative.args).length
+    ? clipTraceText(JSON.stringify(resolvedDeclarative.args), 160)
     : '无参数'
-  const preview = `${cliApp.name || cliApp.id} · ${declarative.command}(${argSummary})`
+  const preview = `${cliApp.name || cliApp.id} · ${resolvedDeclarative.command}(${argSummary})`
   const handled = await runDirectControlSkill(ticketId, ticket, entry, context, {
     appId: cliApp.id,
     prediction,
@@ -5757,8 +5766,8 @@ async function tryDeclarativeControlSkill(
         receipt = await invoke<string>('island_direct_window_cli_execute', {
           request: {
             app: cliApp.id,
-            command: declarative.command,
-            args: declarative.args,
+            command: resolvedDeclarative.command,
+            args: resolvedDeclarative.args,
             pid,
             windowId,
           },
@@ -5786,7 +5795,7 @@ async function tryDeclarativeControlSkill(
       const line = receipt.split(/\r?\n/).map(item => item.trim()).find(Boolean) ?? '操作已完成'
       return `${line.slice(0, 200)}（已通过前后界面状态核验）`
     },
-    onExecuted: verified => recordDeclarativeSkillOutcome(declarative.id, verified),
+    onExecuted: verified => recordDeclarativeSkillOutcome(resolvedDeclarative.id, verified),
   })
   if (handled) return true
   return false
@@ -5927,7 +5936,9 @@ async function tryDirectLessonRead(
     await syncWindowCliCatalogFromDisk()
     // 先同步既有只读教师卡为声明式技能契约，保证升级前已存课程也立即进入登记表。
     syncDeclarativeSkillsFromTeacherLessons()
+    // 无专用脚本且无通用 inspect 教师卡时仍可合成通用 inspect 应用，承接跨应用迁移来的只读 inspect 契约。
     const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
+      ?? genericInspectApp(context.processName, context.className, context.title)
     if (!cliApp) return 'skip'
     const teacherMode = teacherLessonModeFor(entry.instruction, entry.jev?.action)
     if (teacherMode !== 'read') return 'skip'
@@ -5947,12 +5958,19 @@ async function tryDirectLessonRead(
       lessonId = lesson.id
     } else {
       // 教师卡缺失时由声明式技能契约接管执行：同应用 + 只读护栏 + 关键词唯一命中 + 已晋级 ready 才执行。
+      const readSkills = readDeclarativeSkills().filter(skill => skill.risk === 'read')
       declarativeSkill = predictDeclarativeSkill(
         entry.instruction,
         cliApp.id,
-        readDeclarativeSkills().filter(skill => skill.risk === 'read'),
+        readSkills,
         { requireReady: true },
       )
+      if (!declarativeSkill) {
+        // 跨应用迁移：其它应用已晋级 ready 的只读契约，在目标应用存在同名同风险命令时迁移为 shadow 副本。
+        const source = findTransferSource(entry.instruction, cliApp, readSkills)
+        const transferred = source ? registerTransferredDeclarativeSkill(source, cliApp) : undefined
+        if (transferred && isDeclarativeExecutable(transferred, { requireReady: true })) declarativeSkill = transferred
+      }
       if (!declarativeSkill) return 'skip'
       commandName = declarativeSkill.command
       rawArgs = declarativeSkill.args
@@ -6035,7 +6053,7 @@ async function tryDirectLessonRead(
     const trace = directSkillTrace({
       ticketId, ticket, entry, context,
       skill: {
-        id: `${lesson ? 'teacher' : 'declarative'}:${cliApp.id}:${commandName}`,
+        id: `${lesson ? 'teacher' : declarativeSkill?.origin === 'transfer' ? 'declarative-transfer' : 'declarative'}:${cliApp.id}:${commandName}`,
         version: 1,
         command: commandName,
       },
@@ -6076,7 +6094,9 @@ async function tryDirectLessonRead(
       receipt,
       verdict.value || receipt.trim().slice(0, 200),
     )
-    const routeLabel = lesson ? '教师脚本直达' : '声明式技能直达'
+    const routeLabel = lesson
+      ? '教师脚本直达'
+      : declarativeSkill?.origin === 'transfer' ? '声明式迁移技能直达' : '声明式技能直达'
     updateTicket(ticketId, t => transition({
       ...t,
       waiting: undefined,

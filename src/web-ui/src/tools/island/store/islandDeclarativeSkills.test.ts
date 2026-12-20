@@ -3,8 +3,14 @@ import {
   applyDeclarativeOutcome,
   compileDeclarativeSkillFromLesson,
   extractDeclarativeKeywords,
+  findTransferSource,
+  isDeclarativeExecutable,
+  isTransferableDeclarativeSkill,
   matchesDeclarativeSkill,
   predictDeclarativeSkill,
+  readDeclarativeSkills,
+  registerTransferredDeclarativeSkill,
+  transferDeclarativeSkillToApp,
   verifyDeclarativeSkillReceipt,
   type DeclarativeLessonSource,
   type DeclarativeSkill,
@@ -156,5 +162,136 @@ describe('声明式技能验证器与匹配', () => {
     expect(grams).toContain('chrome')
     expect(grams).toEqual(expect.arrayContaining(['打开', '标签']))
     expect(grams).not.toContain('看看')
+  })
+})
+
+describe('声明式技能跨应用迁移', () => {
+  const chrome = {
+    id: 'chrome',
+    commands: [
+      { name: 'inspect', risk: 'read' as const, usage: 'inspect (query|pane)', description: '读取窗口' },
+      { name: 'new-tab', risk: 'navigate' as const, usage: 'new-tab', description: '新建标签页' },
+      { name: 'list-tabs', risk: 'read' as const, usage: 'list-tabs', description: '列出标签页' },
+      { name: 'send-chat', risk: 'write' as const, usage: 'send-chat <text>', description: '发送消息' },
+    ],
+  }
+  const edge = {
+    id: 'edge',
+    commands: [
+      { name: 'inspect', risk: 'read' as const, usage: 'inspect (query|pane)', description: '读取窗口' },
+      { name: 'new-tab', risk: 'navigate' as const, usage: 'new-tab', description: '新建标签页' },
+      { name: 'list-tabs', risk: 'write' as const, usage: 'list-tabs', description: '风险声明不一致' },
+    ],
+  }
+  const readyReadSkill = (): DeclarativeSkill => {
+    const compiled = compileDeclarativeSkillFromLesson({
+      id: 'chrome|inspect|标签页',
+      appId: 'chrome',
+      command: 'inspect',
+      risk: 'read',
+      instruction: '看看 Chrome 当前打开了哪些标签页',
+      args: { query: '标签页' },
+    }, chrome).skill as DeclarativeSkill
+    return {
+      ...compiled,
+      stage: 'ready',
+      runs: 2,
+      independentPass: 2,
+      independentFail: 0,
+      consecutivePass: 2,
+    }
+  }
+
+  it('迁移要求源 ready、目标同名同风险且非聊天会话类命令', () => {
+    const ready = readyReadSkill()
+    expect(transferDeclarativeSkillToApp(ready, chrome).rejected).toBe('same-app')
+    expect(transferDeclarativeSkillToApp({ ...ready, stage: 'shadow' }, edge).rejected).toBe('source-not-ready')
+    expect(transferDeclarativeSkillToApp({ ...ready, stage: 'paused' }, edge).rejected).toBe('source-not-ready')
+    expect(transferDeclarativeSkillToApp({ ...ready, command: 'send-chat' }, {
+      id: 'edge',
+      commands: [{ name: 'send-chat', risk: 'write', usage: 'send-chat <text>', description: '发送' }],
+    }).rejected).toBe('app-specific-command')
+    expect(transferDeclarativeSkillToApp({
+      ...ready,
+      args: { chat: '工作群' },
+      verifier: { id: 'teacher-read-contract', canonicalChat: '工作群' },
+    }, edge).rejected).toBe('app-specific-command')
+    expect(transferDeclarativeSkillToApp({ ...ready, command: 'list-tabs' }, edge).rejected).toBe('target-risk-mismatch')
+    expect(transferDeclarativeSkillToApp({ ...ready, command: 'missing' }, edge).rejected).toBe('target-command-missing')
+  })
+
+  it('迁移副本从 shadow 与零独立记录起步，目标应用可试探执行，连续通过后晋级、失败暂停', () => {
+    const ready = readyReadSkill()
+    const transferred = transferDeclarativeSkillToApp(ready, edge, 5000).skill as DeclarativeSkill
+    expect(transferred).toMatchObject({
+      appId: 'edge',
+      command: 'inspect',
+      risk: 'read',
+      args: { query: '标签页' },
+      stage: 'shadow',
+      runs: 0,
+      independentPass: 0,
+      consecutivePass: 0,
+      origin: 'transfer',
+      transferredFrom: ready.id,
+      transferredFromAppId: 'chrome',
+      createdAt: 5000,
+    })
+    expect(transferred.id).toMatch(/^declarative:transfer:edge:inspect:[0-9a-f]{8}$/)
+    expect(isDeclarativeExecutable(transferred, { requireReady: true })).toBe(true)
+    expect(isDeclarativeExecutable({ ...transferred, stage: 'paused' }, { requireReady: true })).toBe(false)
+    expect(predictDeclarativeSkill('看看 Chrome 当前打开了哪些标签页', 'edge', [transferred], { requireReady: true })?.id).toBe(transferred.id)
+    const first = applyDeclarativeOutcome(transferred, true, 6000)
+    expect(first).toMatchObject({ stage: 'shadow', runs: 1, consecutivePass: 1 })
+    const second = applyDeclarativeOutcome(first, true, 7000)
+    expect(second).toMatchObject({ stage: 'ready', runs: 2, consecutivePass: 2 })
+    const failed = applyDeclarativeOutcome(second, false, 8000)
+    expect(failed.stage).toBe('paused')
+    // 目标应用本地教学后同时存在本地契约与迁移副本：本地契约优先；多个本地候选仍弃权。
+    const local = readyReadSkill()
+    const readyTransfer = { ...transferred, stage: 'ready' as const, runs: 2, independentPass: 2, independentFail: 0, consecutivePass: 2 }
+    expect(predictDeclarativeSkill('看看 Chrome 当前打开了哪些标签页', 'edge', [
+      readyTransfer,
+      { ...local, appId: 'edge', origin: 'lesson' },
+    ], { requireReady: true })?.origin).toBe('lesson')
+    expect(predictDeclarativeSkill('看看 Chrome 当前打开了哪些标签页', 'edge', [
+      { ...local, appId: 'edge' },
+      { ...local, appId: 'edge', id: `${local.id}-2` },
+    ], { requireReady: true })).toBeUndefined()
+  })
+
+  it('findTransferSource 唯一候选与多候选弃权；register 幂等并持久化', () => {
+    const ready = readyReadSkill()
+    expect(findTransferSource('看看 Edge 当前打开了哪些标签页', edge, [ready])?.id).toBe(ready.id)
+    expect(findTransferSource('看看 Edge 当前打开了哪些标签页', chrome, [ready])).toBeUndefined()
+    expect(findTransferSource('看看 Edge 当前打开了哪些标签页', edge, [{ ...ready, stage: 'shadow' }])).toBeUndefined()
+    expect(findTransferSource('看看 Edge 当前打开了哪些标签页', edge, [ready, { ...ready, id: 'declarative:chrome:inspect:other' }])).toBeUndefined()
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const first = registerTransferredDeclarativeSkill(ready, edge, 9000)
+      expect(first?.origin).toBe('transfer')
+      const again = registerTransferredDeclarativeSkill(ready, edge, 10000)
+      expect(again?.id).toBe(first?.id)
+      expect(again?.createdAt).toBe(9000)
+      expect(readDeclarativeSkills()).toHaveLength(1)
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
+
+  it('isTransferableDeclarativeSkill 拒绝规范会话名与应用专属参数', () => {
+    const ready = readyReadSkill()
+    expect(isTransferableDeclarativeSkill(ready)).toBe(true)
+    expect(isTransferableDeclarativeSkill({ ...ready, verifier: { id: 'teacher-read-contract', canonicalChat: '工作群' } })).toBe(false)
+    expect(isTransferableDeclarativeSkill({ ...ready, args: { Chat: '工作群' } })).toBe(false)
+    expect(isTransferableDeclarativeSkill({ ...ready, command: 'send-chat' })).toBe(false)
   })
 })

@@ -37,6 +37,9 @@ export type DeclarativeSkillRisk = 'read' | 'control' | 'write'
 
 export type DeclarativeStage = 'shadow' | 'ready' | 'paused'
 
+/** 技能来源：lesson 由教师示范卡提取；transfer 由其它应用的已晋级技能迁移而来（需在目标应用独立验收）。 */
+export type DeclarativeOrigin = 'lesson' | 'transfer'
+
 export const DECLARATIVE_PROMOTION = {
   /** 至少独立验收通过次数才允许晋级 ready。 */
   minRuns: 2,
@@ -64,6 +67,12 @@ export interface DeclarativeSkill {
   /** 连续独立通过次数：失败归零；paused 需连续 minRuns 次通过才恢复 ready。 */
   consecutivePass: number
   lastUsedAt?: number
+  /** 来源（旧条目缺省按 lesson 处理）。 */
+  origin?: DeclarativeOrigin
+  /** 迁移来源技能 id（origin=transfer 时）。 */
+  transferredFrom?: string
+  /** 迁移来源应用 id（origin=transfer 时）。 */
+  transferredFromAppId?: string
 }
 
 interface DeclarativeSkillStoreFile {
@@ -205,6 +214,7 @@ export function compileDeclarativeSkillFromLesson(
       independentPass: 0,
       independentFail: 0,
       consecutivePass: 0,
+      origin: 'lesson',
     },
   }
 }
@@ -265,6 +275,20 @@ export function matchesDeclarativeSkill(instruction: string, skill: DeclarativeS
   return hits / Math.min(grams.length, skill.keywords.length) >= 0.6
 }
 
+/**
+ * 是否允许在 requireReady 门禁下独立执行：ready 始终允许；
+ * 迁移副本没有本地教师卡，允许 shadow 阶段在目标应用试探执行（仍走审批与独立前后观测验证），
+ * 连续通过后晋级 ready；失败进入 paused 后不再放行。
+ */
+export function isDeclarativeExecutable(
+  skill: Pick<DeclarativeSkill, 'stage' | 'origin'>,
+  options: { requireReady?: boolean } = {},
+): boolean {
+  if (!options.requireReady) return true
+  if (skill.stage === 'ready') return true
+  return skill.stage === 'shadow' && skill.origin === 'transfer'
+}
+
 /** 执行前独立预测：应用作用域内唯一命中的声明式技能；多候选或无命中返回 undefined（不猜）。 */
 export function predictDeclarativeSkill(
   instruction: string,
@@ -273,10 +297,121 @@ export function predictDeclarativeSkill(
   options: { requireReady?: boolean } = {},
 ): DeclarativeSkill | undefined {
   const matched = skills.filter(skill =>
-    (!options.requireReady || skill.stage === 'ready')
+    isDeclarativeExecutable(skill, options)
     && skillAppMatches(skill, appId)
     && matchesDeclarativeSkill(instruction, skill))
+  if (matched.length === 1) return matched[0]
+  // 本地教师卡提取的契约优先于迁移副本（目标应用本地教学后可能同时存在两条同义契约）。
+  const local = matched.filter(skill => skill.origin !== 'transfer')
+  return local.length === 1 ? local[0] : undefined
+}
+
+/** 跨应用迁移时禁止复制的应用专属命令/参数：聊天、会话、联系人语义因应用而异。 */
+const APP_SPECIFIC_COMMAND_RE = /(?:^|[-_])(?:chat|message|msg|conversation|contact|friend|group)(?:$|[-_])|会话|聊天|消息/i
+const APP_SPECIFIC_ARG_KEYS = new Set(['chat', 'conversation', 'contact', 'friend', 'username'])
+
+export interface DeclarativeTransferResult {
+  skill?: DeclarativeSkill
+  rejected?:
+    | 'same-app'
+    | 'source-not-ready'
+    | 'app-specific-command'
+    | 'target-command-missing'
+    | 'target-risk-mismatch'
+}
+
+/** 跨应用迁移资格：非聊天/会话类命令、无规范会话名、参数不含应用专属键。 */
+export function isTransferableDeclarativeSkill(
+  source: Pick<DeclarativeSkill, 'command' | 'args' | 'verifier'>,
+): boolean {
+  if (source.verifier.canonicalChat) return false
+  if (APP_SPECIFIC_COMMAND_RE.test(source.command)) return false
+  return !Object.keys(source.args).some(key => APP_SPECIFIC_ARG_KEYS.has(key.toLowerCase()))
+}
+
+function transferRejection(
+  source: DeclarativeSkill,
+  targetApp: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+): DeclarativeTransferResult['rejected'] | undefined {
+  if (!targetApp.id) return 'target-command-missing'
+  if (skillAppMatches(source, targetApp.id)) return 'same-app'
+  if (source.stage !== 'ready') return 'source-not-ready'
+  if (!isTransferableDeclarativeSkill(source)) return 'app-specific-command'
+  const spec = targetApp.commands.find(command => command.name === source.command)
+  if (!spec) return 'target-command-missing'
+  if (catalogRisk(spec.risk) !== source.risk) return 'target-risk-mismatch'
+  return undefined
+}
+
+/**
+ * 把源应用的已晋级声明式技能迁移为目标应用的副本：
+ * 要求目标应用目录存在同名且风险一致的命令、命令语义不绑定具体应用（非聊天会话类）；
+ * 迁移副本从 shadow 重新开始独立验收，不继承源技能的通过记录。
+ */
+export function transferDeclarativeSkillToApp(
+  source: DeclarativeSkill,
+  targetApp: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  now = Date.now(),
+): DeclarativeTransferResult {
+  const rejected = transferRejection(source, targetApp)
+  if (rejected) return { rejected }
+  const id = `declarative:transfer:${targetApp.id}:${source.command}:${stableHash(`${source.id}\n${targetApp.id}`)}`
+  return {
+    skill: {
+      id,
+      version: 1,
+      appId: targetApp.id,
+      command: source.command,
+      args: { ...source.args },
+      risk: source.risk,
+      verifier: { ...source.verifier },
+      keywords: [...source.keywords],
+      sourceLessonId: source.sourceLessonId,
+      createdAt: now,
+      stage: 'shadow',
+      runs: 0,
+      independentPass: 0,
+      independentFail: 0,
+      consecutivePass: 0,
+      origin: 'transfer',
+      transferredFrom: source.id,
+      transferredFromAppId: source.appId,
+    },
+  }
+}
+
+/** 在其它应用的已晋级 ready 技能中寻找可迁移的唯一源技能；多候选或不可迁移返回 undefined（不猜）。 */
+export function findTransferSource(
+  instruction: string,
+  targetApp: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  skills: readonly DeclarativeSkill[],
+): DeclarativeSkill | undefined {
+  const matched = skills.filter(skill =>
+    !transferRejection(skill, targetApp) && matchesDeclarativeSkill(instruction, skill))
   return matched.length === 1 ? matched[0] : undefined
+}
+
+/** 登记迁移副本（幂等）：已有同源迁移记录时直接返回现有条目（保留其独立验收生命周期）。 */
+export function registerTransferredDeclarativeSkill(
+  source: DeclarativeSkill,
+  targetApp: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  now = Date.now(),
+): DeclarativeSkill | undefined {
+  const skills = readDeclarativeSkills()
+  const existing = skills.find(skill =>
+    skill.transferredFrom === source.id && skillAppMatches(skill, targetApp.id))
+  if (existing) return existing
+  const { skill } = transferDeclarativeSkillToApp(source, targetApp, now)
+  if (!skill) return undefined
+  skills.push(skill)
+  const sameApp = skills.filter(item => item.appId === skill.appId)
+  if (sameApp.length > DECLARATIVE_SKILL_MAX_PER_APP) {
+    const keep = new Set(sameApp.slice(-DECLARATIVE_SKILL_MAX_PER_APP).map(item => item.id))
+    writeDeclarativeSkills(skills.filter(item => item.appId !== skill.appId || keep.has(item.id)))
+  } else {
+    writeDeclarativeSkills(skills)
+  }
+  return skill
 }
 
 function isStoredSkill(value: unknown): value is DeclarativeSkill {
