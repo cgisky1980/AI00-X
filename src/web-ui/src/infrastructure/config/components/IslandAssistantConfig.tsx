@@ -943,6 +943,9 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const [contextLog, setContextLog] = useState<IslandContextLogEntry[]>([]);
   const [supervisor, setSupervisor] = useState<SupervisorState | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [rollbackConfirm, setRollbackConfirm] = useState(false);
+  const [rollingBack, setRollingBack] = useState(false);
+  const [rollbackResult, setRollbackResult] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
@@ -979,6 +982,33 @@ export const IslandDiagnosticsPage: React.FC = () => {
     void refresh();
   }, [refresh]);
 
+  const handleRollback = async () => {
+    if (!rollbackConfirm) {
+      setRollbackConfirm(true);
+      return;
+    }
+    if (!isTauri() || rollingBack) return;
+    setRollingBack(true);
+    setRollbackResult(null);
+    try {
+      const result = await invoke<{
+        ok?: boolean;
+        from_version?: string | null;
+        rolled_back_to?: string | null;
+        active_version?: string | null;
+      }>('island_cua_rollback');
+      const from = result?.from_version ?? '—';
+      const to = result?.active_version ?? result?.rolled_back_to ?? '—';
+      setRollbackConfirm(false);
+      setRollbackResult({ type: 'success', text: t('islandDiagnostics.jev.rollbackDone', { from, to }) });
+      await refresh();
+    } catch (error) {
+      setRollbackResult({ type: 'error', text: t('islandDiagnostics.jev.rollbackFailed', { error: String(error) }) });
+    } finally {
+      setRollingBack(false);
+    }
+  };
+
   const availabilityText = (value: Availability, key: 'tts' | 'mic') => (
     value === 'checking'
       ? t('islandDiagnostics.checking')
@@ -996,7 +1026,27 @@ export const IslandDiagnosticsPage: React.FC = () => {
         }
       />
       <ConfigPageContent>
-        <ConfigPageSection title={t('islandDiagnostics.jev.title')} description={t('islandDiagnostics.jev.description')}>
+        <ConfigPageSection
+          title={t('islandDiagnostics.jev.title')}
+          description={t('islandDiagnostics.jev.description')}
+          extra={jev?.model_version ? (
+            <>
+              <Button
+                variant={rollbackConfirm ? 'danger' : 'secondary'}
+                size="small"
+                disabled={rollingBack}
+                onClick={() => void handleRollback()}
+              >
+                {rollbackConfirm ? t('islandDiagnostics.jev.rollbackConfirm') : t('islandDiagnostics.jev.rollback')}
+              </Button>
+              {rollbackConfirm && (
+                <Button variant="ghost" size="small" onClick={() => setRollbackConfirm(false)}>
+                  {t('islandDiagnostics.jev.rollbackCancel')}
+                </Button>
+              )}
+            </>
+          ) : undefined}
+        >
           <ConfigPageRow label={t('islandDiagnostics.jev.configured')} align="center">
             <span className="ai00-x-island-assistant-config__status" data-ok={jev?.configured ? 'true' : 'false'}>
               {jev?.configured ? t('islandDiagnostics.yes') : t('islandDiagnostics.no')}
@@ -1038,6 +1088,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
             </ConfigPageRow>
           )}
           {jev?.error && <Alert type="error" message={jev.error} />}
+          {rollbackResult && <Alert type={rollbackResult.type} message={rollbackResult.text} />}
         </ConfigPageSection>
 
         <ConfigPageSection

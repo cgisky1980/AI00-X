@@ -259,6 +259,11 @@
       "modelVersion": "Active version",
       "featureVersion": "Feature contract",
       "manifest": "Release manifest",
+      "rollback": "Roll back",
+      "rollbackConfirm": "Confirm rollback",
+      "rollbackCancel": "Cancel",
+      "rollbackDone": "Rolled back and reloaded: {{from}} → {{to}}",
+      "rollbackFailed": "Rollback failed: {{error}}",
       "model": "Backbone model",
       "head": "Intent head",
       "workbenchHead": "Workbench head"

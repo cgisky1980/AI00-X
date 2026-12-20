@@ -259,6 +259,11 @@
       "modelVersion": "生效版本",
       "featureVersion": "特征契约",
       "manifest": "版本清单",
+      "rollback": "回滚上一版本",
+      "rollbackConfirm": "确认回滚",
+      "rollbackCancel": "取消",
+      "rollbackDone": "已回滚并热重载：{{from}} → {{to}}",
+      "rollbackFailed": "回滚失败：{{error}}",
       "model": "骨干模型",
       "head": "意图头",
       "workbenchHead": "工作台细分头"
