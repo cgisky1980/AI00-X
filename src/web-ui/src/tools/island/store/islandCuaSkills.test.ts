@@ -343,6 +343,10 @@ describe('记事本只读文档技能验证器（影子）', () => {
     const instruction = '在记事本末尾追加「明天开会」'
     const compact = '记事本追加检查｜文档数量：1｜窗口标题：无标题 - Notepad\n追加前（4 字符）：\n原有内容\n追加后（8 字符）：\n原有内容明天开会'
     expect(verifyNotepadAppendReceipt(compact, { instruction })).toEqual({ status: 'pass', value: 'appended 4 chars' })
+    const emptyCompact = '记事本追加检查｜文档数量：1｜窗口标题：无标题 - Notepad\n追加前（0 字符）：\n\n追加后（4 字符）：\n明天开会'
+    expect(verifyNotepadAppendReceipt(emptyCompact, { instruction })).toEqual({ status: 'pass', value: 'appended 4 chars' })
+    const badLength = '记事本追加检查｜文档数量：1｜窗口标题：X\n追加前（5 字符）：\n原有内容\n追加后（8 字符）：\n原有内容明天开会'
+    expect(verifyNotepadAppendReceipt(badLength, { instruction })).toMatchObject({ status: 'fail', reason: 'length-mismatch' })
     const before = '- Window "无标题 - Notepad"\n  - [0] Document "文本编辑器" [value="原有内容" actions=[set_value,text]]'
     const after = '- Window "无标题 - Notepad"\n  - [0] Document "文本编辑器" [value="原有内容明天开会" actions=[set_value,text]]'
     expect(verifyNotepadAppendReceipt(after, { instruction, observations: [before] })).toEqual({ status: 'pass', value: 'appended 4 chars' })
