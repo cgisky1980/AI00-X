@@ -285,6 +285,17 @@ pub async fn island_direct_notepad_read(
         .map_err(|error| format!("direct notepad read task failed: {error}"))?
 }
 
+/// 确定性写技能直连：原生 UIA 清空记事本当前文档并回读确认为空（不创建生成会话/不调用模型）。
+#[tauri::command]
+pub async fn island_direct_notepad_clear(
+    window_id: String,
+    window_title: String,
+) -> Result<island_cua::DirectControlResult, String> {
+    tokio::task::spawn_blocking(move || island_cua::direct_notepad_clear(&window_id, &window_title))
+        .await
+        .map_err(|error| format!("direct notepad clear task failed: {error}"))?
+}
+
 /// 给没有绑定项目的岛内 CUA 会话准备一个独立工作目录。
 #[tauri::command]
 pub async fn island_cua_workspace(request_id: String) -> Result<String, String> {

@@ -250,7 +250,8 @@ export function verifyNotepadClearReceipt(receipt: string): SkillVerifyResult {
       ? { status: 'fail', reason: 'error-receipt' }
       : { status: 'unknown', reason: 'missing-document-content' }
   }
-  if (/清空未能核验|仍含文字|未找到|未作更改/.test(raw)) {
+  // 只判定正文行后的回执内容，避免窗口标题里含「未找到」等字样把合法空文档误判为失败。
+  if (/清空未能核验|仍含文字|未作更改/.test(raw)) {
     return { status: 'fail', reason: 'clear-not-verified' }
   }
   const value = line.replace(/^.*Document\s*内容\s*[：:]\s*/, '').trim()

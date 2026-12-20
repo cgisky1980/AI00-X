@@ -272,21 +272,16 @@ pub fn direct_chrome_inspect(_window_id: &str) -> Result<String, String> {
     Err("当前平台不支持原生 UIA Chrome 标签页读取".to_string())
 }
 
-/// 确定性只读技能直连（记事本当前文档）：原生 UIA 读取名称匹配的 Document 控件文本，
-/// 返回与 `window_cli inspect` 兼容的「记事本只读检查｜文档数量：1｜窗口标题」回执。
+/// 查找记事本窗口中支持 ValuePattern 的 Document 控件。
 #[cfg(windows)]
-pub fn direct_notepad_read(window_id: &str, window_title: &str) -> Result<String, String> {
+fn notepad_document_patterns(
+    root: &uiautomation::UIElement,
+    automation: &uiautomation::UIAutomation,
+) -> Result<Vec<uiautomation::patterns::UIValuePattern>, String> {
     use uiautomation::patterns::UIValuePattern;
-    use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
+    use uiautomation::types::{ControlType, TreeScope, UIProperty};
     use uiautomation::variants::Variant;
-    use uiautomation::UIAutomation;
 
-    let hwnd = parse_window_handle(window_id)?;
-    let automation =
-        UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
-    let root = automation
-        .element_from_handle(Handle::from(hwnd))
-        .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
     let condition = automation
         .create_property_condition(
             UIProperty::ControlType,
@@ -297,11 +292,33 @@ pub fn direct_notepad_read(window_id: &str, window_title: &str) -> Result<String
     let elements = root
         .find_all(TreeScope::Descendants, &condition)
         .map_err(|error| format!("遍历记事本控件失败：{error}"))?;
-    let mut values: Vec<String> = Vec::new();
+    let mut patterns = Vec::new();
     for element in elements {
         let Ok(pattern) = element.get_pattern::<UIValuePattern>() else {
             continue;
         };
+        if pattern.get_value().is_ok() {
+            patterns.push(pattern);
+        }
+    }
+    Ok(patterns)
+}
+
+/// 确定性只读技能直连（记事本当前文档）：原生 UIA 读取名称匹配的 Document 控件文本，
+/// 返回与 `window_cli inspect` 兼容的「记事本只读检查｜文档数量：1｜窗口标题」回执。
+#[cfg(windows)]
+pub fn direct_notepad_read(window_id: &str, window_title: &str) -> Result<String, String> {
+    use uiautomation::types::Handle;
+    use uiautomation::UIAutomation;
+
+    let hwnd = parse_window_handle(window_id)?;
+    let automation =
+        UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
+    let root = automation
+        .element_from_handle(Handle::from(hwnd))
+        .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
+    let mut values: Vec<String> = Vec::new();
+    for pattern in notepad_document_patterns(&root, &automation)? {
         let Ok(value) = pattern.get_value() else {
             continue;
         };
@@ -340,6 +357,94 @@ pub fn direct_notepad_read(window_id: &str, window_title: &str) -> Result<String
 #[cfg(not(windows))]
 pub fn direct_notepad_read(_window_id: &str, _window_title: &str) -> Result<String, String> {
     Err("当前平台不支持原生 UIA 记事本读取".to_string())
+}
+
+/// 确定性写技能直连（记事本清空文档）：前置确认唯一可写 Document 控件后，
+/// 通过 UIA ValuePattern.set_value("") 清空编辑区并在限时内轮询回读为空，返回可核验回执。
+/// 前置失败（acted=false）表示尚未修改文档，可安全回退普通会话链路。
+#[cfg(windows)]
+pub fn direct_notepad_clear(
+    window_id: &str,
+    window_title: &str,
+) -> Result<DirectControlResult, String> {
+    use std::time::{Duration, Instant};
+
+    use uiautomation::types::Handle;
+    use uiautomation::UIAutomation;
+
+    let hwnd = parse_window_handle(window_id)?;
+    let automation =
+        UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
+    let root = automation
+        .element_from_handle(Handle::from(hwnd))
+        .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
+    let precheck = |reason: &str| DirectControlResult {
+        acted: false,
+        ok: false,
+        receipt: String::new(),
+        reason: reason.to_string(),
+    };
+    let mut patterns = notepad_document_patterns(&root, &automation)?;
+    if patterns.is_empty() {
+        return Ok(precheck("未找到可读的记事本文档，未清空"));
+    }
+    if patterns.len() > 1 {
+        return Ok(precheck("记事本存在多个文档控件，状态无法唯一确认，未清空"));
+    }
+    let pattern = patterns.remove(0);
+    if pattern.get_value().is_err() {
+        return Ok(precheck("读取记事本文档内容失败，未清空"));
+    }
+    if pattern.is_readonly().unwrap_or(false) {
+        return Ok(precheck("记事本当前文档为只读，未清空"));
+    }
+    if let Err(error) = pattern.set_value("") {
+        return Ok(precheck(&format!("清空记事本编辑区失败：{error}")));
+    }
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    let mut reason: String;
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        match pattern.get_value() {
+            Ok(value) if value.is_empty() => {
+                let root_title = root.get_name().unwrap_or_default();
+                let title = if !root_title.trim().is_empty() {
+                    root_title.trim().to_string()
+                } else if !window_title.trim().is_empty() {
+                    window_title.trim().to_string()
+                } else {
+                    "记事本".to_string()
+                };
+                return Ok(DirectControlResult {
+                    acted: true,
+                    ok: true,
+                    receipt: format!("窗口：{title}\nDocument 内容：（空）"),
+                    reason: String::new(),
+                });
+            }
+            Ok(value) => {
+                reason = format!("清空后文档仍含 {} 字符", value.encode_utf16().count());
+            }
+            Err(error) => reason = format!("清空后读取文档失败：{error}"),
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    Ok(DirectControlResult {
+        acted: true,
+        ok: false,
+        receipt: String::new(),
+        reason,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn direct_notepad_clear(
+    _window_id: &str,
+    _window_title: &str,
+) -> Result<DirectControlResult, String> {
+    Err("当前平台不支持原生 UIA 记事本清空".to_string())
 }
 
 /// 读取计算器窗口全部「显示为 X」结果控件的去重值（用于只读核验与清除后归零复核）。

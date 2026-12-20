@@ -44,7 +44,7 @@ import {
 } from './windowCliCatalog'
 import {
   CALCULATOR_CLEAR_SKILL, CALCULATOR_READ_SKILL, CHROME_INSPECT_SKILL, CHROME_NEW_TAB_SKILL, CHROME_NEXT_TAB_SKILL,
-  DETERMINISTIC_SKILLS, NOTEPAD_READ_SKILL, evaluateSkillShadow, predictSkillBinding,
+  DETERMINISTIC_SKILLS, NOTEPAD_CLEAR_SKILL, NOTEPAD_READ_SKILL, evaluateSkillShadow, predictSkillBinding,
   type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
@@ -5081,7 +5081,7 @@ async function runDirectControlSkill(
   options: DirectControlOptions,
 ): Promise<boolean> {
   const { appId, prediction, skill } = resolved
-  if (skill.risk !== 'control') return false
+  if (skill.risk === 'read') return false
   const { approvalReason } = options
   // 控制直达保留与既有界面代理写操作一致的审批门：票据 approval + 允许/拒绝按钮/语音口令 + 停止。
   updateTicket(ticketId, t => transition({
@@ -5281,6 +5281,18 @@ async function tryDirectSkill(
         windowId: context.windowId,
       }),
       answer: directCalculatorClearAnswer,
+    })
+  }
+  if (skill.id === NOTEPAD_CLEAR_SKILL.id && skill.risk === 'write') {
+    return runDirectControlSkill(ticketId, ticket, entry, context, resolved, {
+      approvalReason: `将清空记事本窗口「${context.title}」的当前文档全部内容（不会保存文件，但会删除编辑区文字）`,
+      label: '记事本清空',
+      failureLabel: '记事本内容已清空',
+      execute: () => invoke<DirectControlExecution>('island_direct_notepad_clear', {
+        windowId: context.windowId,
+        windowTitle: context.title,
+      }),
+      answer: () => '已清空记事本当前文档内容。',
     })
   }
   return false

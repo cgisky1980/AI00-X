@@ -234,6 +234,7 @@ describe('记事本只读文档技能验证器（影子）', () => {
 
   it('清空文档验证器：空文档通过，仍含文字/未核验失败，缺回执字段未知', () => {
     expect(verifyNotepadClearReceipt('窗口：无标题 - Notepad\nDocument 内容：（空）')).toEqual({ status: 'pass', value: 'empty' })
+    expect(verifyNotepadClearReceipt('窗口：未找到.txt - Notepad\nDocument 内容：（空）')).toEqual({ status: 'pass', value: 'empty' })
     expect(verifyNotepadClearReceipt('窗口：无标题 - Notepad\nDocument 内容：（空）\n清空未能核验，文档仍含文字。'))
       .toMatchObject({ status: 'fail', reason: 'clear-not-verified' })
     expect(verifyNotepadClearReceipt('窗口：无标题 - Notepad\nDocument 内容：旧文字'))
