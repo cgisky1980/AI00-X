@@ -4161,7 +4161,12 @@ async function resolveIslandCuaModel(
   recentTopicContext = '',
   cuaAction?: CuaHeadsHint['action'],
   windowTitle?: string,
+  forceRemote = false,
 ): Promise<string | undefined> {
+  if (forceRemote) {
+    log.info(`cua backend routing -> remote (direct-lesson-failed): ${processName ?? '?'}/${windowClass ?? '?'}`)
+    return resolveIslandCuaRemoteModel()
+  }
   const explicit = islandCuaModel()
   if (explicit === 'local') return 'local'
   const explicitRemote = explicit && !isLocalEngineModel(explicit) ? explicit : undefined
@@ -5376,54 +5381,40 @@ function verifyTeacherLessonReadReceipt(
   return { status: 'pass', value: summary }
 }
 
-/** 教师脚本直连执行/核验失败：记一次学生失败并暂停该课程自动接手，等远端重教/加固脚本保存后清零恢复。 */
-function markTeacherLessonDirectFail(lesson: TeacherLesson) {
-  const lessons = readTeacherLessons()
-  const index = lessons.findIndex(item => item.id === lesson.id)
-  if (index < 0) return
-  const current = lessons[index]
-  lessons[index] = {
-    ...current,
-    studentFails: (current.studentFails ?? 0) + 1,
-    lastStudentFailAt: Date.now(),
-  }
-  writeTeacherLessons(lessons)
-  log.info(`cua direct lesson fail recorded: app=${current.appId} command=${current.command} studentFails=${lessons[index].studentFails}`)
-}
-
 /**
  * 教师卡只读脚本零生成直达（用户里程碑第三阶段）：
  * 已完成远端教学且本地小模型成功复用过的只读教师卡（studentHits >= 1），在指令命中该教师卡时，
  * 由独立 Node 运行器直接执行已保存 window_cli 只读命令并做回执独立校验——不建生成会话、不调用模型。
- * 任一条件不满足或执行/核验失败返回 false，回退原路由流程（只读幂等）。
+ * 返回 'handled' 已完成；'try-remote' 脚本执行/核验失败，本轮强制交远端重教（避免无示范盲试本地且不永久暂停课程）；
+ * 'skip' 条件不满足或前置异常，走原路由流程（只读幂等）。
  */
 async function tryDirectLessonRead(
   ticketId: string,
   ticket: Ticket,
   entry: PreparedCua,
   context: WindowContext,
-): Promise<boolean> {
+): Promise<'handled' | 'try-remote' | 'skip'> {
   try {
-    if (isKnowledgeQuestion(entry.instruction)) return false
+    if (isKnowledgeQuestion(entry.instruction)) return 'skip'
     await syncWindowCliCatalogFromDisk()
     const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
-    if (!cliApp) return false
+    if (!cliApp) return 'skip'
     const teacherMode = teacherLessonModeFor(entry.instruction, entry.jev?.action)
-    if (teacherMode !== 'read') return false
+    if (teacherMode !== 'read') return 'skip'
     const recentContext = buildRecentTopicContext(ticket.goal?.topicId, entry.instruction)
     const lesson = findTeacherLessonForTask(cliApp, entry.instruction, recentContext, 'read', true)
-    if (!lesson) return false
+    if (!lesson) return 'skip'
     const spec = cliApp.commands.find(command => command.name === lesson.command)
-    if (!spec || spec.risk !== 'read') return false
+    if (!spec || spec.risk !== 'read') return 'skip'
     // 只有已完成「本地小模型复用成功」的教师卡才升级为确定性直连，避免首次教学前误绑。
-    if ((lesson.studentHits ?? 0) < 1) return false
+    if ((lesson.studentHits ?? 0) < 1) return 'skip'
     const args = lesson.args && typeof lesson.args === 'object' && !Array.isArray(lesson.args)
       ? lesson.args as Record<string, unknown>
       : {}
     // 含槽位占位符（如 <文本>）的模板参数不做直连，保留模型/脚本的参数提取能力。
-    if (/"[^"]*<[A-Za-z_][\w]*>[^"]*"/.test(JSON.stringify(args))) return false
+    if (/"[^"]*<[A-Za-z_][\w]*>[^"]*"/.test(JSON.stringify(args))) return 'skip'
     const hasChatArg = (typeof args.chat === 'string' && Boolean(args.chat.trim())) || /\bchat\b/i.test(spec.usage)
-    if (hasChatArg && !lesson.canonicalChat) return false
+    if (hasChatArg && !lesson.canonicalChat) return 'skip'
     const startedAt = Date.now()
     let receipt: string
     try {
@@ -5437,20 +5428,18 @@ async function tryDirectLessonRead(
         },
       })
     } catch (error) {
-      // 脚本执行失败：暂停该课程自动接手并在本轮直接交远端重教/加固（避免无示范盲试本地）。
-      markTeacherLessonDirectFail(lesson)
-      log.warn(`cua direct lesson ${ticketId}: ${lesson.id} runner failed, fallback to routing: ${String(error)}`)
-      return false
+      // 脚本执行失败：本轮强制改走远端（重教/加固），但不永久暂停课程，避免远端未保存脚本时陷入永久远端循环。
+      log.warn(`cua direct lesson ${ticketId}: ${lesson.id} runner failed, try remote: ${String(error)}`)
+      return 'try-remote'
     }
     const elapsedMs = Math.max(0, Date.now() - startedAt)
     const verdict = verifyTeacherLessonReadReceipt(lesson, receipt, hasChatArg)
     if (verdict.status !== 'pass') {
-      markTeacherLessonDirectFail(lesson)
       log.warn(`cua direct lesson ${ticketId}: ${lesson.id} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
-      return false
+      return 'try-remote'
     }
     const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
-    if (!current || current.phase === 'stopped') return true
+    if (!current || current.phase === 'stopped') return 'handled'
     const trace = directSkillTrace({
       ticketId, ticket, entry, context,
       skill: { id: `teacher:${cliApp.id}:${lesson.command}`, version: 1, command: lesson.command },
@@ -5476,10 +5465,10 @@ async function tryDirectLessonRead(
     publish(ticket, answer, 'chat', elapsedSince(ticket))
     narrate(`搞定，${answer}`, { interrupt: true, maxChars: 500 })
     log.info(`cua direct lesson ${ticketId}: ${cliApp.id}:${lesson.command} ok elapsed=${elapsedMs}ms lesson=${lesson.id}`)
-    return true
+    return 'handled'
   } catch (error) {
     log.warn(`cua direct lesson ${ticketId} fallback to routing: ${String(error)}`)
-    return false
+    return 'skip'
   }
 }
 
@@ -5497,11 +5486,14 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   if (!ticket) return
   const text = entry.instruction
+  let forceRemote = false
   // 用户优先级 #3/#4：确定性技能零生成直达（只读直读；控制类保留审批 + 独立状态核验）。
   if (!options.fallbackFromLocal && !options.takeover && !ticket.handoff) {
     if (await tryDirectSkill(ticketId, ticket, entry, context)) return
     // 已教学且本地复用成功过的只读教师卡：直接由独立 Node 运行器执行已保存 window_cli 只读命令。
-    if (await tryDirectLessonRead(ticketId, ticket, entry, context)) return
+    const directLesson = await tryDirectLessonRead(ticketId, ticket, entry, context)
+    if (directLesson === 'handled') return
+    if (directLesson === 'try-remote') forceRemote = true
   }
   const windowProfile = readAppProfile(context.processName, profileWindowScope(context.processName, context.className, context.title))
   const matchedCases = findSimilarCuaCases(windowProfile, text)
@@ -5594,7 +5586,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const recentTopicContext = buildRecentTopicContext(ticket.goal?.topicId, text)
   const cuaModel = options.fallbackFromLocal
     ? await resolveIslandCuaRemoteModel()
-    : await resolveIslandCuaModel(context.processName, context.className, text, recentTopicContext, entry.jev?.action, context.title)
+    : await resolveIslandCuaModel(context.processName, context.className, text, recentTopicContext, entry.jev?.action, context.title, forceRemote)
   const localTextOnly = cuaModel === 'local'
   const cuaPreset = localTextOnly ? 'island-cua-local' : 'island-cua'
   log.info(`cua run ${ticketId} model=${cuaModel ?? 'default'} localTextOnly=${localTextOnly}${options.fallbackFromLocal ? ' fallbackFromLocal=true' : ''}${options.takeover ? ' takeover=true' : ''}`)
