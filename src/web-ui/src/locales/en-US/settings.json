@@ -266,6 +266,8 @@
       "rollbackCancel": "Cancel",
       "rollbackDone": "Rolled back and reloaded: {{from}} → {{to}}",
       "rollbackFailed": "Rollback failed: {{error}}",
+      "appIsolation": "App isolation probe",
+      "appIsolationStats": "Held-out app {{app}} · train {{train}} / eval {{eval}} · candidate task@90 {{candidateTask}} / route {{candidateRoute}} · production task@90 {{productionTask}} / route {{productionRoute}}",
       "model": "Backbone model",
       "head": "Intent head",
       "workbenchHead": "Workbench head"

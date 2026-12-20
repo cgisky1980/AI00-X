@@ -935,8 +935,18 @@ interface JevStatus {
   governance_validator?: string | null;
   governance_combined_sha256?: string | null;
   governance_files?: number | null;
+  app_isolation?: {
+    excluded_app?: string | null;
+    train_rows?: number | null;
+    eval_rows?: number | null;
+    candidate?: { task_acc90?: number | null; route_mean?: number | null } | null;
+    production?: { task_acc90?: number | null; route_mean?: number | null } | null;
+  } | null;
   error?: string | null;
 }
+
+const formatRatioPercent = (value?: number | null): string =>
+  typeof value === 'number' && Number.isFinite(value) ? `${Math.round(value * 100)}%` : '—';
 
 type Availability = 'checking' | 'available' | 'unavailable';
 
@@ -1298,6 +1308,21 @@ export const IslandDiagnosticsPage: React.FC = () => {
           {jev?.workbench_head && (
             <ConfigPageRow label={t('islandDiagnostics.jev.workbenchHead')} align="center">
               <span className="ai00-x-island-assistant-config__mono">{jev.workbench_head}</span>
+            </ConfigPageRow>
+          )}
+          {jev?.app_isolation?.excluded_app && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.appIsolation')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">
+                {t('islandDiagnostics.jev.appIsolationStats', {
+                  app: jev.app_isolation.excluded_app,
+                  train: jev.app_isolation.train_rows ?? 0,
+                  eval: jev.app_isolation.eval_rows ?? 0,
+                  candidateTask: formatRatioPercent(jev.app_isolation.candidate?.task_acc90),
+                  candidateRoute: formatRatioPercent(jev.app_isolation.candidate?.route_mean),
+                  productionTask: formatRatioPercent(jev.app_isolation.production?.task_acc90),
+                  productionRoute: formatRatioPercent(jev.app_isolation.production?.route_mean),
+                })}
+              </span>
             </ConfigPageRow>
           )}
           {jev?.error && <Alert type="error" message={jev.error} />}
