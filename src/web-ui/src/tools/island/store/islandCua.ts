@@ -5670,9 +5670,15 @@ function directLessonAnswer(
     return `计算器显示为 ${shadow.extractedValue}。`
   }
   if (deterministicSkill.id === CHROME_INSPECT_SKILL.id) {
-    const titles = [...receipt.matchAll(/^\s*-\s+(?:\[\d+\]\s+)?TabItem\s+"((?:[^"\\]|\\.)*)"/gm)]
+    const rawTitles = [...receipt.matchAll(/^\s*-\s+(?:\[\d+\]\s+)?TabItem\s+"((?:[^"\\]|\\.)*)"/gm)]
       .map(match => match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim())
       .filter(Boolean)
+    // 教师脚本 compact 回执「Chrome 标签页数量：N + 每行标题」：按完整回执展示列表，不复用影子记录里截断的提取值。
+    const compactBlock = /(?:^|\r?\n)Chrome 标签页数量：(\d+)(?:\r?\n([\s\S]*))?$/.exec(receipt)
+    const compactTitles = compactBlock
+      ? (compactBlock[2] ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+      : []
+    const titles = rawTitles.length ? rawTitles : compactTitles
     if (titles.length) {
       const listing = titles.slice(0, 8).map((title, index) => `${index + 1}. ${title}`).join('\n')
       return `Chrome 当前打开了 ${titles.length} 个标签页：\n${listing}${titles.length > 8 ? `\n…还有 ${titles.length - 8} 个` : ''}`
@@ -5681,8 +5687,12 @@ function directLessonAnswer(
     if (compact) return `Chrome 当前打开了 ${compact[1]} 个标签页：${compact[2]}`
   }
   if (deterministicSkill.id === NOTEPAD_READ_SKILL.id) {
-    const content = (shadow.extractedValue ?? '').trim()
-    return content ? `记事本当前写的是：${content}` : '记事本当前是空的。'
+    // 影子记录只保留 ≤80 字前缀（避免把整篇文档写进遥测）；答复展示从完整回执正文提取（与原生直达同口径截 160 字）。
+    const compactContent = /文档内容（\d+\s*字符）：\r?\n([\s\S]*)$/.exec(receipt)?.[1]
+    const content = (compactContent ?? shadow.extractedValue ?? '').trim()
+    if (!content) return '记事本当前是空的。'
+    const chars = Array.from(content)
+    return `记事本当前写的是：${chars.length > 160 ? `${chars.slice(0, 160).join('')}…` : content}`
   }
   return fallback
 }
