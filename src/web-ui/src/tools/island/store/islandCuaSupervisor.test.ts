@@ -644,6 +644,50 @@ describe('产品内自我优化监督器', () => {
     expect(unsupported.state.totals.predictions).toMatchObject({ predicted: 2, abstained: 1, unsupported: 1 })
   })
 
+  it('能力覆盖缺口进入主动学习队列：成功但未零生成直达的任务按应用/动作/原因聚合', () => {
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      state = applySupervisorRun(state, input).state
+    }
+    const missed = (at: number, taskId: string): SupervisorRunInput => ({
+      outcome: 'verified',
+      evidenceKind: 'local-model-verify',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      appId: 'chrome',
+      action: 'control',
+      prediction: { outcome: 'unsupported', reason: 'not-predicted' },
+      taskId,
+      at,
+    })
+    run(missed(1, 'task-a'))
+    run(missed(2, 'task-a'))
+    run(missed(3, 'task-b'))
+    const gap = Object.values(state!.teaching)[0]
+    expect(gap).toMatchObject({
+      appId: 'chrome',
+      action: 'control',
+      failureStage: 'coverage-gap',
+      reason: 'not-predicted',
+      count: 3,
+      distinctTasks: 2,
+    })
+    expect(actionableTeachingGaps(state, 'chrome', 3, 100)).toHaveLength(1)
+    // 零生成直达的成功任务不算覆盖缺口；失败任务仍按失败阶段记录。
+    run({ ...missed(4, 'task-c'), zeroGeneration: true, prediction: { outcome: 'predicted', reason: 'deterministic-direct' } })
+    expect(Object.values(state!.teaching)).toHaveLength(1)
+    run({
+      outcome: 'unverified',
+      evidenceKind: 'none',
+      failureStage: 'verify-unverified',
+      reason: 'timeout',
+      appId: 'notepad',
+      action: 'read',
+      at: 5,
+    })
+    expect(Object.keys(state!.teaching)).toHaveLength(2)
+  })
+
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
     const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
     expect(shouldEmitSupervisorTelemetry(first)).toBe(false)

@@ -391,6 +391,21 @@ export function applySupervisorRun(
       reason: normalizeGapReason(input.reason),
     }, input.taskId)
   }
+  // 主动学习信号：成功但未走零生成直达的预测缺口（无适配器/弃权）也进入教学缺口队列，
+  // 让高频「每次都靠模型完成」的任务按应用/动作/原因聚合，驱动后续教学与脚本自优化。
+  if (
+    input.outcome === 'verified'
+    && !input.zeroGeneration
+    && input.prediction
+    && input.prediction.outcome !== 'predicted'
+  ) {
+    recordGap({
+      appId: input.appId?.trim() || 'unknown',
+      action: input.action?.trim() || 'unknown',
+      failureStage: 'coverage-gap',
+      reason: input.prediction.reason?.trim() || input.prediction.outcome,
+    }, input.taskId)
+  }
 
   const promoted: string[] = []
   const paused: string[] = []
