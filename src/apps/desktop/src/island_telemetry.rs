@@ -99,9 +99,14 @@ pub async fn island_cua_evolve(
                         .and_then(|value| value.get("trained_sample_count"))
                         .and_then(Value::as_u64)
                         != state.get("trained_sample_count").and_then(Value::as_u64);
+                    let version_changed = before
+                        .as_ref()
+                        .and_then(|value| value.get("last_version"))
+                        .and_then(Value::as_str)
+                        != state.get("last_version").and_then(Value::as_str);
                     let outcome = if str_changed("last_install_blocked") {
                         "blocked"
-                    } else if trained_changed {
+                    } else if trained_changed || version_changed {
                         "trained"
                     } else {
                         "skipped"

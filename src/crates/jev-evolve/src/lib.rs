@@ -2200,13 +2200,30 @@ fn routing_negatives(path: &Path, limit: usize) -> Vec<String> {
     }
 }
 
+/// 自动进化的真实正例 holdout 规模：约 20%，小样本至少 4、上限 32（避免 8 条 holdout 的单条 12.5pp 抖动），
+/// 且不超过一半样本，保证仍有足够训练集。
+fn auto_positive_holdout_n(total: usize) -> usize {
+    if total < 10 {
+        return 0;
+    }
+    let rounded = ((total as f64) * 0.2).round_ties_even() as usize;
+    rounded.clamp(4, 32).min(total / 2).min(total - 1)
+}
+
+/// 路由负例 holdout 规模：约 20%，上限 59（对应方案 §5.1「零误报下 FPR90 单侧 95% 上界 ≤5% 至少需 59 条」）。
+fn auto_negative_holdout_n(total: usize) -> usize {
+    if total < 4 {
+        return total;
+    }
+    let rounded = ((total as f64) * 0.2).round_ties_even() as usize;
+    rounded.clamp(2, 59).min(total)
+}
+
 fn split_real_negatives(negatives: &[String]) -> (Vec<String>, Vec<String>) {
     if negatives.len() < 4 {
         return (Vec::new(), negatives.to_vec());
     }
-    let raw = (negatives.len() as f64) * 0.2;
-    let rounded = raw.round_ties_even() as usize;
-    let holdout_n = rounded.clamp(2, 8).min(negatives.len());
+    let holdout_n = auto_negative_holdout_n(negatives.len());
     let split = negatives.len() - holdout_n;
     (negatives[..split].to_vec(), negatives[split..].to_vec())
 }
@@ -2831,9 +2848,7 @@ fn auto_evolve(args: &Args) -> R<()> {
         Vec::new()
     };
     let holdout_n = if merged.len() >= 10 {
-        let raw = (merged.len() as f64) * 0.2;
-        let rounded = raw.round_ties_even() as usize;
-        Some(rounded.clamp(4, 8).min(merged.len() - 1))
+        Some(auto_positive_holdout_n(merged.len()))
     } else {
         None
     };
@@ -3452,6 +3467,20 @@ mod tests {
         assert!(verify_active_release(&base).is_err());
         assert!(verify_release(&base).is_err());
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn auto_holdout_sizes_scale_and_stay_bounded() {
+        assert_eq!(auto_positive_holdout_n(9), 0);
+        assert_eq!(auto_positive_holdout_n(10), 4);
+        assert_eq!(auto_positive_holdout_n(40), 8);
+        assert_eq!(auto_positive_holdout_n(100), 20);
+        assert_eq!(auto_positive_holdout_n(365), 32);
+        assert!(auto_positive_holdout_n(50) <= 25);
+        assert_eq!(auto_negative_holdout_n(3), 3);
+        assert_eq!(auto_negative_holdout_n(4), 2);
+        assert_eq!(auto_negative_holdout_n(100), 20);
+        assert_eq!(auto_negative_holdout_n(400), 59);
     }
 
     #[test]
