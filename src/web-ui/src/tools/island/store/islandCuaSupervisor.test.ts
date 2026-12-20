@@ -1774,4 +1774,48 @@ describe('产品内自我优化监督器', () => {
     const clipped = recordRollbackGuardResult(pending, { version: 'r2', status: 'failed', error: 'x'.repeat(300), at: 10 })
     expect(clipped.rollbackGuard?.error).toHaveLength(160)
   })
+
+  it('方案 §7 执行前主动取消单列计数：不进入运行分母、版本/应用/动作分布、账本与漂移窗口', () => {
+    let state = applySupervisorRun(undefined, {
+      outcome: 'verified',
+      evidenceKind: 'teacher-contract-receipt',
+      eligibleForTraining: true,
+      jevVersion: 'r1',
+      appId: 'notepad',
+      action: 'read',
+      latency: { wallMs: 900 },
+      taskId: 't1',
+      at: 1,
+    }).state
+    state = applySupervisorRun(state, {
+      outcome: 'cancelled-pre-execution',
+      cancelledBeforeExecution: true,
+      taskId: 't2',
+      jevVersion: 'r1',
+      at: 2,
+    }).state
+    expect(state.totals.runs).toBe(1)
+    expect(state.totals.verified).toBe(1)
+    expect(state.totals.preExecutionCancels).toBe(1)
+    expect(state.totals.outcomes['cancelled-pre-execution']).toBe(1)
+    expect(state.totals.versions).toEqual({ r1: { runs: 1, verified: 1, eligibleForTraining: 1 } })
+    expect(state.totals.apps).toEqual({ notepad: { runs: 1, verified: 1, eligibleForTraining: 1 } })
+    expect(state.totals.actions).toEqual({ read: { runs: 1, verified: 1 } })
+    expect(state.recentRuns).toHaveLength(1)
+    expect(state.tasks?.t1).toBeDefined()
+    expect(state.tasks?.t2).toBeUndefined()
+    expect(Object.keys(state.teaching)).toHaveLength(0)
+    expect(summarizeSupervisorRates(state).endToEndSuccess).toEqual({ numerator: 1, denominator: 1, rate: 1 })
+    expect(summarizeVersionRollbackGuard(state).status).toBe('insufficient')
+    expect(summarizeSupervisor(state).totals.preExecutionCancels).toBe(1)
+    // 无任务 ID 的执行前取消同样只单列计数。
+    const anonymous = applySupervisorRun(state, {
+      outcome: 'cancelled-pre-execution',
+      cancelledBeforeExecution: true,
+      at: 3,
+    }).state
+    expect(anonymous.totals.runs).toBe(1)
+    expect(anonymous.totals.preExecutionCancels).toBe(2)
+    expect(anonymous.totals.outcomes['cancelled-pre-execution']).toBe(2)
+  })
 })

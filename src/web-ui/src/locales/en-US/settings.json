@@ -292,7 +292,7 @@
       "description": "Read-only in-product supervisor totals for evidence, zero-generation direct paths, and skill promotion.",
       "empty": "No CUA supervision records yet",
       "runs": "Runs and verification",
-      "runStats": "Runs {{runs}} · Verified {{verified}} · Zero-gen {{zeroGeneration}} · Local-independent {{localIndependent}} · Remote {{remoteInterventions}} · Retries {{retries}}",
+      "runStats": "Runs {{runs}} · Verified {{verified}} · Zero-gen {{zeroGeneration}} · Local-independent {{localIndependent}} · Remote {{remoteInterventions}} · Retries {{retries}} · Pre-exec cancels {{preCancel}}",
       "metrics": "Metric ratios",
       "metricsStats": "End-to-end success {{success}} · zero-gen {{zero}} · local-independent {{local}} · remote {{remote}}",
       "temperature": "Warm/cold split",

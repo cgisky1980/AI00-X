@@ -7191,6 +7191,17 @@ export async function stopIslandCua(ticketId: string): Promise<void> {
       waiting: '已取消界面操作。',
       cua: t.cua ? { ...t.cua, scope: undefined } : t.cua,
     }, 'stopped'))
+    // 方案 §7「执行前主动取消单列并报告数量」：尚未建会话/进入执行，只记监督器单列计数，不计入运行分母。
+    try {
+      recordSupervisorRun({
+        outcome: 'cancelled-pre-execution',
+        cancelledBeforeExecution: true,
+        taskId: ticketId,
+        at: Date.now(),
+      })
+    } catch {
+      // 监督器计数失败不影响取消票据。
+    }
     return
   }
   try {

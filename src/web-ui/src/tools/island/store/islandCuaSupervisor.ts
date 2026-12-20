@@ -47,6 +47,8 @@ export interface EvidenceSupervisorTotals {
   outcomes: Record<string, number>
   /** 基础设施失败数（预检/截图/会话创建/派发失败）：计入分母，但不进入教学缺口与训练池。 */
   infraFailures: number
+  /** 执行前主动取消（方案 §7）：单列计数，不进入运行分母、版本/应用/动作分布与教学缺口。 */
+  preExecutionCancels: number
   /** 全程零生成模型且独立验证通过的目标数（直接技能/教师只读脚本直达；方案 §7 零生成完成率分子）。 */
   zeroGeneration: number
   /** 全程无远端调用的成功目标数（零生成直达或本地模型独立完成；方案 §7 本地独立完成率分子）。 */
@@ -255,6 +257,8 @@ export interface SupervisorRunInput {
   jevVersion?: string
   /** 基础设施失败（预检/截图/会话创建/派发失败）：只计入分母，不进入教学缺口。 */
   infraFailure?: boolean
+  /** 执行前主动取消（尚未进入执行的用户取消）：单列计数，不计入运行分母（方案 §7）。 */
+  cancelledBeforeExecution?: boolean
   /** 本轮是否全程零生成模型调用（直接技能/教师只读脚本直达；仅验证通过时计入 zeroGeneration）。 */
   zeroGeneration?: boolean
   /** 本轮是否全程无远端调用（零生成直达或本地模型独立完成；仅验证通过时计入 localIndependent）。 */
@@ -337,6 +341,7 @@ export function createSupervisorState(): SupervisorState {
       failureStages: {},
       outcomes: {},
       infraFailures: 0,
+      preExecutionCancels: 0,
       zeroGeneration: 0,
       localIndependent: 0,
       remoteInterventions: 0,
@@ -431,6 +436,7 @@ export function applySupervisorRun(
       failureStages: { ...base.totals.failureStages },
       outcomes: { ...(base.totals.outcomes ?? {}) },
       infraFailures: base.totals.infraFailures ?? 0,
+      preExecutionCancels: base.totals.preExecutionCancels ?? 0,
       zeroGeneration: base.totals.zeroGeneration ?? 0,
       localIndependent: base.totals.localIndependent ?? 0,
       remoteInterventions: base.totals.remoteInterventions ?? 0,
@@ -500,6 +506,14 @@ export function applySupervisorRun(
     teaching: { ...(base.teaching ?? {}) },
     repairs: [...(base.repairs ?? [])],
     updatedAt: input.at,
+  }
+  // 方案 §7「执行前主动取消单列并报告数量」：不计入运行分母，也不进入版本/应用/动作分布、
+  // 任务账本、教学缺口或版本漂移窗口。
+  if (input.cancelledBeforeExecution) {
+    state.totals.preExecutionCancels += 1
+    bump(state.totals.outcomes, 'cancelled-pre-execution')
+    state.totals.lastRunAt = input.at
+    return { state, promoted: [], paused: [], demoted: [], urgentGaps: [], clearedGaps: [] }
   }
   // 方案 §7「同任务重试不扩充分母」：同一 taskId 的重试只记 retries，不增加 runs；
   // 首次未达成的成功/零生成/本地独立/远端/阶段标志在后续尝试补齐时各只计一次。
@@ -1670,6 +1684,9 @@ export function readSupervisorState(): SupervisorState | undefined {
     if (!parsed.totals.actions || typeof parsed.totals.actions !== 'object') parsed.totals.actions = {}
     if (!parsed.totals.outcomes || typeof parsed.totals.outcomes !== 'object') parsed.totals.outcomes = {}
     if (typeof parsed.totals.infraFailures !== 'number') parsed.totals.infraFailures = 0
+    if (typeof parsed.totals.preExecutionCancels !== 'number' || !Number.isFinite(parsed.totals.preExecutionCancels)) {
+      parsed.totals.preExecutionCancels = 0
+    }
     if (typeof parsed.totals.zeroGeneration !== 'number') parsed.totals.zeroGeneration = 0
     if (typeof parsed.totals.localIndependent !== 'number') parsed.totals.localIndependent = 0
     if (typeof parsed.totals.remoteInterventions !== 'number') parsed.totals.remoteInterventions = 0
