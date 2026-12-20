@@ -7,6 +7,9 @@
  * 不改变现有执行/审批/验收路径；先以计算器读数为试点，统计可省去生成比例与误绑定/证据缺口数。
  */
 
+import { isKnowledgeQuestion } from './islandDispatchRules'
+import { inferWindowCliIntent, isWindowCliControlInstruction } from './windowCliCatalog'
+
 export type DeterministicSkillRisk = 'read' | 'control' | 'write'
 
 export interface SkillVerifyResult {
@@ -24,6 +27,8 @@ export interface DeterministicSkill {
   risk: DeterministicSkillRisk
   requires: string[]
   expected: string
+  /** 指令适用范围判定：影子绑定前必须命中，避免仅凭命令名把不同意图算成可直达。 */
+  matches: (instruction: string) => boolean
   /** 独立验证器：只依据命令回执原文验证后置条件。 */
   verify: (receipt: string) => SkillVerifyResult
 }
@@ -120,6 +125,30 @@ export function verifyChromeReloadReceipt(receipt: string): SkillVerifyResult {
   return { status: 'unknown', reason: 'reload-needs-load-evidence' }
 }
 
+const CALCULATOR_READ_INTENT_RE = /(?:显示|读数|数字|结果|当前值|现在显示|现在是多少|是多少|多少)/u
+const CHROME_TAB_RE = /标签页|标签|网页|页面|tab/i
+const CHROME_NEXT_TAB_RE = /(?:下一个|下个|后一个|切换到下一|切到下一|next)/i
+const CHROME_RELOAD_RE = /(?:刷新|重新加载|重新载入|reload)/i
+
+function matchesCalculatorRead(instruction: string): boolean {
+  const text = (instruction ?? '').trim()
+  if (!text || isKnowledgeQuestion(text)) return false
+  if (isWindowCliControlInstruction(text) || inferWindowCliIntent(text) === 'write') return false
+  return CALCULATOR_READ_INTENT_RE.test(text)
+}
+
+function matchesChromeNextTab(instruction: string): boolean {
+  const text = (instruction ?? '').trim()
+  if (!text || isKnowledgeQuestion(text)) return false
+  return CHROME_NEXT_TAB_RE.test(text) && CHROME_TAB_RE.test(text)
+}
+
+function matchesChromeReload(instruction: string): boolean {
+  const text = (instruction ?? '').trim()
+  if (!text || isKnowledgeQuestion(text)) return false
+  return CHROME_RELOAD_RE.test(text)
+}
+
 export const CALCULATOR_READ_SKILL: DeterministicSkill = {
   id: 'calculator.read-current-value',
   version: 1,
@@ -129,6 +158,7 @@ export const CALCULATOR_READ_SKILL: DeterministicSkill = {
   risk: 'read',
   requires: ['uniqueDisplayControl', 'readableDisplayValue'],
   expected: 'singleDisplayValue',
+  matches: matchesCalculatorRead,
   verify: verifyCalculatorDisplayReceipt,
 }
 
@@ -141,6 +171,7 @@ export const CHROME_NEXT_TAB_SKILL: DeterministicSkill = {
   risk: 'control',
   requires: ['foregroundTarget', 'stableTabOrder', 'uniqueSelectedTab', 'tabCountAtLeastTwo'],
   expected: 'selectedChangedToNextTab',
+  matches: matchesChromeNextTab,
   verify: verifyChromeNextTabReceipt,
 }
 
@@ -151,8 +182,9 @@ export const CHROME_RELOAD_SKILL: DeterministicSkill = {
   adapter: 'chrome-tabs-v1',
   command: 'reload-tab',
   risk: 'control',
-  requires: ['foregroundTarget', 'uniqueSelectedTab'],
+  requires: ['foregroundTarget', 'uniqueSelectedTab', 'loadEvidence'],
   expected: 'pageReloadedWithLoadEvidence',
+  matches: matchesChromeReload,
   verify: verifyChromeReloadReceipt,
 }
 
@@ -183,7 +215,7 @@ export function evaluateSkillShadow(input: ShadowSkillInput): SkillShadowRecord 
     .map(item => baseWindowCliCommand(item))
     .filter(Boolean)
   const selected = executed.at(-1) ?? ''
-  const skill = skills.find(item => item.command === selected)
+  const skill = skills.find(item => item.command === selected && item.matches(input.instruction))
   if (!skill) return undefined
   const receiptObs = [...input.observations].reverse().find(obs =>
       obs.sample && obs.sample.ok && (obs.sample.windowCliCommand ?? '').trim().split(/[\s<]/)[0] === selected)

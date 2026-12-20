@@ -128,6 +128,30 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
     expect(broken).toMatchObject({ independentVerify: 'fail', bindingMismatch: true, evidenceGap: false })
   })
 
+  it('指令不匹配技能适用范围时不产生影子绑定（知识问法/其他控制动作）', () => {
+    expect(evaluateSkillShadow({
+      instruction: '计算器怎么用',
+      appId: 'applicationframehost-3cc345eb',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs('【只读核验】窗口「计算器」· 数量：1 个结果控件 — 显示为 1')],
+      verified: true,
+    })).toBeUndefined()
+    expect(evaluateSkillShadow({
+      instruction: 'Chrome里关闭当前标签页',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'next-tab' }],
+      observations: [obs('切换前：A；切换后：B', 'next-tab')],
+      verified: true,
+    })).toBeUndefined()
+    expect(evaluateSkillShadow({
+      instruction: 'Chrome怎么刷新页面',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'reload-tab' }],
+      observations: [obs('已向当前激活标签页发送 Ctrl+R；刷新前：A；刷新后：A', 'reload-tab')],
+      verified: true,
+    })).toBeUndefined()
+  })
+
   it('未覆盖的命令或应用不产生影子记录', () => {
     expect(evaluateSkillShadow({
       instruction: '把计算器清空',
