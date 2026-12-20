@@ -1610,7 +1610,7 @@ function finishScriptOptimizer(
  * 连同语音写法与界面规范标题的命名对应一起存下来；下次同类任务注入任务书当 few-shot，
  * 并用同一契约做本地快速验收，让大模型只教一次、小模型直接复用。
  */
-interface TeacherLesson {
+export interface TeacherLesson {
   id: string
   appId: string
   command: string
@@ -1705,7 +1705,7 @@ function resolveTeacherCliApp(processName?: string, windowClass?: string, window
     : undefined
 }
 
-function readTeacherLessons(): TeacherLesson[] {
+export function readTeacherLessons(): TeacherLesson[] {
   try {
     if (typeof localStorage === 'undefined') return []
     const raw = localStorage.getItem(TEACHER_LESSONS_KEY)

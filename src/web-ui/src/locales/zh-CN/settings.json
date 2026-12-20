@@ -312,6 +312,13 @@
       "firstReuseStats": "下次独立成功 {{success}}/{{observed}}（{{rate}}） · 尚无后续请求 {{pending}}",
       "lastFailure": "最近失败：{{reason}}"
     },
+    "teacherLessons": {
+      "title": "教师示范卡",
+      "description": "大模型教学后沉淀的可复用命令示范（只读/写/控制）；展示命中统计与来源任务（撤销样本时一并清理）。",
+      "empty": "还没有教师示范卡",
+      "stats": "使用 {{uses}} · 快验 {{fastHits}} · 学生成功 {{studentHits}} / 失败 {{studentFails}} · 直达失败 {{directFails}}",
+      "source": "来源任务 {{task}}"
+    },
     "samples": {
       "title": "可撤销学习样本",
       "description": "近期通过独立验证、仍会进入 JEV 训练池的界面操作样本；撤销后自动进化将排除该任务并触发重新训练。",

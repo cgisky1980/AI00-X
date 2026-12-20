@@ -64,6 +64,7 @@ import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../too
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
 import { formatSupervisorRate, readSupervisorState, summarizeSupervisorBreakdowns, summarizeSupervisorRates, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
 import { readDeclarativeSkills, summarizeDeclarativeCapability, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
+import type { TeacherLesson } from '../../../tools/island/store/islandCua';
 import { syncWindowCliOverrides, type WindowCliAppInfo } from '../../../tools/island/store/windowCliCatalog';
 import type { SpeakerInfo } from '../../../tools/vrm/types';
 import './IslandAssistantConfig.scss';
@@ -963,6 +964,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const [rollbackResult, setRollbackResult] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [samples, setSamples] = useState<CuaLearningSample[]>([]);
   const [declarativeSkills, setDeclarativeSkills] = useState<DeclarativeSkill[]>([]);
+  const [teacherLessons, setTeacherLessons] = useState<TeacherLesson[]>([]);
   const [revokeConfirmTaskId, setRevokeConfirmTaskId] = useState<string>();
   const [revokeBusyTaskId, setRevokeBusyTaskId] = useState<string>();
   const [sampleNote, setSampleNote] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -981,8 +983,9 @@ export const IslandDiagnosticsPage: React.FC = () => {
         // 目录不可用时仍按本地登记表展示。
       }
       try {
-        const { syncDeclarativeSkillsFromTeacherLessons } = await import('../../../tools/island/store/islandCua');
+        const { syncDeclarativeSkillsFromTeacherLessons, readTeacherLessons: readLessons } = await import('../../../tools/island/store/islandCua');
         syncDeclarativeSkillsFromTeacherLessons();
+        setTeacherLessons(readLessons());
       } catch {
         // 同步失败不阻断诊断刷新。
       }
@@ -1376,6 +1379,33 @@ export const IslandDiagnosticsPage: React.FC = () => {
                 })}
                 {skill.lastFailReason
                   ? ` · ${t('islandDiagnostics.declarative.lastFailure', { reason: skill.lastFailReason })}`
+                  : ''}
+              </span>
+            </ConfigPageRow>
+          ))}
+        </ConfigPageSection>
+
+        <ConfigPageSection
+          title={t('islandDiagnostics.teacherLessons.title')}
+          description={t('islandDiagnostics.teacherLessons.description')}
+        >
+          {teacherLessons.length === 0 ? (
+            <div className="ai00-x-island-assistant-config__empty">{t('islandDiagnostics.teacherLessons.empty')}</div>
+          ) : teacherLessons.slice().sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, 8).map(lesson => (
+            <ConfigPageRow
+              key={lesson.id}
+              label={`${lesson.appId} · ${lesson.command}${lesson.canonicalChat ? ` · 「${lesson.canonicalChat}」` : ''}`}
+            >
+              <span className="ai00-x-island-assistant-config__mono">
+                {t('islandDiagnostics.teacherLessons.stats', {
+                  uses: lesson.uses ?? 0,
+                  fastHits: lesson.fastHits ?? 0,
+                  studentHits: lesson.studentHits ?? 0,
+                  studentFails: lesson.studentFails ?? 0,
+                  directFails: lesson.directFails ?? 0,
+                })}
+                {lesson.sourceTaskId
+                  ? ` · ${t('islandDiagnostics.teacherLessons.source', { task: lesson.sourceTaskId.slice(0, 8) })}`
                   : ''}
               </span>
             </ConfigPageRow>

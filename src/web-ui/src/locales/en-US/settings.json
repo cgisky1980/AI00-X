@@ -312,6 +312,13 @@
       "firstReuseStats": "next independent success {{success}}/{{observed}} ({{rate}}) · no follow-up yet {{pending}}",
       "lastFailure": "last failure: {{reason}}"
     },
+    "teacherLessons": {
+      "title": "Teacher lesson cards",
+      "description": "Reusable command demonstrations distilled from remote teaching (read/write/control), with hit stats and source tasks (removed together when a sample is revoked).",
+      "empty": "No teacher lesson cards yet",
+      "stats": "uses {{uses}} · fast verify {{fastHits}} · student ok {{studentHits}} / fail {{studentFails}} · direct fail {{directFails}}",
+      "source": "source task {{task}}"
+    },
     "samples": {
       "title": "Revocable learning samples",
       "description": "Recent independently verified CUA samples still eligible for JEV training. Revoking a task excludes it from future evolution and triggers retraining.",
