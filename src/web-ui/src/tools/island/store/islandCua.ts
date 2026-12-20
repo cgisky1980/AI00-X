@@ -521,6 +521,8 @@ interface ExecutionTrace {
   startedAt: number
   /** 人工审批等待开始时刻：等人确认的耗时不计入工作流总超时（恢复时把 startedAt 顺延）。 */
   approvalWaitStartedAt?: number
+  /** 本轮人工审批累计等待（毫秒）：spans.total_ms 为扣除人工等待的活动耗时，遥测另报含审批总时长。 */
+  approvalWaitMs?: number
   /** 轻量埋点：每个工具耗时、是否超时。 */
   tools: Array<{ tool: string; durationMs: number; timedOut?: boolean }>
   /** 超时的工具名（不直接判失败，交给验收决定）。 */
@@ -2164,9 +2166,11 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
   spans.tool_ms = trace.tools.map(item => item.durationMs)
   const gaps = spans.gap_ms
   const tools = spans.tool_ms
+  const approvalWaitMs = Math.max(0, trace.approvalWaitMs ?? 0)
+  const totalWithApprovalMs = (spans.total_ms ?? 0) + approvalWaitMs
   const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
   log.info(
-    `cua run ${trace.ticketId} total=${spans.total_ms}ms gaps=${sum(gaps)}ms tools=${sum(tools)}ms verify=${spans.verify_ms ?? 0}ms`
+    `cua run ${trace.ticketId} total=${spans.total_ms}ms approvalWait=${approvalWaitMs}ms totalWithApproval=${totalWithApprovalMs}ms gaps=${sum(gaps)}ms tools=${sum(tools)}ms verify=${spans.verify_ms ?? 0}ms`
       + ` outcome=${outcome} envelope=${trace.envelopeHits}/${trace.envelopeHits + trace.envelopeFallbacks}`,
   )
   const cliCommands = trace.callLog
@@ -2212,6 +2216,8 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     taskId: trace.ticketId,
     attemptId: `${trace.ticketId}#${trace.startedAt}`,
     outcome,
+    approvalWaitMs,
+    totalWithApprovalMs,
     toolStatus,
     goalStatus,
     evidenceKind,
@@ -3231,6 +3237,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     if (trace?.approvalWaitStartedAt) {
       const waited = Date.now() - trace.approvalWaitStartedAt
       trace.startedAt += waited
+      trace.approvalWaitMs = (trace.approvalWaitMs ?? 0) + waited
       trace.approvalWaitStartedAt = undefined
       log.info(`cua approval wait resumed: ticket=${trace.ticketId} waited=${waited}ms timeoutMs=${trace.timeoutMs}`)
     } else if (trace) {
@@ -4821,8 +4828,11 @@ function directSkillTrace(input: {
   elapsedMs: number
   startedAt: number
   executed: boolean
+  /** 直达技能票据审批等待（毫秒）：从总时长中扣除，另行写入审批等待口径。 */
+  approvalWaitMs?: number
 }): ExecutionTrace {
   const { ticketId, ticket, entry, context, skill, appId, directLesson, prediction, receipt, elapsedMs, startedAt, executed } = input
+  const approvalWaitMs = Math.max(0, input.approvalWaitMs ?? 0)
   const callLog: TraceCallSample[] = executed
     ? [{ tool: 'window_cli', ok: true, windowCliCommand: skill.command, ms: elapsedMs }]
     : []
@@ -4838,7 +4848,8 @@ function directSkillTrace(input: {
     }] : [],
     revision: 0,
     timeoutMs: 15_000,
-    startedAt: ticket.cua?.startedAt ?? startedAt,
+    startedAt: (ticket.cua?.startedAt ?? startedAt) + approvalWaitMs,
+    ...(approvalWaitMs > 0 ? { approvalWaitMs } : {}),
     tools: executed ? [{ tool: 'window_cli', durationMs: elapsedMs }] : [],
     timeouts: [],
     parallelOverlaps: 0,
@@ -4885,11 +4896,13 @@ function reportDirectStopped(
   resolved: DirectSkillResolution,
   kind: 'rejected' | 'stopped',
   reason: string,
+  approvalWaitMs?: number,
 ) {
   const trace = directSkillTrace({
     ticketId, ticket, entry, context, skill: resolved.skill,
     ...(resolved.appId ? { appId: resolved.appId } : {}),
     prediction: resolved.prediction, receipt: '', elapsedMs: 0, startedAt: Date.now(), executed: false,
+    ...(approvalWaitMs ? { approvalWaitMs } : {}),
   })
   if (kind === 'rejected') trace.error = 'the user rejected tool'
   trace.audit = {
@@ -5169,16 +5182,18 @@ async function runDirectControlSkill(
     } : t.cua,
   }, 'question'))
   narrate(`这一步需要你点个头确认一下：${approvalReason}。说“允许”或者“拒绝”都行`, { interrupt: true })
+  const approvalStartedAt = Date.now()
   const outcome = await new Promise<DirectApprovalOutcome>(resolve => {
     directApprovals.set(ticketId, resolve)
   })
+  const approvalWaitMs = Math.max(0, Date.now() - approvalStartedAt)
   const latest = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   if (outcome.cancelled || !latest || latest.phase === 'stopped') {
-    reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+    reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作', approvalWaitMs)
     return true
   }
   if (!outcome.allow) {
-    reportDirectStopped(ticketId, ticket, entry, context, resolved, 'rejected', '用户拒绝执行确定性控制技能')
+    reportDirectStopped(ticketId, ticket, entry, context, resolved, 'rejected', '用户拒绝执行确定性控制技能', approvalWaitMs)
     const message = '已拒绝该操作。'
     updateTicket(ticketId, t => transition({
       ...t,
@@ -5205,7 +5220,7 @@ async function runDirectControlSkill(
     const reason = clipTraceText(String(error), 120)
     const trace = directSkillTrace({
       ticketId, ticket, entry, context, skill, ...(appId ? { appId } : {}),
-      prediction, receipt: '', elapsedMs, startedAt, executed: false,
+      prediction, receipt: '', elapsedMs, startedAt, executed: false, approvalWaitMs,
     })
     trace.error = reason
     trace.audit = { verificationAttempted: true, verifyResult: 'rejected', evidenceKind: 'none', hardFailure: true, reason }
@@ -5222,7 +5237,7 @@ async function runDirectControlSkill(
     if (result.acted) {
       const trace = directSkillTrace({
         ticketId, ticket, entry, context, skill, ...(appId ? { appId } : {}),
-        prediction, receipt: result.receipt, elapsedMs, startedAt, executed: true,
+        prediction, receipt: result.receipt, elapsedMs, startedAt, executed: true, approvalWaitMs,
       })
       trace.shadowSkill = evaluateSkillShadow({
         instruction: entry.instruction,
@@ -5241,7 +5256,7 @@ async function runDirectControlSkill(
       }
       reportTelemetry(trace, result.ok ? 'verified' : 'unverified')
     } else {
-      reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+      reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作', approvalWaitMs)
     }
     return true
   }
@@ -5256,7 +5271,7 @@ async function runDirectControlSkill(
   const verified = result.ok && verdict.status === 'pass'
   const trace = directSkillTrace({
     ticketId, ticket, entry, context, skill, ...(appId ? { appId } : {}),
-    prediction, receipt: result.receipt || result.reason, elapsedMs, startedAt, executed: true,
+    prediction, receipt: result.receipt || result.reason, elapsedMs, startedAt, executed: true, approvalWaitMs,
   })
   trace.shadowSkill = evaluateSkillShadow({
     instruction: entry.instruction,
