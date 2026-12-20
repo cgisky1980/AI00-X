@@ -2459,6 +2459,8 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
         activeMs: spans.total_ms ?? 0,
         approvalWaitMs,
       },
+      // 方案 §7 冷暖拆分：本轮是否采用后台预热会话。
+      warmSession: Boolean(trace.warmSession),
       // 方案 §7 平均教学成本（无价格口径）：保存脚本、本地失败远端接管或带主动教学提示的轮次
       // 视为教学/修补任务（含未保存脚本的失败尝试），累计调用量与扣除人工等待的时长。
       ...((trace.savesOk ?? 0) > 0 || trace.fallbackFromLocal || trace.takeover || trace.teachingHintKeys?.length

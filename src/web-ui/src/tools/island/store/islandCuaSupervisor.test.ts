@@ -21,6 +21,7 @@ import {
   summarizeSupervisorLatency,
   summarizeSupervisorBreakdowns,
   summarizeSupervisorRates,
+  summarizeSupervisorTemperature,
   summarizeTeachingCost,
   summarizeWarmSessions,
   supervisorTelemetryPayload,
@@ -1427,6 +1428,53 @@ describe('产品内自我优化监督器', () => {
     const run = applySupervisorRun(state, { outcome: 'verified', failureStage: 'none', at: 11 })
     expect(summarizeWarmSessions(run.state).scheduled).toBe(4)
     expect(supervisorTelemetryPayload(run).warm).toMatchObject({ scheduled: 4, adopted: 1 })
+  })
+
+  it('方案 §7 冷暖拆分：预热采用与冷启动各自成功率/零生成/本地独立/远端介入比例', () => {
+    expect(summarizeSupervisorTemperature(undefined)).toEqual({
+      warm: {
+        runs: 0,
+        success: { numerator: 0, denominator: 0, rate: null },
+        zeroGeneration: { numerator: 0, denominator: 0, rate: null },
+        localIndependent: { numerator: 0, denominator: 0, rate: null },
+        remoteIntervention: { numerator: 0, denominator: 0, rate: null },
+      },
+      cold: {
+        runs: 0,
+        success: { numerator: 0, denominator: 0, rate: null },
+        zeroGeneration: { numerator: 0, denominator: 0, rate: null },
+        localIndependent: { numerator: 0, denominator: 0, rate: null },
+        remoteIntervention: { numerator: 0, denominator: 0, rate: null },
+      },
+    })
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      state = applySupervisorRun(state, input).state
+    }
+    const base: SupervisorRunInput = { outcome: 'verified', failureStage: 'none', at: 1 }
+    // 预热 2 轮：1 验证通过且零生成直达（本地独立），1 失败且远端介入
+    run({ ...base, at: 1, warmSession: true, zeroGeneration: true, localIndependent: true })
+    run({ ...base, outcome: 'unverified', at: 2, warmSession: true, remoteInvoked: true })
+    // 冷启动 2 轮：1 本地独立验证通过，1 远端验证通过（warmSession 缺省按冷启动）
+    run({ ...base, at: 3, warmSession: false, localIndependent: true })
+    run({ ...base, at: 4, remoteInvoked: true })
+    const temperature = summarizeSupervisorTemperature(state)
+    expect(temperature.warm).toEqual({
+      runs: 2,
+      success: { numerator: 1, denominator: 2, rate: 0.5 },
+      zeroGeneration: { numerator: 1, denominator: 2, rate: 0.5 },
+      localIndependent: { numerator: 1, denominator: 2, rate: 0.5 },
+      remoteIntervention: { numerator: 1, denominator: 2, rate: 0.5 },
+    })
+    expect(temperature.cold).toEqual({
+      runs: 2,
+      success: { numerator: 2, denominator: 2, rate: 1 },
+      zeroGeneration: { numerator: 0, denominator: 2, rate: 0 },
+      localIndependent: { numerator: 1, denominator: 2, rate: 0.5 },
+      remoteIntervention: { numerator: 1, denominator: 2, rate: 0.5 },
+    })
+    const last = applySupervisorRun(state, { ...base, at: 5 })
+    expect(supervisorTelemetryPayload(last).temperature).toMatchObject({ cold: { runs: 3 }, warm: { runs: 2 } })
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

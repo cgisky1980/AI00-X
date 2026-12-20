@@ -278,6 +278,8 @@
       "runStats": "Runs {{runs}} · Verified {{verified}} · Zero-gen {{zeroGeneration}} · Local-independent {{localIndependent}} · Remote {{remoteInterventions}}",
       "metrics": "Metric ratios",
       "metricsStats": "End-to-end success {{success}} · zero-gen {{zero}} · local-independent {{local}} · remote {{remote}}",
+      "temperature": "Warm/cold split",
+      "temperatureStats": "Warm success {{warmSuccess}} · warm zero-gen {{warmZero}} · cold success {{coldSuccess}} · cold zero-gen {{coldZero}}",
       "warmSessions": "Warm sessions",
       "warmSessionsStats": "Scheduled {{scheduled}} · Created {{created}} · Adopted {{adopted}} · Expired {{expired}} · Failed {{failed}} · Hit rate {{hitRate}} · Avg create {{avgCreateMs}}",
       "teachingCost": "Average teaching cost",

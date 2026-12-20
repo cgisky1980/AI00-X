@@ -82,7 +82,17 @@ export interface EvidenceSupervisorTotals {
   teachingCost: TeachingCostTotals
   /** 后台预热会话（方案 §7）：调度/创建/采用/过期/失败计数与后台创建耗时成本。 */
   warm: WarmSessionTotals
+  /** 按冷暖会话拆分（方案 §7「按应用、动作、版本及冷暖拆分」）：预热会话采用 vs 冷启动。 */
+  temperature: { warm: TemperatureBucket; cold: TemperatureBucket }
   lastRunAt: number
+}
+
+export interface TemperatureBucket {
+  runs: number
+  verified: number
+  zeroGeneration: number
+  localIndependent: number
+  remoteInterventions: number
 }
 
 export interface WarmSessionTotals {
@@ -200,6 +210,8 @@ export interface SupervisorRunInput {
   remoteInvoked?: boolean
   /** 本轮远端介入发生在哪些阶段（方案 §7：探索/修补/验收，可重叠；缺省且 remoteInvoked 时按探索计）。 */
   remotePhases?: Array<'explore' | 'repair' | 'verify'>
+  /** 本轮是否采用了后台预热会话（true=预热，false/缺省=冷启动）。 */
+  warmSession?: boolean
   /** 任务 ID：同一用户目标重复失败按去重任务数聚合教学缺口（不存用户文本）。 */
   taskId?: string
   /** 执行前确定性技能预测结果（只含结果码/原因，用于覆盖率与未命中统计）。 */
@@ -284,6 +296,10 @@ export function createSupervisorState(): SupervisorState {
       latency: { wallMs: [], activeMs: [], approvalWaitMs: [] },
       teachingCost: { runs: 0, toolCalls: 0, totalMs: 0, remoteRuns: 0 },
       warm: { scheduled: 0, created: 0, createMs: 0, adopted: 0, expired: 0, failed: 0 },
+      temperature: {
+        warm: { runs: 0, verified: 0, zeroGeneration: 0, localIndependent: 0, remoteInterventions: 0 },
+        cold: { runs: 0, verified: 0, zeroGeneration: 0, localIndependent: 0, remoteInterventions: 0 },
+      },
       lastRunAt: 0,
     },
     teaching: {},
@@ -412,6 +428,10 @@ export function applySupervisorRun(
         expired: base.totals.warm?.expired ?? 0,
         failed: base.totals.warm?.failed ?? 0,
       },
+      temperature: {
+        warm: { ...(base.totals.temperature?.warm ?? { runs: 0, verified: 0, zeroGeneration: 0, localIndependent: 0, remoteInterventions: 0 }) },
+        cold: { ...(base.totals.temperature?.cold ?? { runs: 0, verified: 0, zeroGeneration: 0, localIndependent: 0, remoteInterventions: 0 }) },
+      },
     },
     teaching: { ...(base.teaching ?? {}) },
     repairs: [...(base.repairs ?? [])],
@@ -482,6 +502,14 @@ export function applySupervisorRun(
     pushSample(state.totals.latency.wallMs, input.latency.wallMs)
     pushSample(state.totals.latency.activeMs, input.latency.activeMs)
     pushSample(state.totals.latency.approvalWaitMs, input.latency.approvalWaitMs)
+  }
+  {
+    const bucket = input.warmSession ? state.totals.temperature.warm : state.totals.temperature.cold
+    bucket.runs += 1
+    if (input.outcome === 'verified') bucket.verified += 1
+    if (input.zeroGeneration && input.outcome === 'verified') bucket.zeroGeneration += 1
+    if (input.localIndependent && input.outcome === 'verified') bucket.localIndependent += 1
+    if (input.remoteInvoked) bucket.remoteInterventions += 1
   }
   if (input.teachingCost) {
     const cost = input.teachingCost
@@ -811,6 +839,42 @@ export function summarizeSupervisorRates(state: SupervisorState | undefined): Su
   }
 }
 
+export interface TemperatureRates {
+  runs: number
+  success: SupervisorMetricRatio
+  zeroGeneration: SupervisorMetricRatio
+  localIndependent: SupervisorMetricRatio
+  remoteIntervention: SupervisorMetricRatio
+}
+
+export interface SupervisorTemperatureSummary {
+  warm: TemperatureRates
+  cold: TemperatureRates
+}
+
+/** 方案 §7 冷暖拆分：采用预热会话（warm）与冷启动（cold）各自成功率/零生成/本地独立/远端介入（附分子分母）。 */
+export function summarizeSupervisorTemperature(state: SupervisorState | undefined): SupervisorTemperatureSummary {
+  const rateOf = (bucket: TemperatureBucket | undefined): TemperatureRates => {
+    const runs = bucket?.runs ?? 0
+    const ratio = (numerator: number): SupervisorMetricRatio => ({
+      numerator,
+      denominator: runs,
+      rate: runs > 0 ? numerator / runs : null,
+    })
+    return {
+      runs,
+      success: ratio(bucket?.verified ?? 0),
+      zeroGeneration: ratio(bucket?.zeroGeneration ?? 0),
+      localIndependent: ratio(bucket?.localIndependent ?? 0),
+      remoteIntervention: ratio(bucket?.remoteInterventions ?? 0),
+    }
+  }
+  return {
+    warm: rateOf(state?.totals?.temperature?.warm),
+    cold: rateOf(state?.totals?.temperature?.cold),
+  }
+}
+
 export interface AcceptanceAuditRow {
   risk: string
   audited: number
@@ -1136,6 +1200,7 @@ export function supervisorTelemetryPayload(update: SupervisorUpdate): Record<str
     latency: summarizeSupervisorLatency(update.state),
     teachingCost: summarizeTeachingCost(update.state),
     warm: summarizeWarmSessions(update.state),
+    temperature: summarizeSupervisorTemperature(update.state),
   }
 }
 
@@ -1377,6 +1442,18 @@ export function readSupervisorState(): SupervisorState | undefined {
       adopted: warm?.adopted ?? 0,
       expired: warm?.expired ?? 0,
       failed: warm?.failed ?? 0,
+    }
+    const temperature = parsed.totals.temperature
+    const normalizeBucket = (bucket: Partial<TemperatureBucket> | undefined): TemperatureBucket => ({
+      runs: bucket?.runs ?? 0,
+      verified: bucket?.verified ?? 0,
+      zeroGeneration: bucket?.zeroGeneration ?? 0,
+      localIndependent: bucket?.localIndependent ?? 0,
+      remoteInterventions: bucket?.remoteInterventions ?? 0,
+    })
+    parsed.totals.temperature = {
+      warm: normalizeBucket(temperature?.warm),
+      cold: normalizeBucket(temperature?.cold),
     }
     return parsed
   } catch {
