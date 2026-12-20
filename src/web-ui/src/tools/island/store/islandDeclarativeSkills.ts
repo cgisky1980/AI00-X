@@ -1062,6 +1062,13 @@ export function registerDeclarativeSkillFromLesson(
           independentFail: previous.independentFail,
           consecutivePass: previous.consecutivePass,
           ...(previous.lastUsedAt ? { lastUsedAt: previous.lastUsedAt } : {}),
+          // 同版本重复登记（每次同步教师卡或重新教学都会走到这里）必须保留观测类字段，
+          // 否则失败归因与一次教学复用观测会被同步刷新悄悄清空。
+          ...(previous.lastFailReason ? { lastFailReason: previous.lastFailReason } : {}),
+          ...(typeof previous.lastFailAt === 'number' ? { lastFailAt: previous.lastFailAt } : {}),
+          ...(previous.firstReuseOutcome ? { firstReuseOutcome: previous.firstReuseOutcome } : {}),
+          ...(typeof previous.firstReuseAt === 'number' ? { firstReuseAt: previous.firstReuseAt } : {}),
+          ...(!skill.sourceTaskId && previous.sourceTaskId ? { sourceTaskId: previous.sourceTaskId } : {}),
         }
     skills[existing] = saved
   } else {
@@ -1179,6 +1186,12 @@ export function registerDeclarativeCompositionFromSteps(
           independentFail: previous.independentFail,
           consecutivePass: previous.consecutivePass,
           ...(previous.lastUsedAt ? { lastUsedAt: previous.lastUsedAt } : {}),
+          // 与单步登记一致：同版本合并保留失败归因与一次教学复用观测。
+          ...(previous.lastFailReason ? { lastFailReason: previous.lastFailReason } : {}),
+          ...(typeof previous.lastFailAt === 'number' ? { lastFailAt: previous.lastFailAt } : {}),
+          ...(previous.firstReuseOutcome ? { firstReuseOutcome: previous.firstReuseOutcome } : {}),
+          ...(typeof previous.firstReuseAt === 'number' ? { firstReuseAt: previous.firstReuseAt } : {}),
+          ...(!skill.sourceTaskId && previous.sourceTaskId ? { sourceTaskId: previous.sourceTaskId } : {}),
         }
     skills[existing] = saved
   } else {

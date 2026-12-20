@@ -1150,3 +1150,88 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
     }
   })
 })
+
+describe('声明式技能同步合并保留观测字段', () => {
+  const compositionSource = {
+    appId: 'chrome',
+    instruction: '新开一个标签页并刷新一下',
+    sourceLessonId: 'chrome|new-tab+reload',
+    sourceTaskId: 'task-comp',
+    steps: [{ command: 'new-tab', args: {} }, { command: 'reload', args: {} }],
+  }
+  const chrome = {
+    id: 'chrome',
+    commands: [
+      { name: 'new-tab', risk: 'navigate' as const, usage: 'new-tab', description: '新建标签页' },
+      { name: 'reload', risk: 'navigate' as const, usage: 'reload', description: '刷新标签页' },
+    ],
+  }
+
+  it('同版本重复登记（教师卡同步）保留失败归因与一次教学复用观测，组合同样保留', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      // 单步：教学通过 → 首次复用成功 → 之后失败暂停。
+      const registered = registerDeclarativeSkillFromLesson({ ...lesson, sourceTaskId: 'task-sync' }, app, 100) as DeclarativeSkill
+      recordDeclarativeSkillOutcome(registered.id, true, 110, undefined, { teach: true })
+      recordDeclarativeSkillOutcome(registered.id, true, 120)
+      recordDeclarativeSkillOutcome(registered.id, false, 130, 'verify-failed')
+      const before = readDeclarativeSkills().find(item => item.id === registered.id)!
+      expect(before).toMatchObject({
+        stage: 'paused',
+        runs: 3,
+        firstReuseOutcome: 'success',
+        firstReuseAt: 120,
+        lastFailReason: 'verify-failed',
+        lastFailAt: 130,
+        sourceTaskId: 'task-sync',
+      })
+      // 再次同步同一教师卡（同版本）：观测字段与失败归因不得被编译器新对象冲掉。
+      const synced = registerDeclarativeSkillFromLesson({ ...lesson, sourceTaskId: 'task-sync' }, app, 200) as DeclarativeSkill
+      expect(synced).toMatchObject({
+        stage: 'paused',
+        runs: 3,
+        independentPass: 2,
+        independentFail: 1,
+        consecutivePass: 0,
+        firstReuseOutcome: 'success',
+        firstReuseAt: 120,
+        lastFailReason: 'verify-failed',
+        lastFailAt: 130,
+        sourceTaskId: 'task-sync',
+      })
+      // 新一次教学任务更新 sourceTaskId，但观测字段继续保留。
+      const reSynced = registerDeclarativeSkillFromLesson({ ...lesson, sourceTaskId: 'task-new' }, app, 300) as DeclarativeSkill
+      expect(reSynced).toMatchObject({
+        firstReuseOutcome: 'success',
+        firstReuseAt: 120,
+        lastFailReason: 'verify-failed',
+        sourceTaskId: 'task-new',
+      })
+
+      // 组合：教学通过 → 首次复用成功 → 失败暂停，再登记保留 firstReuse 与失败原因。
+      const composed = registerDeclarativeCompositionFromSteps(compositionSource, chrome, 100) as DeclarativeSkill
+      recordDeclarativeSkillOutcome(composed.id, true, 110, undefined, { teach: true })
+      recordDeclarativeSkillOutcome(composed.id, false, 120, 'step2-failed')
+      const reComposed = registerDeclarativeCompositionFromSteps(compositionSource, chrome, 200) as DeclarativeSkill
+      expect(reComposed).toMatchObject({
+        stage: 'paused',
+        runs: 2,
+        firstReuseOutcome: 'fail',
+        firstReuseAt: 120,
+        lastFailReason: 'step2-failed',
+        lastFailAt: 120,
+        sourceTaskId: 'task-comp',
+      })
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
+})
