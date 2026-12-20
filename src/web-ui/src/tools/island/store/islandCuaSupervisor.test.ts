@@ -581,6 +581,20 @@ describe('产品内自我优化监督器', () => {
     expect(last.state.skills[key]?.stage).toBe('ready')
   })
 
+  it('零生成完成计数：仅独立验证通过的零生成运行计入 totals.zeroGeneration', () => {
+    const first = applySupervisorRun(undefined, { ...shadowPass(1), zeroGeneration: true })
+    expect(first.state.totals.zeroGeneration).toBe(1)
+    const failed = applySupervisorRun(first.state, {
+      outcome: 'unverified',
+      evidenceKind: 'none',
+      eligibleForTraining: false,
+      failureStage: 'verify-rejected',
+      zeroGeneration: true,
+      at: 2,
+    })
+    expect(failed.state.totals.zeroGeneration).toBe(1)
+  })
+
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
     const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
     expect(shouldEmitSupervisorTelemetry(first)).toBe(false)

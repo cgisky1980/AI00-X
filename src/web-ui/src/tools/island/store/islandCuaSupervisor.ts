@@ -44,6 +44,8 @@ export interface EvidenceSupervisorTotals {
   outcomes: Record<string, number>
   /** 基础设施失败数（预检/截图/会话创建/派发失败）：计入分母，但不进入教学缺口与训练池。 */
   infraFailures: number
+  /** 全程零生成模型且独立验证通过的目标数（直接技能/教师只读脚本直达；方案 §7 零生成完成率分子）。 */
+  zeroGeneration: number
   /** 按 JEV 版本包 model_version（缺失记 unknown）拆分：运行数 / 验收通过 / 可入训（方案 §7 版本拆分口径）。 */
   versions: Record<string, { runs: number; verified: number; eligibleForTraining: number }>
   /** 按应用拆分（缺失记 unknown）：运行数 / 验收通过 / 可入训（方案 §7）。 */
@@ -110,6 +112,8 @@ export interface SupervisorRunInput {
   jevVersion?: string
   /** 基础设施失败（预检/截图/会话创建/派发失败）：只计入分母，不进入教学缺口。 */
   infraFailure?: boolean
+  /** 本轮是否全程零生成模型调用（直接技能/教师只读脚本直达；仅验证通过时计入 zeroGeneration）。 */
+  zeroGeneration?: boolean
   /** 任务 ID：同一用户目标重复失败按去重任务数聚合教学缺口（不存用户文本）。 */
   taskId?: string
   /** 执行前确定性技能预测结果（只含结果码/原因，用于覆盖率与未命中统计）。 */
@@ -170,6 +174,7 @@ export function createSupervisorState(): SupervisorState {
       failureStages: {},
       outcomes: {},
       infraFailures: 0,
+      zeroGeneration: 0,
       versions: {},
       apps: {},
       actions: {},
@@ -242,6 +247,7 @@ export function applySupervisorRun(
       failureStages: { ...base.totals.failureStages },
       outcomes: { ...(base.totals.outcomes ?? {}) },
       infraFailures: base.totals.infraFailures ?? 0,
+      zeroGeneration: base.totals.zeroGeneration ?? 0,
       versions: Object.fromEntries(
         Object.entries(base.totals.versions ?? {}).map(([version, counts]) => [version, { ...counts }]),
       ),
@@ -265,6 +271,7 @@ export function applySupervisorRun(
   state.totals.runs += 1
   if (input.outcome === 'verified') state.totals.verified += 1
   if (input.eligibleForTraining) state.totals.eligibleForTraining += 1
+  if (input.zeroGeneration && input.outcome === 'verified') state.totals.zeroGeneration += 1
   bump(state.totals.outcomes, input.outcome?.trim() || 'unknown')
   if (input.infraFailure) state.totals.infraFailures += 1
   const versionKey = input.jevVersion?.trim() || 'unknown'
@@ -650,6 +657,7 @@ export function readSupervisorState(): SupervisorState | undefined {
     if (!parsed.totals.actions || typeof parsed.totals.actions !== 'object') parsed.totals.actions = {}
     if (!parsed.totals.outcomes || typeof parsed.totals.outcomes !== 'object') parsed.totals.outcomes = {}
     if (typeof parsed.totals.infraFailures !== 'number') parsed.totals.infraFailures = 0
+  if (typeof parsed.totals.zeroGeneration !== 'number') parsed.totals.zeroGeneration = 0
     const predictions = parsed.totals.predictions
     parsed.totals.predictions = {
       predicted: predictions?.predicted ?? 0,
