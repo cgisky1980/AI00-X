@@ -1145,7 +1145,11 @@ function detectScriptOptimization(trace: ExecutionTrace, app: WindowCliAppInfo, 
     if (count >= 3) reasons.add(`同一命令重复调用 ${count} 次：${command}`)
   }
   if (!success) reasons.add('本轮未通过验收，需要检查脚本是否可靠')
-  const queueTop = actionableTeachingGaps(readSupervisorState(), app.id, 1)[0]
+  const supervisorState = readSupervisorState()
+  const queueTop = [app.id, genericInspectIdFor(app)]
+    .filter((id): id is string => Boolean(id))
+    .flatMap(id => actionableTeachingGaps(supervisorState, id, 1))
+    .sort((a, b) => (b.distinctTasks ?? b.count) - (a.distinctTasks ?? a.count) || b.count - a.count)[0]
   const queueGapKey = queueTop && queueTop.count >= 2 ? queueTop.key : undefined
   const queueReason = queueGapKey
     ? `监督器教学队列：${queueTop!.action}/${queueTop!.failureStage}/${queueTop!.reason} 重复 ${queueTop!.count} 次`
@@ -2248,7 +2252,9 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       eligibleForTraining,
       failureStage,
       reason: trace.audit?.reason ?? (trace.error ? clipTraceText(trace.error, 120) : undefined),
-      appId: learningAppId ?? trace.learningAppId ?? trace.windowCliAppId,
+      // 监督器/教学缺口按窗口 CLI 应用 id 归因（与脚本自优化、确定性技能影子作用域一致）；
+      // 纯 inspect 学习样本仍用通用 inspect-* 口径（learningAppId）入训练池。
+      appId: trace.windowCliAppId ?? learningAppId ?? trace.learningAppId,
       ...(cliCommands.length ? { action: learningActionFor(cliCommands.slice(-4)) } : {}),
       localTextOnly: trace.localTextOnly ?? false,
       ...(trace.jevVersion ? { jevVersion: trace.jevVersion } : {}),
