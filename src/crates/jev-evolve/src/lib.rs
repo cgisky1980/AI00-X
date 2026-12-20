@@ -1538,6 +1538,53 @@ fn real_rank(metrics: Option<&Value>) -> (f64, f64, f64, f64, f64) {
     (task90, second, task95, action_acc, route_mean)
 }
 
+/// 方案 §5.3 离线门槛：按动作分层每组至少 30 个独立正例才据以阻断；样本不足只观察不阻断。
+const ACTION_GATE_MIN_SAMPLES: usize = 30;
+
+/// 比较候选与生产版本在 `by_action` 上的 task_acc90（同批留出样本）：
+/// 返回 (阻断项, 观察项)。某动作 n≥min_n 且候选 task_acc90 低于生产 → 阻断；
+/// 0<n<min_n 且落后 → 仅观察（样本不足只观察，不虚构显著性）。
+fn action_slice_regressions(
+    candidate: &Value,
+    production: &Value,
+    min_n: usize,
+) -> (Vec<String>, Vec<String>) {
+    let mut blocking = Vec::new();
+    let mut observed = Vec::new();
+    let Some(cand_actions) = candidate.get("by_action").and_then(Value::as_object) else {
+        return (blocking, observed);
+    };
+    let Some(prod_actions) = production.get("by_action").and_then(Value::as_object) else {
+        return (blocking, observed);
+    };
+    for (action, cand) in cand_actions {
+        let Some(prod) = prod_actions.get(action) else {
+            continue;
+        };
+        let cand_n = cand.get("n").and_then(Value::as_u64).unwrap_or(0);
+        let prod_n = prod.get("n").and_then(Value::as_u64).unwrap_or(0);
+        let n = cand_n.min(prod_n) as usize;
+        if n == 0 {
+            continue;
+        }
+        let cand_task = metrics_f64(cand, "task_acc90").unwrap_or(0.0);
+        let prod_task = metrics_f64(prod, "task_acc90").unwrap_or(0.0);
+        if cand_task + 1e-9 < prod_task {
+            let note = format!(
+                "action {action}: task_acc90 {cand_task:.4} < production {prod_task:.4} (n={n})"
+            );
+            if n >= min_n {
+                blocking.push(note);
+            } else {
+                observed.push(note);
+            }
+        }
+    }
+    blocking.sort();
+    observed.sort();
+    (blocking, observed)
+}
+
 fn real_floor_ok(metrics: &Value) -> bool {
     if metrics_f64(metrics, "task_acc90").unwrap_or(0.0) < 0.6 {
         return false;
@@ -3352,6 +3399,27 @@ fn auto_evolve(args: &Args) -> R<()> {
                 println!("auto skip {}: real holdout floor failed", candidate.tag);
                 continue;
             }
+            // 方案 §5.3：按动作分层检查相对生产的退化——样本足够（每组 ≥30）时阻断晋级，
+            // 样本不足仅打印观察项，不把偶然波动当显著退化。
+            if let Some(prod_eval) = production_eval.as_ref() {
+                let (action_blocking, action_observed) =
+                    action_slice_regressions(real_metrics, prod_eval, ACTION_GATE_MIN_SAMPLES);
+                if !action_observed.is_empty() {
+                    println!(
+                        "auto observe per-action gaps (n < {ACTION_GATE_MIN_SAMPLES}, non-blocking): {}",
+                        action_observed.join("; ")
+                    );
+                }
+                if !action_blocking.is_empty() {
+                    blocked = Some(format!(
+                        "{} per-action regression vs production: {}",
+                        candidate.version,
+                        action_blocking.join("; ")
+                    ));
+                    println!("auto skip {}: per-action regression", candidate.tag);
+                    continue;
+                }
+            }
             if let (Some(baseline), Some(prod_eval)) = (baseline_rank, production_eval.as_ref()) {
                 if real_rank(Some(real_metrics)) < baseline {
                     blocked = Some(format!(
@@ -4239,5 +4307,37 @@ mod tests {
         let mut unlabeled = SliceAgg::default();
         unlabeled.record(0.8, None, false);
         assert!(unlabeled.to_json()["action_acc"].is_null());
+    }
+
+    #[test]
+    fn action_slice_regressions_block_only_with_enough_samples() {
+        let candidate = json!({
+            "by_action": {
+                "read": {"n": 40, "task_acc90": 0.80},
+                "write": {"n": 10, "task_acc90": 0.70},
+                "control": {"n": 35, "task_acc90": 0.90},
+            }
+        });
+        let production = json!({
+            "by_action": {
+                "read": {"n": 40, "task_acc90": 0.90},
+                "write": {"n": 10, "task_acc90": 0.90},
+                "control": {"n": 35, "task_acc90": 0.90},
+            }
+        });
+        let (blocking, observed) = action_slice_regressions(&candidate, &production, 30);
+        // read 样本足够且退化 → 阻断；write 样本不足 → 仅观察；control 持平 → 不报。
+        assert_eq!(blocking.len(), 1);
+        assert!(blocking[0].contains("action read"));
+        assert_eq!(observed.len(), 1);
+        assert!(observed[0].contains("action write"));
+        // 候选全面不劣于生产：不产生任何项。
+        let (blocking2, observed2) = action_slice_regressions(&production, &production, 30);
+        assert!(blocking2.is_empty());
+        assert!(observed2.is_empty());
+        // 缺少 by_action（旧记录/无标签）：不虚构，返回空。
+        let (blocking3, observed3) = action_slice_regressions(&json!({}), &production, 30);
+        assert!(blocking3.is_empty());
+        assert!(observed3.is_empty());
     }
 }
