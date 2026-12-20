@@ -5408,8 +5408,8 @@ async function tryDirectLessonRead(
     if (!lesson) return 'skip'
     const spec = cliApp.commands.find(command => command.name === lesson.command)
     if (!spec || spec.risk !== 'read') return 'skip'
-    // 只有已完成「本地小模型复用成功」的教师卡才升级为确定性直连，避免首次教学前误绑。
-    if ((lesson.studentHits ?? 0) < 1) return 'skip'
+    // 教师卡只在远端验收成功后登记（只读命令 + 独立回执核验），无需先等本地小模型复用成功一次：
+    // 首次教学后的下一次同类请求即可零生成复用，回执核验失败仍由本轮 forceRemote 交远端加固。
     const args = lesson.args && typeof lesson.args === 'object' && !Array.isArray(lesson.args)
       ? lesson.args as Record<string, unknown>
       : {}
