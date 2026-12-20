@@ -5376,6 +5376,21 @@ function verifyTeacherLessonReadReceipt(
   return { status: 'pass', value: summary }
 }
 
+/** 教师脚本直连执行/核验失败：记一次学生失败并暂停该课程自动接手，等远端重教/加固脚本保存后清零恢复。 */
+function markTeacherLessonDirectFail(lesson: TeacherLesson) {
+  const lessons = readTeacherLessons()
+  const index = lessons.findIndex(item => item.id === lesson.id)
+  if (index < 0) return
+  const current = lessons[index]
+  lessons[index] = {
+    ...current,
+    studentFails: (current.studentFails ?? 0) + 1,
+    lastStudentFailAt: Date.now(),
+  }
+  writeTeacherLessons(lessons)
+  log.info(`cua direct lesson fail recorded: app=${current.appId} command=${current.command} studentFails=${lessons[index].studentFails}`)
+}
+
 /**
  * 教师卡只读脚本零生成直达（用户里程碑第三阶段）：
  * 已完成远端教学且本地小模型成功复用过的只读教师卡（studentHits >= 1），在指令命中该教师卡时，
@@ -5410,18 +5425,27 @@ async function tryDirectLessonRead(
     const hasChatArg = (typeof args.chat === 'string' && Boolean(args.chat.trim())) || /\bchat\b/i.test(spec.usage)
     if (hasChatArg && !lesson.canonicalChat) return false
     const startedAt = Date.now()
-    const receipt = await invoke<string>('island_direct_window_cli_read', {
-      request: {
-        app: cliApp.id,
-        command: lesson.command,
-        args,
-        pid: context.processId,
-        windowId: Number(context.windowId),
-      },
-    })
+    let receipt: string
+    try {
+      receipt = await invoke<string>('island_direct_window_cli_read', {
+        request: {
+          app: cliApp.id,
+          command: lesson.command,
+          args,
+          pid: context.processId,
+          windowId: Number(context.windowId),
+        },
+      })
+    } catch (error) {
+      // 脚本执行失败：暂停该课程自动接手并在本轮直接交远端重教/加固（避免无示范盲试本地）。
+      markTeacherLessonDirectFail(lesson)
+      log.warn(`cua direct lesson ${ticketId}: ${lesson.id} runner failed, fallback to routing: ${String(error)}`)
+      return false
+    }
     const elapsedMs = Math.max(0, Date.now() - startedAt)
     const verdict = verifyTeacherLessonReadReceipt(lesson, receipt, hasChatArg)
     if (verdict.status !== 'pass') {
+      markTeacherLessonDirectFail(lesson)
       log.warn(`cua direct lesson ${ticketId}: ${lesson.id} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
       return false
     }

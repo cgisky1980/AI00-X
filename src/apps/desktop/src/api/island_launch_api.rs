@@ -361,7 +361,10 @@ pub async fn island_direct_window_cli_read(
     let (node, argv, window_cli_dir) = crate::dsh_manager::window_cli_direct_launch()
         .ok_or_else(|| "窗口 CLI 只读直连运行器不可用".to_string())?;
     let risk = window_cli_command_risk(&request.app, &request.command, &window_cli_dir);
-    if risk.as_deref() != Some("read") {
+    // 内置 inspect 命令由引擎只读分支实现（仅调用 get_window_state），即使应用没有专用清单也允许。
+    let read_allowed =
+        request.command.trim().eq_ignore_ascii_case("inspect") || risk.as_deref() == Some("read");
+    if !read_allowed {
         return Err(format!(
             "只读直连仅允许 risk=read 的窗口 CLI 命令（{}:{} risk={}）",
             request.app,
