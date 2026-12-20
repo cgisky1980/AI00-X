@@ -103,6 +103,16 @@ pub struct JevStatus {
     /// 最近一次自动进化安装被阻断的原因（门禁/分层退化/安装冒烟；无记录时省略字段）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_install_blocked: Option<String>,
+    /// 自动进化训练池累计样本数 / 待训练新增样本数（只读展示；旧状态/无记录时省略）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evolve_sample_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evolve_untrained_samples: Option<u64>,
+    /// 最近一次实际训练时间与最近一次跳过原因（只读展示；无记录时省略）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evolve_last_trained: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evolve_last_skipped: Option<String>,
     pub error: Option<String>,
 }
 
@@ -161,15 +171,16 @@ pub fn configured() -> bool {
 }
 
 /// 从训练器状态文件文本中提取指定最近记录字段（缺失/损坏/空值返回 None）。
+#[cfg(test)]
 fn evolve_state_field_from_json(raw: &str, key: &str) -> Option<serde_json::Value> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     value.get(key).cloned().filter(|field| !field.is_null())
 }
 
-fn evolve_state_field(key: &str) -> Option<serde_json::Value> {
+fn evolve_state_json() -> Option<serde_json::Value> {
     let path = crate::runtime::get_models_dir().join("jev/candidates/cua-evolve/state.json");
     let raw = std::fs::read_to_string(path).ok()?;
-    evolve_state_field_from_json(&raw, key)
+    serde_json::from_str(&raw).ok()
 }
 
 #[cfg(test)]
@@ -182,6 +193,21 @@ pub fn status() -> JevStatus {
     let route = route_head_path();
     let legacy = legacy_head_path();
     let head = route.clone().or_else(|| legacy.clone());
+    // 只读一次训练器状态文件，避免为每个字段重复读盘。
+    let evolve_state = evolve_state_json();
+    let evolve_field = |key: &str| {
+        evolve_state
+            .as_ref()
+            .and_then(|state| state.get(key))
+            .filter(|value| !value.is_null())
+    };
+    let evolve_text = |key: &str| {
+        evolve_field(key)
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    };
     JevStatus {
         configured: configured(),
         loaded: engine::ready(),
@@ -199,11 +225,14 @@ pub fn status() -> JevStatus {
         governance_validator: package.governance_validator.clone(),
         governance_combined_sha256: package.governance_combined_sha256.clone(),
         governance_files: (package.governance_files > 0).then_some(package.governance_files),
-        app_isolation: evolve_state_field("last_app_isolation"),
-        real_eval: evolve_state_field("last_real_eval"),
-        last_install_blocked: evolve_state_field("last_install_blocked")
-            .and_then(|value| value.as_str().map(str::trim).map(str::to_owned))
-            .filter(|reason| !reason.is_empty()),
+        app_isolation: evolve_field("last_app_isolation").cloned(),
+        real_eval: evolve_field("last_real_eval").cloned(),
+        last_install_blocked: evolve_text("last_install_blocked"),
+        evolve_sample_count: evolve_field("sample_count").and_then(serde_json::Value::as_u64),
+        evolve_untrained_samples: evolve_field("untrained_samples")
+            .and_then(serde_json::Value::as_u64),
+        evolve_last_trained: evolve_text("last_trained"),
+        evolve_last_skipped: evolve_text("last_skipped"),
         error: (!package.errors.is_empty()).then(|| package.errors.join(", ")),
     }
 }
@@ -595,5 +624,20 @@ mod tests {
         .unwrap();
         assert!(blocked.contains("per-action regression"));
         assert!(evolve_state_field_from_json("{}", "last_install_blocked").is_none());
+        // 训练池进度字段：样本总数/待训练数量与最近跳过原因提取。
+        let state = evolve_state_field_from_json(
+            r#"{"sample_count":120,"untrained_samples":7,"last_skipped":"new=7 < min_new=8","last_trained":"2026-12-21T00:00:00Z"}"#,
+            "sample_count",
+        )
+        .unwrap();
+        assert_eq!(state.as_u64(), Some(120));
+        let untrained =
+            evolve_state_field_from_json(r#"{"untrained_samples":7}"#, "untrained_samples")
+                .unwrap();
+        assert_eq!(untrained.as_u64(), Some(7));
+        let skipped =
+            evolve_state_field_from_json(r#"{"last_skipped":"new=7 < min_new=8"}"#, "last_skipped")
+                .unwrap();
+        assert_eq!(skipped.as_str(), Some("new=7 < min_new=8"));
     }
 }

@@ -943,6 +943,10 @@ interface JevStatus {
     production?: { task_acc90?: number | null; route_mean?: number | null } | null;
   } | null;
   last_install_blocked?: string | null;
+  evolve_sample_count?: number | null;
+  evolve_untrained_samples?: number | null;
+  evolve_last_trained?: string | null;
+  evolve_last_skipped?: string | null;
   real_eval?: {
     holdout_n?: number | null;
     chosen?: string | null;
@@ -1564,6 +1568,24 @@ export const IslandDiagnosticsPage: React.FC = () => {
                           version: supervisor.rollbackGuard.version,
                           error: supervisor.rollbackGuard.error ?? '—',
                         })}
+              </span>
+            </ConfigPageRow>
+          )}
+          {(jev?.evolve_sample_count != null || jev?.evolve_untrained_samples != null) && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.evolvePool')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">
+                {t('islandDiagnostics.jev.evolvePoolStats', {
+                  total: jev.evolve_sample_count ?? 0,
+                  untrained: jev.evolve_untrained_samples ?? 0,
+                  trainedAt: jev.evolve_last_trained ?? '—',
+                })}
+              </span>
+            </ConfigPageRow>
+          )}
+          {jev?.evolve_last_skipped && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.evolveLastSkipped')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">
+                {jev.evolve_last_skipped}
               </span>
             </ConfigPageRow>
           )}
