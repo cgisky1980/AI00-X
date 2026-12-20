@@ -44,7 +44,8 @@ import {
 } from './windowCliCatalog'
 import { evaluateSkillShadow, type SkillShadowRecord } from './islandCuaSkills'
 import {
-  applySupervisorRun, readSupervisorState, shouldEmitSupervisorTelemetry, summarizeSupervisor, writeSupervisorState,
+  actionableTeachingGaps, applySupervisorRun, readSupervisorState, shouldEmitSupervisorTelemetry, summarizeSupervisor,
+  writeSupervisorState,
 } from './islandCuaSupervisor'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -1140,6 +1141,10 @@ function detectScriptOptimization(trace: ExecutionTrace, app: WindowCliAppInfo, 
     if (count >= 3) reasons.add(`同一命令重复调用 ${count} 次：${command}`)
   }
   if (!success) reasons.add('本轮未通过验收，需要检查脚本是否可靠')
+  const queueTop = actionableTeachingGaps(readSupervisorState(), app.id, 1)[0]
+  if (queueTop && queueTop.count >= 2) {
+    reasons.add(`监督器教学队列：${queueTop.action}/${queueTop.failureStage}/${queueTop.reason} 重复 ${queueTop.count} 次`)
+  }
   const stats = app.stats
   if (stats && stats.calls >= 5 && stats.fails / stats.calls >= 0.35) {
     reasons.add(`历史失败占比高（${stats.fails}/${stats.calls}）`)

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   SKILL_PROMOTION_GATE,
+  actionableTeachingGaps,
   applySupervisorRun,
   createSupervisorState,
   shouldEmitSupervisorTelemetry,
@@ -155,6 +156,36 @@ describe('产品内自我优化监督器', () => {
       reason: 'binding-mismatch',
       count: 1,
     })
+  })
+
+  it('教学队列可驱动脚本自优化：过滤拒批/技能类，只返回同应用可处理缺口', () => {
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      const update = applySupervisorRun(state, input)
+      state = update.state
+    }
+    run({ outcome: 'turn-error', failureStage: 'approval-rejected', reason: 'user rejected', appId: 'chrome', action: 'write', at: 1 })
+    run({ outcome: 'turn-error', failureStage: 'tool-error', reason: 'timeout', appId: 'chrome', action: 'read', at: 2 })
+    run({ outcome: 'turn-error', failureStage: 'tool-error', reason: 'timeout', appId: 'chrome', action: 'read', at: 3 })
+    run({ outcome: 'turn-error', failureStage: 'tool-error', reason: 'not found', appId: 'notepad', action: 'read', at: 4 })
+    state = applySupervisorRun(state, {
+      outcome: 'verified',
+      at: 5,
+      shadow: {
+        skillId: 'calculator.read-current-value',
+        skillVersion: 1,
+        wouldBind: true,
+        wouldSkipGeneration: true,
+        independentVerify: 'fail',
+        bindingMismatch: true,
+        evidenceGap: false,
+      },
+    }).state
+    const chrome = actionableTeachingGaps(state, 'chrome')
+    expect(chrome).toHaveLength(1)
+    expect(chrome[0]).toMatchObject({ action: 'read', failureStage: 'tool-error', reason: 'timeout', count: 2 })
+    expect(actionableTeachingGaps(state, 'notepad')[0].reason).toBe('not-found')
+    expect(actionableTeachingGaps(state).some(gap => gap.reason === 'approval-rejected' || gap.action === 'skill')).toBe(false)
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
