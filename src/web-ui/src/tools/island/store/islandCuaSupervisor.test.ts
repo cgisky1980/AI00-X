@@ -1014,7 +1014,16 @@ describe('产品内自我优化监督器', () => {
       at: 20,
     })
     expect(state!.totals.teachingHints).toEqual({ runs: 2, saved: 1 })
-    expect(state!.teaching[gapKey]).toMatchObject({ hintRuns: 2, lastHintAt: 20, lastHintSavedAt: 20 })
+    // 提示后保存脚本视作一次有效修补：缺口计数收敛到 1、记录修补时间、解除暂停/冷却。
+    expect(state!.teaching[gapKey]).toMatchObject({
+      hintRuns: 2,
+      lastHintAt: 20,
+      lastHintSavedAt: 20,
+      hintStreak: 0,
+      count: 1,
+      lastRepairAt: 20,
+    })
+    expect(state!.teaching[gapKey].pausedUntil).toBeUndefined()
     const summary = summarizeSupervisor(state!)
     expect(summary.totals.teachingHints).toEqual({ runs: 2, saved: 1 })
     expect(summary.teachingQueue[0]).toMatchObject({ key: gapKey, hintRuns: 2, lastHintSavedAt: 20 })

@@ -442,8 +442,16 @@ export function applySupervisorRun(
         ...gap,
         hintRuns: (gap.hintRuns ?? 0) + 1,
         lastHintAt: input.at,
+        // 提示后确实保存了新脚本：视作针对该缺口的一次有效修补（计数收敛到 1、解除暂停/冷却，
+        // 保留历史提示次数与 attempts，供后续若仍失败时更快退避）。
         ...(hint.scriptSaved
-          ? { lastHintSavedAt: input.at, hintStreak: 0 }
+          ? {
+              lastHintSavedAt: input.at,
+              hintStreak: 0,
+              pausedUntil: undefined,
+              count: Math.min(gap.count, 1),
+              lastRepairAt: input.at,
+            }
           : { hintStreak: (gap.hintStreak ?? 0) + 1 }),
       }
     }
