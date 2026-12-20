@@ -4738,7 +4738,9 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const teacherLessonNote = cliApp && !(localTextOnly && matchedLesson?.command === 'inspect')
     ? formatTeacherLessonsNote(cliApp, text, jevAction)
     : ''
-  const cliGuideNote = windowCliNote && matchedGuide && (matchedGuide.tips.length || matchedGuide.pitfalls.length)
+  // 经验提示是给远端模型 inspect/写脚本/加固用的（「先 inspect 探测」「用 save_script 加固」等），
+  // 本地小模型单命令复用模式注入会与「只调用一次 ★ 推荐命令」冲突并增加无关 token，故本地模式不注入。
+  const cliGuideNote = !localTextOnly && windowCliNote && matchedGuide && (matchedGuide.tips.length || matchedGuide.pitfalls.length)
     ? [
       `🧭 窗口 CLI 经验提示（${matchedGuide.verified ? '已复验' : '候选，待本地/远端验证'}；仅供参考，以当前命令返回和界面为准）：`,
       ...matchedGuide.tips.slice(0, 4).map(tip => `- ${tip}`),
@@ -4764,13 +4766,13 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     : '必须非空并包含 query 或 pane（直接照用上面「调用示例」里的 args）'
   const modeNote = localTextOnly
     ? inspectTeacher
-      ? '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli inspect 只读命令，直接照用教师示范/调用示例里的 args，不要改写参数名或值、不要探索其他参数，也不要写脚本、调用 window_cli_save_script/window_vision 或其他未列出的命令。args ' + inspectArgsRule + '；pid/window_id 用上面的值。拿到返回后必须立即回复并结束，禁止再次调用 inspect 或其他工具（运行时只放行 1 次 inspect，继续调用会被直接拒绝）。答复必须极简：最多 3 句、总字数不超过 120 字（不含「已核验」引文），使用用户的语言只列出 3~5 个关键条目或数值；严禁复述或逐项抄写工具返回、贴 UIA 节点树/大段原始回执/代码块；随后单独一行「已核验：…」只引用 1 小段不超过 24 字的界面原文放在反引号 `…` 里，引文必须是回执里逐字出现的界面文本片段（不要引用 inspect 命令名或自己概括的句子；不要引用 window_id=… / snapshot_id=… 这一行），也不要只回复「已核验」。返回错误或空结果就停止并说明卡点，交给远端模型接管。'
+      ? '本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli inspect 只读命令，直接照用教师示范/调用示例里的 args，不要改写参数名或值、不要探索其他参数，也不要写脚本、调用 window_cli_save_script/window_vision 或其他未列出的命令。args ' + inspectArgsRule + '；pid/window_id 用上面的值。拿到返回后必须立即回复并结束，禁止再次调用 inspect 或其他工具（运行时只放行 1 次 inspect，继续调用会被直接拒绝）。答复必须极短：先用 1~2 句（总字数不超过 60 字）概括 2~4 个关键条目或数值（这是给用户看的正文，必须写在最前面）；严禁复述整行回执、贴 UIA 节点树或代码块；再另起一行写「已核验：」并用反引号引用 6~16 字的界面原文（必须逐字出现在回执里，不要引用 inspect 命令名/window_id=/snapshot_id= 等元数据行）。返回错误或空结果就停止并说明卡点，交给远端模型接管。'
       : `本地小模型模式：只调用一次上面标注「★ 推荐命令」的 window_cli 命令（写命令会请用户确认），不要写脚本、不要调用 window_cli_save_script/inspect/window_vision 或其他未列出的命令。${(() => {
         const spec = cliApp?.commands.find(command => command.name === (matchedLesson?.command ?? ''))
         return spec && !/<[A-Za-z_][\w]*>/.test(spec.usage)
           ? '该命令没有必填参数，args 传 {}（不要臆造参数）；'
           : 'args 必填参数按用户指令原样提取填好（禁止空 {}），参数只能来自本轮「用户指令」：冒号/引号后的正文就是要写入或发送的内容，禁止照抄最近对话上下文里的旧文字，也不要往 args 里塞命令不认识的字段；'
-      })()}pid/window_id 用上面的值；已保存命令内部会自动处理会话是否已打开、复用快照。拿到返回立即结束：答复必须极简，最多 3 句、总字数不超过 120 字（不含引文），只回答关键结论；即使命令返回一整行长文本，也只概括 2~3 个要点，严禁把返回内容整段复述、逐条抄写或用代码块再次粘贴；单独一行「已核验：…」只引用 1 小段不超过 24 字的返回原文（不要引用 window_id=… / snapshot_id=… 行）。返回缺参就修正重试一次，连续两次失败或没有合适命令就停止并说明卡点，交给远端模型接管。ASR 名称不严谨：chat 按指令原样填；命令报未找到/多个相近并列出候选标题时，用语言理解选最像的候选原名重试一次，不确定（尤其写操作）先停下问用户。若调用多次，最终只引用最后一次返回。`
+      })()}pid/window_id 用上面的值；已保存命令内部会自动处理会话是否已打开、复用快照。拿到返回立即结束：先用 1~2 句（总字数不超过 60 字）概括 2~3 个关键结论（这是给用户看的正文，必须写在最前面）；严禁复述整行或整段回执、逐条抄写、贴代码块；再另起一行写「已核验：」并用反引号引用 6~16 字的返回原文（不要引用 window_id=/snapshot_id= 等元数据行）。返回缺参就修正重试一次，仍失败或没有合适命令就停止并说明卡点，交给远端模型接管。若命令报未找到/多个相近并列出候选，可用语言理解选最像的候选原名重试一次（chat 按指令原样填）；不确定（尤其写操作）先停下问用户。若调用多次，最终只引用最后一次返回。`
     : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具和 window_vision 视觉回退，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击且与后续 paneMessages 共用同一次窗口快照，会话名忽略空格匹配；它返回对象，不要拼接/字符串化，直接 await 后用 ctx.paneMessages/ctx.sendChatMessage 取文本）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。已有命令能完成就直接用，不要重复保存同功能命令；保存自测必须用真实参数并返回真实紧凑内容（空结果或含 [object Object] 会被拒绝）。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。用户指令来自语音识别（ASR），群名/联系人名可能有同音错字、漏字、多空格或口头语：需要定位会话时，用你的语言理解把指令里的名称与界面真实标题（可 inspect({pane:"会话列表"}) 查看）对应起来；拿不准时列候选或向用户确认，写操作绝不在歧义时硬猜。脚本不要把会话名写死，把 args.chat 传给 ctx.openConversation/ctx.sendChatMessage；不要自己写同音字表或相似度规则去猜名称，名称无法匹配时让脚本抛出列出候选标题的中文错误，由模型判断选择。若任务书含「接管说明」，本轮预算放宽到 ≤5 步：完成用户任务并核验后，必须再调用 1 次 window_cli_save_script 按接管说明加固脚本（只读/导航带 run 自测，仅写命令不传 run，保存后不要再执行写命令）。窗口类型与 Pane 检查：默认会话 Pane「会话列表/消息列表」只适用于 QQ；其他应用写脚本前先 inspect 实际 Pane，发送/读取时给 ctx.openConversation/ctx.sendChatMessage 显式传 {listPane, messagePane}（例如微信实际 Pane 名）并验证存在；若当前窗口没有会话列表/聊天输入区（例如公众号文章、内置浏览器窗口），不要保存或运行聊天脚本，直接说明目标窗口不是聊天主窗口。视觉回退：仅当 UIA 为空/不可用（inspect 返回 elements=0 或只有空 Pane，典型是微信 4.x 这类 Qt 自定义绘制窗口）时，改用 mcp__cua_driver__window_vision：先 action:"screenshot" 看截图和像素尺寸，按截图像素坐标 click/type_text/press_key/hotkey/scroll/drag，每步后重新 screenshot 核验（不受上面 ≤3 步脚本预算限制，但禁止无脑重复点击）；如果 driver 报 background_unavailable 或确认没生效，改传 delivery_mode:"foreground" 重试一次。UIA 可用时必须继续走 window_cli 脚本，不要用视觉坐标替代脚本；视觉回退完成后不要调用 window_cli_save_script 保存视觉脚本。'
   const jevActionNote = jevAction === 'read'
     ? 'JEV 动作预判：只读（read）。除非用户明确要求发送/输入/修改，禁止任何写操作与发送消息。'
@@ -4837,7 +4839,9 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
         : (uiaEmptyKnown ? '\n接管说明（空 UIA 窗口）：使用 mcp__cua_driver__window_vision 视觉回退完成并核验（先 screenshot→截图像素坐标操作→每步重新 screenshot 核验）；不要保存 window_cli 脚本。' : '')),
     ] : []),
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),
-    '完成标准：按用户指令完成操作并核验；UIA 脚本模式最终回答必须引用 window_cli 返回的实际文字作为证据（成功时单独一行「已核验：…」）；视觉回退模式需说明每步截图观察到的现象与最终结果，能确认的写明依据，无法确认的如实说明；失败时说明卡点。只读任务禁止发送消息或输入文字。',
+    localTextOnly
+      ? '完成标准：只调用一次 ★ 推荐命令并按其返回先写 1~2 句结论，再另起一行「已核验：」用反引号引用 6~16 字返回原文（不要引用 window_id=/snapshot_id= 行）；失败说明卡点。只读任务禁止发送消息或输入文字。'
+      : '完成标准：按用户指令完成操作并核验；UIA 脚本模式最终回答必须引用 window_cli 返回的实际文字作为证据（成功时单独一行「已核验：…」）；视觉回退模式需说明每步截图观察到的现象与最终结果，能确认的写明依据，无法确认的如实说明；失败时说明卡点。只读任务禁止发送消息或输入文字。',
   ].join('\n\n')
 
   // 等 mux 的 follow 订阅确认（事件驱动），避免漏掉首轮事件又不必固定等待。

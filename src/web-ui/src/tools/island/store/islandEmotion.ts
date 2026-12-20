@@ -293,6 +293,45 @@ export function plainIslandText(text: string) {
  * 兼容小模型把「已核验：」误加在正文开头，或正文前后各带一段「已核验」的情况，
  * 避免正文被整段丢掉后只剩回执引文。
  */
+/**
+ * 去掉小模型从 UIA 回执头部误抄进正文/引文的元数据行（window_id=/snapshot_id=/ui_tree_revision= 等）。
+ * 只删「整行都是元数据、不含中文」的行与只含这类行的代码块，正文结论不受影响。
+ */
+function stripVerificationMetadata(text: string): string {
+  const isMeta = (line: string) => {
+    const trimmed = line.trim()
+    if (!trimmed || /[\u4e00-\u9fff]/.test(trimmed)) return false
+    return /^(?:window_id|snapshot_id|ui_tree_revision|elements|pid|revision)\s*[=:]/.test(trimmed)
+  }
+  const out: string[] = []
+  let fenced = false
+  let block: string[] = []
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) {
+      if (fenced) {
+        const kept = block.filter(item => !isMeta(item))
+        if (kept.some(item => item.trim())) out.push(...kept)
+        block = []
+        fenced = false
+      } else {
+        fenced = true
+      }
+      continue
+    }
+    if (fenced) { block.push(line); continue }
+    if (isMeta(line)) continue
+    out.push(line)
+  }
+  if (fenced && block.length) out.push(...block.filter(item => !isMeta(item)))
+  return out.join('\n').trim()
+}
+
+/** 正文段落清理：先去元数据行，清空时保留原文避免整段丢失。 */
+function readableSection(raw: string): string {
+  const cleaned = stripVerificationMetadata(raw)
+  return plainIslandText(cleaned || raw)
+}
+
 export function extractAssistantReport(output: string): string {
   const text = String(output ?? '').trim()
   if (!text) return ''
@@ -302,14 +341,14 @@ export function extractAssistantReport(output: string): string {
   const first = hits[0]
   if ((first.index ?? 0) > 0) {
     const before = text.slice(0, first.index).trim()
-    if (before) return plainIslandText(before)
+    if (before) return readableSection(before)
   }
   if (hits.length > 1) {
     const last = hits[hits.length - 1]
     const between = text.slice((first.index ?? 0) + first[0].length, last.index).trim()
-    if (between) return plainIslandText(between)
+    if (between) return readableSection(between)
   }
-  return plainIslandText(text.slice((first.index ?? 0) + first[0].length).trim())
+  return readableSection(text.slice((first.index ?? 0) + first[0].length).trim())
 }
 
 /**

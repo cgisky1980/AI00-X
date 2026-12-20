@@ -508,6 +508,11 @@ export function formatWindowCliNote(
       : templateArgs)
     : {}
   const requestedCount = extractRequestedMessageCount(instruction)
+  // 「必须填好 args」只对带必填参数的命令成立；无参命令（settings-items/clear-document 等）与
+  // 本地模式「args 传 {}」矛盾，反而诱导 1.7B 臆造参数。
+  const hasRequiredArgs = Boolean(exampleCommand && /<[A-Za-z_][\w]*>/.test(exampleCommand.usage))
+  // ASR/会话名提示只对带会话或文本参数的命令有意义（群名/正文）；无参只读命令注入只会干扰小模型。
+  const hasTextArgCommand = app.commands.some(command => /<(?:chat|text|message|content|input|body|reply)(?:\b|=|\s|>)/i.test(command.usage))
   const lines = [
     `🪟 窗口专用 CLI（优先使用）：mcp__cua_driver__window_cli 已为当前窗口注册 ${app.name}${version}${verified}${usageStats}；`
       + `调用时传 pid=${pid}、window_id=${windowId}（可省略，代理会按已注册窗口自动匹配）。`,
@@ -529,10 +534,12 @@ export function formatWindowCliNote(
     requestedCount !== undefined
       ? `用户指令要求 ${requestedCount} 条：示例 args 的 limit/count 已按 ${requestedCount} 给出，直接用，不要沿用脚本默认值；如果你改过参数重试，最终答复只能引用最后一次返回的文字。`
       : '',
-    needsWriteScript
+    needsWriteScript || !hasRequiredArgs
       ? ''
       : '第一次调用就必须填好 args（必填参数从用户指令提取，例如会话名/接收人/发送内容；不能传空 {}）；脚本内部已安全处理「已打开的会话不重复点击」，无需手动再点。',
-    '语音识别（ASR）名称提示：用户指令来自语音转写，群名/联系人名可能有同音错字、漏字、多空格或口头语。把指令中的名称按原样填入 chat 即可；若脚本返回「未找到/多个相近」并列出候选标题，请用你的语言理解判断哪个最像用户说的目标，把 chat 换成候选原名重试一次；若多个候选都像或拿不准，写操作（发送/输入）必须先向用户确认，不要硬猜。若脚本报未找到 Pane（默认 Pane 名只适用于 QQ；当前可能是其他应用或非聊天窗口），不要猜测 Pane 名或重写脚本，直接停止并说明卡点，交给远端模型处理。',
+    hasTextArgCommand
+      ? '语音识别（ASR）名称提示：用户指令来自语音转写，群名/联系人名可能有同音错字、漏字、多空格或口头语。把指令中的名称按原样填入 chat 即可；若脚本返回「未找到/多个相近」并列出候选标题，请用你的语言理解判断哪个最像用户说的目标，把 chat 换成候选原名重试一次；若多个候选都像或拿不准，写操作（发送/输入）必须先向用户确认，不要硬猜。若脚本报未找到 Pane（默认 Pane 名只适用于 QQ；当前可能是其他应用或非聊天窗口），不要猜测 Pane 名或重写脚本，直接停止并说明卡点，交给远端模型处理。'
+      : '',
     intent === 'write' && hasWriteCommand
       ? '写任务：直接调用★推荐写命令一次并等待用户确认；命令返回已包含写入/发送后的界面文本，拿到返回立即结束并逐字引用含刚才输入/发送内容的返回行作为「已核验：…」，不要再调用 inspect 或其他命令复查。'
       : '这些命令是已验证的窗口脚本，一次调用即完成读取/定位/核验，返回文字就是最终证据；'

@@ -143,4 +143,19 @@ describe('extractAssistantReport 正文提取', () => {
   it('只有一段已核验引文时也保留引文内容', () => {
     expect(extractAssistantReport('已核验：`TabItem "DeepSeek"`')).toBe('TabItem "DeepSeek"')
   })
+
+  it('已核验引文误抄 UIA 元数据时去掉元数据行、保留正文结论', () => {
+    const reply = [
+      '已核验：',
+      '```',
+      'window_id=4393820 pid=30380 elements=26 snapshot_id=s00000004 ui_tree_revision=1797727521578528',
+      '```',
+      '',
+      '已写入「第四十四轮测试」到记事本文档。',
+    ].join('\n')
+    const report = extractAssistantReport(reply)
+    expect(report).toContain('第四十四轮测试')
+    expect(report).not.toContain('window_id=')
+    expect(report).not.toContain('snapshot_id=')
+  })
 })
