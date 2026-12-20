@@ -23,11 +23,15 @@ export interface SkillSupervisorState {
   evidenceGap: number
   lastRunAt: number
   promotedAt?: number
+  /** 已 ready 因影子决策弃权/分歧退回 shadow 的时间。 */
+  demotedAt?: number
   pausedReason?: string
   /** P3 影子决策对比（decide(context, candidates)）：与规则基线一致 / 弃权 / 分歧次数（只记录）。 */
   decisionAgree?: number
   decisionAbstain?: number
   decisionDisagree?: number
+  /** 执行前预测会绑定但实际未执行该技能命令的次数（预测未命中，阻断晋级）。 */
+  predictionMissed?: number
 }
 
 export interface EvidenceSupervisorTotals {
@@ -46,6 +50,8 @@ export interface EvidenceSupervisorTotals {
   apps: Record<string, { runs: number; verified: number; eligibleForTraining: number }>
   /** 按动作拆分（read/write/control，缺失记 unknown）：运行数 / 验收通过（方案 §7）。 */
   actions: Record<string, { runs: number; verified: number }>
+  /** 确定性技能执行前预测统计：预测命中/弃权/无适用技能/预测未命中（完整覆盖率与未命中口径）。 */
+  predictions: { predicted: number; abstained: number; unsupported: number; missed: number }
   lastRunAt: number
 }
 
@@ -106,6 +112,8 @@ export interface SupervisorRunInput {
   infraFailure?: boolean
   /** 任务 ID：同一用户目标重复失败按去重任务数聚合教学缺口（不存用户文本）。 */
   taskId?: string
+  /** 执行前确定性技能预测结果（只含结果码/原因，用于覆盖率与未命中统计）。 */
+  prediction?: { outcome: 'predicted' | 'abstained' | 'unsupported'; reason?: string; missed?: boolean }
   at: number
   shadow?: {
     skillId: string
@@ -115,6 +123,7 @@ export interface SupervisorRunInput {
     independentVerify: 'pass' | 'fail' | 'unknown'
     bindingMismatch: boolean
     evidenceGap: boolean
+    predictionMissed?: boolean
     decision?: {
       choice: string | null
       reason: string
@@ -129,6 +138,8 @@ export interface SupervisorUpdate {
   state: SupervisorState
   promoted: string[]
   paused: string[]
+  /** 已 ready 技能因影子决策弃权/分歧退回 shadow（重新满足全部门槛前不得再当直达候选）。 */
+  demoted: string[]
   /** 本轮达到重复失败阈值（count=3）的教学缺口 key。 */
   urgentGaps: string[]
 }
@@ -140,6 +151,7 @@ export const SKILL_PROMOTION_GATE = {
   maxEvidenceGap: 0,
   maxDecisionAbstain: 0,
   maxDecisionDisagree: 0,
+  maxPredictionMissed: 0,
   minPassRate: 0.9,
 } as const
 
@@ -161,6 +173,7 @@ export function createSupervisorState(): SupervisorState {
       versions: {},
       apps: {},
       actions: {},
+      predictions: { predicted: 0, abstained: 0, unsupported: 0, missed: 0 },
       lastRunAt: 0,
     },
     teaching: {},
@@ -204,6 +217,8 @@ function evaluatePromotion(skill: SkillSupervisorState): boolean {
   // 影子决策若曾弃权（缺参/冲突）或与规则基线分歧，说明直达前还需要先澄清/修规则，不得进入 ready。
   if ((skill.decisionAbstain ?? 0) > SKILL_PROMOTION_GATE.maxDecisionAbstain) return false
   if ((skill.decisionDisagree ?? 0) > SKILL_PROMOTION_GATE.maxDecisionDisagree) return false
+  // 执行前预测绑定但实际未执行该技能命令（预测未命中）也不得晋级。
+  if ((skill.predictionMissed ?? 0) > SKILL_PROMOTION_GATE.maxPredictionMissed) return false
   const passRate = skill.wouldBind > 0 ? skill.independentPass / skill.wouldBind : 0
   return passRate >= SKILL_PROMOTION_GATE.minPassRate
 }
@@ -236,6 +251,12 @@ export function applySupervisorRun(
       actions: Object.fromEntries(
         Object.entries(base.totals.actions ?? {}).map(([action, counts]) => [action, { ...counts }]),
       ),
+      predictions: {
+        predicted: base.totals.predictions?.predicted ?? 0,
+        abstained: base.totals.predictions?.abstained ?? 0,
+        unsupported: base.totals.predictions?.unsupported ?? 0,
+        missed: base.totals.predictions?.missed ?? 0,
+      },
     },
     teaching: { ...(base.teaching ?? {}) },
     repairs: [...(base.repairs ?? [])],
@@ -263,6 +284,13 @@ export function applySupervisorRun(
   actionTotals.runs += 1
   if (input.outcome === 'verified') actionTotals.verified += 1
   state.totals.actions[actionKey] = actionTotals
+  if (input.prediction) {
+    const stats = state.totals.predictions
+    if (input.prediction.outcome === 'predicted') stats.predicted += 1
+    else if (input.prediction.outcome === 'abstained') stats.abstained += 1
+    else stats.unsupported += 1
+    if (input.prediction.missed) stats.missed += 1
+  }
   const evidenceKey = input.evidenceKind?.trim() || 'unknown'
   const stageKey = input.failureStage?.trim() || 'unknown'
   bump(state.totals.evidenceKinds, evidenceKey)
@@ -318,6 +346,7 @@ export function applySupervisorRun(
 
   const promoted: string[] = []
   const paused: string[] = []
+  const demoted: string[] = []
   const shadow = input.shadow
   if (shadow) {
     const key = skillKey(shadow.skillId, shadow.skillVersion)
@@ -344,6 +373,7 @@ export function applySupervisorRun(
     else skill.independentUnknown += 1
     if (shadow.bindingMismatch) skill.bindingMismatch += 1
     if (shadow.evidenceGap) skill.evidenceGap += 1
+    if (shadow.predictionMissed) skill.predictionMissed = (skill.predictionMissed ?? 0) + 1
     if (shadow.decision) {
       if (shadow.decision.abstain) skill.decisionAbstain = (skill.decisionAbstain ?? 0) + 1
       else if (shadow.decision.agreed) skill.decisionAgree = (skill.decisionAgree ?? 0) + 1
@@ -362,6 +392,14 @@ export function applySupervisorRun(
         skill.pausedReason = 'binding-mismatch'
         paused.push(key)
       }
+    } else if (
+      skill.stage === 'ready'
+      && ((skill.decisionAbstain ?? 0) > 0 || (skill.decisionDisagree ?? 0) > 0)
+    ) {
+      // ready 后出现决策弃权/分歧：退回 shadow（计数器保留，重新满足全部门槛前不再晋级）。
+      skill.stage = 'shadow'
+      skill.demotedAt = input.at
+      demoted.push(key)
     } else if (evaluatePromotion(skill)) {
       skill.stage = 'ready'
       skill.promotedAt = input.at
@@ -369,7 +407,7 @@ export function applySupervisorRun(
     }
     state.skills[key] = skill
   }
-  return { state, promoted, paused, urgentGaps }
+  return { state, promoted, paused, demoted, urgentGaps }
 }
 
 export interface SupervisorTelemetrySummary {
@@ -386,7 +424,9 @@ export interface SupervisorTelemetrySummary {
     decisionAgree: number
     decisionAbstain: number
     decisionDisagree: number
+    predictionMissed: number
     promotedAt?: number
+    demotedAt?: number
     pausedReason?: string
   }>
   /** 失败驱动教学队列 Top（按次数降序；只含应用/动作/阶段/原因码/计数）。 */
@@ -411,7 +451,9 @@ export function summarizeSupervisor(state: SupervisorState): SupervisorTelemetry
       decisionAgree: skill.decisionAgree ?? 0,
       decisionAbstain: skill.decisionAbstain ?? 0,
       decisionDisagree: skill.decisionDisagree ?? 0,
+      predictionMissed: skill.predictionMissed ?? 0,
       ...(skill.promotedAt ? { promotedAt: skill.promotedAt } : {}),
+      ...(skill.demotedAt ? { demotedAt: skill.demotedAt } : {}),
       ...(skill.pausedReason ? { pausedReason: skill.pausedReason } : {}),
     }
   }
@@ -429,7 +471,7 @@ export function summarizeSupervisor(state: SupervisorState): SupervisorTelemetry
 
 /** 是否值得发一条 supervisor 遥测（阶段变化、教学缺口达到重复阈值，或每 20 轮汇总一次）。 */
 export function shouldEmitSupervisorTelemetry(update: SupervisorUpdate): boolean {
-  if (update.promoted.length || update.paused.length || update.urgentGaps.length) return true
+  if (update.promoted.length || update.paused.length || update.demoted.length || update.urgentGaps.length) return true
   return update.state.totals.runs > 0 && update.state.totals.runs % 20 === 0
 }
 
@@ -441,6 +483,7 @@ export function supervisorTelemetryPayload(update: SupervisorUpdate): Record<str
     ...summarizeSupervisor(update.state),
     promoted: update.promoted,
     paused: update.paused,
+    demoted: update.demoted,
     urgentGaps: update.urgentGaps,
   }
 }
@@ -557,6 +600,13 @@ export function readSupervisorState(): SupervisorState | undefined {
     if (!parsed.totals.actions || typeof parsed.totals.actions !== 'object') parsed.totals.actions = {}
     if (!parsed.totals.outcomes || typeof parsed.totals.outcomes !== 'object') parsed.totals.outcomes = {}
     if (typeof parsed.totals.infraFailures !== 'number') parsed.totals.infraFailures = 0
+    const predictions = parsed.totals.predictions
+    parsed.totals.predictions = {
+      predicted: predictions?.predicted ?? 0,
+      abstained: predictions?.abstained ?? 0,
+      unsupported: predictions?.unsupported ?? 0,
+      missed: predictions?.missed ?? 0,
+    }
     return parsed
   } catch {
     return undefined

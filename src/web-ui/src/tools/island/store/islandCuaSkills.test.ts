@@ -76,7 +76,12 @@ describe('计算器清除按钮技能验证器（控制影子）', () => {
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-calculator' }],
       observations: [clearObs],
       verified: true,
-    })).toBeUndefined()
+    })).toMatchObject({
+      skillId: CALCULATOR_READ_SKILL.id,
+      predictionMissed: true,
+      reason: 'prediction-not-executed',
+      independentVerify: 'unknown',
+    })
     expect(evaluateSkillShadow({
       instruction: '计算器里清除历史记录',
       appId: 'applicationframehost-3cc345eb',
@@ -90,7 +95,7 @@ describe('计算器清除按钮技能验证器（控制影子）', () => {
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-calculator' }],
       observations: [clearObs],
       verified: true,
-    })).toBeUndefined()
+    })).toMatchObject({ skillId: CALCULATOR_READ_SKILL.id, predictionMissed: true })
     expect(evaluateSkillShadow({
       instruction: '计算器怎么清空',
       appId: 'applicationframehost-3cc345eb',
@@ -186,7 +191,11 @@ describe('记事本只读文档技能验证器（影子）', () => {
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
       observations: [obs(receipt('明天开会'))],
       verified: true,
-    })).toBeUndefined()
+    })).toMatchObject({
+      skillId: NOTEPAD_CLEAR_SKILL.id,
+      predictionMissed: true,
+      reason: 'prediction-not-executed',
+    })
     expect(evaluateSkillShadow({
       instruction: '记事本怎么查看内容',
       appId: 'notepad-type-last',
@@ -243,14 +252,14 @@ describe('记事本只读文档技能验证器（影子）', () => {
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-document' }],
       observations: [clearObs('窗口：X\nDocument 内容：（空）')],
       verified: true,
-    })).toBeUndefined()
+    })).toMatchObject({ skillId: NOTEPAD_READ_SKILL.id, predictionMissed: true })
     expect(evaluateSkillShadow({
       instruction: '不要清空记事本，只看看内容',
       appId: 'notepad-type-last',
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-document' }],
       observations: [clearObs('窗口：X\nDocument 内容：（空）')],
       verified: true,
-    })).toBeUndefined()
+    })).toMatchObject({ skillId: NOTEPAD_READ_SKILL.id, predictionMissed: true })
   })
 })
 
@@ -362,7 +371,7 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
       observations: [obs('Chrome 标签页数量：2\nA\nB', 'inspect')],
       verified: true,
-    })).toBeUndefined()
+    })).toMatchObject({ skillId: 'chrome.next-tab', predictionMissed: true })
     expect(evaluateSkillShadow({
       instruction: 'Chrome怎么查看标签页数量',
       appId: 'chrome',
@@ -396,7 +405,7 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'new-tab' }],
       observations: [obs('已在 Chrome 中发送 Ctrl+T', 'new-tab')],
       verified: true,
-    })).toBeUndefined()
+    })).toMatchObject({ skillId: 'chrome.next-tab', predictionMissed: true })
   })
 
   it('指令不匹配技能适用范围时不产生影子绑定（知识问法/其他控制动作）', () => {
@@ -447,12 +456,13 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
       actionHint: 'read',
       argsHint: 'missing',
     })
-    expect(missing?.decision).toMatchObject({
-      choice: null,
-      reason: 'missing-args',
-      abstain: true,
-      agreed: false,
-    })
+    expect(missing).toBeUndefined()
+    expect(decideSkillMatch({
+      instruction: '计算器屏幕上当前的读数是什么',
+      appId: 'applicationframehost-3cc345eb',
+      actionHint: 'read',
+      argsHint: 'missing',
+    })).toMatchObject({ choice: null, reason: 'missing-args', abstain: true })
     expect(decideSkillMatch({ instruction: 'Chrome里切到下一个标签页', appId: 'chrome' })).toMatchObject({
       choice: 'chrome.next-tab',
       abstain: false,
@@ -461,11 +471,20 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
 
   it('未覆盖的命令或应用不产生影子记录', () => {
     expect(evaluateSkillShadow({
-      instruction: '把计算器清空',
+      instruction: '打开计算器设置',
       appId: 'applicationframehost-3cc345eb',
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-history' }],
-      observations: [obs('已清除历史', 'clear-history')],
+      observations: [obs('已打开设置', 'clear-history')],
       verified: true,
+    })).toBeUndefined()
+    // 显式传入 prediction=null（执行前未预测/预测不可用）时不回退到按已执行命令反推绑定。
+    expect(evaluateSkillShadow({
+      instruction: '计算器屏幕上当前的读数是什么',
+      appId: 'applicationframehost-3cc345eb',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs('【只读核验】窗口「计算器」· 数量：1 个结果控件 — 显示为 42')],
+      verified: true,
+      prediction: null,
     })).toBeUndefined()
     expect(evaluateSkillShadow({
       instruction: 'Chrome当前有哪些标签页',

@@ -52,6 +52,23 @@ export interface SkillShadowRecord {
   evidenceGap: boolean
   /** P3 影子决策建议：decide(context, candidates) 的独立建议及与规则基线是否一致（只记录，不改变绑定）。 */
   decision?: DecisionSuggestion & { agreed: boolean }
+  /** 影子预测会绑定但实际执行未执行该技能命令（预测未命中/被模型绕过，阻断晋级并计入未命中统计）。 */
+  predictionMissed: boolean
+}
+
+/**
+ * 执行前独立预测结果（冻结在 trace 上，不参考模型实际执行了哪条命令）。
+ * 只包含技能契约元数据与决策理由，不保存用户原文。
+ */
+export interface SkillPrediction {
+  skillId: string | null
+  skillVersion: number | null
+  command: string | null
+  reason: string
+  confidence: number
+  abstain: boolean
+  candidateIds: string[]
+  decision: DecisionSuggestion
 }
 
 export interface ShadowObservation {
@@ -69,6 +86,8 @@ export interface ShadowSkillInput {
   /** JEV 动作/参数提示（只喂给影子决策接口作为参考，不改变执行路径）。 */
   actionHint?: DecisionRisk
   argsHint?: 'complete' | 'missing'
+  /** 执行前冻结的预测；传入 null 表示本轮没有可用预测（不再回退到按已执行命令反推）。 */
+  prediction?: SkillPrediction | null
 }
 
 const CALCULATOR_APP_ID = 'applicationframehost-3cc345eb'
@@ -434,45 +453,84 @@ export function decideSkillMatch(context: {
   actionHint?: DecisionRisk
   argsHint?: 'complete' | 'missing'
 }): DecisionSuggestion {
-  const appId = (context.appId ?? '').trim()
-  const candidates = DETERMINISTIC_SKILLS
-    .filter(skill => appId === skill.appId || appId === `inspect-${skill.appId}`)
-    .map(skill => ({ id: skill.id, risk: skill.risk, matches: skill.matches }))
-  return decide({
-    instruction: context.instruction,
-    ...(context.actionHint ? { actionHint: context.actionHint } : {}),
-    ...(context.argsHint ? { argsHint: context.argsHint } : {}),
-  }, candidates)
+  return predictSkillBinding(context).decision
 }
 
 /**
- * 计算一次影子技能评估：只根据应用作用域、本轮成功命令与回执观测，返回是否本可直达、
- * 独立验证结论与误绑定/证据缺口标记。命令不在任何技能覆盖范围内时返回 undefined。
+ * 执行前独立预测：仅依据指令、应用作用域与 JEV 提示，在不知道模型将执行哪条命令的情况下
+ * 预测是否绑定某个确定性技能（含技能/命令/理由）。无匹配应用技能时返回 reason='no-app-skills' 的弃权预测。
+ */
+export function predictSkillBinding(context: {
+  instruction: string
+  appId?: string
+  actionHint?: DecisionRisk
+  argsHint?: 'complete' | 'missing'
+}): SkillPrediction {
+  const appId = (context.appId ?? '').trim()
+  const empty: DecisionSuggestion = { choice: null, reason: 'missing-app', confidence: 1, abstain: true }
+  if (!appId) {
+    return { skillId: null, skillVersion: null, command: null, reason: 'missing-app', confidence: 1, abstain: true, candidateIds: [], decision: empty }
+  }
+  const skills = DETERMINISTIC_SKILLS.filter(skill => appId === skill.appId || appId === `inspect-${skill.appId}`)
+  if (!skills.length) {
+    return { skillId: null, skillVersion: null, command: null, reason: 'no-app-skills', confidence: 1, abstain: true, candidateIds: [], decision: { ...empty, reason: 'no-candidates' } }
+  }
+  const instruction = (context.instruction ?? '').trim()
+  const candidateIds = skills.filter(skill => skill.matches(instruction)).map(skill => skill.id)
+  const decision = decide({
+    instruction,
+    ...(context.actionHint ? { actionHint: context.actionHint } : {}),
+    ...(context.argsHint ? { argsHint: context.argsHint } : {}),
+  }, skills.map(skill => ({ id: skill.id, risk: skill.risk, matches: skill.matches })))
+  const chosen = decision.choice ? skills.find(skill => skill.id === decision.choice) : undefined
+  return {
+    skillId: chosen?.id ?? null,
+    skillVersion: chosen?.version ?? null,
+    command: chosen?.command ?? null,
+    reason: decision.reason,
+    confidence: decision.confidence,
+    abstain: decision.abstain,
+    candidateIds,
+    decision,
+  }
+}
+
+/**
+ * 计算一次影子技能评估（P1 修正：先预测、后比对）：
+ * - 绑定决策只来自执行前预测（prediction 冻结在 trace 上，不看本轮实际执行了哪条命令）；
+ * - 实际执行命令与预测技能命令一致时，才用回执做独立验证并区分 pass/fail/unknown；
+ * - 预测绑定但实际没有执行该命令时记 predictionMissed（避免只知道执行答案造成覆盖率偏差）；
+ * - 本轮没有预测或预测弃权时返回 undefined（弃权/未覆盖由监督器 predictions 计数统计）。
  */
 export function evaluateSkillShadow(input: ShadowSkillInput): SkillShadowRecord | undefined {
-  const appId = (input.appId ?? '').trim()
-  if (!appId) return undefined
-  const skills = DETERMINISTIC_SKILLS.filter(skill => appId === skill.appId || appId === `inspect-${skill.appId}`)
-  if (!skills.length) return undefined
+  const prediction = input.prediction !== undefined
+    ? input.prediction
+    : predictSkillBinding({
+        instruction: input.instruction,
+        ...(input.appId ? { appId: input.appId } : {}),
+        ...(input.actionHint ? { actionHint: input.actionHint } : {}),
+        ...(input.argsHint ? { argsHint: input.argsHint } : {}),
+      })
+  if (!prediction || !prediction.skillId) return undefined
+  const skill = DETERMINISTIC_SKILLS.find(item => item.id === prediction.skillId)
+  if (!skill) return undefined
   const executed = input.callLog
     .filter(item => item.tool === 'window_cli' && item.ok)
     .map(item => baseWindowCliCommand(item))
     .filter(Boolean)
   const selected = executed.at(-1) ?? ''
-  const skill = skills.find(item => item.command === selected && item.matches(input.instruction))
-  if (!skill) return undefined
-  const receiptObs = [...input.observations].reverse().find(obs =>
-      obs.sample && obs.sample.ok && (obs.sample.windowCliCommand ?? '').trim().split(/[\s<]/)[0] === selected)
-    ?? [...input.observations].reverse().find(obs => obs.sample?.tool === 'window_cli')
-  const verifyResult: SkillVerifyResult = receiptObs && receiptObs.text
-    ? skill.verify(receiptObs.text)
-    : { status: 'unknown', reason: 'no-receipt' }
-  const suggestion = decideSkillMatch({
-    instruction: input.instruction,
-    appId,
-    ...(input.actionHint ? { actionHint: input.actionHint } : {}),
-    ...(input.argsHint ? { argsHint: input.argsHint } : {}),
-  })
+  const executedPredicted = selected === skill.command
+  const receiptObs = executedPredicted
+    ? ([...input.observations].reverse().find(obs =>
+        obs.sample && obs.sample.ok && (obs.sample.windowCliCommand ?? '').trim().split(/[\s<]/)[0] === selected)
+      ?? [...input.observations].reverse().find(obs => obs.sample?.tool === 'window_cli'))
+    : undefined
+  const verifyResult: SkillVerifyResult = !executedPredicted
+    ? { status: 'unknown', reason: 'prediction-not-executed' }
+    : receiptObs && receiptObs.text
+      ? skill.verify(receiptObs.text)
+      : { status: 'unknown', reason: 'no-receipt' }
+  const decision = prediction.decision
   return {
     skillId: skill.id,
     skillVersion: skill.version,
@@ -482,8 +540,9 @@ export function evaluateSkillShadow(input: ShadowSkillInput): SkillShadowRecord 
     independentVerify: verifyResult.status,
     ...(verifyResult.value ? { extractedValue: verifyResult.value } : {}),
     ...(verifyResult.reason ? { reason: verifyResult.reason } : {}),
-    bindingMismatch: input.verified && verifyResult.status === 'fail',
-    evidenceGap: input.verified && verifyResult.status === 'unknown',
-    decision: { ...suggestion, agreed: !suggestion.abstain && suggestion.choice === skill.id },
+    bindingMismatch: executedPredicted && input.verified && verifyResult.status === 'fail',
+    evidenceGap: executedPredicted && input.verified && verifyResult.status === 'unknown',
+    predictionMissed: !executedPredicted,
+    decision: { ...decision, agreed: !decision.abstain && decision.choice === skill.id },
   }
 }

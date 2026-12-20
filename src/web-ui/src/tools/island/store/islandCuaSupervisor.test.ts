@@ -458,6 +458,71 @@ describe('产品内自我优化监督器', () => {
     })
   })
 
+  it('ready 技能出现影子决策弃权/分歧后退回 shadow 并触发遥测', () => {
+    const key = skillKey('calculator.read-current-value', 1)
+    const runWith = (index: number, decision?: { abstain: boolean; agreed: boolean }): SupervisorRunInput => {
+      const input = shadowPass(index)
+      if (decision) {
+        input.shadow = {
+          ...input.shadow!,
+          decision: {
+            choice: decision.agreed ? 'calculator.read-current-value' : 'other',
+            reason: 'test',
+            confidence: 0.9,
+            ...decision,
+          },
+        }
+      }
+      return input
+    }
+    const promoted = applyMany(SKILL_PROMOTION_GATE.minWouldBind, index =>
+      runWith(index + 1, { abstain: false, agreed: true }))
+    expect(promoted.promoted).toEqual([key])
+    const abstain = applySupervisorRun(promoted.state, runWith(100, { abstain: true, agreed: false }))
+    expect(abstain.demoted).toEqual([key])
+    expect(abstain.state.skills[key]).toMatchObject({ stage: 'shadow', decisionAbstain: 1, demotedAt: 100 })
+    expect(shouldEmitSupervisorTelemetry(abstain)).toBe(true)
+    expect(supervisorTelemetryPayload(abstain)).toMatchObject({ demoted: [key] })
+    // 退回 shadow 后计数器保留非零弃权，后续即便决策一致也不能自动重新晋级。
+    let state = abstain.state
+    for (let i = 0; i < 3; i += 1) {
+      state = applySupervisorRun(state, runWith(200 + i, { abstain: false, agreed: true })).state
+    }
+    expect(state.skills[key].stage).toBe('shadow')
+  })
+
+  it('执行前预测统计与 predictionMissed 阻断晋级', () => {
+    const key = skillKey('calculator.read-current-value', 1)
+    const base = applySupervisorRun(undefined, {
+      ...shadowPass(1),
+      prediction: { outcome: 'predicted', reason: 'unique-rule-match' },
+    })
+    expect(base.state.totals.predictions).toEqual({ predicted: 1, abstained: 0, unsupported: 0, missed: 0 })
+    // 5 条样本里有一条预测绑定但未执行 → predictionMissed 阻止晋级。
+    const missedRun = applyMany(SKILL_PROMOTION_GATE.minWouldBind, index => {
+      const input = shadowPass(index + 1)
+      if (index === 0) input.shadow!.predictionMissed = true
+      return input
+    })
+    expect(missedRun.promoted).toEqual([])
+    expect(missedRun.state.skills[key]).toMatchObject({ stage: 'shadow', predictionMissed: 1 })
+    let state = base.state
+    const run = (prediction: NonNullable<SupervisorRunInput['prediction']>, at: number) => {
+      state = applySupervisorRun(state, {
+        outcome: 'verified',
+        evidenceKind: 'teacher-contract-receipt',
+        eligibleForTraining: true,
+        failureStage: 'none',
+        prediction,
+        at,
+      }).state
+    }
+    run({ outcome: 'abstained', reason: 'no-rule-match' }, 5)
+    run({ outcome: 'unsupported', reason: 'no-app-skills' }, 6)
+    run({ outcome: 'predicted', reason: 'unique-rule-match', missed: true }, 7)
+    expect(state.totals.predictions).toEqual({ predicted: 2, abstained: 1, unsupported: 1, missed: 1 })
+  })
+
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
     const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
     expect(shouldEmitSupervisorTelemetry(first)).toBe(false)

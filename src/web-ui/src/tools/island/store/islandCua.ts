@@ -42,7 +42,7 @@ import {
   isGenericInspectApp, isGroundedInspectOnly, isKnownWindowCliCommand, isSharedWindowHost, isWindowCliControlInstruction, listWindowCliApps, profileWindowScope, syncWindowCliOverrides,
   type WindowCliAppInfo,
 } from './windowCliCatalog'
-import { evaluateSkillShadow, type SkillShadowRecord } from './islandCuaSkills'
+import { evaluateSkillShadow, predictSkillBinding, type SkillPrediction, type SkillShadowRecord } from './islandCuaSkills'
 import {
   actionableTeachingGaps, applySupervisorRun, markRepairOutcome, markTeachingAttempt, readSupervisorState,
   shouldEmitSupervisorTelemetry, supervisorTelemetryPayload, writeSupervisorState, type SupervisorRunInput,
@@ -614,6 +614,8 @@ interface ExecutionTrace {
     hardFailure?: boolean
     reason?: string
   }
+  /** P1 影子：执行前冻结的确定性技能预测（只看指令/应用/JEV 提示，不看实际执行答案）。 */
+  shadowPrediction?: SkillPrediction
   /** P1 影子：确定性技能绑定与独立校验（只记录，不改变执行路径）。 */
   shadowSkill?: SkillShadowRecord
 }
@@ -2104,8 +2106,8 @@ function recordSupervisorRun(input: SupervisorRunInput) {
   const update = applySupervisorRun(readSupervisorState(), input)
   writeSupervisorState(update.state)
   if (shouldEmitSupervisorTelemetry(update)) {
-    if (update.promoted.length || update.paused.length) {
-      log.info(`cua supervisor skill update: promoted=${update.promoted.join(',') || '-'} paused=${update.paused.join(',') || '-'}`)
+    if (update.promoted.length || update.paused.length || update.demoted.length) {
+      log.info(`cua supervisor skill update: promoted=${update.promoted.join(',') || '-'} paused=${update.paused.join(',') || '-'} demoted=${update.demoted.join(',') || '-'}`)
     }
     emitTelemetry(supervisorTelemetryPayload(update))
   }
@@ -2190,6 +2192,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       ...(trace.teacherLessonId ? { teacherLessonId: trace.teacherLessonId } : {}),
       ...(trace.teacherCommand ? { teacherCommand: trace.teacherCommand } : {}),
     },
+    ...(trace.shadowPrediction ? { shadowPrediction: trace.shadowPrediction } : {}),
     ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     model: trace.model ?? null,
     jevVersion: trace.jevVersion ?? null,
@@ -2239,6 +2242,18 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
   // 产品内自我优化监督器：每次运行自动聚合证据/影子计数，按门槛晋级技能、遇误绑定暂停；
   // 阶段变化或每 20 轮产出 supervisor 遥测摘要（替代外部 Python 审计脚本）。
   try {
+    const shadowPrediction = trace.shadowPrediction
+    const predictionSummary = shadowPrediction
+      ? shadowPrediction.skillId
+        ? {
+            outcome: 'predicted' as const,
+            reason: shadowPrediction.reason,
+            ...(trace.shadowSkill?.predictionMissed ? { missed: true } : {}),
+          }
+        : shadowPrediction.reason === 'no-app-skills' || shadowPrediction.reason === 'missing-app'
+          ? { outcome: 'unsupported' as const, reason: shadowPrediction.reason }
+          : { outcome: 'abstained' as const, reason: shadowPrediction.reason }
+      : { outcome: 'unsupported' as const, reason: 'not-predicted' }
     recordSupervisorRun({
       outcome,
       taskId: trace.ticketId,
@@ -2252,6 +2267,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       ...(cliCommands.length ? { action: learningActionFor(cliCommands.slice(-4)) } : {}),
       localTextOnly: trace.localTextOnly ?? false,
       ...(trace.jevVersion ? { jevVersion: trace.jevVersion } : {}),
+      prediction: predictionSummary,
       at: Date.now(),
       ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     })
@@ -3477,15 +3493,14 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         trace.teacherHitMarked = true
       }
       const verifiedOk = Boolean(evidence && !hardFailure)
-      // P1 影子：确定性技能契约评估（只记录「本可直达/省去生成」与独立校验，不改变执行路径）。
+      // P1 影子：用执行前冻结的预测与实际执行/独立验证结果比对（不再按已执行命令反推绑定）。
       trace.shadowSkill = evaluateSkillShadow({
         instruction: taskInstruction,
         appId: trace.windowCliAppId ?? trace.learningAppId,
         callLog: trace.callLog,
         observations: trace.observations,
         verified: verifiedOk,
-        ...(trace.cuaEntry?.jev?.action ? { actionHint: trace.cuaEntry.jev.action } : {}),
-        ...(trace.cuaEntry?.jev?.args ? { argsHint: trace.cuaEntry.jev.args } : {}),
+        prediction: trace.shadowPrediction ?? null,
       })
       // P0 证据链：记录本轮「选了什么、执行了什么、凭什么判成功、能否入训」与失败阶段。
       trace.audit = {
@@ -4961,6 +4976,16 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   if (cliApp && matchedLesson?.command === 'inspect' && matchedLesson.appId.startsWith('inspect-')) {
     // 只读 inspect 课程归通用只读应用，遥测学习样本也记到 inspect-<进程> 上。
     trace.learningAppId = matchedLesson.appId
+  }
+  // P1 影子修正：在模型执行前独立预测确定性技能并冻结到 trace（不参考本轮实际执行答案）。
+  trace.shadowPrediction = predictSkillBinding({
+    instruction: text,
+    appId: trace.windowCliAppId ?? trace.learningAppId,
+    ...(entry.jev?.action ? { actionHint: entry.jev.action } : {}),
+    ...(entry.jev?.args ? { argsHint: entry.jev.args } : {}),
+  })
+  if (trace.shadowPrediction.skillId || trace.shadowPrediction.reason !== 'no-app-skills') {
+    log.info(`cua shadow prediction ${ticketId}: skill=${trace.shadowPrediction.skillId ?? '-'} reason=${trace.shadowPrediction.reason} abstain=${trace.shadowPrediction.abstain}`)
   }
   if (cliApp && matchedLesson) {
     trace.teacherLessonId = matchedLesson.id
