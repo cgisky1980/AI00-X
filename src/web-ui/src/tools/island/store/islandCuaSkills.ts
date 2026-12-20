@@ -284,20 +284,28 @@ export function verifyChromeNewTabReceipt(receipt: string): SkillVerifyResult {
   return { status: 'unknown', reason: 'missing-send-confirmation' }
 }
 
-const CALCULATOR_READ_INTENT_RE = /(?:显示|读数|数字|结果|当前值|现在显示|现在是多少|是多少|多少)/u
+// 计算器读数：只匹配显示/读数语义；排除历史/记录/按钮数量/内存等非显示值问题（避免零生成误答）。
+const CALCULATOR_READ_INTENT_RE = /(?:显示|读数|数值|数字|结果|当前值|现在(?:是)?多少|是多少|多少(?:了)?[？?。!！]*$)/u
+const CALCULATOR_READ_EXCLUDE_RE = /历史|记录|条目|内存|存储|按钮|按键|功能|模式|主题|语言|版本|时间|日期|汇率|单位|字体|字号|窗口(?:大小)?|菜单|快捷键|设置/
 const CALCULATOR_CLEAR_RE = /清空|清除|清掉|擦掉|擦除|抹掉|抹除|删掉|删除|重置|清零/
 const CALCULATOR_CLEAR_NEGATION_RE = /(?:不要|别|不用|禁止|勿)[^，。；,;.\n]*(?:清空|清除|清掉|擦掉|擦除|抹掉|抹除|删掉|删除|重置|清零)/
+const CALCULATOR_CLEAR_EXCLUDE_RE = /记录|历史|条目|记忆|最近文件|设置|快捷键|恢复|撤销|找回/
 const NOTEPAD_RE = /记事本|notepad/i
 const NOTEPAD_READ_INTENT_RE = /(?:写了什么|写的什么|写的是什么|写了哪些|有哪些内容|现在写|当前写|显示|内容|文字|文本|是什么)/u
-const CHROME_TAB_RE = /标签页|标签|网页|页面|tab/i
+const NOTEPAD_READ_EXCLUDE_RE = /字体|字号|颜色|主题|背景|保存|路径|文件名|行号|缩放|状态栏|菜单|快捷键|版本|日期|时间|编码|换行|设置|大小|位置|搜索|替换/
+const CHROME_TAB_STRICT_RE = /标签页|标签|tab/i
 const CHROME_NEXT_TAB_RE = /(?:下一个|下个|后一个|切换到下一|切到下一|next)/i
 const CHROME_RELOAD_RE = /(?:刷新|重新加载|重新载入|reload)/i
-const CHROME_NEW_TAB_RE = /(?:新建|新开|新加|打开|创建|增加|添加)(?:一个|个)?(?:新的?)?(?:标签页|标签|网页|页面|tab)|new\s*-?\s*tab/i
+const CHROME_RELOAD_EXCLUDE_RE = /刷新率|刷新频率|设置|配置|缓存|扩展|插件|书签|历史|下载|更新|版本|按钮|快捷键|菜单/
+// 标签相关控制/读取排除设置、历史、扩展等非标签页操作语境（避免误绑）。
+const CHROME_TAB_EXCLUDE_RE = /历史|设置|配置|书签|扩展|插件|下载|版本|内存|刷新率|刷新频率|缓存|快捷键|菜单/
+const CHROME_NEW_TAB_RE = /(?:新建|新开|新加|打开|创建|增加|添加)(?:一个|个)?(?:新的?)?(?:标签页|标签|tab)|new\s*-?\s*tab/i
 
 function matchesCalculatorRead(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || isKnowledgeQuestion(text)) return false
   if (isWindowCliControlInstruction(text) || inferWindowCliIntent(text) === 'write') return false
+  if (CALCULATOR_READ_EXCLUDE_RE.test(text)) return false
   return CALCULATOR_READ_INTENT_RE.test(text)
 }
 
@@ -306,54 +314,60 @@ function matchesCalculatorClear(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || isKnowledgeQuestion(text)) return false
   if (CALCULATOR_CLEAR_NEGATION_RE.test(text)) return false
-  if (/清除条目|历史记录|历史|记录里|记忆/.test(text)) return false
+  if (CALCULATOR_CLEAR_EXCLUDE_RE.test(text)) return false
   return CALCULATOR_CLEAR_RE.test(text)
 }
 
 const CHROME_INSPECT_INTENT_RE = /(?:几个|哪些|多少|数量|列表|标题|当前|现在|全部|所有|有哪些|有什么)/u
 
-/** Chrome 只读标签页列表：与 next-tab/new-tab/reload-tab 控制语义分开，知识问法/控制指令不匹配。 */
+/** Chrome 只读标签页列表：只认标签页/tab 语义（页面/网页上的其他统计问题不绑定），排除知识问法/控制指令。 */
 function matchesChromeInspectTabs(instruction: string): boolean {
   const text = (instruction ?? '').trim()
-  if (!text || isKnowledgeQuestion(text)) return false
+  if (!text || isKnowledgeQuestion(text) || CHROME_TAB_EXCLUDE_RE.test(text)) return false
   if (isWindowCliControlInstruction(text) || inferWindowCliIntent(text) === 'write') return false
-  return CHROME_TAB_RE.test(text) && CHROME_INSPECT_INTENT_RE.test(text)
+  return CHROME_TAB_STRICT_RE.test(text) && CHROME_INSPECT_INTENT_RE.test(text)
 }
 
 function matchesChromeNextTab(instruction: string): boolean {
   const text = (instruction ?? '').trim()
-  if (!text || isKnowledgeQuestion(text)) return false
-  return CHROME_NEXT_TAB_RE.test(text) && CHROME_TAB_RE.test(text)
+  if (!text || isKnowledgeQuestion(text) || CHROME_TAB_EXCLUDE_RE.test(text)) return false
+  return CHROME_NEXT_TAB_RE.test(text) && CHROME_TAB_STRICT_RE.test(text)
 }
 
 function matchesChromeReload(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || isKnowledgeQuestion(text)) return false
+  if (CHROME_RELOAD_EXCLUDE_RE.test(text)) return false
   return CHROME_RELOAD_RE.test(text)
 }
 
 function matchesChromeNewTab(instruction: string): boolean {
   const text = (instruction ?? '').trim()
-  if (!text || isKnowledgeQuestion(text)) return false
-  if (CHROME_NEXT_TAB_RE.test(text) && CHROME_TAB_RE.test(text)) return false
+  if (!text || isKnowledgeQuestion(text) || CHROME_TAB_EXCLUDE_RE.test(text)) return false
+  if (CHROME_NEXT_TAB_RE.test(text) && CHROME_TAB_STRICT_RE.test(text)) return false
   return CHROME_NEW_TAB_RE.test(text)
 }
+
+const NOTEPAD_CLEAR_RE = /清空|清除|清掉|删掉|擦掉|擦除|抹掉|抹除/
+const NOTEPAD_CLEAR_NEGATION_RE = /(?:不要|别|不用|禁止|勿)[^，。；,;.\n]*(?:清空|清除|清掉|删掉|擦掉|擦除|抹掉|抹除)/
+const NOTEPAD_CLEAR_EXCLUDE_RE = /记录|历史|最近文件|设置|菜单|快捷键|字体|恢复|撤销|找回/
 
 function matchesNotepadRead(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || !NOTEPAD_RE.test(text) || isKnowledgeQuestion(text)) return false
   if (isWindowCliControlInstruction(text) || inferWindowCliIntent(text) === 'write') return false
+  // 未否定的清理动词属于写技能语义，避免“记事本内容删掉”同时命中读数与清空。
+  if (NOTEPAD_CLEAR_RE.test(text) && !NOTEPAD_CLEAR_NEGATION_RE.test(text)) return false
+  if (NOTEPAD_READ_EXCLUDE_RE.test(text)) return false
   return NOTEPAD_READ_INTENT_RE.test(text)
 }
 
-const NOTEPAD_CLEAR_RE = /清空|清除|清掉|删掉|擦掉|擦除|抹掉|抹除/
-const NOTEPAD_CLEAR_NEGATION_RE = /(?:不要|别|不用|禁止|勿)[^，。；,;.\n]*(?:清空|清除|清掉|删掉|擦掉|擦除|抹掉|抹除)/
-
-/** 记事本清空文档：与只读技能分开语义和风险（write），否定/知识问法不匹配。 */
+/** 记事本清空文档：与只读技能分开语义和风险（write），否定/知识问法/记录清理不匹配。 */
 function matchesNotepadClear(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || !NOTEPAD_RE.test(text) || isKnowledgeQuestion(text)) return false
   if (NOTEPAD_CLEAR_NEGATION_RE.test(text)) return false
+  if (NOTEPAD_CLEAR_EXCLUDE_RE.test(text)) return false
   return NOTEPAD_CLEAR_RE.test(text)
 }
 

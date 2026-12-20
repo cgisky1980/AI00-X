@@ -4,6 +4,8 @@ import {
   CALCULATOR_READ_SKILL,
   CHROME_INSPECT_SKILL,
   CHROME_NEW_TAB_SKILL,
+  CHROME_NEXT_TAB_SKILL,
+  CHROME_RELOAD_SKILL,
   NOTEPAD_CLEAR_SKILL,
   NOTEPAD_READ_SKILL,
   verifyCalculatorClearReceipt,
@@ -16,6 +18,7 @@ import {
   verifyNotepadDocumentReceipt,
   decideSkillMatch,
   evaluateSkillShadow,
+  predictSkillBinding,
 } from './islandCuaSkills'
 
 describe('计算器读数确定性技能验证器', () => {
@@ -528,5 +531,158 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
       observations: [obs('x')],
       verified: true,
     })).toBeUndefined()
+  })
+})
+
+describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
+  it('计算器读数只命中显示/读数语义，历史/按钮数量/设置类问题不绑定', () => {
+    const appId = 'applicationframehost-3cc345eb'
+    for (const instruction of [
+      '计算器现在显示多少',
+      '计算器屏幕上当前的读数是什么',
+      '看看计算器显示的数字',
+      '计算器当前值是多少',
+      '计算器上显示的结果',
+      '帮我看下计算器现在是多少',
+      '计算器显示的数值是多少？',
+      '计算器结果是多少',
+      '读一下计算器当前的读数',
+      '计算器现在是多少了？',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBe(CALCULATOR_READ_SKILL.id)
+    }
+    for (const instruction of [
+      '计算器历史记录里有多少条',
+      '计算器上有多少个按钮',
+      '计算器用了多少内存',
+      '计算器怎么用',
+      '计算器是什么时候发布的',
+      '计算器现在是什么模式',
+      '计算器字体大小是多少',
+      '计算器版本号是多少',
+      '计算器时间日期显示在哪',
+      '计算器上显示的是哪个主题',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBeNull()
+    }
+  })
+
+  it('计算器/记事本清除只命中明确清理指令，否定/历史记录/恢复类问题不绑定', () => {
+    const calcApp = 'applicationframehost-3cc345eb'
+    for (const instruction of ['清空计算器', '清除当前计算', '把计算器清零', '重置计算器', '把计算器显示清掉']) {
+      expect(predictSkillBinding({ instruction, appId: calcApp }).skillId, instruction).toBe(CALCULATOR_CLEAR_SKILL.id)
+    }
+    for (const instruction of [
+      '不要清空计算器',
+      '清除计算器历史记录',
+      '清空计算器记忆',
+      '计算器清空后还能恢复吗',
+      '计算器怎么清零',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId: calcApp }).skillId, instruction).not.toBe(CALCULATOR_CLEAR_SKILL.id)
+    }
+    const noteApp = 'notepad-type-last'
+    for (const instruction of [
+      '把记事本当前的内容清空掉',
+      '清空记事本',
+      '把记事本清空',
+      '清除记事本里的全部文字',
+      '记事本内容删掉',
+      '把记事本里的内容擦掉',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId: noteApp }).skillId, instruction).toBe(NOTEPAD_CLEAR_SKILL.id)
+    }
+    for (const instruction of [
+      '不要清空记事本',
+      '记事本怎么清空内容啊',
+      '清空记事本最近文件记录',
+      '清除记事本历史记录',
+      '记事本清空后还能恢复吗',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId: noteApp }).skillId, instruction).not.toBe(NOTEPAD_CLEAR_SKILL.id)
+    }
+  })
+
+  it('Chrome 标签/控制技能只认标签页语义，页面统计/历史设置类问题不误绑', () => {
+    const appId = 'chrome'
+    for (const instruction of [
+      'Chrome窗口现在一共几个标签页',
+      '看看Chrome当前打开了哪些标签页',
+      'Chrome标签页列表',
+      'Chrome现在有哪些标签页',
+      'Chrome有多少个标签页',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBe(CHROME_INSPECT_SKILL.id)
+    }
+    for (const instruction of [
+      'Chrome里切换到下一个标签页',
+      '在Chrome里切到下一个标签',
+      '帮我切到下一个tab',
+      'Chrome下一个标签页',
+      '切换到Chrome的下一个标签页',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBe(CHROME_NEXT_TAB_SKILL.id)
+    }
+    for (const instruction of [
+      'Chrome里新建一个标签页',
+      '在Chrome里新开标签页',
+      'Chrome打开一个新标签',
+      '帮我新建一个tab',
+      'Chrome窗口里按下Ctrl+T新建一个标签页',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBe(CHROME_NEW_TAB_SKILL.id)
+    }
+    for (const instruction of [
+      'Chrome里刷新当前标签页',
+      '刷新一下Chrome页面',
+      '在Chrome里重新加载当前页面',
+      'Chrome重新载入网页',
+      'reload Chrome tab',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBe(CHROME_RELOAD_SKILL.id)
+    }
+    for (const instruction of [
+      'Chrome当前页面有多少个按钮',
+      'Chrome网页里有几张图片',
+      'Chrome历史记录里有哪些标签',
+      'Chrome设置里有哪些标签页选项',
+      'Chrome刷新率设置是多少',
+      'Chrome缓存占了多少磁盘',
+      'Chrome打开下一个网页',
+      'Chrome窗口大小是多少',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId }).skillId, instruction).not.toBe(CHROME_INSPECT_SKILL.id)
+    }
+    expect(predictSkillBinding({ instruction: 'Chrome历史记录里有哪些标签', appId }).skillId).toBeNull()
+    expect(predictSkillBinding({ instruction: 'Chrome设置里有哪些标签页选项', appId }).skillId).toBeNull()
+    expect(predictSkillBinding({ instruction: 'Chrome刷新率设置是多少', appId }).skillId).toBeNull()
+  })
+
+  it('记事本读数只认文档内容语义，字体/行号/设置类问题不绑定', () => {
+    const appId = 'notepad-type-last'
+    for (const instruction of [
+      '记事本里现在写的是什么文字',
+      '记事本里写了什么',
+      '记事本当前内容是什么',
+      '看看记事本里有哪些内容',
+      '记事本现在写的文字',
+      '记事本里是什么内容',
+      '读一下记事本里的文本',
+      '记事本当前显示的内容',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBe(NOTEPAD_READ_SKILL.id)
+    }
+    for (const instruction of [
+      '记事本字体是什么',
+      '记事本字号是多少',
+      '记事本保存路径是什么',
+      '记事本有没有显示行号',
+      '记事本主题颜色是什么',
+      '记事本快捷键是什么',
+      '记事本编码格式是什么',
+      '记事本怎么清空内容啊',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBeNull()
+    }
   })
 })
