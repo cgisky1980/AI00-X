@@ -42,6 +42,7 @@ import {
   isGenericInspectApp, isGroundedInspectOnly, isKnownWindowCliCommand, isSharedWindowHost, isWindowCliControlInstruction, listWindowCliApps, profileWindowScope, syncWindowCliOverrides,
   type WindowCliAppInfo,
 } from './windowCliCatalog'
+import { evaluateSkillShadow, type SkillShadowRecord } from './islandCuaSkills'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
 export { calculateWorkflowTimeout, isCuaStopCommand } from './islandCuaPolicy'
@@ -598,6 +599,17 @@ interface ExecutionTrace {
   matchedSkills?: CuaSkill[]
   /** 本次运行是本地失败后的远端接管：完成后据此复盘本地失败并改进经验。 */
   takeover?: LocalTakeoverContext
+  /** P0 证据链审计：本轮验收来源、结果与硬失败状态（turn/end 落遥测前写入）。 */
+  audit?: {
+    verificationAttempted?: boolean
+    verifyResult?: VerifyOutcome['kind']
+    evidenceKind?: string
+    evidenceRef?: string
+    hardFailure?: boolean
+    reason?: string
+  }
+  /** P1 影子：确定性技能绑定与独立校验（只记录，不改变执行路径）。 */
+  shadowSkill?: SkillShadowRecord
 }
 
 /**
@@ -2069,10 +2081,62 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
   // 写任务（含 inspect+写命令）仍归存储专用脚本命令的应用。
   const inspectOnly = cliCommands.length > 0 && cliCommands.every(command => command.toLowerCase() === 'inspect')
   const learningAppId = (inspectOnly ? genericInspectApp(trace.processName, trace.windowClass, trace.windowTitle)?.id : undefined) ?? trace.learningAppId
+  // P0 证据链审计字段（向后兼容追加）：让每条记录可回答「选了什么、执行了什么、凭什么判成功、能否入训」。
+  const cliAttempts = trace.callLog
+    .filter(item => item.tool === 'window_cli' && typeof item.windowCliCommand === 'string' && Boolean(item.windowCliCommand.trim()))
+    .map(item => item.windowCliCommand!.trim().split(/[\s<]/)[0])
+    .filter(Boolean)
+  const executedNonInspect = trace.callLog
+    .filter(item => item.ok && item.tool === 'window_cli' && typeof item.windowCliCommand === 'string'
+      && Boolean(item.windowCliCommand.trim()) && item.windowCliCommand.trim().split(/[\s<]/)[0] !== 'inspect')
+    .map(item => item.windowCliCommand!.trim().split(/[\s<]/)[0])
+    .filter(Boolean)
+  const selectedCommand = executedNonInspect.at(-1) ?? cliCommands.at(-1) ?? null
+  const approvalRejected = /the user rejected tool/i.test(trace.error ?? '')
+  const failedCalls = trace.callLog.filter(item => !item.ok).length
+  const toolStatus = approvalRejected ? 'rejected'
+    : failedCalls > 0 || trace.error ? 'error'
+      : trace.timeouts.length > 0 ? 'timeout'
+        : 'ok'
+  const goalStatus = outcome === 'verified' ? 'pass' : trace.audit?.verifyResult === 'rejected' ? 'fail' : 'unknown'
+  const failureStage = outcome === 'verified' ? 'none'
+    : approvalRejected ? 'approval-rejected'
+      : trace.timeouts.length > 0 ? 'tool-timeout'
+        : trace.error ? 'tool-error'
+          : trace.audit?.verifyResult === 'rejected' ? 'verify-rejected'
+            : outcome === 'unverified' ? 'verify-unverified'
+              : outcome
+  const userFeedback = approvalRejected ? 'approval-rejected' : outcome === 'stopped' ? 'stopped' : 'none'
+  const evidenceKind = trace.audit?.evidenceKind ?? (outcome === 'verified' ? 'unknown' : 'none')
+  const eligibleForTraining = outcome === 'verified' && !trace.audit?.hardFailure
+  const skillVersion = trace.shadowSkill ? `${trace.shadowSkill.skillId}@${trace.shadowSkill.skillVersion}` : null
   emitTelemetry({
     at: new Date().toISOString(),
     ticketId: trace.ticketId,
+    taskId: trace.ticketId,
+    attemptId: `${trace.ticketId}#${trace.startedAt}`,
     outcome,
+    toolStatus,
+    goalStatus,
+    evidenceKind,
+    ...(trace.audit?.evidenceRef ? { evidenceRef: trace.audit.evidenceRef } : {}),
+    validatorVersion: 'cua-audit-v1',
+    userFeedback,
+    eligibleForTraining,
+    failureStage,
+    verifyResult: trace.audit?.verifyResult ?? null,
+    ...(trace.audit?.reason
+      ? { reason: trace.audit.reason }
+      : trace.error ? { reason: clipTraceText(trace.error, 120) } : {}),
+    selection: {
+      selectedCommand,
+      attemptedCommands: [...new Set(cliAttempts)].slice(-8),
+      executedCommands: [...new Set(cliCommands)].slice(-8),
+      ...(skillVersion ? { skillVersion } : {}),
+      ...(trace.teacherLessonId ? { teacherLessonId: trace.teacherLessonId } : {}),
+      ...(trace.teacherCommand ? { teacherCommand: trace.teacherCommand } : {}),
+    },
+    ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     model: trace.model ?? null,
     localTextOnly: trace.localTextOnly ?? false,
     fallbackFromLocal: trace.fallbackFromLocal ?? false,
@@ -2084,7 +2148,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       learning: {
         text: trace.requestText,
         appId: learningAppId,
-        verified: outcome === 'verified',
+        verified: eligibleForTraining,
         commands: cliCommands.slice(-4),
         action: learningActionFor(cliCommands.slice(-4)),
       },
@@ -2308,7 +2372,14 @@ function inspectEvidenceSummary(output: string, observationText: string, loose =
 }
 
 type VerifyOutcome =
-  | { kind: 'verified'; summary: string }
+  | {
+      kind: 'verified'
+      summary: string
+      /** 证据来源：teacher-contract-receipt / grounded-inspect / local-model-verify / remote-model-verify。 */
+      evidenceKind?: string
+      /** 证据所在观察 id（追溯「凭什么判成功」）。 */
+      evidenceRef?: string
+    }
   | { kind: 'rejected' }
   | { kind: 'unavailable'; reason: string }
 
@@ -2386,7 +2457,7 @@ async function tryLocalVerify(
     }
     const summary = typeof verdict.summary === 'string' && verdict.summary.trim() ? verdict.summary.trim() : quote
     log.info(`cua local verify hit: ${Math.round(performance.now() - started)}ms ref=${ref}`)
-    return { kind: 'verified', summary }
+    return { kind: 'verified', summary, evidenceKind: 'local-model-verify', evidenceRef: evidence.id }
   } catch (error) {
     log.info(`cua local verify unavailable: ${Math.round(performance.now() - started)}ms ${String(error).slice(0, 120)}`)
     return undefined
@@ -2458,7 +2529,7 @@ async function verifyGoal(
       continue
     }
     const summary = typeof verdict.summary === 'string' && verdict.summary.trim() ? verdict.summary.trim() : quote
-    return { kind: 'verified', summary }
+    return { kind: 'verified', summary, evidenceKind: 'remote-model-verify', evidenceRef: evidence.id }
   }
   return { kind: 'unavailable', reason: lastReason }
 }
@@ -2543,7 +2614,7 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
       markTeacherLessonHit(lesson.id, Boolean(trace.localTextOnly))
       trace.teacherHitMarked = true
       log.info(`cua fast verify hit: app=${app.id} command=${command} kind=write-noarg student=${Boolean(trace.localTextOnly)}`)
-      return { kind: 'verified', summary: receipt.join(' ').slice(0, 200) }
+      return { kind: 'verified', summary: receipt.join(' ').slice(0, 200), evidenceKind: 'teacher-contract-receipt', evidenceRef: finalObs.id }
     }
     if (!sent || !finalObs.text.includes(sent)) return undefined
     const lines = finalObs.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
@@ -2555,7 +2626,7 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
     markTeacherLessonHit(lesson.id, Boolean(trace.localTextOnly))
     trace.teacherHitMarked = true
     log.info(`cua fast verify hit: app=${app.id} command=${command} kind=write student=${Boolean(trace.localTextOnly)}`)
-    return { kind: 'verified', summary: confirmed.slice(0, 200) }
+    return { kind: 'verified', summary: confirmed.slice(0, 200), evidenceKind: 'teacher-contract-receipt', evidenceRef: finalObs.id }
   }
   if (spec.risk !== 'read' && spec.risk !== 'navigate') return undefined
   const body = finalObs.text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(1)
@@ -2566,7 +2637,7 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
     markTeacherLessonHit(lesson.id, Boolean(trace.localTextOnly))
     trace.teacherHitMarked = true
     log.info(`cua fast verify hit: app=${app.id} command=${command} kind=single-line student=${Boolean(trace.localTextOnly)}`)
-    return { kind: 'verified', summary: parsed.header.slice(0, 200) }
+    return { kind: 'verified', summary: parsed.header.slice(0, 200), evidenceKind: 'teacher-contract-receipt', evidenceRef: finalObs.id }
   }
   let summary = parsed.header
   if (command === 'inspect') {
@@ -2578,7 +2649,7 @@ function fastVerifyWindowCli(ticket: Ticket, observations: Observation[], finalR
   markTeacherLessonHit(lesson.id, Boolean(trace.localTextOnly))
   trace.teacherHitMarked = true
   log.info(`cua fast verify hit: app=${app.id} command=${command} kind=${spec.risk} student=${Boolean(trace.localTextOnly)}`)
-  return { kind: 'verified', summary }
+  return { kind: 'verified', summary, evidenceKind: 'teacher-contract-receipt', evidenceRef: finalObs.id }
 }
 
 /**
@@ -2610,7 +2681,7 @@ function fastVerifyGroundedInspect(ticket: Ticket, trace: ExecutionTrace, output
     trace.teacherHitMarked = true
   }
   log.info(`cua fast verify grounded inspect hit: chars=${grounded.length}`)
-  return { kind: 'verified', summary: grounded }
+  return { kind: 'verified', summary: grounded, evidenceKind: 'grounded-inspect', evidenceRef: finalObs.id }
 }
 
 function ensureMux() {
@@ -3288,9 +3359,29 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         markTeacherLessonHit(trace.teacherLessonId, true)
         trace.teacherHitMarked = true
       }
+      const verifiedOk = Boolean(evidence && !hardFailure)
+      // P1 影子：确定性技能契约评估（只记录「本可直达/省去生成」与独立校验，不改变执行路径）。
+      trace.shadowSkill = evaluateSkillShadow({
+        instruction: taskInstruction,
+        appId: trace.windowCliAppId ?? trace.learningAppId,
+        callLog: trace.callLog,
+        observations: trace.observations,
+        verified: verifiedOk,
+      })
+      // P0 证据链：记录本轮「选了什么、执行了什么、凭什么判成功、能否入训」与失败阶段。
+      trace.audit = {
+        verificationAttempted,
+        verifyResult: verifyOutcome.kind,
+        evidenceKind: verifyOutcome.kind === 'verified' ? (verifyOutcome.evidenceKind ?? 'unknown') : 'none',
+        ...(verifyOutcome.kind === 'verified' && verifyOutcome.evidenceRef ? { evidenceRef: verifyOutcome.evidenceRef } : {}),
+        hardFailure: Boolean(hardFailure),
+        ...(hardFailure
+          ? { reason: clipTraceText(String(hardFailure), 120) }
+          : verifyOutcome.kind === 'unavailable' ? { reason: clipTraceText(verifyOutcome.reason, 80) } : {}),
+      }
       // 遥测 outcome 必须与 blocked 判定一致：存在硬失败（工具报错/超时/审批被拒）时即使拿到了
       // 证据也不能记 verified，否则会污染学习正例（实测关闭标签页被拒后误记 verified+read 样本）。
-      reportTelemetry(trace, evidence && !hardFailure ? 'verified' : hardFailure ? 'turn-error' : 'unverified')
+      reportTelemetry(trace, verifiedOk ? 'verified' : hardFailure ? 'turn-error' : 'unverified')
       await syncWindowCliCatalogFromDisk()
     }
     if (ticketOf(sessionId)?.phase === 'stopped' || !ticketOf(sessionId)) return
