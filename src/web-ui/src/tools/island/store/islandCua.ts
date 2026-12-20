@@ -5794,7 +5794,9 @@ async function tryDeclarativeControlSkill(
     prediction,
     skill: dynamicSkill,
   }, {
-    approvalReason: `将执行已学习的声明式操作：${preview}`,
+    approvalReason: resolvedDeclarative.origin === 'transfer'
+      ? `将执行从其它应用迁移的声明式操作：${preview}`
+      : `将执行已学习的声明式操作：${preview}`,
     label: '声明式技能',
     failureLabel: '操作后界面状态已变化',
     snapshot: inspectState,

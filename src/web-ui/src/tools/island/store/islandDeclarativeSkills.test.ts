@@ -15,6 +15,8 @@ import {
   predictDeclarativeComposition,
   predictDeclarativeSkill,
   readDeclarativeSkills,
+  recordDeclarativeOutcomeForSourceLesson,
+  recordDeclarativeSkillOutcome,
   registerDeclarativeCompositionFromSteps,
   registerDeclarativeSkillFromLesson,
   registerTransferredDeclarativeSkill,
@@ -317,6 +319,48 @@ describe('声明式技能跨应用迁移', () => {
       expect(again?.id).toBe(first?.id)
       expect(again?.createdAt).toBe(9000)
       expect(readDeclarativeSkills()).toHaveLength(1)
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
+
+  it('源应用教师卡命中回写不作用于迁移副本：迁移技能只能在目标应用独立验收晋级', () => {
+    const ready = readyReadSkill()
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const source = { ...ready, sourceLessonId: 'lesson-shared' }
+      const transferred = transferDeclarativeSkillToApp(source, edge, 1000).skill as DeclarativeSkill
+      expect(transferred.origin).toBe('transfer')
+      writeDeclarativeSkills([source, transferred])
+      expect(recordDeclarativeOutcomeForSourceLesson('lesson-shared', true, 2000)).toBe(1)
+      const stored = readDeclarativeSkills()
+      expect(stored.find(item => item.id === source.id)).toMatchObject({ runs: 3, independentPass: 3 })
+      expect(stored.find(item => item.id === transferred.id)).toMatchObject({
+        stage: 'shadow',
+        runs: 0,
+        independentPass: 0,
+      })
+      // 目标应用自身执行通过才回写迁移副本，连续两次独立通过后才晋级 ready。
+      recordDeclarativeSkillOutcome(transferred.id, true, 3000)
+      expect(readDeclarativeSkills().find(item => item.id === transferred.id)).toMatchObject({
+        stage: 'shadow',
+        runs: 1,
+        independentPass: 1,
+      })
+      recordDeclarativeSkillOutcome(transferred.id, true, 4000)
+      expect(readDeclarativeSkills().find(item => item.id === transferred.id)).toMatchObject({
+        stage: 'ready',
+        runs: 2,
+        independentPass: 2,
+      })
     } finally {
       if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
       else (globalThis as { localStorage?: unknown }).localStorage = previous

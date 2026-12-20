@@ -674,6 +674,8 @@ export function recordDeclarativeOutcomeForSourceLesson(
   let updated = 0
   for (let i = 0; i < skills.length; i += 1) {
     if (skills[i].sourceLessonId !== sourceLessonId) continue
+    // 迁移副本只能在目标应用经自身执行独立验收晋级；源应用教师卡命中不得回写迁移副本，避免跨应用虚假通过。
+    if (skills[i].origin === 'transfer') continue
     skills[i] = applyDeclarativeOutcome(skills[i], verified, now, reason)
     updated += 1
   }
