@@ -2401,6 +2401,49 @@ fn group_aware_holdout(merged: &[SampleRow], n: usize) -> (Vec<SampleRow>, Vec<S
     (train, holdout)
 }
 
+/// 方案 §5.2 应用隔离：选择带 app_id 样本中样本最多的应用作为留出应用（至少 min_rows 行，
+/// 且排除后训练集仍保留至少 min_train 行；同数按应用名排序稳定）。
+fn select_app_isolation_split(
+    merged: &[SampleRow],
+    min_rows: usize,
+    min_train: usize,
+) -> Option<(String, Vec<SampleRow>, Vec<SampleRow>)> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for row in merged {
+        if let Some(app) = row
+            .extra
+            .get("app_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|app| !app.is_empty())
+        {
+            *counts.entry(app).or_insert(0) += 1;
+        }
+    }
+    let (app, count) = counts
+        .into_iter()
+        .filter(|(_, count)| *count >= min_rows)
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))?;
+    if merged.len() - count < min_train {
+        return None;
+    }
+    let mut train = Vec::new();
+    let mut eval = Vec::new();
+    for row in merged {
+        let row_app = row
+            .extra
+            .get("app_id")
+            .and_then(Value::as_str)
+            .map(str::trim);
+        if row_app == Some(app) {
+            eval.push(row.clone());
+        } else {
+            train.push(row.clone());
+        }
+    }
+    Some((app.to_string(), train, eval))
+}
+
 fn dedup_rows(rows: &[SampleRow]) -> Vec<SampleRow> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -3325,6 +3368,86 @@ fn auto_evolve(args: &Args) -> R<()> {
         }
         break;
     }
+    // 方案 §5.2 应用隔离探针：留出样本最多的应用，排除其样本后重训一个探针候选并在留出应用上评估，
+    // 与生产版本同批对比（只写入 last_app_isolation，不参与安装/晋级）。
+    let mut app_isolation: Option<Value> = None;
+    if !manifest.is_null() {
+        if let Some((excluded_app, app_train, app_eval)) = select_app_isolation_split(&merged, 4, 8)
+        {
+            println!(
+                "auto app isolation probe: excluded={} train={} eval={}",
+                excluded_app,
+                app_train.len(),
+                app_eval.len()
+            );
+            let iso_version = unique_version(&format!("{base_version}-appiso"));
+            match train_candidate(
+                &base,
+                &client,
+                &cache_root,
+                &candidates_root,
+                &iso_version,
+                &app_train,
+            ) {
+                Ok((iso_dest, iso_report)) => {
+                    let mut iso_temps = HashMap::new();
+                    for name in CUA_HEADS {
+                        let t = iso_report["heads"][name]["calibration"]["temperature"]
+                            .as_f64()
+                            .unwrap_or(1.0);
+                        iso_temps.insert(name.to_string(), t);
+                    }
+                    let candidate_eval = evaluate_real_split(
+                        &iso_dest,
+                        &app_eval,
+                        &iso_temps,
+                        &negative_eval,
+                        &client,
+                        &cache_root,
+                    )
+                    .ok()
+                    .flatten();
+                    let production_eval_app = manifest
+                        .get("model_version")
+                        .and_then(|v| v.as_str())
+                        .and_then(|old_version| {
+                            let old_release = models_root.join("jev/releases").join(old_version);
+                            if !old_release.is_dir() {
+                                return None;
+                            }
+                            let mut old_temps = HashMap::new();
+                            for name in CUA_HEADS {
+                                let t = manifest["cua_heads"]["calibration"][name]["temperature"]
+                                    .as_f64()
+                                    .unwrap_or(1.0);
+                                old_temps.insert(name.to_string(), t);
+                            }
+                            evaluate_real_split(
+                                &old_release,
+                                &app_eval,
+                                &old_temps,
+                                &negative_eval,
+                                &client,
+                                &cache_root,
+                            )
+                            .ok()
+                            .flatten()
+                        });
+                    app_isolation = Some(json!({
+                        "excluded_app": excluded_app,
+                        "train_rows": app_train.len(),
+                        "eval_rows": app_eval.len(),
+                        "candidate_version": iso_version,
+                        "candidate": candidate_eval,
+                        "production": production_eval_app,
+                    }));
+                }
+                Err(error) => {
+                    println!("auto app isolation probe skipped: {error}");
+                }
+            }
+        }
+    }
     let version = chosen.version.clone();
     let report = chosen.report.clone();
     {
@@ -3363,6 +3486,9 @@ fn auto_evolve(args: &Args) -> R<()> {
                 });
             }
             obj.insert("last_real_eval".into(), eval_obj);
+        }
+        if let Some(probe) = &app_isolation {
+            obj.insert("last_app_isolation".into(), probe.clone());
         }
         if let Some(installed_version) = &installed {
             obj.insert("installed_version".into(), json!(installed_version));
@@ -3779,6 +3905,44 @@ mod tests {
         assert_eq!(rows[0].extra.get("app_id"), Some(&json!("calc")));
         assert_eq!(rows[1].extra.get("app_id"), Some(&json!("chrome")));
         fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn select_app_isolation_split_holds_out_top_app_without_leaking_into_train() {
+        let make = |text: &str, app: Option<&str>| {
+            let mut extra = BTreeMap::new();
+            if let Some(app) = app {
+                extra.insert("app_id".into(), json!(app));
+            }
+            SampleRow {
+                text: text.into(),
+                extra,
+                ..Default::default()
+            }
+        };
+        let rows = vec![
+            make("c1", Some("chrome")),
+            make("c2", Some("chrome")),
+            make("c3", Some("chrome")),
+            make("c4", Some("chrome")),
+            make("n1", Some("notepad")),
+            make("n2", Some("notepad")),
+            make("n3", Some("notepad")),
+            make("u1", None),
+        ];
+        let (app, train, eval) = select_app_isolation_split(&rows, 4, 4).unwrap();
+        assert_eq!(app, "chrome");
+        assert_eq!(eval.len(), 4);
+        assert_eq!(train.len(), 4);
+        assert!(eval
+            .iter()
+            .all(|row| { row.extra.get("app_id").and_then(Value::as_str) == Some("chrome") }));
+        assert!(train
+            .iter()
+            .all(|row| { row.extra.get("app_id").and_then(Value::as_str) != Some("chrome") }));
+        // 留出应用样本不足，或排除后训练集不足时不做隔离探针。
+        assert!(select_app_isolation_split(&rows, 5, 4).is_none());
+        assert!(select_app_isolation_split(&rows, 4, 5).is_none());
     }
 
     #[test]
