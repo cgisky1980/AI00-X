@@ -5,6 +5,7 @@ import {
   TEACHING_HINT_MIN_REPEATS,
   actionableTeachingGaps,
   applySupervisorRun,
+  applyWarmSessionEvent,
   buildTeachingBriefHint,
   createSupervisorState,
   formatSupervisorAverage,
@@ -21,9 +22,11 @@ import {
   summarizeSupervisorBreakdowns,
   summarizeSupervisorRates,
   summarizeTeachingCost,
+  summarizeWarmSessions,
   supervisorTelemetryPayload,
   type SupervisorRunInput,
   type SupervisorState,
+  type WarmSessionEventType,
 } from './islandCuaSupervisor'
 
 const shadowPass = (at: number): SupervisorRunInput => ({
@@ -1376,6 +1379,54 @@ describe('产品内自我优化监督器', () => {
       toolCallsPerApprovedSkill: null,
       durationMsPerApprovedSkill: null,
     })
+  })
+
+  it('方案 §7 后台预热统计：调度/创建/采用/过期/失败与命中率、平均创建耗时', () => {
+    expect(summarizeWarmSessions(undefined)).toEqual({
+      scheduled: 0,
+      created: 0,
+      adopted: 0,
+      expired: 0,
+      failed: 0,
+      createMs: 0,
+      hitRate: { numerator: 0, denominator: 0, rate: null },
+      avgCreateMs: null,
+    })
+    let state: SupervisorState | undefined
+    const warm = (type: WarmSessionEventType, createMs?: number, at?: number) => {
+      state = applyWarmSessionEvent(state, {
+        type,
+        ...(createMs !== undefined ? { createMs } : {}),
+        ...(at !== undefined ? { at } : {}),
+      })
+    }
+    warm('scheduled', undefined, 1)
+    warm('scheduled', undefined, 2)
+    warm('scheduled', undefined, 3)
+    warm('scheduled', undefined, 4)
+    warm('created', 1000, 5)
+    warm('created', 3000, 6)
+    warm('created', -5, 7) // 非法耗时不计入成本但保留创建计数
+    warm('adopted', undefined, 8)
+    warm('expired', undefined, 9)
+    warm('failed', undefined, 10)
+    const summary = summarizeWarmSessions(state)
+    expect(summary).toEqual({
+      scheduled: 4,
+      created: 3,
+      adopted: 1,
+      expired: 1,
+      failed: 1,
+      createMs: 4000,
+      hitRate: { numerator: 1, denominator: 4, rate: 0.25 },
+      avgCreateMs: 4000 / 3,
+    })
+    expect(formatSupervisorRate(summary.hitRate)).toBe('25% (1/4)')
+    expect(formatSupervisorDuration(summary.avgCreateMs)).toBe('1333ms')
+    // 运行汇总保留预热统计，遥测 payload 带 warm 摘要。
+    const run = applySupervisorRun(state, { outcome: 'verified', failureStage: 'none', at: 11 })
+    expect(summarizeWarmSessions(run.state).scheduled).toBe(4)
+    expect(supervisorTelemetryPayload(run).warm).toMatchObject({ scheduled: 4, adopted: 1 })
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

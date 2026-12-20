@@ -62,7 +62,7 @@ import {
 import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
-import { formatSupervisorAverage, formatSupervisorDuration, formatSupervisorRate, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorLatency, summarizeSupervisorRates, summarizeTeachingCost, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
+import { formatSupervisorAverage, formatSupervisorDuration, formatSupervisorRate, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorLatency, summarizeSupervisorRates, summarizeTeachingCost, summarizeWarmSessions, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
 import { readDeclarativeSkills, summarizeDeclarativeCapability, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
 import type { TeacherLesson } from '../../../tools/island/store/islandCua';
 import { syncWindowCliOverrides, type WindowCliAppInfo } from '../../../tools/island/store/windowCliCatalog';
@@ -1138,6 +1138,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const supervisorTeachingCost = supervisor
     ? summarizeTeachingCost(supervisor, supervisorReadySkills + declarativeCapability.byStage.ready)
     : null;
+  const supervisorWarm = supervisor ? summarizeWarmSessions(supervisor) : null;
   const supervisorBreakdowns = supervisor ? summarizeSupervisorBreakdowns(supervisor) : null;
   return (
     <ConfigPageLayout className="ai00-x-island-assistant-config ai00-x-island-assistant-config--diagnostics">
@@ -1292,6 +1293,21 @@ export const IslandDiagnosticsPage: React.FC = () => {
                       approved: supervisorTeachingCost.approvedSkills,
                       perSkillCalls: formatSupervisorAverage(supervisorTeachingCost.toolCallsPerApprovedSkill),
                       perSkillMs: formatSupervisorDuration(supervisorTeachingCost.durationMsPerApprovedSkill),
+                    })}
+                  </span>
+                </ConfigPageRow>
+              )}
+              {supervisorWarm && supervisorWarm.scheduled > 0 && (
+                <ConfigPageRow label={t('islandDiagnostics.supervisor.warmSessions')} align="center">
+                  <span className="ai00-x-island-assistant-config__mono">
+                    {t('islandDiagnostics.supervisor.warmSessionsStats', {
+                      scheduled: supervisorWarm.scheduled,
+                      created: supervisorWarm.created,
+                      adopted: supervisorWarm.adopted,
+                      expired: supervisorWarm.expired,
+                      failed: supervisorWarm.failed,
+                      hitRate: formatSupervisorRate(supervisorWarm.hitRate),
+                      avgCreateMs: formatSupervisorDuration(supervisorWarm.avgCreateMs),
                     })}
                   </span>
                 </ConfigPageRow>

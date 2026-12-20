@@ -80,7 +80,23 @@ export interface EvidenceSupervisorTotals {
   latency: SupervisorLatencySamples
   /** 平均教学成本（方案 §7，无价格口径）：教学/修补轮次的调用量、时长与其中含远端的轮次数。 */
   teachingCost: TeachingCostTotals
+  /** 后台预热会话（方案 §7）：调度/创建/采用/过期/失败计数与后台创建耗时成本。 */
+  warm: WarmSessionTotals
   lastRunAt: number
+}
+
+export interface WarmSessionTotals {
+  /** 调度后台预热的次数（同一 key 已有预热不重复调度）。 */
+  scheduled: number
+  /** 预热会话成功创建完成的次数与累计创建耗时（后台成本，毫秒）。 */
+  created: number
+  createMs: number
+  /** 被后续任务成功采用的次数（命中）。 */
+  adopted: number
+  /** 超过 TTL 过期失效并被取消的次数（闲置资源）。 */
+  expired: number
+  /** 预热创建失败或取用等待失败的次数。 */
+  failed: number
 }
 
 export interface TeachingCostTotals {
@@ -267,6 +283,7 @@ export function createSupervisorState(): SupervisorState {
       acceptanceAudit: { audited: 0, wrong: 0, byRisk: {} },
       latency: { wallMs: [], activeMs: [], approvalWaitMs: [] },
       teachingCost: { runs: 0, toolCalls: 0, totalMs: 0, remoteRuns: 0 },
+      warm: { scheduled: 0, created: 0, createMs: 0, adopted: 0, expired: 0, failed: 0 },
       lastRunAt: 0,
     },
     teaching: {},
@@ -386,6 +403,14 @@ export function applySupervisorRun(
         toolCalls: base.totals.teachingCost?.toolCalls ?? 0,
         totalMs: base.totals.teachingCost?.totalMs ?? 0,
         remoteRuns: base.totals.teachingCost?.remoteRuns ?? 0,
+      },
+      warm: {
+        scheduled: base.totals.warm?.scheduled ?? 0,
+        created: base.totals.warm?.created ?? 0,
+        createMs: base.totals.warm?.createMs ?? 0,
+        adopted: base.totals.warm?.adopted ?? 0,
+        expired: base.totals.warm?.expired ?? 0,
+        failed: base.totals.warm?.failed ?? 0,
       },
     },
     teaching: { ...(base.teaching ?? {}) },
@@ -973,6 +998,85 @@ export function summarizeTeachingCost(
   }
 }
 
+export interface WarmSessionSummary {
+  scheduled: number
+  created: number
+  adopted: number
+  expired: number
+  failed: number
+  createMs: number
+  /** 预热命中率：被后续任务采用的次数 / 调度次数（无调度为 null）。 */
+  hitRate: SupervisorMetricRatio
+  /** 预热平均后台创建耗时（无成功创建为 null）。 */
+  avgCreateMs: number | null
+}
+
+/** 方案 §7 后台预热会话统计：命中率、失效次数、闲置资源与后台创建成本。 */
+export function summarizeWarmSessions(state: SupervisorState | undefined): WarmSessionSummary {
+  const warm = state?.totals?.warm
+  const scheduled = warm?.scheduled ?? 0
+  const created = warm?.created ?? 0
+  const adopted = warm?.adopted ?? 0
+  const createMs = warm?.createMs ?? 0
+  return {
+    scheduled,
+    created,
+    adopted,
+    expired: warm?.expired ?? 0,
+    failed: warm?.failed ?? 0,
+    createMs,
+    hitRate: { numerator: adopted, denominator: scheduled, rate: scheduled > 0 ? adopted / scheduled : null },
+    avgCreateMs: created > 0 ? createMs / created : null,
+  }
+}
+
+export type WarmSessionEventType = 'scheduled' | 'created' | 'adopted' | 'expired' | 'failed'
+
+/** 应用一次后台预热会话事件到监督器状态（纯函数）：跨运行累计预热命中率/失效/闲置成本。 */
+export function applyWarmSessionEvent(
+  previous: SupervisorState | undefined,
+  event: { type: WarmSessionEventType; createMs?: number; at?: number },
+): SupervisorState {
+  const base = previous && previous.version === SUPERVISOR_VERSION ? previous : createSupervisorState()
+  const at = event.at ?? Date.now()
+  const warm: WarmSessionTotals = {
+    scheduled: base.totals.warm?.scheduled ?? 0,
+    created: base.totals.warm?.created ?? 0,
+    createMs: base.totals.warm?.createMs ?? 0,
+    adopted: base.totals.warm?.adopted ?? 0,
+    expired: base.totals.warm?.expired ?? 0,
+    failed: base.totals.warm?.failed ?? 0,
+  }
+  if (event.type === 'scheduled') warm.scheduled += 1
+  else if (event.type === 'created') {
+    warm.created += 1
+    if (typeof event.createMs === 'number' && Number.isFinite(event.createMs) && event.createMs > 0) {
+      warm.createMs += Math.round(event.createMs)
+    }
+  } else if (event.type === 'adopted') warm.adopted += 1
+  else if (event.type === 'expired') warm.expired += 1
+  else if (event.type === 'failed') warm.failed += 1
+  return {
+    ...base,
+    totals: { ...base.totals, warm },
+    updatedAt: at,
+  }
+}
+
+/** 持久化记录一次后台预热会话事件（失败静默，不阻断预热流程）。 */
+export function recordWarmSessionEvent(type: WarmSessionEventType, createMs?: number, at = Date.now()): void {
+  try {
+    const state = applyWarmSessionEvent(readSupervisorState(), {
+      type,
+      ...(createMs !== undefined ? { createMs } : {}),
+      at,
+    })
+    writeSupervisorState(state)
+  } catch {
+    // 监督器预热统计失败不影响预热流程。
+  }
+}
+
 /** 生成可落遥测的紧凑摘要（不包含用户文本/参数，只含计数与阶段）。 */
 export function summarizeSupervisor(state: SupervisorState): SupervisorTelemetrySummary {
   const skills: SupervisorTelemetrySummary['skills'] = {}
@@ -1031,6 +1135,7 @@ export function supervisorTelemetryPayload(update: SupervisorUpdate): Record<str
     acceptanceAudit: summarizeAcceptanceAudit(update.state),
     latency: summarizeSupervisorLatency(update.state),
     teachingCost: summarizeTeachingCost(update.state),
+    warm: summarizeWarmSessions(update.state),
   }
 }
 
@@ -1263,6 +1368,15 @@ export function readSupervisorState(): SupervisorState | undefined {
       toolCalls: teachingCost?.toolCalls ?? 0,
       totalMs: teachingCost?.totalMs ?? 0,
       remoteRuns: teachingCost?.remoteRuns ?? 0,
+    }
+    const warm = parsed.totals.warm
+    parsed.totals.warm = {
+      scheduled: warm?.scheduled ?? 0,
+      created: warm?.created ?? 0,
+      createMs: warm?.createMs ?? 0,
+      adopted: warm?.adopted ?? 0,
+      expired: warm?.expired ?? 0,
+      failed: warm?.failed ?? 0,
     }
     return parsed
   } catch {

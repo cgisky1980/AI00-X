@@ -52,8 +52,8 @@ import {
 } from './islandCuaSkills'
 import {
   actionableTeachingGaps, applySupervisorRun, buildTeachingBriefHint, markRepairOutcome, markTeachingAttempt,
-  readSupervisorState, recordSkillAdapterFailure, shouldEmitSupervisorTelemetry, skillKey, supervisorTelemetryPayload,
-  writeSupervisorState, type SupervisorRunInput,
+  readSupervisorState, recordSkillAdapterFailure, recordWarmSessionEvent, shouldEmitSupervisorTelemetry, skillKey,
+  supervisorTelemetryPayload, writeSupervisorState, type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
   bindDeclarativeSlots, blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable,
@@ -199,13 +199,20 @@ async function buildWarmCuaSession(preset: string, model?: string): Promise<{ se
 function scheduleWarmCuaSession(preset: string, model?: string) {
   const key = warmCuaKey(preset, model)
   if (warmCuaSessions.has(key)) return
-  const promise = buildWarmCuaSession(preset, model).catch(error => {
+  const startedAt = Date.now()
+  recordWarmSessionEvent('scheduled', undefined, startedAt)
+  const promise = buildWarmCuaSession(preset, model).then(warm => {
+    // 方案 §7 后台预热成本：只统计成功创建的后台耗时；创建失败/过期由 failed/expired 计数。
+    recordWarmSessionEvent('created', Date.now() - startedAt)
+    return warm
+  }).catch(error => {
     warmCuaSessions.delete(key)
+    recordWarmSessionEvent('failed')
     throw error
   })
   // 预热失败只影响下一轮是否免等待，不能冒成未处理拒绝。
   promise.catch(() => undefined)
-  warmCuaSessions.set(key, { createdAt: Date.now(), promise })
+  warmCuaSessions.set(key, { createdAt: startedAt, promise })
 }
 
 let warmOnOpenPending = false
@@ -232,7 +239,8 @@ function takeWarmCuaSession(preset: string, model?: string): Promise<{ sessionId
   if (!entry) return undefined
   warmCuaSessions.delete(key)
   if (Date.now() - entry.createdAt > WARM_CUA_TTL_MS) {
-    // 过期的空白预热会话顺手取消，避免长期残留在引擎会话列表里。
+    // 过期的空白预热会话顺手取消，避免长期残留在引擎会话列表里（计入闲置失效）。
+    recordWarmSessionEvent('expired')
     void entry.promise.then(warm => dshSession.cancel(warm.sessionId)).catch(() => undefined)
     return undefined
   }
@@ -6653,8 +6661,10 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
         projectDir = warm.cwd
         sessionDir = warm.cwd
         warmedSession = true
+        recordWarmSessionEvent('adopted')
         log.info(`cua run ${ticketId} adopted warm session ${warm.sessionId} (${Math.round(performance.now() - createStarted)}ms)`)
       } catch (error) {
+        recordWarmSessionEvent('failed')
         log.info(`cua run ${ticketId} warm session unavailable: ${String(error)}`)
         // 等不到预热会话时改走冷启动创建；原本仍在进行的预热若稍后创建成功，
         // 立刻取消回收，避免空白会话残留并和本轮补建的预热叠加。
