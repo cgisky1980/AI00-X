@@ -62,7 +62,7 @@ import {
 import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
-import { formatSupervisorRate, readSupervisorState, summarizeSupervisorRates, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
+import { formatSupervisorRate, readSupervisorState, summarizeSupervisorBreakdowns, summarizeSupervisorRates, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
 import { readDeclarativeSkills, summarizeDeclarativeCapability, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
 import { syncWindowCliOverrides, type WindowCliAppInfo } from '../../../tools/island/store/windowCliCatalog';
 import type { SpeakerInfo } from '../../../tools/vrm/types';
@@ -1121,6 +1121,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
     : [];
   const declarativeCapability = summarizeDeclarativeCapability(declarativeSkills);
   const supervisorRates = supervisor ? summarizeSupervisorRates(supervisor) : null;
+  const supervisorBreakdowns = supervisor ? summarizeSupervisorBreakdowns(supervisor) : null;
   return (
     <ConfigPageLayout className="ai00-x-island-assistant-config ai00-x-island-assistant-config--diagnostics">
       <ConfigPageHeader
@@ -1240,6 +1241,18 @@ export const IslandDiagnosticsPage: React.FC = () => {
                   </span>
                 </ConfigPageRow>
               )}
+              {supervisorBreakdowns && (
+                ['versions', 'apps', 'actions'] as const
+              ).flatMap(kind => supervisorBreakdowns[kind].map(row => (
+                <ConfigPageRow key={`${kind}:${row.key}`} label={`${t(`islandDiagnostics.supervisor.${kind}`)} · ${row.key}`}>
+                  <span className="ai00-x-island-assistant-config__mono">
+                    {t('islandDiagnostics.supervisor.breakdownStats', { runs: row.runs, verified: row.verified })}
+                    {row.eligibleForTraining !== undefined
+                      ? ` · ${t('islandDiagnostics.supervisor.eligible', { eligible: row.eligibleForTraining })}`
+                      : ''}
+                  </span>
+                </ConfigPageRow>
+              )))}
               {(supervisor.totals.teachingHints?.runs ?? 0) > 0 && (
                 <ConfigPageRow label={t('islandDiagnostics.supervisor.teachingHints')} align="center">
                   <span className="ai00-x-island-assistant-config__mono">

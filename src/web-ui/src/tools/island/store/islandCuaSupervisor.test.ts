@@ -13,6 +13,7 @@ import {
   shouldEmitSupervisorTelemetry,
   skillKey,
   summarizeSupervisor,
+  summarizeSupervisorBreakdowns,
   summarizeSupervisorRates,
   supervisorTelemetryPayload,
   type SupervisorRunInput,
@@ -1092,6 +1093,45 @@ describe('产品内自我优化监督器', () => {
     })
     expect(formatSupervisorRate(rates.endToEndSuccess)).toBe('75% (3/4)')
     expect(supervisorTelemetryPayload(last)).toMatchObject({ rates })
+  })
+
+  it('方案 §7 拆分口径：按版本/应用/动作汇总运行与验证通过并降序截断', () => {
+    expect(summarizeSupervisorBreakdowns(undefined)).toEqual({ versions: [], apps: [], actions: [] })
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      state = applySupervisorRun(state, input).state
+    }
+    const base: SupervisorRunInput = {
+      outcome: 'verified',
+      evidenceKind: 'teacher-contract-receipt',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      at: 1,
+    }
+    run({ ...base, appId: 'chrome', action: 'read', jevVersion: 'jev-zh-01b-r41', at: 1 })
+    run({ ...base, appId: 'chrome', action: 'read', jevVersion: 'jev-zh-01b-r41', at: 2 })
+    run({ ...base, appId: 'chrome', action: 'control', jevVersion: 'jev-zh-01b-r41', at: 3 })
+    run({ ...base, outcome: 'unverified', eligibleForTraining: false, appId: 'notepad', action: 'write', jevVersion: 'jev-zh-01b-r40', at: 4 })
+    run({ ...base, outcome: 'unverified', eligibleForTraining: false, appId: 'notepad', action: 'write', at: 5 })
+    const all = summarizeSupervisorBreakdowns(state)
+    expect(all.versions[0]).toMatchObject({ key: 'jev-zh-01b-r41', runs: 3, verified: 3, eligibleForTraining: 3 })
+    expect(all.versions).toHaveLength(3)
+    expect(all.apps.map(row => [row.key, row.runs, row.verified])).toEqual([
+      ['chrome', 3, 3],
+      ['notepad', 2, 0],
+    ])
+    expect(all.apps[0].eligibleForTraining).toBe(3)
+    expect(all.apps[1].eligibleForTraining).toBe(0)
+    // 按运行数降序、同运行数按验证通过降序：read(2,2) → write(2,0) → control(1,1)。
+    expect(all.actions.map(row => [row.key, row.runs, row.verified])).toEqual([
+      ['read', 2, 2],
+      ['write', 2, 0],
+      ['control', 1, 1],
+    ])
+    // actions 无 eligibleForTraining 字段（仅有 runs/verified）。
+    expect(all.actions[0].eligibleForTraining).toBeUndefined()
+    // limit 截断。
+    expect(summarizeSupervisorBreakdowns(state, 1).apps.map(row => row.key)).toEqual(['chrome'])
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

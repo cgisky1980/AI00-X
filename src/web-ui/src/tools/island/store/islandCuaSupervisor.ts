@@ -645,6 +645,44 @@ export function summarizeSupervisorRates(state: SupervisorState | undefined): Su
   }
 }
 
+export interface SupervisorBreakdownRow {
+  key: string
+  runs: number
+  verified: number
+  eligibleForTraining?: number
+}
+
+export interface SupervisorBreakdowns {
+  versions: SupervisorBreakdownRow[]
+  apps: SupervisorBreakdownRow[]
+  actions: SupervisorBreakdownRow[]
+}
+
+/** 方案 §7 拆分口径：按版本包 / 应用 / 动作汇总运行与验证通过（按运行数降序取前 limit）。 */
+export function summarizeSupervisorBreakdowns(
+  state: SupervisorState | undefined,
+  limit = 3,
+): SupervisorBreakdowns {
+  const totals = state?.totals
+  const rows = (
+    map: Record<string, { runs: number; verified: number; eligibleForTraining?: number }> | undefined,
+  ): SupervisorBreakdownRow[] =>
+    Object.entries(map ?? {})
+      .map(([key, value]) => ({
+        key,
+        runs: value?.runs ?? 0,
+        verified: value?.verified ?? 0,
+        ...(typeof value?.eligibleForTraining === 'number' ? { eligibleForTraining: value.eligibleForTraining } : {}),
+      }))
+      .sort((a, b) => b.runs - a.runs || b.verified - a.verified || a.key.localeCompare(b.key))
+      .slice(0, Math.max(0, limit))
+  return {
+    versions: rows(totals?.versions),
+    apps: rows(totals?.apps),
+    actions: rows(totals?.actions),
+  }
+}
+
 /** 比例格式化：百分比 + 分子/分母（空分母显示 — (0/0)）。 */
 export function formatSupervisorRate(ratio: SupervisorMetricRatio): string {
   const percent = ratio.rate === null ? '—' : `${Math.round(ratio.rate * 100)}%`
