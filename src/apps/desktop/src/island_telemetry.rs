@@ -20,29 +20,166 @@ pub fn telemetry_path() -> PathBuf {
         .join("island_cua_telemetry.ndjson")
 }
 
+fn append_telemetry_record(record: Value) -> Result<(), String> {
+    let path = telemetry_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create telemetry dir: {e}"))?;
+    }
+    let mut line = serde_json::to_string(&record).map_err(|e| format!("serialize record: {e}"))?;
+    line.push('\n');
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("open telemetry file: {e}"))?;
+    file.write_all(line.as_bytes())
+        .map_err(|e| format!("append telemetry: {e}"))?;
+    log::debug!("[island-cua] telemetry appended to {}", path.display());
+    Ok(())
+}
+
 /// 追加一条遥测记录（单行 JSON）。写失败只告警，不阻断前端流程。
 #[tauri::command]
 pub async fn island_cua_telemetry(record: Value) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || append_telemetry_record(record))
+        .await
+        .map_err(|error| format!("island telemetry task failed: {error}"))?
+}
+
+/// 列出近期可入训的 CUA 学习样本（只读、文本截断 120 字），已撤销任务不再返回。
+#[tauri::command]
+pub async fn island_cua_recent_samples(limit: Option<usize>) -> Result<serde_json::Value, String> {
     tokio::task::spawn_blocking(move || {
         let path = telemetry_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("create telemetry dir: {e}"))?;
+        let max = limit.unwrap_or(10).clamp(1, 50);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Ok(serde_json::json!({"samples": [], "revoked": 0}));
+        };
+        let mut revoked = std::collections::HashSet::new();
+        let mut rows: Vec<Value> = Vec::new();
+        for line in text.lines() {
+            let Ok(record) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
+            if record.get("kind").and_then(Value::as_str) == Some("correction")
+                && record.get("action").and_then(Value::as_str) == Some("revoke")
+            {
+                if let Some(id) = record
+                    .get("taskId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                {
+                    revoked.insert(id.to_string());
+                }
+                continue;
+            }
+            if record.get("eligibleForTraining").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let Some(learn) = record.get("learning").and_then(Value::as_object) else {
+                continue;
+            };
+            let text = learn
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let task_id = record
+                .get("taskId")
+                .or_else(|| record.get("ticketId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .unwrap_or("")
+                .to_string();
+            if text.is_empty() || task_id.is_empty() || revoked.contains(&task_id) {
+                continue;
+            }
+            let skill = record
+                .get("directSkill")
+                .and_then(|value| value.get("skillId"))
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    record
+                        .get("shadow")
+                        .and_then(|value| value.get("skillId"))
+                        .and_then(Value::as_str)
+                })
+                .or_else(|| {
+                    record
+                        .get("directLesson")
+                        .and_then(|value| value.get("command"))
+                        .and_then(Value::as_str)
+                });
+            rows.push(serde_json::json!({
+                "taskId": task_id,
+                "at": record.get("at").cloned().unwrap_or(Value::Null),
+                "text": text.chars().take(120).collect::<String>(),
+                "appId": learn.get("appId").and_then(Value::as_str).unwrap_or("unknown"),
+                "action": learn.get("action").and_then(Value::as_str).unwrap_or("unknown"),
+                "skillId": skill,
+                "jevVersion": record.get("jevVersion").and_then(Value::as_str),
+            }));
         }
-        let mut line =
-            serde_json::to_string(&record).map_err(|e| format!("serialize record: {e}"))?;
-        line.push('\n');
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|e| format!("open telemetry file: {e}"))?;
-        file.write_all(line.as_bytes())
-            .map_err(|e| format!("append telemetry: {e}"))?;
-        log::debug!("[island-cua] telemetry appended to {}", path.display());
-        Ok::<(), String>(())
+        let mut seen = std::collections::HashSet::new();
+        let mut recent = Vec::new();
+        for row in rows.into_iter().rev() {
+            let id = row
+                .get("taskId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if seen.insert(id) {
+                recent.push(row);
+                if recent.len() >= max {
+                    break;
+                }
+            }
+        }
+        recent.reverse();
+        Ok(serde_json::json!({"samples": recent, "revoked": revoked.len()}))
     })
     .await
-    .map_err(|error| format!("island telemetry task failed: {error}"))?
+    .map_err(|error| format!("recent samples task failed: {error}"))?
+}
+
+/// 用户纠错：按原任务 ID 撤销样本（追加 correction/revoke 遥测，后续自动进化加载样本时排除该任务）。
+#[tauri::command]
+pub async fn island_cua_revoke_sample(
+    task_id: String,
+    reason: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let trimmed = task_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("invalid task id".to_string());
+    }
+    let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let reason = reason
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(120)
+        .collect::<String>();
+    let reason = if reason.is_empty() {
+        "user-correction".to_string()
+    } else {
+        reason
+    };
+    let record = serde_json::json!({
+        "at": at,
+        "kind": "correction",
+        "action": "revoke",
+        "taskId": trimmed,
+        "reason": reason,
+        "source": "product"
+    });
+    let task_id_out = trimmed.to_string();
+    tokio::task::spawn_blocking(move || append_telemetry_record(record))
+        .await
+        .map_err(|error| format!("revoke sample task failed: {error}"))??;
+    Ok(serde_json::json!({"ok": true, "taskId": task_id_out, "at": at}))
 }
 
 /// 产品内自动进化（Rust `jev-evolve` 训练器）：由灵动岛监督器在后台按需触发。

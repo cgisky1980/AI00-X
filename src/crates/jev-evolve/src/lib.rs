@@ -1997,6 +1997,34 @@ fn training_sample_eligible(record: &Value, learn: &Map<String, Value>) -> bool 
     true
 }
 
+/// 用户纠错/撤销记录：遥测中 `kind=correction, action=revoke` 的 taskId 集合。
+/// 被撤销任务的样本不再进入训练池，也不参与派生评估。
+fn revoked_task_ids(path: &Path) -> HashSet<String> {
+    let mut revoked = HashSet::new();
+    let Ok(text) = fs::read_to_string(path) else {
+        return revoked;
+    };
+    for line in text.lines() {
+        let Ok(record) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        if record.get("kind").and_then(Value::as_str) != Some("correction")
+            || record.get("action").and_then(Value::as_str) != Some("revoke")
+        {
+            continue;
+        }
+        if let Some(task) = record
+            .get("taskId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            revoked.insert(task.to_string());
+        }
+    }
+    revoked
+}
+
 fn telemetry_examples(path: &Path) -> Vec<SampleRow> {
     let mut rows = Vec::new();
     if !path.is_file() {
@@ -2005,6 +2033,7 @@ fn telemetry_examples(path: &Path) -> Vec<SampleRow> {
     let Ok(text) = fs::read_to_string(path) else {
         return rows;
     };
+    let revoked = revoked_task_ids(path);
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -2013,6 +2042,15 @@ fn telemetry_examples(path: &Path) -> Vec<SampleRow> {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if ["taskId", "ticketId"].iter().any(|key| {
+            record
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .is_some_and(|id| revoked.contains(id))
+        }) {
+            continue;
+        }
         let Some(learn) = record.get("learning").and_then(|v| v.as_object()) else {
             continue;
         };
@@ -2757,16 +2795,31 @@ fn auto_evolve(args: &Args) -> R<()> {
     if args.episodes.is_some() {
         println!("episodes input ignored in this Rust build (not provided)");
     }
+    let revoked = if telemetry.is_file() {
+        revoked_task_ids(&telemetry)
+    } else {
+        HashSet::new()
+    };
     if telemetry.is_file() {
         fresh_rows.extend(telemetry_examples(&telemetry));
     } else {
         println!("auto: telemetry not found: {}", telemetry.display());
     }
+    let revoked_prefixes: Vec<String> = revoked
+        .iter()
+        .map(|id| format!("telemetry-{}", id.chars().take(8).collect::<String>()))
+        .collect();
     let previous_rows = if samples_file.is_file() {
         read_jsonl_value(&samples_file)?
             .into_iter()
             .filter_map(|v| serde_json::from_value::<SampleRow>(v).ok())
             .filter(|r| !r.text.trim().is_empty())
+            .filter(|r| {
+                !(r.source.as_deref() == Some("telemetry")
+                    && r.group
+                        .as_deref()
+                        .is_some_and(|group| revoked_prefixes.iter().any(|prefix| group == prefix)))
+            })
             .collect::<Vec<_>>()
     } else {
         Vec::new()
@@ -2798,6 +2851,18 @@ fn auto_evolve(args: &Args) -> R<()> {
     } else {
         json!({})
     };
+    let revoked_hash = if revoked.is_empty() {
+        String::new()
+    } else {
+        let mut ids: Vec<&str> = revoked.iter().map(String::as_str).collect();
+        ids.sort_unstable();
+        sha256_str(&ids.join("\n"))
+    };
+    let revocation_changed = !revoked_hash.is_empty()
+        && state
+            .get("applied_revocation_sha256")
+            .and_then(Value::as_str)
+            != Some(revoked_hash.as_str());
     let trained_count = state_i64(&state, "trained_sample_count")
         .max(0)
         .min(merged.len() as i64) as usize;
@@ -2819,7 +2884,7 @@ fn auto_evolve(args: &Args) -> R<()> {
         new_count,
         args.min_new
     );
-    if new_count < args.min_new && !args.force {
+    if new_count < args.min_new && !args.force && !revocation_changed {
         let skipped = format!(
             "new={} < min_new={} (total={}, trained={})",
             new_count,
@@ -3134,6 +3199,9 @@ fn auto_evolve(args: &Args) -> R<()> {
         let obj = state.as_object_mut().ok_or("state root not object")?;
         obj.insert("last_trained".into(), json!(now));
         obj.remove("last_skipped");
+        if !revoked_hash.is_empty() {
+            obj.insert("applied_revocation_sha256".into(), json!(revoked_hash));
+        }
         obj.insert("last_version".into(), json!(version));
         obj.insert("last_gates".into(), report["gates"].clone());
         obj.insert("trained_sample_count".into(), json!(merged.len()));
@@ -3547,6 +3615,23 @@ mod tests {
                     "action": "read"
                 }
             }),
+            json!({
+                "outcome": "verified",
+                "eligibleForTraining": true,
+                "goalStatus": "pass",
+                "userFeedback": "none",
+                "evidenceKind": "deterministic-skill-receipt",
+                "taskId": "task-revoked",
+                "ticketId": "task-revoked",
+                "learning": {
+                    "text": "被撤销样本",
+                    "appId": "notepad-type-last",
+                    "verified": true,
+                    "commands": ["input-text"],
+                    "action": "write"
+                }
+            }),
+            json!({"at": "2026-12-20T12:00:00Z", "kind": "correction", "action": "revoke", "taskId": "task-revoked", "reason": "user-correction"}),
         ];
         let body = lines
             .iter()

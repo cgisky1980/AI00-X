@@ -937,6 +937,16 @@ interface JevStatus {
 
 type Availability = 'checking' | 'available' | 'unavailable';
 
+interface CuaLearningSample {
+  taskId: string;
+  at?: string | null;
+  text: string;
+  appId: string;
+  action: string;
+  skillId?: string | null;
+  jevVersion?: string | null;
+}
+
 export const IslandDiagnosticsPage: React.FC = () => {
   const { t } = useTranslation('settings');
   const [jev, setJev] = useState<JevStatus | null>(null);
@@ -949,12 +959,24 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const [rollbackConfirm, setRollbackConfirm] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
   const [rollbackResult, setRollbackResult] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [samples, setSamples] = useState<CuaLearningSample[]>([]);
+  const [revokeConfirmTaskId, setRevokeConfirmTaskId] = useState<string>();
+  const [revokeBusyTaskId, setRevokeBusyTaskId] = useState<string>();
+  const [sampleNote, setSampleNote] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
     setIntents(readIslandDiagnostics());
     setContextLog(readContextLog());
     setSupervisor(readSupervisorState() ?? null);
+    try {
+      const result = isTauri()
+        ? await invoke<{ samples?: CuaLearningSample[] }>('island_cua_recent_samples', { limit: 8 })
+        : { samples: [] };
+      setSamples(Array.isArray(result?.samples) ? result.samples : []);
+    } catch {
+      setSamples([]);
+    }
 
     try {
       setJev(isTauri() ? await invoke<JevStatus>('jev_status') : null);
@@ -1009,6 +1031,26 @@ export const IslandDiagnosticsPage: React.FC = () => {
       setRollbackResult({ type: 'error', text: t('islandDiagnostics.jev.rollbackFailed', { error: String(error) }) });
     } finally {
       setRollingBack(false);
+    }
+  };
+
+  const handleRevokeSample = async (taskId: string) => {
+    if (revokeConfirmTaskId !== taskId) {
+      setRevokeConfirmTaskId(taskId);
+      return;
+    }
+    if (!isTauri() || revokeBusyTaskId) return;
+    setRevokeBusyTaskId(taskId);
+    setSampleNote(null);
+    try {
+      await invoke('island_cua_revoke_sample', { taskId, reason: 'user-correction' });
+      setRevokeConfirmTaskId(undefined);
+      setSampleNote({ type: 'success', text: t('islandDiagnostics.samples.revoked', { taskId: taskId.slice(0, 8) }) });
+      await refresh();
+    } catch (error) {
+      setSampleNote({ type: 'error', text: t('islandDiagnostics.samples.revokeFailed', { error: String(error) }) });
+    } finally {
+      setRevokeBusyTaskId(undefined);
     }
   };
 
@@ -1159,6 +1201,40 @@ export const IslandDiagnosticsPage: React.FC = () => {
               ))}
             </>
           )}
+        </ConfigPageSection>
+
+        <ConfigPageSection
+          title={t('islandDiagnostics.samples.title')}
+          description={t('islandDiagnostics.samples.description')}
+        >
+          {sampleNote && <Alert type={sampleNote.type} message={sampleNote.text} />}
+          {samples.length === 0 ? (
+            <div className="ai00-x-island-assistant-config__empty">{t('islandDiagnostics.samples.empty')}</div>
+          ) : samples.map(sample => (
+            <ConfigPageRow
+              key={sample.taskId}
+              label={`${sample.appId} · ${sample.action}${sample.skillId ? ` · ${sample.skillId}` : ''}`}
+            >
+              <div className="ai00-x-island-assistant-config__inline">
+                <span className="ai00-x-island-assistant-config__mono">{sample.text}</span>
+                <Button
+                  variant={revokeConfirmTaskId === sample.taskId ? 'danger' : 'secondary'}
+                  size="small"
+                  disabled={revokeBusyTaskId === sample.taskId}
+                  onClick={() => void handleRevokeSample(sample.taskId)}
+                >
+                  {revokeConfirmTaskId === sample.taskId
+                    ? t('islandDiagnostics.samples.confirmRevoke')
+                    : t('islandDiagnostics.samples.revoke')}
+                </Button>
+                {revokeConfirmTaskId === sample.taskId && (
+                  <Button variant="ghost" size="small" onClick={() => setRevokeConfirmTaskId(undefined)}>
+                    {t('islandDiagnostics.samples.cancel')}
+                  </Button>
+                )}
+              </div>
+            </ConfigPageRow>
+          ))}
         </ConfigPageSection>
 
         <ConfigPageSection title={t('islandDiagnostics.tts.title')} description={t('islandDiagnostics.tts.description')}>

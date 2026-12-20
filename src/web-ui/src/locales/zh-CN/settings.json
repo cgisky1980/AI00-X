@@ -284,6 +284,16 @@
         "paused": "已暂停"
       }
     },
+    "samples": {
+      "title": "可撤销学习样本",
+      "description": "近期通过独立验证、仍会进入 JEV 训练池的界面操作样本；撤销后自动进化将排除该任务并触发重新训练。",
+      "empty": "暂无可撤销的学习样本",
+      "revoke": "撤销样本",
+      "confirmRevoke": "确认撤销",
+      "cancel": "取消",
+      "revoked": "已撤销任务 {{taskId}} 的样本，下次自动进化将排除它",
+      "revokeFailed": "撤销失败：{{error}}"
+    },
     "tts": {
       "title": "语音合成（TTS）",
       "description": "能读取到音色列表即视为可用。",

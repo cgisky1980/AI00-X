@@ -284,6 +284,16 @@
         "paused": "Paused"
       }
     },
+    "samples": {
+      "title": "Revocable learning samples",
+      "description": "Recent independently verified CUA samples still eligible for JEV training. Revoking a task excludes it from future evolution and triggers retraining.",
+      "empty": "No revocable learning samples yet",
+      "revoke": "Revoke sample",
+      "confirmRevoke": "Confirm revoke",
+      "cancel": "Cancel",
+      "revoked": "Revoked sample for task {{taskId}}; the next evolution run will exclude it",
+      "revokeFailed": "Revoke failed: {{error}}"
+    },
     "tts": {
       "title": "Speech synthesis (TTS)",
       "description": "Available when a speaker list can be read.",
