@@ -53,6 +53,8 @@ export interface EvidenceSupervisorTotals {
   localIndependent: number
   /** 任一阶段调用远端模型的目标数（含回退远端/远端失败；方案 §7 远端介入率分子，按运行口径计数）。 */
   remoteInterventions: number
+  /** 远端介入按阶段拆分（方案 §7）：探索（远端主模型）/ 修补（本地失败后远端接管）/ 验收（远端模型验收）。 */
+  remotePhases: { explore: number; repair: number; verify: number }
   /** 按 JEV 版本包 model_version（缺失记 unknown）拆分：运行数 / 验收通过 / 可入训（方案 §7 版本拆分口径）。 */
   versions: Record<string, { runs: number; verified: number; eligibleForTraining: number }>
   /** 按应用拆分（缺失记 unknown）：运行数 / 验收通过 / 可入训（方案 §7）。 */
@@ -167,6 +169,8 @@ export interface SupervisorRunInput {
   localIndependent?: boolean
   /** 本轮任一阶段是否调用远端模型（计入 totals.remoteInterventions）。 */
   remoteInvoked?: boolean
+  /** 本轮远端介入发生在哪些阶段（方案 §7：探索/修补/验收，可重叠；缺省且 remoteInvoked 时按探索计）。 */
+  remotePhases?: Array<'explore' | 'repair' | 'verify'>
   /** 任务 ID：同一用户目标重复失败按去重任务数聚合教学缺口（不存用户文本）。 */
   taskId?: string
   /** 执行前确定性技能预测结果（只含结果码/原因，用于覆盖率与未命中统计）。 */
@@ -238,6 +242,7 @@ export function createSupervisorState(): SupervisorState {
       zeroGeneration: 0,
       localIndependent: 0,
       remoteInterventions: 0,
+      remotePhases: { explore: 0, repair: 0, verify: 0 },
       versions: {},
       apps: {},
       actions: {},
@@ -317,6 +322,11 @@ export function applySupervisorRun(
       zeroGeneration: base.totals.zeroGeneration ?? 0,
       localIndependent: base.totals.localIndependent ?? 0,
       remoteInterventions: base.totals.remoteInterventions ?? 0,
+      remotePhases: {
+        explore: base.totals.remotePhases?.explore ?? 0,
+        repair: base.totals.remotePhases?.repair ?? 0,
+        verify: base.totals.remotePhases?.verify ?? 0,
+      },
       versions: Object.fromEntries(
         Object.entries(base.totals.versions ?? {}).map(([version, counts]) => [version, { ...counts }]),
       ),
@@ -366,6 +376,14 @@ export function applySupervisorRun(
   if (input.zeroGeneration && input.outcome === 'verified') state.totals.zeroGeneration += 1
   if (input.localIndependent && input.outcome === 'verified') state.totals.localIndependent += 1
   if (input.remoteInvoked) state.totals.remoteInterventions += 1
+  {
+    const phases = input.remotePhases?.length
+      ? input.remotePhases
+      : input.remoteInvoked ? ['explore' as const] : []
+    for (const phase of new Set(phases)) {
+      if (phase === 'explore' || phase === 'repair' || phase === 'verify') state.totals.remotePhases[phase] += 1
+    }
+  }
   bump(state.totals.outcomes, input.outcome?.trim() || 'unknown')
   if (input.infraFailure) state.totals.infraFailures += 1
   const versionKey = input.jevVersion?.trim() || 'unknown'
@@ -699,6 +717,10 @@ export interface SupervisorRateSummary {
   localIndependent: SupervisorMetricRatio
   /** 远端介入率：任一阶段调用远端模型 / 运行数。 */
   remoteIntervention: SupervisorMetricRatio
+  /** 远端介入按阶段拆分（方案 §7）：探索 / 修补 / 验收各自占运行数比例。 */
+  remoteExplore: SupervisorMetricRatio
+  remoteRepair: SupervisorMetricRatio
+  remoteVerify: SupervisorMetricRatio
   /** 错误验收率：独立复核判错的已报成功数 / 抽查的已报成功数（无抽查为 null）。 */
   misacceptance: SupervisorMetricRatio
   /** 抽查覆盖率：抽查的已报成功数 / 已报成功数（无已报成功为 null）。 */
@@ -721,6 +743,9 @@ export function summarizeSupervisorRates(state: SupervisorState | undefined): Su
     zeroGeneration: ratio(totals?.zeroGeneration ?? 0),
     localIndependent: ratio(totals?.localIndependent ?? 0),
     remoteIntervention: ratio(totals?.remoteInterventions ?? 0),
+    remoteExplore: ratio(totals?.remotePhases?.explore ?? 0),
+    remoteRepair: ratio(totals?.remotePhases?.repair ?? 0),
+    remoteVerify: ratio(totals?.remotePhases?.verify ?? 0),
     misacceptance: ratio(totals?.acceptanceAudit?.wrong ?? 0, audited),
     auditCoverage: ratio(audited, reported),
   }
@@ -1108,6 +1133,12 @@ export function readSupervisorState(): SupervisorState | undefined {
     if (typeof parsed.totals.zeroGeneration !== 'number') parsed.totals.zeroGeneration = 0
     if (typeof parsed.totals.localIndependent !== 'number') parsed.totals.localIndependent = 0
     if (typeof parsed.totals.remoteInterventions !== 'number') parsed.totals.remoteInterventions = 0
+    const remotePhases = parsed.totals.remotePhases
+    parsed.totals.remotePhases = {
+      explore: remotePhases?.explore ?? 0,
+      repair: remotePhases?.repair ?? 0,
+      verify: remotePhases?.verify ?? 0,
+    }
     const predictions = parsed.totals.predictions
     parsed.totals.predictions = {
       predicted: predictions?.predicted ?? 0,

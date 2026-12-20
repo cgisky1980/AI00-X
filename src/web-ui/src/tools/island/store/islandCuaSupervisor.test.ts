@@ -1040,6 +1040,9 @@ describe('产品内自我优化监督器', () => {
       zeroGeneration: { numerator: 0, denominator: 0, rate: null },
       localIndependent: { numerator: 0, denominator: 0, rate: null },
       remoteIntervention: { numerator: 0, denominator: 0, rate: null },
+      remoteExplore: { numerator: 0, denominator: 0, rate: null },
+      remoteRepair: { numerator: 0, denominator: 0, rate: null },
+      remoteVerify: { numerator: 0, denominator: 0, rate: null },
       misacceptance: { numerator: 0, denominator: 0, rate: null },
       auditCoverage: { numerator: 0, denominator: 0, rate: null },
     })
@@ -1105,6 +1108,9 @@ describe('产品内自我优化监督器', () => {
       zeroGeneration: { numerator: 1, denominator: 4, rate: 0.25 },
       localIndependent: { numerator: 2, denominator: 4, rate: 0.5 },
       remoteIntervention: { numerator: 2, denominator: 4, rate: 0.5 },
+      remoteExplore: { numerator: 2, denominator: 4, rate: 0.5 },
+      remoteRepair: { numerator: 0, denominator: 4, rate: 0 },
+      remoteVerify: { numerator: 0, denominator: 4, rate: 0 },
       misacceptance: { numerator: 0, denominator: 0, rate: null },
       auditCoverage: { numerator: 0, denominator: 3, rate: 0 },
     })
@@ -1187,6 +1193,29 @@ describe('产品内自我优化监督器', () => {
     const payload = supervisorTelemetryPayload(mismatch)
     expect(payload.acceptanceAudit).toMatchObject({ audited: 2, wrong: 1 })
     expect((payload.rates as Record<string, unknown>).misacceptance).toEqual({ numerator: 1, denominator: 2, rate: 0.5 })
+  })
+
+  it('方案 §7 远端介入按探索/修补/验收拆分：阶段可重叠、同轮去重、缺省按探索计', () => {
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      state = applySupervisorRun(state, input).state
+    }
+    const base: SupervisorRunInput = { outcome: 'verified', failureStage: 'none', at: 1 }
+    run({ ...base, at: 1 }) // 本地无远端
+    run({ ...base, at: 2, remoteInvoked: true, remotePhases: ['explore'] })
+    run({ ...base, at: 3, remoteInvoked: true, remotePhases: ['repair'] })
+    run({ ...base, at: 4, remoteInvoked: true, remotePhases: ['explore', 'verify'] })
+    run({ ...base, at: 5, remotePhases: ['verify'] }) // 仅远端验收（未计入 remoteInvoked）
+    run({ ...base, at: 6, remoteInvoked: true, remotePhases: ['explore', 'explore'] }) // 同轮重复阶段去重
+    expect(state!.totals.remoteInterventions).toBe(4)
+    expect(state!.totals.remotePhases).toEqual({ explore: 3, repair: 1, verify: 2 })
+    const rates = summarizeSupervisorRates(state)
+    expect(rates.remoteExplore).toEqual({ numerator: 3, denominator: 6, rate: 0.5 })
+    expect(rates.remoteRepair).toEqual({ numerator: 1, denominator: 6, rate: 1 / 6 })
+    expect(rates.remoteVerify).toEqual({ numerator: 2, denominator: 6, rate: 1 / 3 })
+    // 旧调用方只传 remoteInvoked 未传 phases：兼容按探索阶段计。
+    const legacy = applySupervisorRun(undefined, { ...base, at: 9, remoteInvoked: true })
+    expect(legacy.state.totals.remotePhases).toEqual({ explore: 1, repair: 0, verify: 0 })
   })
 
   it('方案 §7 拆分口径：按版本/应用/动作汇总运行与验证通过并降序截断', () => {

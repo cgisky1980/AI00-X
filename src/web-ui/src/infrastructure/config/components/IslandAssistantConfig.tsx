@@ -1264,6 +1264,17 @@ export const IslandDiagnosticsPage: React.FC = () => {
                   </span>
                 </ConfigPageRow>
               )}
+              {supervisorRates && (
+                <ConfigPageRow label={t('islandDiagnostics.supervisor.remotePhases')} align="center">
+                  <span className="ai00-x-island-assistant-config__mono">
+                    {t('islandDiagnostics.supervisor.remotePhasesStats', {
+                      explore: formatSupervisorRate(supervisorRates.remoteExplore),
+                      repair: formatSupervisorRate(supervisorRates.remoteRepair),
+                      verify: formatSupervisorRate(supervisorRates.remoteVerify),
+                    })}
+                  </span>
+                </ConfigPageRow>
+              )}
               {supervisorLatency && (
                 <ConfigPageRow label={t('islandDiagnostics.supervisor.latency')} align="center">
                   <span className="ai00-x-island-assistant-config__mono">

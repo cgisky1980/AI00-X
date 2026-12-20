@@ -2412,6 +2412,15 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       ...(zeroGeneration ? { zeroGeneration: true } : {}),
       ...(localIndependent ? { localIndependent: true } : {}),
       ...(remoteInvoked ? { remoteInvoked: true } : {}),
+      // 方案 §7 远端介入按阶段拆分：本地失败后远端接管=修补，其余远端主模型=探索；远端模型验收单独计数。
+      ...(remoteInvoked || evidenceKind === 'remote-model-verify'
+        ? {
+            remotePhases: [
+              ...(remoteInvoked ? [trace.fallbackFromLocal || trace.takeover ? 'repair' as const : 'explore' as const] : []),
+              ...(evidenceKind === 'remote-model-verify' ? ['verify' as const] : []),
+            ],
+          }
+        : {}),
       failureStage,
       reason: trace.audit?.reason ?? (trace.error ? clipTraceText(trace.error, 120) : undefined),
       // 监督器/教学缺口按窗口 CLI 应用 id 归因（与脚本自优化、确定性技能影子作用域一致）；
