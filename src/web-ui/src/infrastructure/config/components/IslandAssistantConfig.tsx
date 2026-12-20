@@ -62,6 +62,7 @@ import {
 import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
+import { readSupervisorState, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
 import type { SpeakerInfo } from '../../../tools/vrm/types';
 import './IslandAssistantConfig.scss';
 
@@ -924,6 +925,10 @@ interface JevStatus {
   head?: string | null;
   workbench_head?: string | null;
   legacy_head?: string | null;
+  manifest?: string | null;
+  model_version?: string | null;
+  feature_version?: string | null;
+  locale?: string | null;
   error?: string | null;
 }
 
@@ -936,12 +941,14 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const [mic, setMic] = useState<Availability>('checking');
   const [intents, setIntents] = useState<IslandIntentDiagnostic[]>([]);
   const [contextLog, setContextLog] = useState<IslandContextLogEntry[]>([]);
+  const [supervisor, setSupervisor] = useState<SupervisorState | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
     setIntents(readIslandDiagnostics());
     setContextLog(readContextLog());
+    setSupervisor(readSupervisorState() ?? null);
 
     try {
       setJev(isTauri() ? await invoke<JevStatus>('jev_status') : null);
@@ -1000,6 +1007,21 @@ export const IslandDiagnosticsPage: React.FC = () => {
               {jev?.loaded ? t('islandDiagnostics.yes') : t('islandDiagnostics.no')}
             </span>
           </ConfigPageRow>
+          {jev?.model_version && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.modelVersion')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">{jev.model_version}</span>
+            </ConfigPageRow>
+          )}
+          {jev?.feature_version && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.featureVersion')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">{jev.feature_version}</span>
+            </ConfigPageRow>
+          )}
+          {jev?.manifest && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.manifest')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">{jev.manifest}</span>
+            </ConfigPageRow>
+          )}
           {jev?.model && (
             <ConfigPageRow label={t('islandDiagnostics.jev.model')} align="center">
               <span className="ai00-x-island-assistant-config__mono">{jev.model}</span>
@@ -1016,6 +1038,43 @@ export const IslandDiagnosticsPage: React.FC = () => {
             </ConfigPageRow>
           )}
           {jev?.error && <Alert type="error" message={jev.error} />}
+        </ConfigPageSection>
+
+        <ConfigPageSection
+          title={t('islandDiagnostics.supervisor.title')}
+          description={t('islandDiagnostics.supervisor.description')}
+        >
+          {!supervisor || supervisor.totals.runs === 0 ? (
+            <div className="ai00-x-island-assistant-config__empty">{t('islandDiagnostics.supervisor.empty')}</div>
+          ) : (
+            <>
+              <ConfigPageRow label={t('islandDiagnostics.supervisor.runs')} align="center">
+                <span className="ai00-x-island-assistant-config__mono">
+                  {t('islandDiagnostics.supervisor.runStats', {
+                    runs: supervisor.totals.runs,
+                    verified: supervisor.totals.verified,
+                    zeroGeneration: supervisor.totals.zeroGeneration ?? 0,
+                    localIndependent: supervisor.totals.localIndependent ?? 0,
+                  })}
+                </span>
+              </ConfigPageRow>
+              {Object.values(supervisor.skills).map(skill => (
+                <ConfigPageRow
+                  key={`${skill.skillId}@${skill.skillVersion}`}
+                  label={`${skill.skillId}@${skill.skillVersion}`}
+                >
+                  <span className="ai00-x-island-assistant-config__mono">
+                    {t('islandDiagnostics.supervisor.skillStats', {
+                      stage: t(`islandDiagnostics.supervisor.stages.${skill.stage}`),
+                      wouldBind: skill.wouldBind,
+                      passes: skill.independentPass,
+                      runs: skill.runs,
+                    })}
+                  </span>
+                </ConfigPageRow>
+              ))}
+            </>
+          )}
         </ConfigPageSection>
 
         <ConfigPageSection title={t('islandDiagnostics.tts.title')} description={t('islandDiagnostics.tts.description')}>

@@ -256,9 +256,25 @@
       "description": "语音只做转写；意图由本地 RWKV 3B 的 mean-hidden 线性头分类。",
       "configured": "已配置",
       "loaded": "已加载",
+      "modelVersion": "生效版本",
+      "featureVersion": "特征契约",
+      "manifest": "版本清单",
       "model": "骨干模型",
       "head": "意图头",
       "workbenchHead": "工作台细分头"
+    },
+    "supervisor": {
+      "title": "自优化监督",
+      "description": "产品内监督器累计的证据、零生成直达与技能晋级状态（只读）。",
+      "empty": "还没有界面操作监督记录",
+      "runs": "运行与验证",
+      "runStats": "运行 {{runs}} · 验证通过 {{verified}} · 零生成 {{zeroGeneration}} · 本地独立 {{localIndependent}}",
+      "skillStats": "{{stage}} · 绑定 {{wouldBind}} · 独立通过 {{passes}}/{{runs}}",
+      "stages": {
+        "shadow": "影子",
+        "ready": "已就绪",
+        "paused": "已暂停"
+      }
     },
     "tts": {
       "title": "语音合成（TTS）",

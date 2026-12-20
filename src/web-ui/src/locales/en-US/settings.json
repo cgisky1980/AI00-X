@@ -256,9 +256,25 @@
       "description": "Voice is transcription-only; intent comes from a local RWKV 3B mean-hidden linear head.",
       "configured": "Configured",
       "loaded": "Loaded",
+      "modelVersion": "Active version",
+      "featureVersion": "Feature contract",
+      "manifest": "Release manifest",
       "model": "Backbone model",
       "head": "Intent head",
       "workbenchHead": "Workbench head"
+    },
+    "supervisor": {
+      "title": "Self-optimization supervisor",
+      "description": "Read-only in-product supervisor totals for evidence, zero-generation direct paths, and skill promotion.",
+      "empty": "No CUA supervision records yet",
+      "runs": "Runs and verification",
+      "runStats": "Runs {{runs}} · Verified {{verified}} · Zero-gen {{zeroGeneration}} · Local-independent {{localIndependent}}",
+      "skillStats": "{{stage}} · bound {{wouldBind}} · independent pass {{passes}}/{{runs}}",
+      "stages": {
+        "shadow": "Shadow",
+        "ready": "Ready",
+        "paused": "Paused"
+      }
     },
     "tts": {
       "title": "Speech synthesis (TTS)",
