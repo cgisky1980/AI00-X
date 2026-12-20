@@ -5454,6 +5454,11 @@ async function tryDirectLessonRead(
       evidenceRef: receipt.slice(0, 120),
       hardFailure: false,
     }
+    // 教师脚本直达同样计入教师卡命中观测（fastHits/teacher.hit），用于「一次教学复用率」统计。
+    trace.teacherLessonId = lesson.id
+    trace.teacherCommand = lesson.command
+    trace.teacherHitMarked = true
+    markTeacherLessonHit(lesson.id, false)
     reportTelemetry(trace, 'verified')
     const answer = verdict.value || receipt.trim().slice(0, 200)
     updateTicket(ticketId, t => transition({
