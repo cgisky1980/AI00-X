@@ -1874,12 +1874,15 @@ function clearTeacherLessonFails(appId?: string) {
   let changed = false
   const next = lessons.map(item => {
     if (item.appId !== appId && !(genericId && item.appId === genericId)) return item
-    if (item.lastStudentFailAt === undefined && !(item.studentFails ?? 0)) return item
+    if (item.lastStudentFailAt === undefined && !(item.studentFails ?? 0)
+      && item.lastDirectFailAt === undefined && !(item.directFails ?? 0)) return item
     changed = true
     const copy = { ...item }
     delete copy.lastStudentFailAt
-    // 脚本已被重写/加固：历史失败次数清零（保留成功次数），避免低转化判定永久封死可修复的课程。
+    delete copy.lastDirectFailAt
+    // 脚本已被重写/加固：历史失败次数清零（保留成功次数），避免低转化/直达失败判定永久封死可修复的课程。
     if (copy.studentFails) copy.studentFails = 0
+    if (copy.directFails) copy.directFails = 0
     return copy
   })
   if (changed) writeTeacherLessons(next)
