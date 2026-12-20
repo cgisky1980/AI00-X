@@ -1,0 +1,14 @@
+[package]
+name = "jev-evolve"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "jev-cua-evolve"
+path = "src/main.rs"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = "0.10"
+chrono = { workspace = true }

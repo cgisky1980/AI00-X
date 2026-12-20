@@ -9,6 +9,7 @@ members = [
     "src/crates/webdriver",
     "src/crates/browser-cdp",
     "src/crates/agent-host",
+    "src/crates/jev-evolve",
     "src/apps/desktop",
     "src/crates/acestep",
 ]

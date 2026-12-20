@@ -1,13 +1,16 @@
 @echo off
 setlocal
-rem Automated CUA JEV head evolution: accumulate verified telemetry, retrain when enough new
-rem samples arrive, and install a new production release only when absolute gates pass and
-rem the candidate wins on the chronological real-user holdout (with real routing negatives
-rem logged by the island); preset synthetic calibration only logs non-blocking warnings.
-rem When the desktop app is running, the retrain also asks the local AI gateway (configured
-rem remote teacher) for extra cross-app labeled examples; explicit AI00_EVOLVE_BASE_URL/API_KEY/
-rem MODEL overrides it, and any network failure skips cleanly without blocking local training.
+rem Automated CUA JEV head evolution (Rust trainer; no Python/uv runtime).
+rem Accumulates verified telemetry samples, retrains the three CUA heads in Rust when enough new
+rem samples arrive, evaluates on a chronological real-user holdout with real routing negatives,
+rem and installs a new jev-zh-01b-rN release only when gates and baseline comparison pass.
+rem The Rust trainer calls the existing Rust feature extractor (extract_router_features.exe) for
+rem new texts and asks the locally running desktop gateway for optional synthetic teacher samples
+rem (AI00_EVOLVE_BASE_URL/API_KEY/MODEL overrides it; failures skip cleanly).
 cd /d "%~dp0..\.."
-set JEV_BACKBONE=01b
 if not exist ".ai00-x-dev\models\jev\candidates\cua-evolve" mkdir ".ai00-x-dev\models\jev\candidates\cua-evolve"
-uv run --with torch --with numpy --with pyarrow scripts/jev/evolve_cua_heads.py --auto --install --min-new 8 --remote-generate 24 >> ".ai00-x-dev\models\jev\candidates\cua-evolve\evolve.log" 2>&1
+if not exist "target\release\jev-cua-evolve.exe" (
+  echo [auto_evolve] missing target\release\jev-cua-evolve.exe: run "cargo build --release -p jev-evolve" first
+  exit /b 1
+)
+"target\release\jev-cua-evolve.exe" --auto --install --min-new 8 --remote-generate 24 >> ".ai00-x-dev\models\jev\candidates\cua-evolve\evolve.log" 2>&1
