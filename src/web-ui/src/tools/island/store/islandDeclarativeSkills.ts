@@ -97,6 +97,9 @@ export interface DeclarativeSkill {
   transferredFromAppId?: string
   /** 登记时窗口 CLI 脚本版本：与当前应用版本不一致时视为过期，不直接执行（交回会话重新教学）。 */
   appVersion?: number
+  /** 最近一次独立验收失败原因（失败暂停时用于诊断与重教定位；恢复成功后清除）。 */
+  lastFailReason?: string
+  lastFailAt?: number
 }
 
 interface DeclarativeSkillStoreFile {
@@ -611,6 +614,7 @@ export function applyDeclarativeOutcome(
   current: DeclarativeSkill,
   verified: boolean,
   now = Date.now(),
+  reason?: string,
 ): DeclarativeSkill {
   const runs = current.runs + 1
   const independentPass = current.independentPass + (verified ? 1 : 0)
@@ -637,6 +641,9 @@ export function applyDeclarativeOutcome(
     independentFail,
     consecutivePass,
     lastUsedAt: now,
+    // 失败记录原因供诊断/重教定位（无新原因时保留旧原因）；恢复通过后清除失败标记。
+    lastFailReason: verified ? undefined : (reason?.trim().slice(0, 120) || current.lastFailReason),
+    lastFailAt: verified ? undefined : now,
   }
 }
 
@@ -644,11 +651,12 @@ export function recordDeclarativeSkillOutcome(
   skillId: string,
   verified: boolean,
   now = Date.now(),
+  reason?: string,
 ): DeclarativeSkill | undefined {
   const skills = readDeclarativeSkills()
   const index = skills.findIndex(skill => skill.id === skillId)
   if (index < 0) return undefined
-  const next = applyDeclarativeOutcome(skills[index], verified, now)
+  const next = applyDeclarativeOutcome(skills[index], verified, now, reason)
   skills[index] = next
   writeDeclarativeSkills(skills)
   return next
@@ -659,13 +667,14 @@ export function recordDeclarativeOutcomeForSourceLesson(
   sourceLessonId: string,
   verified: boolean,
   now = Date.now(),
+  reason?: string,
 ): number {
   if (!sourceLessonId) return 0
   const skills = readDeclarativeSkills()
   let updated = 0
   for (let i = 0; i < skills.length; i += 1) {
     if (skills[i].sourceLessonId !== sourceLessonId) continue
-    skills[i] = applyDeclarativeOutcome(skills[i], verified, now)
+    skills[i] = applyDeclarativeOutcome(skills[i], verified, now, reason)
     updated += 1
   }
   if (updated) writeDeclarativeSkills(skills)

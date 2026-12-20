@@ -1289,6 +1289,9 @@ export const IslandDiagnosticsPage: React.FC = () => {
                   passes: skill.independentPass,
                   runs: skill.runs,
                 })}
+                {skill.lastFailReason
+                  ? ` · ${t('islandDiagnostics.declarative.lastFailure', { reason: skill.lastFailReason })}`
+                  : ''}
               </span>
             </ConfigPageRow>
           ))}

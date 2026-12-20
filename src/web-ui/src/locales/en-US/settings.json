@@ -297,7 +297,8 @@
       "transferredFrom": "transferred from {{app}}",
       "composition": "{{count}}-step composition",
       "capability": "Capability summary",
-      "capabilityStats": "Total {{total}} · ready {{ready}} / shadow {{shadow}} / paused {{paused}} · transfer {{transfer}} · composite {{composite}} · independent pass {{rate}}%"
+      "capabilityStats": "Total {{total}} · ready {{ready}} / shadow {{shadow}} / paused {{paused}} · transfer {{transfer}} · composite {{composite}} · independent pass {{rate}}%",
+      "lastFailure": "last failure: {{reason}}"
     },
     "samples": {
       "title": "Revocable learning samples",

@@ -141,6 +141,20 @@ describe('声明式技能验证器与匹配', () => {
     expect(recoverTwo).toMatchObject({ stage: 'ready', runs: 5, consecutivePass: 2 })
   })
 
+  it('失败记录最近原因与时间，恢复通过后清除；无新原因失败保留旧原因', () => {
+    const skill = compileDeclarativeSkillFromLesson(lesson, app).skill as DeclarativeSkill
+    const failed = applyDeclarativeOutcome(skill, false, 300, '  state-unchanged  ')
+    expect(failed).toMatchObject({ stage: 'paused', lastFailReason: 'state-unchanged', lastFailAt: 300 })
+    const failedAgain = applyDeclarativeOutcome(failed, false, 400)
+    expect(failedAgain.lastFailReason).toBe('state-unchanged')
+    expect(failedAgain.lastFailAt).toBe(400)
+    const longReason = applyDeclarativeOutcome(skill, false, 500, 'x'.repeat(200))
+    expect(longReason.lastFailReason).toHaveLength(120)
+    const recovered = applyDeclarativeOutcome(failed, true, 600)
+    expect(recovered.lastFailReason).toBeUndefined()
+    expect(recovered.lastFailAt).toBeUndefined()
+  })
+
   it('写/控制契约独立验收：前后状态均成功读取且确有变化才通过', () => {
     const writeSkill = compileDeclarativeSkillFromLesson(
       { ...lesson, command: 'toggle', args: { name: '飞行模式' }, instruction: '把设置里的飞行模式打开' },

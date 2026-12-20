@@ -4897,8 +4897,8 @@ interface DirectControlOptions {
   snapshot?: () => Promise<string>
   /** 状态变化时的差异描述（如「记事本当前文档内容」「计算器显示值」）。 */
   snapshotLabel?: string
-  /** 动作已执行且完成独立验收/未通过时的回调（声明式技能据此更新生命周期）。 */
-  onExecuted?: (verified: boolean) => void
+  /** 动作已执行且完成独立验收/未通过时的回调（声明式技能据此更新生命周期与失败原因）。 */
+  onExecuted?: (verified: boolean, reason?: string) => void
 }
 
 const directApprovals = new Map<string, (outcome: DirectApprovalOutcome) => void>()
@@ -5481,6 +5481,7 @@ async function runDirectControlSkill(
     })
     trace.error = reason
     trace.audit = { verificationAttempted: true, verifyResult: 'rejected', evidenceKind: 'none', hardFailure: true, reason }
+    options.onExecuted?.(false, reason)
     reportTelemetry(trace, 'turn-error')
     const message = `${options.label}执行异常：${reason}`
     updateTicket(ticketId, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message].slice(-20) }, 'failed'))
@@ -5564,8 +5565,8 @@ async function runDirectControlSkill(
     log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} ok elapsed=${elapsedMs}ms`)
     return true
   }
-  options.onExecuted?.(false)
   const reason = result.reason || `状态核验未通过（${verdict.reason ?? 'unknown'}）`
+  options.onExecuted?.(false, reason)
   trace.audit = {
     verificationAttempted: true,
     verifyResult: 'rejected',
@@ -5844,7 +5845,7 @@ async function tryDeclarativeControlSkill(
       const line = receipt.split(/\r?\n/).map(item => item.trim()).find(Boolean) ?? '操作已完成'
       return `${line.slice(0, 200)}（已通过前后界面状态核验）`
     },
-    onExecuted: verified => recordDeclarativeSkillOutcome(resolvedDeclarative.id, verified),
+    onExecuted: (verified, reason) => recordDeclarativeSkillOutcome(resolvedDeclarative.id, verified, Date.now(), reason),
   })
   if (handled) return true
   return false
@@ -6026,7 +6027,7 @@ async function tryDeclarativeCompositionSkill(
       return { acted: true, ok: true, receipt: lines.join('\n'), reason: '', executedCommands: [...executedCommands] }
     },
     answer: receipt => `${receipt.split(/\r?\n/).filter(Boolean).map(line => `- ${line}`).join('\n')}\n（已通过逐步界面状态核验）`,
-    onExecuted: verified => recordDeclarativeSkillOutcome(declarative.id, verified),
+    onExecuted: (verified, reason) => recordDeclarativeSkillOutcome(declarative.id, verified, Date.now(), reason),
   })
   if (handled) return true
   return false
@@ -6237,10 +6238,12 @@ async function tryDirectLessonRead(
         log.warn(`cua direct lesson ${ticketId}: ${lesson.id} runner failed, try remote: ${String(error)}`)
         markDirectLessonFail(lesson.id, 'runner-error')
         const failedSkill = registerDeclarativeSkillFromLesson(lesson, cliApp)
-        if (failedSkill) recordDeclarativeSkillOutcome(failedSkill.id, false)
+        if (failedSkill) recordDeclarativeSkillOutcome(failedSkill.id, false, Date.now(), 'runner-error')
       } else {
         log.warn(`cua declarative skill ${ticketId}: ${declarativeSkill?.id} runner failed, try remote: ${String(error)}`)
-        if (declarativeSkill) recordDeclarativeSkillOutcome(declarativeSkill.id, false)
+        if (declarativeSkill) {
+          recordDeclarativeSkillOutcome(declarativeSkill.id, false, Date.now(), clipTraceText(String(error), 120))
+        }
       }
       return 'try-remote'
     }
@@ -6252,11 +6255,17 @@ async function tryDirectLessonRead(
       if (stopped(ticketId)) return 'handled'
       log.warn(`cua direct lesson ${ticketId}: ${lesson?.id ?? declarativeSkill?.id} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
       if (lesson) {
-        markDirectLessonFail(lesson.id, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
+        const verifyReason = `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`
+        markDirectLessonFail(lesson.id, verifyReason)
         const failedSkill = registerDeclarativeSkillFromLesson(lesson, cliApp)
-        if (failedSkill) recordDeclarativeSkillOutcome(failedSkill.id, false)
+        if (failedSkill) recordDeclarativeSkillOutcome(failedSkill.id, false, Date.now(), verifyReason)
       } else if (declarativeSkill) {
-        recordDeclarativeSkillOutcome(declarativeSkill.id, false)
+        recordDeclarativeSkillOutcome(
+          declarativeSkill.id,
+          false,
+          Date.now(),
+          `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`,
+        )
       }
       return 'try-remote'
     }
