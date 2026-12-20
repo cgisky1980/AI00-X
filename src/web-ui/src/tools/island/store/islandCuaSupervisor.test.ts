@@ -491,6 +491,34 @@ describe('产品内自我优化监督器', () => {
     expect(state.skills[key].stage).toBe('shadow')
   })
 
+  it('ready 技能独立验证通过率跌破门槛后自动退回 shadow，补足通过样本后可重新晋级', () => {
+    const key = skillKey('calculator.read-current-value', 1)
+    const promoted = applyMany(SKILL_PROMOTION_GATE.minWouldBind, index => shadowPass(index + 1))
+    expect(promoted.promoted).toEqual([key])
+    const failed = shadowPass(100)
+    failed.outcome = 'unverified'
+    failed.eligibleForTraining = false
+    failed.shadow = { ...failed.shadow!, independentVerify: 'unknown' }
+    const update = applySupervisorRun(promoted.state, failed)
+    expect(update.demoted).toEqual([key])
+    expect(update.state.skills[key]).toMatchObject({
+      stage: 'shadow',
+      wouldBind: 6,
+      independentPass: 5,
+      independentUnknown: 1,
+      demotedAt: 100,
+    })
+    let state = update.state
+    let repromoted: string[] = []
+    for (let i = 0; i < 4; i += 1) {
+      const next = applySupervisorRun(state, shadowPass(200 + i))
+      state = next.state
+      repromoted = next.promoted
+    }
+    expect(repromoted).toEqual([key])
+    expect(state.skills[key]).toMatchObject({ stage: 'ready', wouldBind: 10, independentPass: 9 })
+  })
+
   it('执行前预测统计与 predictionMissed 阻断晋级', () => {
     const key = skillKey('calculator.read-current-value', 1)
     const base = applySupervisorRun(undefined, {

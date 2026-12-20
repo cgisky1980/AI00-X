@@ -394,9 +394,14 @@ export function applySupervisorRun(
       }
     } else if (
       skill.stage === 'ready'
-      && ((skill.decisionAbstain ?? 0) > 0 || (skill.decisionDisagree ?? 0) > 0)
+      && (
+        (skill.decisionAbstain ?? 0) > 0
+        || (skill.decisionDisagree ?? 0) > 0
+        // 已 ready 技能的独立验证通过率跌破门槛（含直达执行核验失败/未知）→ 自动退回 shadow 重新积累证据。
+        || (skill.wouldBind > 0 ? skill.independentPass / skill.wouldBind : 0) < SKILL_PROMOTION_GATE.minPassRate
+      )
     ) {
-      // ready 后出现决策弃权/分歧：退回 shadow（计数器保留，重新满足全部门槛前不再晋级）。
+      // ready 后出现决策弃权/分歧，或独立验证通过率跌破门槛：退回 shadow（计数器保留，重新满足全部门槛前不再晋级）。
       skill.stage = 'shadow'
       skill.demotedAt = input.at
       demoted.push(key)
