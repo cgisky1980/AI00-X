@@ -498,6 +498,14 @@ describe('通用 inspect 教师应用', () => {
     expect(inferWindowCliIntent('不要写入任何内容，只读查看')).toBe('read')
     expect(inferWindowCliIntent('看看记事本里写了什么')).toBe('read')
   })
+
+  it('新建/切换标签页与 Ctrl+T 识别为控制动作，否定与普通新建文档不误判', () => {
+    expect(isWindowCliControlInstruction('在Chrome里新建一个标签页')).toBe(true)
+    expect(isWindowCliControlInstruction('Chrome窗口里按Ctrl+T打开新标签页')).toBe(true)
+    expect(isWindowCliControlInstruction('在Chrome里切换标签页')).toBe(true)
+    expect(isWindowCliControlInstruction('不要新建标签页，只读查看')).toBe(false)
+    expect(isWindowCliControlInstruction('在记事本里新建一个文档')).toBe(false)
+  })
 })
 
 describe('教师卡快速路由的应用点名与知识问法守卫', () => {
