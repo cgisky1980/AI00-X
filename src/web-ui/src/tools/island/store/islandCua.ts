@@ -5232,9 +5232,17 @@ async function runDirectControlSkill(
       return false
     }
   }
+  const ticketStopped = () => {
+    const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
+    return !current || current.phase === 'stopped'
+  }
   // 控制直达保留与既有界面代理写操作一致的审批门：票据 approval + 允许/拒绝按钮/语音口令 + 停止；
   // 审批返回后复核目标窗口（方案 §4.2）：标题变化使原批准失效并带差异重新确认，窗口/进程消失则安全回退。
   for (;;) {
+    if (ticketStopped()) {
+      reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作', approvalWaitMs)
+      return true
+    }
     updateTicket(ticketId, t => transition({
       ...t,
       waiting: `请确认：${promptReason}`,
@@ -5282,8 +5290,16 @@ async function runDirectControlSkill(
     try {
       postApprovalTarget = await captureTarget()
     } catch (error) {
+      if (ticketStopped()) {
+        reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作', approvalWaitMs)
+        return true
+      }
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target unavailable after approval: ${String(error)} fallback to session`)
       return false
+    }
+    if (ticketStopped()) {
+      reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作', approvalWaitMs)
+      return true
     }
     const drift = approvalTargetDrift(approvedTarget, postApprovalTarget)
     if (drift.gone) {
@@ -5308,8 +5324,16 @@ async function runDirectControlSkill(
       try {
         postApprovalSnapshot = await options.snapshot()
       } catch (error) {
+        if (ticketStopped()) {
+          reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作', approvalWaitMs)
+          return true
+        }
         log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target snapshot failed after approval: ${String(error)} fallback to session`)
         return false
+      }
+      if (ticketStopped()) {
+        reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作', approvalWaitMs)
+        return true
       }
       if (approvalSnapshotChanged(baselineSnapshot, postApprovalSnapshot)) {
         const label = options.snapshotLabel ?? '目标状态'
@@ -5320,6 +5344,10 @@ async function runDirectControlSkill(
       }
     }
     break
+  }
+  if (ticketStopped()) {
+    reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作', approvalWaitMs)
+    return true
   }
   updateTicket(ticketId, t => ({
     ...t,
