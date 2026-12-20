@@ -9,6 +9,7 @@ import {
   shouldEmitSupervisorTelemetry,
   skillKey,
   summarizeSupervisor,
+  supervisorTelemetryPayload,
   type SupervisorRunInput,
   type SupervisorState,
 } from './islandCuaSupervisor'
@@ -430,6 +431,31 @@ describe('产品内自我优化监督器', () => {
     expect(summary.teachingQueue[0]).toMatchObject({ appId: 'notepad', distinctTasks: 2 })
     expect('taskIds' in summary.teachingQueue[0]).toBe(false)
     expect(JSON.stringify(summary)).not.toContain('task-a')
+  })
+
+  it('监督器按应用/动作拆分统计，遥测摘要显式携带 urgentGaps', () => {
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      const update = applySupervisorRun(state, input)
+      state = update.state
+      return update
+    }
+    run({ outcome: 'verified', evidenceKind: 'teacher-contract-receipt', eligibleForTraining: true, failureStage: 'none', appId: 'chrome', action: 'control', jevVersion: 'jev-zh-01b-r39', at: 1 })
+    run({ outcome: 'verified', evidenceKind: 'teacher-contract-receipt', eligibleForTraining: true, failureStage: 'none', appId: 'chrome', action: 'control', at: 2 })
+    run({ outcome: 'turn-error', evidenceKind: 'none', eligibleForTraining: false, failureStage: 'tool-error', reason: 'timeout', appId: 'notepad', action: 'read', at: 3 })
+    run({ outcome: 'turn-error', evidenceKind: 'none', eligibleForTraining: false, failureStage: 'tool-error', reason: 'timeout', appId: 'notepad', action: 'read', at: 4 })
+    const last = run({ outcome: 'turn-error', evidenceKind: 'none', eligibleForTraining: false, failureStage: 'tool-error', reason: 'timeout', appId: 'notepad', action: 'read', at: 5 })
+    expect(state!.totals.apps.chrome).toEqual({ runs: 2, verified: 2, eligibleForTraining: 2 })
+    expect(state!.totals.apps.notepad).toEqual({ runs: 3, verified: 0, eligibleForTraining: 0 })
+    expect(state!.totals.actions.control).toEqual({ runs: 2, verified: 2 })
+    expect(state!.totals.actions.read).toEqual({ runs: 3, verified: 0 })
+    expect(last.urgentGaps).toHaveLength(1)
+    expect(supervisorTelemetryPayload(last)).toMatchObject({
+      kind: 'supervisor',
+      urgentGaps: last.urgentGaps,
+      promoted: [],
+      paused: [],
+    })
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

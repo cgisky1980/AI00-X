@@ -45,7 +45,7 @@ import {
 import { evaluateSkillShadow, type SkillShadowRecord } from './islandCuaSkills'
 import {
   actionableTeachingGaps, applySupervisorRun, markRepairOutcome, markTeachingAttempt, readSupervisorState,
-  shouldEmitSupervisorTelemetry, summarizeSupervisor, writeSupervisorState, type SupervisorRunInput,
+  shouldEmitSupervisorTelemetry, supervisorTelemetryPayload, writeSupervisorState, type SupervisorRunInput,
 } from './islandCuaSupervisor'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -2107,13 +2107,7 @@ function recordSupervisorRun(input: SupervisorRunInput) {
     if (update.promoted.length || update.paused.length) {
       log.info(`cua supervisor skill update: promoted=${update.promoted.join(',') || '-'} paused=${update.paused.join(',') || '-'}`)
     }
-    emitTelemetry({
-      kind: 'supervisor',
-      at: new Date().toISOString(),
-      ...summarizeSupervisor(update.state),
-      promoted: update.promoted,
-      paused: update.paused,
-    })
+    emitTelemetry(supervisorTelemetryPayload(update))
   }
   return update
 }

@@ -42,6 +42,10 @@ export interface EvidenceSupervisorTotals {
   infraFailures: number
   /** 按 JEV 版本包 model_version（缺失记 unknown）拆分：运行数 / 验收通过 / 可入训（方案 §7 版本拆分口径）。 */
   versions: Record<string, { runs: number; verified: number; eligibleForTraining: number }>
+  /** 按应用拆分（缺失记 unknown）：运行数 / 验收通过 / 可入训（方案 §7）。 */
+  apps: Record<string, { runs: number; verified: number; eligibleForTraining: number }>
+  /** 按动作拆分（read/write/control，缺失记 unknown）：运行数 / 验收通过（方案 §7）。 */
+  actions: Record<string, { runs: number; verified: number }>
   lastRunAt: number
 }
 
@@ -155,6 +159,8 @@ export function createSupervisorState(): SupervisorState {
       outcomes: {},
       infraFailures: 0,
       versions: {},
+      apps: {},
+      actions: {},
       lastRunAt: 0,
     },
     teaching: {},
@@ -224,6 +230,12 @@ export function applySupervisorRun(
       versions: Object.fromEntries(
         Object.entries(base.totals.versions ?? {}).map(([version, counts]) => [version, { ...counts }]),
       ),
+      apps: Object.fromEntries(
+        Object.entries(base.totals.apps ?? {}).map(([app, counts]) => [app, { ...counts }]),
+      ),
+      actions: Object.fromEntries(
+        Object.entries(base.totals.actions ?? {}).map(([action, counts]) => [action, { ...counts }]),
+      ),
     },
     teaching: { ...(base.teaching ?? {}) },
     repairs: [...(base.repairs ?? [])],
@@ -240,6 +252,17 @@ export function applySupervisorRun(
   if (input.outcome === 'verified') versionTotals.verified += 1
   if (input.eligibleForTraining) versionTotals.eligibleForTraining += 1
   state.totals.versions[versionKey] = versionTotals
+  const appKey = input.appId?.trim() || 'unknown'
+  const appTotals = state.totals.apps[appKey] ?? { runs: 0, verified: 0, eligibleForTraining: 0 }
+  appTotals.runs += 1
+  if (input.outcome === 'verified') appTotals.verified += 1
+  if (input.eligibleForTraining) appTotals.eligibleForTraining += 1
+  state.totals.apps[appKey] = appTotals
+  const actionKey = input.action?.trim() || 'unknown'
+  const actionTotals = state.totals.actions[actionKey] ?? { runs: 0, verified: 0 }
+  actionTotals.runs += 1
+  if (input.outcome === 'verified') actionTotals.verified += 1
+  state.totals.actions[actionKey] = actionTotals
   const evidenceKey = input.evidenceKind?.trim() || 'unknown'
   const stageKey = input.failureStage?.trim() || 'unknown'
   bump(state.totals.evidenceKinds, evidenceKey)
@@ -410,6 +433,18 @@ export function shouldEmitSupervisorTelemetry(update: SupervisorUpdate): boolean
   return update.state.totals.runs > 0 && update.state.totals.runs % 20 === 0
 }
 
+/** 生成 supervisor 遥测摘要记录体（只含计数/阶段/缺口 top8，不含用户文本）。 */
+export function supervisorTelemetryPayload(update: SupervisorUpdate): Record<string, unknown> {
+  return {
+    kind: 'supervisor',
+    at: new Date().toISOString(),
+    ...summarizeSupervisor(update.state),
+    promoted: update.promoted,
+    paused: update.paused,
+    urgentGaps: update.urgentGaps,
+  }
+}
+
 /**
  * 教学队列里可交给脚本自优化/局部教学处理的缺口（按重复次数降序，受调用方日预算/冷却约束）。
  * 排除用户拒批（尊重用户拒绝，不应转为教学重试）与技能绑定类缺口（由技能版本治理处理）。
@@ -518,6 +553,8 @@ export function readSupervisorState(): SupervisorState | undefined {
     if (!Array.isArray(parsed.repairs)) parsed.repairs = []
     if (!parsed.totals || typeof parsed.totals !== 'object') parsed.totals = createSupervisorState().totals
     if (!parsed.totals.versions || typeof parsed.totals.versions !== 'object') parsed.totals.versions = {}
+    if (!parsed.totals.apps || typeof parsed.totals.apps !== 'object') parsed.totals.apps = {}
+    if (!parsed.totals.actions || typeof parsed.totals.actions !== 'object') parsed.totals.actions = {}
     if (!parsed.totals.outcomes || typeof parsed.totals.outcomes !== 'object') parsed.totals.outcomes = {}
     if (typeof parsed.totals.infraFailures !== 'number') parsed.totals.infraFailures = 0
     return parsed
