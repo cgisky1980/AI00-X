@@ -4997,6 +4997,10 @@ async function runDirectCalculatorRead(
         windowTitle: context.title,
       })
     } catch (error) {
+      if (stopped(ticketId)) {
+        reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+        return true
+      }
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} native failed, fallback to session: ${String(error)}`)
       demoteDirectSkillAdapter(skill, 'native-error')
       return false
@@ -5004,6 +5008,10 @@ async function runDirectCalculatorRead(
     const elapsedMs = Math.max(0, Date.now() - startedAt)
     const verdict = skill.verify(receipt)
     if (verdict.status !== 'pass' || !verdict.value) {
+      if (stopped(ticketId)) {
+        reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+        return true
+      }
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
       demoteDirectSkillAdapter(skill, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
       return false
@@ -5059,6 +5067,10 @@ async function runDirectChromeInspect(
     try {
       receipt = await invoke<string>('island_direct_chrome_inspect', { windowId: context.windowId })
     } catch (error) {
+      if (stopped(ticketId)) {
+        reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+        return true
+      }
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} native failed, fallback to session: ${String(error)}`)
       demoteDirectSkillAdapter(skill, 'native-error')
       return false
@@ -5066,6 +5078,10 @@ async function runDirectChromeInspect(
     const elapsedMs = Math.max(0, Date.now() - startedAt)
     const verdict = skill.verify(receipt)
     if (verdict.status !== 'pass' || !verdict.value) {
+      if (stopped(ticketId)) {
+        reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+        return true
+      }
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
       demoteDirectSkillAdapter(skill, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
       return false
@@ -5125,6 +5141,10 @@ async function runDirectNotepadRead(
         windowTitle: context.title,
       })
     } catch (error) {
+      if (stopped(ticketId)) {
+        reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+        return true
+      }
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} native failed, fallback to session: ${String(error)}`)
       demoteDirectSkillAdapter(skill, 'native-error')
       return false
@@ -5132,6 +5152,10 @@ async function runDirectNotepadRead(
     const elapsedMs = Math.max(0, Date.now() - startedAt)
     const verdict = skill.verify(receipt)
     if (verdict.status !== 'pass') {
+      if (stopped(ticketId)) {
+        reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+        return true
+      }
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
       demoteDirectSkillAdapter(skill, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
       return false
@@ -5207,16 +5231,22 @@ async function runDirectControlSkill(
   const { appId, prediction, skill } = resolved
   if (skill.risk === 'read') return false
   const { approvalReason } = options
+  const ticketStopped = () => {
+    const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
+    return !current || current.phase === 'stopped'
+  }
   const captureTarget = () => invoke<WindowContext>('island_capture_window', { windowId: context.windowId })
   let freshTarget: WindowContext
   try {
     freshTarget = await captureTarget()
   } catch (error) {
+    if (ticketStopped()) return true
     log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target unavailable before approval: ${String(error)} fallback to session`)
     return false
   }
   const initialDrift = approvalTargetDrift(context, freshTarget)
   if (initialDrift.changed) {
+    if (ticketStopped()) return true
     log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target changed before approval (${initialDrift.summary ?? '-'}) fallback to session`)
     return false
   }
@@ -5228,13 +5258,10 @@ async function runDirectControlSkill(
     try {
       baselineSnapshot = await options.snapshot()
     } catch (error) {
+      if (ticketStopped()) return true
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target snapshot failed before approval: ${String(error)} fallback to session`)
       return false
     }
-  }
-  const ticketStopped = () => {
-    const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
-    return !current || current.phase === 'stopped'
   }
   // 控制直达保留与既有界面代理写操作一致的审批门：票据 approval + 允许/拒绝按钮/语音口令 + 停止；
   // 审批返回后复核目标窗口（方案 §4.2）：标题变化使原批准失效并带差异重新确认，窗口/进程消失则安全回退。
@@ -5303,6 +5330,7 @@ async function runDirectControlSkill(
     }
     const drift = approvalTargetDrift(approvedTarget, postApprovalTarget)
     if (drift.gone) {
+      if (ticketStopped()) return true
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target gone after approval (${drift.summary ?? '-'}) fallback to session`)
       return false
     }
@@ -5712,6 +5740,7 @@ async function tryDirectLessonRead(
 ): Promise<'handled' | 'try-remote' | 'skip'> {
   try {
     if (!isDirectLessonReadInstruction(entry.instruction)) return 'skip'
+    if (stopped(ticketId)) return 'handled'
     await syncWindowCliCatalogFromDisk()
     const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
     if (!cliApp) return 'skip'
@@ -5744,6 +5773,7 @@ async function tryDirectLessonRead(
         },
       })
     } catch (error) {
+      if (stopped(ticketId)) return 'handled'
       // 脚本执行失败：暂停该课程自动复用/直连并本轮强制改走远端重教；远端重新教更新课程后自动恢复，
       // 避免旧课程凭历史高分每轮抢占检索、反复直达失败。
       log.warn(`cua direct lesson ${ticketId}: ${lesson.id} runner failed, try remote: ${String(error)}`)
@@ -5753,6 +5783,7 @@ async function tryDirectLessonRead(
     const elapsedMs = Math.max(0, Date.now() - startedAt)
     const verdict = verifyTeacherLessonReadReceipt(lesson, receipt, hasChatArg)
     if (verdict.status !== 'pass') {
+      if (stopped(ticketId)) return 'handled'
       log.warn(`cua direct lesson ${ticketId}: ${lesson.id} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
       markDirectLessonFail(lesson.id, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
       return 'try-remote'
@@ -5837,15 +5868,17 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     return
   }
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
-  if (!ticket) return
+  if (!ticket || stopped(ticketId)) return
   const text = entry.instruction
   let forceRemote = false
   // 用户优先级 #3/#4：确定性技能零生成直达（只读直读；控制类保留审批 + 独立状态核验）。
   if (!options.fallbackFromLocal && !options.takeover && !ticket.handoff) {
     if (await tryDirectSkill(ticketId, ticket, entry, context)) return
+    // 直达失败/回退路径期间用户已停止：不得继续拉起会话链路复活任务。
+    if (stopped(ticketId)) return
     // 已教学且本地复用成功过的只读教师卡：直接由独立 Node 运行器执行已保存 window_cli 只读命令。
     const directLesson = await tryDirectLessonRead(ticketId, ticket, entry, context)
-    if (directLesson === 'handled') return
+    if (directLesson === 'handled' || stopped(ticketId)) return
     if (directLesson === 'try-remote') forceRemote = true
   }
   const windowProfile = readAppProfile(context.processName, profileWindowScope(context.processName, context.className, context.title))
