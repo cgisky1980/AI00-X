@@ -74,7 +74,7 @@ export interface ShadowSkillInput {
 const CALCULATOR_APP_ID = 'applicationframehost-3cc345eb'
 const CHROME_APP_ID = 'chrome'
 const NOTEPAD_APP_ID = 'notepad-type-last'
-const ERROR_RECEIPT_RE = /未找到|没有找到|找不到|未识别|未能|缺少|失败|错误|异常|无法|ambiguous|not found|error/i
+const ERROR_RECEIPT_RE = /未找到|没有找到|找不到|未识别|未定位|未能|缺少|失败|错误|异常|无法|ambiguous|not found|error/i
 
 /**
  * 计算器读数独立验证器：解析只读 inspect 回执，要求「唯一结果控件」且显示值格式明确。
@@ -118,6 +118,24 @@ export function verifyCalculatorClearReceipt(receipt: string): SkillVerifyResult
   if (values.length > 1) return { status: 'fail', reason: 'ambiguous-display' }
   if (!/^-?0(?:\.0+)?$/.test(values[0])) return { status: 'fail', reason: 'not-zero' }
   return { status: 'pass', value: values[0] }
+}
+
+/**
+ * Chrome 标签页列表独立验证器（只读影子）：解析 `inspect` 脚本回执
+ * 「Chrome 标签页数量：N」+ 每行一个标签标题。要求数量行存在、标题行数等于 N 且 N≥1；
+ * 数量与标题行不一致判 fail；缺数量行/空回执记 unknown；错误回执判 fail。
+ */
+export function verifyChromeTabListReceipt(receipt: string): SkillVerifyResult {
+  const raw = String(receipt ?? '')
+  if (!raw.trim()) return { status: 'unknown', reason: 'empty-receipt' }
+  if (ERROR_RECEIPT_RE.test(raw)) return { status: 'fail', reason: 'error-receipt' }
+  const match = /(?:^|\r?\n)Chrome 标签页数量：(\d+)(?:\r?\n([\s\S]*))?$/.exec(raw)
+  if (!match) return { status: 'unknown', reason: 'missing-tab-count-header' }
+  const declared = Number(match[1])
+  const titles = (match[2] ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  if (!Number.isFinite(declared) || declared < 1) return { status: 'fail', reason: 'invalid-tab-count' }
+  if (titles.length !== declared) return { status: 'fail', reason: 'tab-count-mismatch' }
+  return { status: 'pass', value: `${declared} tabs: ${titles.slice(0, 3).join(' / ')}` }
 }
 
 /**
@@ -238,6 +256,16 @@ function matchesCalculatorClear(instruction: string): boolean {
   if (CALCULATOR_CLEAR_NEGATION_RE.test(text)) return false
   if (/清除条目|历史记录|历史|记录里|记忆/.test(text)) return false
   return CALCULATOR_CLEAR_RE.test(text)
+}
+
+const CHROME_INSPECT_INTENT_RE = /(?:几个|哪些|多少|数量|列表|标题|当前|现在|全部|所有|有哪些|有什么)/u
+
+/** Chrome 只读标签页列表：与 next-tab/new-tab/reload-tab 控制语义分开，知识问法/控制指令不匹配。 */
+function matchesChromeInspectTabs(instruction: string): boolean {
+  const text = (instruction ?? '').trim()
+  if (!text || isKnowledgeQuestion(text)) return false
+  if (isWindowCliControlInstruction(text) || inferWindowCliIntent(text) === 'write') return false
+  return CHROME_TAB_RE.test(text) && CHROME_INSPECT_INTENT_RE.test(text)
 }
 
 function matchesChromeNextTab(instruction: string): boolean {
@@ -368,9 +396,23 @@ export const CALCULATOR_CLEAR_SKILL: DeterministicSkill = {
   verify: verifyCalculatorClearReceipt,
 }
 
+export const CHROME_INSPECT_SKILL: DeterministicSkill = {
+  id: 'chrome.inspect-tabs',
+  version: 1,
+  appId: CHROME_APP_ID,
+  adapter: 'chrome-tabs-v1',
+  command: 'inspect',
+  risk: 'read',
+  requires: ['uniqueTabItemRows', 'consistentTabCount'],
+  expected: 'tabCountAndTitles',
+  matches: matchesChromeInspectTabs,
+  verify: verifyChromeTabListReceipt,
+}
+
 export const DETERMINISTIC_SKILLS: DeterministicSkill[] = [
   CALCULATOR_READ_SKILL,
   CALCULATOR_CLEAR_SKILL,
+  CHROME_INSPECT_SKILL,
   CHROME_NEXT_TAB_SKILL,
   CHROME_RELOAD_SKILL,
   CHROME_NEW_TAB_SKILL,

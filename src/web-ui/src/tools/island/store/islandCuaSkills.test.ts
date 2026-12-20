@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   CALCULATOR_CLEAR_SKILL,
   CALCULATOR_READ_SKILL,
+  CHROME_INSPECT_SKILL,
   CHROME_NEW_TAB_SKILL,
   NOTEPAD_CLEAR_SKILL,
   NOTEPAD_READ_SKILL,
@@ -10,6 +11,7 @@ import {
   verifyChromeNextTabReceipt,
   verifyChromeNewTabReceipt,
   verifyChromeReloadReceipt,
+  verifyChromeTabListReceipt,
   verifyNotepadClearReceipt,
   verifyNotepadDocumentReceipt,
   decideSkillMatch,
@@ -112,6 +114,19 @@ describe('Chrome 控制技能验证器（影子）', () => {
     expect(verifyChromeReloadReceipt(receipt)).toMatchObject({ status: 'unknown', reason: 'reload-needs-load-evidence' })
     expect(verifyChromeReloadReceipt('已向当前激活标签页发送 Ctrl+R')).toMatchObject({ status: 'unknown', reason: 'missing-before-after-readback' })
     expect(verifyChromeReloadReceipt('刷新失败：无法连接')).toMatchObject({ status: 'fail', reason: 'error-receipt' })
+  })
+
+  it('标签页列表验证器：数量与标题行一致通过，不一致/错误/缺头分别判定', () => {
+    expect(verifyChromeTabListReceipt('Chrome 标签页数量：2\nGitHub\n百度一下，你就知道'))
+      .toEqual({ status: 'pass', value: '2 tabs: GitHub / 百度一下，你就知道' })
+    expect(verifyChromeTabListReceipt('Chrome 标签页数量：2\nGitHub'))
+      .toMatchObject({ status: 'fail', reason: 'tab-count-mismatch' })
+    expect(verifyChromeTabListReceipt('Chrome 标签页数量：0\n'))
+      .toMatchObject({ status: 'fail', reason: 'invalid-tab-count' })
+    expect(verifyChromeTabListReceipt('未定位到 TabItem，请核实窗口状态。'))
+      .toMatchObject({ status: 'fail', reason: 'error-receipt' })
+    expect(verifyChromeTabListReceipt('随便什么输出'))
+      .toMatchObject({ status: 'unknown', reason: 'missing-tab-count-header' })
   })
 
   it('新建标签页只发送 Ctrl+T 且无标签计数读回时记 unknown', () => {
@@ -323,6 +338,40 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
     expect(broken).toMatchObject({ independentVerify: 'fail', bindingMismatch: true, evidenceGap: false })
   })
 
+  it('Chrome 只读标签页列表影子绑定，控制指令/知识问法不误绑', () => {
+    const shadow = evaluateSkillShadow({
+      instruction: 'Chrome窗口现在一共几个标签页',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs('Chrome 标签页数量：2\nGitHub\n百度一下，你就知道', 'inspect')],
+      verified: true,
+      actionHint: 'read',
+    })
+    expect(shadow).toMatchObject({
+      skillId: CHROME_INSPECT_SKILL.id,
+      command: 'inspect',
+      independentVerify: 'pass',
+      extractedValue: '2 tabs: GitHub / 百度一下，你就知道',
+      bindingMismatch: false,
+      evidenceGap: false,
+      decision: { choice: CHROME_INSPECT_SKILL.id, abstain: false, agreed: true },
+    })
+    expect(evaluateSkillShadow({
+      instruction: 'Chrome里切到下一个标签页',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs('Chrome 标签页数量：2\nA\nB', 'inspect')],
+      verified: true,
+    })).toBeUndefined()
+    expect(evaluateSkillShadow({
+      instruction: 'Chrome怎么查看标签页数量',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs('Chrome 标签页数量：2\nA\nB', 'inspect')],
+      verified: true,
+    })).toBeUndefined()
+  })
+
   it('Chrome 新建标签页影子绑定记证据缺口，不与下一标签页技能混淆', () => {
     const shadow = evaluateSkillShadow({
       instruction: 'Chrome里新建一个标签页',
@@ -420,7 +469,7 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
     })).toBeUndefined()
     expect(evaluateSkillShadow({
       instruction: 'Chrome当前有哪些标签页',
-      appId: 'chrome',
+      appId: 'chrome-canary',
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
       observations: [obs('TabItem x')],
       verified: true,
