@@ -52,9 +52,9 @@ import {
   type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
-  actionableTeachingGaps, applySupervisorRun, buildTeachingBriefHint, markRepairOutcome, markTeachingAttempt,
-  readSupervisorState, recordSkillAdapterFailure, recordWarmSessionEvent, shouldEmitSupervisorTelemetry, skillKey,
-  supervisorTelemetryPayload, writeSupervisorState, type SupervisorRunInput,
+  actionableTeachingGaps, applySupervisorRun, buildTeachingBriefHint, markRepairOutcome, markRollbackGuardPending, markTeachingAttempt,
+  readSupervisorState, recordRollbackGuardResult, recordSkillAdapterFailure, recordWarmSessionEvent, rollbackGuardActionNeeded,
+  shouldEmitSupervisorTelemetry, skillKey, supervisorTelemetryPayload, writeSupervisorState, type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
   bindDeclarativeCompositionSlots, bindDeclarativeSlots, blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable,
@@ -2277,17 +2277,92 @@ function zeroGenerationDirectReason(trace: ExecutionTrace): string {
   return 'deterministic-direct'
 }
 
+/**
+ * 方案 §5.3 回退守护自动执行：监督器判定活动版本连续两个 50 任务窗口退化后，自动调用 Rust 回退到上一兼容版本
+ * 并热重载。先确认活动版本仍是判定版本（避免版本已切换时误回退）；同一版本只自动回退一次，失败按冷却重试；
+ * 结果写回监督器记录并追加 rollback-guard 遥测（只含版本与结果码，不含用户文本）。
+ */
+function triggerRollbackGuardRollback(version: string) {
+  try {
+    void invoke<{ model_version?: string }>('jev_status')
+      .then(status => {
+        if (status?.model_version && status.model_version !== version) {
+          const current = readSupervisorState()
+          if (current) {
+            writeSupervisorState(recordRollbackGuardResult(current, {
+              version,
+              status: 'skipped',
+              error: `active version is ${status.model_version}`,
+            }))
+          }
+          return undefined
+        }
+        return invoke<{ ok?: boolean; from_version?: string; rolled_back_to?: string; active_version?: string; reload_errors?: string[] }>('island_cua_rollback')
+          .then(result => {
+            const current = readSupervisorState()
+            const toVersion = result?.rolled_back_to ?? result?.active_version
+            if (current) {
+              writeSupervisorState(recordRollbackGuardResult(current, {
+                version,
+                status: 'rolled-back',
+                ...(toVersion ? { toVersion } : {}),
+              }))
+            }
+            log.info(`cua rollback guard rolled back ${version} -> ${toVersion ?? '?'}`)
+            emitTelemetry({
+              kind: 'rollback-guard',
+              at: new Date().toISOString(),
+              outcome: 'ok',
+              from_version: result?.from_version ?? version,
+              to_version: toVersion ?? null,
+              reload_errors: result?.reload_errors ?? [],
+            })
+          })
+          .catch(error => {
+            const current = readSupervisorState()
+            if (current) {
+              writeSupervisorState(recordRollbackGuardResult(current, { version, status: 'failed', error: String(error) }))
+            }
+            log.info(`cua rollback guard failed for ${version}: ${String(error)}`)
+            emitTelemetry({
+              kind: 'rollback-guard',
+              at: new Date().toISOString(),
+              outcome: 'failed',
+              from_version: version,
+              reason: clipTraceText(String(error), 160),
+            })
+          })
+      })
+      .catch(error => {
+        const current = readSupervisorState()
+        if (current) {
+          writeSupervisorState(recordRollbackGuardResult(current, { version, status: 'failed', error: String(error) }))
+        }
+        log.info(`cua rollback guard status check failed for ${version}: ${String(error)}`)
+      })
+  } catch (error) {
+    const current = readSupervisorState()
+    if (current) {
+      writeSupervisorState(recordRollbackGuardResult(current, { version, status: 'failed', error: String(error) }))
+    }
+  }
+}
+
 /** 写入一次运行到产品内监督器，并在阶段变化/达到周期时落一条 supervisor 遥测摘要。 */
 function recordSupervisorRun(input: SupervisorRunInput) {
   const update = applySupervisorRun(readSupervisorState(), input)
-  writeSupervisorState(update.state)
+  let state = update.state
+  const rollbackVersion = rollbackGuardActionNeeded(state)
+  if (rollbackVersion) state = markRollbackGuardPending(state, rollbackVersion)
+  writeSupervisorState(state)
   if (shouldEmitSupervisorTelemetry(update)) {
     if (update.promoted.length || update.paused.length || update.demoted.length) {
       log.info(`cua supervisor skill update: promoted=${update.promoted.join(',') || '-'} paused=${update.paused.join(',') || '-'} demoted=${update.demoted.join(',') || '-'}`)
     }
     emitTelemetry(supervisorTelemetryPayload(update))
   }
-  return update
+  if (rollbackVersion) triggerRollbackGuardRollback(rollbackVersion)
+  return { ...update, state }
 }
 
 function reportTelemetry(trace: ExecutionTrace, outcome: string) {

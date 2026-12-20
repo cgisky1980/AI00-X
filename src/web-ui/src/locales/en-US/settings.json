@@ -278,6 +278,11 @@
       "versionDriftRollbackAlert": "Two consecutive 50-task windows degraded ({{triggers}}): active {{active}} trails baseline {{previous}}; roll back to the previous compatible version",
       "versionDriftTriggerSuccess": "success drop >2pp",
       "versionDriftTriggerP95": "P95 growth >10%",
+      "versionDriftAutoRollback": "Drift guard auto-rollback",
+      "rollbackGuardPending": "In progress: {{version}}",
+      "rollbackGuardDone": "Auto-rolled back: {{version}} → {{to}}",
+      "rollbackGuardSkipped": "Skipped (active version changed): {{version}} ({{error}})",
+      "rollbackGuardFailed": "Auto-rollback failed: {{version}} ({{error}}); retrying after cooldown",
       "model": "Backbone model",
       "head": "Intent head",
       "workbenchHead": "Workbench head"

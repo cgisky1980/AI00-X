@@ -13,7 +13,11 @@ import {
   formatSupervisorRate,
   noteTeachingAttempt,
   markSkillAdapterFailure,
+  markRollbackGuardPending,
   recordRepairOutcome,
+  recordRollbackGuardResult,
+  rollbackGuardActionNeeded,
+  ROLLBACK_GUARD_RETRY_MS,
   isSafetyGap,
   shouldEmitSupervisorTelemetry,
   skillKey,
@@ -1727,5 +1731,47 @@ describe('产品内自我优化监督器', () => {
     const guard = summarizeVersionRollbackGuard(state)
     expect(guard).toMatchObject({ status: 'ok', activeVersion: 'r2', previousVersion: 'r1', activeRuns: 100 })
     expect(guard.windows.every(window => window.verified === 50)).toBe(true)
+  })
+
+  it('漂移守护自动回退：同一版本只触发一次，失败冷却后重试，运行更新保留回退记录', () => {
+    const runVersion = (state: SupervisorState | undefined, version: string, at: number, verified: boolean) =>
+      applySupervisorRun(state, {
+        outcome: verified ? 'verified' : 'unverified',
+        evidenceKind: verified ? 'grounded-inspect' : 'none',
+        failureStage: verified ? 'none' : 'verify-unverified',
+        jevVersion: version,
+        latency: { wallMs: 1000 },
+        at,
+      }).state
+    let state: SupervisorState | undefined
+    let at = 1
+    for (let i = 0; i < 50; i += 1) state = runVersion(state, 'r1', at++, true)
+    // 尚未形成两个退化窗口：不触发
+    expect(rollbackGuardActionNeeded(state, 1000)).toBeUndefined()
+    for (let i = 0; i < 100; i += 1) state = runVersion(state, 'r2', at++, i % 50 < 35)
+    expect(summarizeVersionRollbackGuard(state).status).toBe('rollback-recommended')
+    expect(rollbackGuardActionNeeded(state, 1000)).toBe('r2')
+    // 执行中 / 已回退 / 已跳过：不再重复触发
+    const pending = markRollbackGuardPending(state!, 'r2', 1000)
+    expect(pending.rollbackGuard).toEqual({ version: 'r2', status: 'pending', at: 1000 })
+    expect(rollbackGuardActionNeeded(pending, 2000)).toBeUndefined()
+    const done = recordRollbackGuardResult(pending, { version: 'r2', status: 'rolled-back', toVersion: 'r1', at: 1100 })
+    expect(done.rollbackGuard).toEqual({ version: 'r2', status: 'rolled-back', toVersion: 'r1', at: 1100 })
+    expect(rollbackGuardActionNeeded(done, 999_999)).toBeUndefined()
+    const skipped = recordRollbackGuardResult(pending, { version: 'r2', status: 'skipped', error: 'active version is r3', at: 1100 })
+    expect(rollbackGuardActionNeeded(skipped, 999_999)).toBeUndefined()
+    // 失败：冷却内不重试，冷却到期后允许重试
+    const failed = recordRollbackGuardResult(pending, { version: 'r2', status: 'failed', error: 'evolution is running', at: 2000 })
+    expect(failed.rollbackGuard?.error).toBe('evolution is running')
+    expect(rollbackGuardActionNeeded(failed, 2000 + ROLLBACK_GUARD_RETRY_MS - 1)).toBeUndefined()
+    expect(rollbackGuardActionNeeded(failed, 2000 + ROLLBACK_GUARD_RETRY_MS)).toBe('r2')
+    // 后续运行更新保留自动回退记录
+    const next = applySupervisorRun(failed, {
+      outcome: 'verified', evidenceKind: 'grounded-inspect', jevVersion: 'r2', latency: { wallMs: 1000 }, at: 3000,
+    }).state
+    expect(next.rollbackGuard).toEqual(failed.rollbackGuard)
+    // 失败原因截断有界
+    const clipped = recordRollbackGuardResult(pending, { version: 'r2', status: 'failed', error: 'x'.repeat(300), at: 10 })
+    expect(clipped.rollbackGuard?.error).toHaveLength(160)
   })
 })

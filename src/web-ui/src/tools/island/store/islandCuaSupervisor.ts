@@ -119,6 +119,20 @@ export const VERSION_DRIFT_MAX_SUCCESS_DROP = 0.02
 export const VERSION_DRIFT_MAX_P95_GROWTH = 0.1
 /** 浮点比较容差：恰好 2.0pp 或 10% 不算「超过」。 */
 const VERSION_DRIFT_EPSILON = 1e-9
+/** 回退守护自动回退失败后的重试冷却（毫秒）：避免发布锁竞争时每次运行都重复调用回退。 */
+export const ROLLBACK_GUARD_RETRY_MS = 10 * 60_000
+
+/** 版本漂移守护自动回退记录：同一版本只在触发后自动回退一次（失败按冷却重试）。 */
+export interface RollbackGuardRecord {
+  /** 触发回退判定的活动版本。 */
+  version: string
+  status: 'pending' | 'rolled-back' | 'skipped' | 'failed'
+  at: number
+  /** 回退目标版本（rolled-back 时）。 */
+  toVersion?: string
+  /** 失败/跳过原因（截断，不含用户文本）。 */
+  error?: string
+}
 
 export interface TemperatureBucket {
   runs: number
@@ -182,6 +196,8 @@ export interface SupervisorState {
   tasks?: Record<string, SupervisorTaskLedgerEntry>
   /** 最近非重试运行的有界按时间序列（版本/验证/耗时），供方案 §5.3 版本漂移回退守护；旧状态缺省为空。 */
   recentRuns?: SupervisorVersionRun[]
+  /** 版本漂移守护自动回退记录（最近一次触发/结果）；旧状态缺省为空。 */
+  rollbackGuard?: RollbackGuardRecord
   /** P2 失败驱动教学队列：按 应用|动作|失败阶段|原因码 聚合（不存用户文本）。 */
   teaching: Record<string, TeachingGap>
   /** 修补结果审计：按时间保留最近若干次脚本自优化结果（跨版本，只含计数/版本/结果码）。 */
@@ -408,6 +424,7 @@ export function applySupervisorRun(
     skills: { ...base.skills },
     tasks: { ...(base.tasks ?? {}) },
     recentRuns: [...(base.recentRuns ?? [])],
+    ...(base.rollbackGuard ? { rollbackGuard: { ...base.rollbackGuard } } : {}),
     totals: {
       ...base.totals,
       evidenceKinds: { ...base.totals.evidenceKinds },
@@ -1215,6 +1232,49 @@ export function summarizeVersionRollbackGuard(
   }
 }
 
+/**
+ * 判定当前是否需要执行一次自动回退（纯函数）：
+ * 仅当漂移守护给出 rollback-recommended 且该活动版本尚未执行过自动回退（或上次失败已过冷却）时返回版本号；
+ * 执行中（pending）、已回退（rolled-back）、已跳过（skipped）或同一版本未过冷却的失败均返回 undefined。
+ */
+export function rollbackGuardActionNeeded(state: SupervisorState | undefined, now = Date.now()): string | undefined {
+  const guard = summarizeVersionRollbackGuard(state)
+  if (guard.status !== 'rollback-recommended' || !guard.activeVersion) return undefined
+  const record = state?.rollbackGuard
+  if (!record || record.version !== guard.activeVersion) return guard.activeVersion
+  if (record.status === 'failed' && now - record.at >= ROLLBACK_GUARD_RETRY_MS) return guard.activeVersion
+  return undefined
+}
+
+/** 标记自动回退进入执行中（纯函数）：避免并发/重复运行对同一版本重复触发。 */
+export function markRollbackGuardPending(state: SupervisorState, version: string, at = Date.now()): SupervisorState {
+  return {
+    ...state,
+    rollbackGuard: { version, status: 'pending', at },
+    updatedAt: at,
+  }
+}
+
+/** 写回自动回退结果（纯函数，只存版本/状态/目标/截断原因，不含用户文本）。 */
+export function recordRollbackGuardResult(
+  state: SupervisorState,
+  input: { version: string; status: 'rolled-back' | 'skipped' | 'failed'; toVersion?: string; error?: string; at?: number },
+): SupervisorState {
+  const at = input.at ?? Date.now()
+  const clipped = input.error?.trim().slice(0, 160)
+  return {
+    ...state,
+    rollbackGuard: {
+      version: input.version,
+      status: input.status,
+      at,
+      ...(input.toVersion ? { toVersion: input.toVersion } : {}),
+      ...(clipped ? { error: clipped } : {}),
+    },
+    updatedAt: at,
+  }
+}
+
 /** 毫秒格式化：无样本（null）显示 —。 */
 export function formatSupervisorDuration(ms: number | null): string {
   if (ms === null || !Number.isFinite(ms)) return '—'
@@ -1666,6 +1726,24 @@ export function readSupervisorState(): SupervisorState | undefined {
           }))
           .slice(-SUPERVISOR_VERSION_RUN_LOG_MAX)
       : []
+    const rawRollbackGuard: unknown = (parsed as SupervisorState).rollbackGuard
+    if (rawRollbackGuard && typeof rawRollbackGuard === 'object') {
+      const record = rawRollbackGuard as Partial<RollbackGuardRecord>
+      const validStatus = record.status === 'pending' || record.status === 'rolled-back' || record.status === 'skipped' || record.status === 'failed'
+      if (typeof record.version === 'string' && record.version.trim() && validStatus && typeof record.at === 'number' && Number.isFinite(record.at)) {
+        parsed.rollbackGuard = {
+          version: record.version.trim(),
+          status: record.status as RollbackGuardRecord['status'],
+          at: record.at,
+          ...(typeof record.toVersion === 'string' && record.toVersion.trim() ? { toVersion: record.toVersion.trim() } : {}),
+          ...(typeof record.error === 'string' && record.error.trim() ? { error: record.error.trim().slice(0, 160) } : {}),
+        }
+      } else {
+        delete parsed.rollbackGuard
+      }
+    } else {
+      delete parsed.rollbackGuard
+    }
     const predictions = parsed.totals.predictions
     parsed.totals.predictions = {
       predicted: predictions?.predicted ?? 0,

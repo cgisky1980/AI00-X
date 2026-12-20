@@ -278,6 +278,11 @@
       "versionDriftRollbackAlert": "连续 2 个 50 任务窗口退化（{{triggers}}）：活动 {{active}} 落后基线 {{previous}}，建议回退上一兼容版本",
       "versionDriftTriggerSuccess": "成功率落后 >2pp",
       "versionDriftTriggerP95": "P95 增长 >10%",
+      "versionDriftAutoRollback": "漂移守护自动回退",
+      "rollbackGuardPending": "执行中：{{version}}",
+      "rollbackGuardDone": "已自动回退：{{version}} → {{to}}",
+      "rollbackGuardSkipped": "已跳过（活动版本已切换）：{{version}}（{{error}}）",
+      "rollbackGuardFailed": "自动回退失败：{{version}}（{{error}}），冷却后重试",
       "model": "骨干模型",
       "head": "意图头",
       "workbenchHead": "工作台细分头"

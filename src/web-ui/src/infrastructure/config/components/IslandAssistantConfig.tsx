@@ -1450,6 +1450,28 @@ export const IslandDiagnosticsPage: React.FC = () => {
               })}
             />
           )}
+          {supervisor?.rollbackGuard && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.versionDriftAutoRollback')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">
+                {supervisor.rollbackGuard.status === 'pending'
+                  ? t('islandDiagnostics.jev.rollbackGuardPending', { version: supervisor.rollbackGuard.version })
+                  : supervisor.rollbackGuard.status === 'rolled-back'
+                    ? t('islandDiagnostics.jev.rollbackGuardDone', {
+                        version: supervisor.rollbackGuard.version,
+                        to: supervisor.rollbackGuard.toVersion ?? '—',
+                      })
+                    : supervisor.rollbackGuard.status === 'skipped'
+                      ? t('islandDiagnostics.jev.rollbackGuardSkipped', {
+                          version: supervisor.rollbackGuard.version,
+                          error: supervisor.rollbackGuard.error ?? '—',
+                        })
+                      : t('islandDiagnostics.jev.rollbackGuardFailed', {
+                          version: supervisor.rollbackGuard.version,
+                          error: supervisor.rollbackGuard.error ?? '—',
+                        })}
+              </span>
+            </ConfigPageRow>
+          )}
           {jev?.error && <Alert type="error" message={jev.error} />}
           {rollbackResult && <Alert type={rollbackResult.type} message={rollbackResult.text} />}
         </ConfigPageSection>
