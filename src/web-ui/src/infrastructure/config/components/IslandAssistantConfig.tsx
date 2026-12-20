@@ -1064,26 +1064,32 @@ export const IslandDiagnosticsPage: React.FC = () => {
     if (!isTauri() || revokeBusyTaskId) return;
     setRevokeBusyTaskId(taskId);
     setSampleNote(null);
+    const affectedVersion = samples.find(item => item.taskId === taskId)?.jevVersion ?? null;
     try {
       await invoke('island_cua_revoke_sample', { taskId, reason: 'user-correction' });
       let derived = { lessons: 0, declarative: 0 };
+      let retrainTriggered = false;
       try {
-        const { revokeDerivedTeachingArtifacts } = await import('../../../tools/island/store/islandCua');
+        const { revokeDerivedTeachingArtifacts, triggerCuaEvolveForRevocation } = await import('../../../tools/island/store/islandCua');
         derived = revokeDerivedTeachingArtifacts(taskId);
+        retrainTriggered = triggerCuaEvolveForRevocation();
       } catch {
-        // 派生教学项清理失败不阻断样本撤销结果。
+        // 派生教学项清理/重评触发失败不阻断样本撤销结果。
       }
       setRevokeConfirmTaskId(undefined);
-      setSampleNote({
-        type: 'success',
-        text: derived.lessons + derived.declarative > 0
-          ? t('islandDiagnostics.samples.revokedDerived', {
-              taskId: taskId.slice(0, 8),
-              lessons: derived.lessons,
-              declarative: derived.declarative,
-            })
-          : t('islandDiagnostics.samples.revoked', { taskId: taskId.slice(0, 8) }),
-      });
+      const baseNote = derived.lessons + derived.declarative > 0
+        ? t('islandDiagnostics.samples.revokedDerived', {
+            taskId: taskId.slice(0, 8),
+            lessons: derived.lessons,
+            declarative: derived.declarative,
+          })
+        : t('islandDiagnostics.samples.revoked', { taskId: taskId.slice(0, 8) });
+      const notes = [
+        baseNote,
+        affectedVersion ? t('islandDiagnostics.samples.affectedVersion', { version: affectedVersion }) : '',
+        retrainTriggered ? t('islandDiagnostics.samples.retrainTriggered') : '',
+      ].filter(Boolean);
+      setSampleNote({ type: 'success', text: notes.join(' · ') });
       await refresh();
     } catch (error) {
       setSampleNote({ type: 'error', text: t('islandDiagnostics.samples.revokeFailed', { error: String(error) }) });
@@ -1468,7 +1474,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
           ) : samples.map(sample => (
             <ConfigPageRow
               key={sample.taskId}
-              label={`${sample.appId} · ${sample.action}${sample.skillId ? ` · ${sample.skillId}` : ''}`}
+              label={`${sample.appId} · ${sample.action}${sample.skillId ? ` · ${sample.skillId}` : ''}${sample.jevVersion ? ` · ${sample.jevVersion}` : ''}`}
             >
               <div className="ai00-x-island-assistant-config__inline">
                 <span className="ai00-x-island-assistant-config__mono">{sample.text}</span>

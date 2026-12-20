@@ -335,6 +335,8 @@
       "cancel": "取消",
       "revoked": "已撤销任务 {{taskId}} 的样本，下次自动进化将排除它",
       "revokedDerived": "已撤销任务 {{taskId}} 的样本，并移除派生教师卡 {{lessons}} 条 / 声明式技能 {{declarative}} 条",
+      "affectedVersion": "受影响版本 {{version}}",
+      "retrainTriggered": "已后台触发受影响版本重评",
       "revokeFailed": "撤销失败：{{error}}"
     },
     "tts": {

@@ -2507,6 +2507,37 @@ function maybeTriggerCuaEvolve() {
   }
 }
 
+/**
+ * 用户撤销样本后立即触发受影响版本重评（方案 §4.2）：绕过 6h 常规进化节流，
+ * Rust 训练器检测到撤销集合变化（applied_revocation_sha256）会强制重训/重评，不受 min_new 限制。
+ * 训练在后台进行，不阻塞诊断页；返回是否已触发。
+ */
+export function triggerCuaEvolveForRevocation(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    localStorage.setItem(EVOLVE_TRIGGER_KEY, String(Date.now()))
+    void invoke<Record<string, unknown>>('island_cua_evolve', { minNew: 8, remoteGenerate: 24, install: true })
+      .then(result => {
+        log.info(`cua revocation evolve finished: ${JSON.stringify(result)}`)
+        emitTelemetry({ kind: 'evolve', at: new Date().toISOString(), outcome: 'ok', trigger: 'revocation', ...result })
+      })
+      .catch(error => {
+        localStorage.setItem(EVOLVE_TRIGGER_KEY, String(Date.now() - (EVOLVE_TRIGGER_INTERVAL_MS - EVOLVE_RETRY_BACKOFF_MS)))
+        log.info(`cua revocation evolve skipped/failed: ${String(error)}`)
+        emitTelemetry({
+          kind: 'evolve',
+          at: new Date().toISOString(),
+          outcome: 'failed',
+          trigger: 'revocation',
+          reason: clipTraceText(String(error), 160),
+        })
+      })
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** 落一条遥测记录；失败只吞掉，不阻断岛上回执。 */
 function emitTelemetry(record: Record<string, unknown>) {
   void invoke('island_cua_telemetry', { record }).catch(() => {
