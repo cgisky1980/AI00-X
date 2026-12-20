@@ -619,4 +619,15 @@ describe('教师示范卡脚本版本过期判定', () => {
     expect(isTeacherLessonVersionStale({ appVersion: 1 }, undefined)).toBe(false)
     expect(isTeacherLessonVersionStale(undefined, 2)).toBe(false)
   })
+
+  it('卡与当前脚本摘要不一致视为过期（同版本号内容变化），缺任一侧摘要保持兼容', () => {
+    const digestA = 'a'.repeat(64)
+    const digestB = 'b'.repeat(64)
+    expect(isTeacherLessonVersionStale({ scriptSha256: digestA }, 2, digestB)).toBe(true)
+    expect(isTeacherLessonVersionStale({ scriptSha256: digestA }, 2, digestA)).toBe(false)
+    expect(isTeacherLessonVersionStale({ scriptSha256: digestA }, 2)).toBe(false)
+    expect(isTeacherLessonVersionStale({}, 2, digestB)).toBe(false)
+    // 版本一致但摘要不一致同样过期
+    expect(isTeacherLessonVersionStale({ appVersion: 2, scriptSha256: digestA }, 2, digestB)).toBe(true)
+  })
 })

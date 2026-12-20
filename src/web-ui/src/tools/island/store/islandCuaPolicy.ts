@@ -1243,15 +1243,22 @@ export function requiresApproval(
 }
 
 /**
- * 教师示范卡脚本版本过期判定（方案 §2.1「升级后停用旧适配器、局部重教后恢复」）：
- * 卡片与当前应用脚本都带版本号且不一致时视为过期，不得直接复用旧示范，需重新教学后写入新版本。
+ * 教师示范卡脚本过期判定（方案 §2.1「升级后停用旧适配器、局部重教后恢复」/ §6 脚本摘要）：
+ * 卡片与当前应用脚本都带版本号且不一致，或双方都带脚本摘要且内容不一致时视为过期，
+ * 不得直接复用旧示范，需重新教学后写入新版本与新摘要；任一侧缺字段保持兼容。
  */
 export function isTeacherLessonVersionStale(
-  lesson: { appVersion?: number } | undefined,
+  lesson: { appVersion?: number; scriptSha256?: string } | undefined,
   appVersion?: number,
+  scriptSha256?: string,
 ): boolean {
-  if (!lesson || typeof lesson.appVersion !== 'number' || typeof appVersion !== 'number') return false
-  return lesson.appVersion !== appVersion
+  if (!lesson) return false
+  if (typeof lesson.appVersion === 'number' && typeof appVersion === 'number' && lesson.appVersion !== appVersion) {
+    return true
+  }
+  const bound = lesson.scriptSha256?.trim().toLowerCase()
+  const current = scriptSha256?.trim().toLowerCase()
+  return Boolean(bound && current && bound !== current)
 }
 
 /**

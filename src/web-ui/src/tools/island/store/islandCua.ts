@@ -1646,6 +1646,8 @@ export interface TeacherLesson {
   sourceTaskId?: string
   /** 登记/更新时窗口 CLI 脚本版本：与当前应用版本不一致时视为过期，不再直接复用（方案 §2.1）。 */
   appVersion?: number
+  /** 登记/更新时窗口脚本内容摘要：同版本号内容变化同样视为过期。 */
+  scriptSha256?: string
   createdAt: number
   updatedAt: number
 }
@@ -1765,7 +1767,7 @@ export function syncDeclarativeSkillsFromTeacherLessons(): number {
       const dedicated = apps.find(app => app.id === lesson.appId)
       const app = dedicated ? withGenericInspect(dedicated) : syntheticInspectAppById(lesson.appId)
       if (!app) continue
-      if (isTeacherLessonVersionStale(lesson, app.version)) {
+      if (isTeacherLessonVersionStale(lesson, app.version, app.scriptSha256)) {
         staleLessonIds.push(lesson.id)
         continue
       }
@@ -1795,10 +1797,13 @@ export function readFreshDeclarativeSkills(): DeclarativeSkill[] {
   return filterFreshDeclarativeSkills(readDeclarativeSkills())
 }
 
-/** 诊断页读取：过滤脚本版本过期的教师示范卡（需先同步窗口 CLI 目录版本）。 */
+/** 诊断页读取：过滤脚本版本/摘要过期的教师示范卡（需先同步窗口 CLI 目录版本与摘要）。 */
 export function readFreshTeacherLessons(): TeacherLesson[] {
-  const versions = new Map(listWindowCliApps().map(app => [app.id, app.version]))
-  return readTeacherLessons().filter(lesson => !isTeacherLessonVersionStale(lesson, versions.get(lesson.appId)))
+  const catalog = new Map(listWindowCliApps().map(app => [app.id, app]))
+  return readTeacherLessons().filter(lesson => {
+    const app = catalog.get(lesson.appId)
+    return !isTeacherLessonVersionStale(lesson, app?.version, app?.scriptSha256)
+  })
 }
 
 /** 解析 window_cli 回执首行：取「」里的实际会话标题作为规范名（各脚本返回约定首行带标题）。 */
@@ -1852,11 +1857,13 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
   const existingIndex = lessons.findIndex(item => item.id === id)
   const now = Date.now()
   const previous = existingIndex >= 0 ? lessons[existingIndex] : undefined
-  // 脚本版本变化（加固/更新后重新教）：旧版本的成功/失败统计不能继承到新版本（方案 §2.1），从零开始累计。
+  // 脚本版本/内容摘要变化（加固/更新后重新教）：旧版本的成功/失败统计不能继承到新版本（方案 §2.1），从零开始累计。
   const versionChanged = typeof app.version === 'number'
     && typeof previous?.appVersion === 'number'
     && previous.appVersion !== app.version
-  const statsFrom = versionChanged ? undefined : previous
+  const appDigest = app.scriptSha256?.trim().toLowerCase()
+  const digestChanged = Boolean(appDigest && previous?.scriptSha256 && previous.scriptSha256.trim().toLowerCase() !== appDigest)
+  const statsFrom = versionChanged || digestChanged ? undefined : previous
   const next: TeacherLesson = {
     id,
     appId: app.id,
@@ -1878,6 +1885,7 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
     ...(!syntheticInspect && statsFrom?.lastStudentFailAt ? { lastStudentFailAt: statsFrom.lastStudentFailAt } : {}),
     ...(sourceTaskId ? { sourceTaskId } : {}),
     ...(typeof app.version === 'number' ? { appVersion: app.version } : {}),
+    ...(app.scriptSha256 ? { scriptSha256: app.scriptSha256.toLowerCase() } : {}),
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
   }
@@ -1964,7 +1972,7 @@ function hasPausedTeacherLesson(app: WindowCliAppInfo, mode: 'read' | 'write' | 
     mode === 'write' ? risk === 'write' : mode === 'control' ? risk !== 'read' : risk === 'read'
   return readTeacherLessons().some(item => {
     if (!appOwnsLesson(app, item.appId)) return false
-    if (isTeacherLessonVersionStale(item, app.version)) return false
+    if (isTeacherLessonVersionStale(item, app.version, app.scriptSha256)) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec || !riskAllowed(spec.risk)) return false
     return (item.lastStudentFailAt ?? 0) > (item.lastStudentAt ?? 0)
@@ -2009,7 +2017,7 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
   const slotResolutions = new Map<string, ReturnType<typeof resolveTeacherSlotArgs>>()
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
-    if (isTeacherLessonVersionStale(item, app.version)) return false
+    if (isTeacherLessonVersionStale(item, app.version, app.scriptSha256)) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec) return false
     // 课程最近一次学生复用失败晚于成功：先暂停注入，等远端重新教/加固脚本后再示范。
@@ -4343,7 +4351,7 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     mode === 'write' ? risk === 'write' : mode === 'control' ? risk !== 'read' : risk === 'read'
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
-    if (isTeacherLessonVersionStale(item, app.version)) return false
+    if (isTeacherLessonVersionStale(item, app.version, app.scriptSha256)) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec) return false
     return riskAllowed(spec.risk)

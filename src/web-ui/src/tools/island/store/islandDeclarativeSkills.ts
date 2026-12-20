@@ -27,6 +27,8 @@ export interface DeclarativeLessonSource {
   sourceTaskId?: string
   /** 教师示范卡的脚本版本：与当前应用版本不一致时视为过期，不编译为声明式契约（方案 §2.1）。 */
   appVersion?: number
+  /** 教师示范卡的脚本内容摘要：与当前脚本摘要不一致时同样视为过期，不编译。 */
+  scriptSha256?: string
 }
 
 /** 编译/迁移所需的最小应用目录信息（版本与脚本摘要用于绑定技能与窗口 CLI 脚本内容）。 */
@@ -535,6 +537,11 @@ export function compileDeclarativeSkillFromLesson(
   // 教师卡脚本版本过期：脚本升级后旧示范不得重新编译成新版本契约（否则绕过版本过期过滤）。
   if (typeof lesson.appVersion === 'number' && typeof app.version === 'number'
     && lesson.appVersion !== app.version) {
+    return { rejected: 'stale-lesson-version' }
+  }
+  const lessonDigest = lesson.scriptSha256?.trim().toLowerCase()
+  const appDigest = catalogDigest(app)
+  if (lessonDigest && appDigest && lessonDigest !== appDigest) {
     return { rejected: 'stale-lesson-version' }
   }
   const spec = app.commands.find(command => command.name === lesson.command)

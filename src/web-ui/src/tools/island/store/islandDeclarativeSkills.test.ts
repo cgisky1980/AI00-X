@@ -1543,6 +1543,19 @@ describe('声明式技能同步合并保留观测字段', () => {
   })
 
   it('验证器版本绑定：编译写入当前版本，过期验证器契约不可执行且不能作为迁移源', () => {
+    // 教师卡脚本摘要与当前脚本不一致：按过期课程拒绝编译
+    const digestA = 'a'.repeat(64)
+    const digestB = 'b'.repeat(64)
+    expect(compileDeclarativeSkillFromLesson(
+      { ...lesson, scriptSha256: digestA },
+      { ...app, version: 2, scriptSha256: digestB },
+    ).rejected).toBe('stale-lesson-version')
+    expect(compileDeclarativeSkillFromLesson(
+      { ...lesson, scriptSha256: digestA },
+      { ...app, version: 2, scriptSha256: digestA },
+    ).rejected).toBeUndefined()
+    // 任一侧缺摘要保持兼容（旧课程不静默丢弃）
+    expect(compileDeclarativeSkillFromLesson(lesson, { ...app, version: 2, scriptSha256: digestB }).rejected).toBeUndefined()
     const compiled = compileDeclarativeSkillFromLesson(lesson, app, 1000).skill as DeclarativeSkill
     expect(compiled.verifier).toMatchObject({ id: 'teacher-read-contract', version: DECLARATIVE_VERIFIER_VERSION })
     expect(isDeclarativeVerifierStale(compiled)).toBe(false)
