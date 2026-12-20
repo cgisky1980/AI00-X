@@ -72,7 +72,18 @@ export interface EvidenceSupervisorTotals {
   }
   /** 主动教学提示效果：注入任务书提示的运行数 / 其中保存了新窗口脚本的运行数。 */
   teachingHints: { runs: number; saved: number }
+  /** 错误验收抽查（方案 §7）：已报成功中被独立复核（pass/fail）的数量、判错数量与按风险分层计数。 */
+  acceptanceAudit: AcceptanceAuditTotals
   lastRunAt: number
+}
+
+export interface AcceptanceAuditTotals {
+  /** 已报成功且有明确独立复核结论（pass/fail）的目标数：错误验收率分母。 */
+  audited: number
+  /** 独立复核判错（fail）的已报成功数：错误验收率分子。 */
+  wrong: number
+  /** 按风险分层（read/control/write/unknown）。 */
+  byRisk: Record<string, { audited: number; wrong: number }>
 }
 
 export interface SupervisorState {
@@ -152,6 +163,8 @@ export interface SupervisorRunInput {
   shadow?: {
     skillId: string
     skillVersion: number
+    /** 技能风险等级（read/control/write），用于错误验收率按风险分层；缺省归入 unknown。 */
+    risk?: string
     wouldBind: boolean
     wouldSkipGeneration: boolean
     independentVerify: 'pass' | 'fail' | 'unknown'
@@ -215,6 +228,7 @@ export function createSupervisorState(): SupervisorState {
       predictions: { predicted: 0, abstained: 0, unsupported: 0, missed: 0 },
       coverage: { predictedDirect: 0, predictedNotDirect: 0, abstainReasons: {}, unsupportedReasons: {}, directSources: {} },
       teachingHints: { runs: 0, saved: 0 },
+      acceptanceAudit: { audited: 0, wrong: 0, byRisk: {} },
       lastRunAt: 0,
     },
     teaching: {},
@@ -311,6 +325,13 @@ export function applySupervisorRun(
       teachingHints: {
         runs: base.totals.teachingHints?.runs ?? 0,
         saved: base.totals.teachingHints?.saved ?? 0,
+      },
+      acceptanceAudit: {
+        audited: base.totals.acceptanceAudit?.audited ?? 0,
+        wrong: base.totals.acceptanceAudit?.wrong ?? 0,
+        byRisk: Object.fromEntries(
+          Object.entries(base.totals.acceptanceAudit?.byRisk ?? {}).map(([risk, counts]) => [risk, { ...counts }]),
+        ),
       },
     },
     teaching: { ...(base.teaching ?? {}) },
@@ -476,6 +497,18 @@ export function applySupervisorRun(
   const demoted: string[] = []
   const shadow = input.shadow
   if (shadow) {
+    // 方案 §7 错误验收率：只统计「已报成功（verified）」且独立复核给出明确结论（pass/fail）的目标；
+    // unknown（证据不足）不计入错误验收率分母，避免稀释误验收比例（证据缺口另由 evidenceGap 统计）。
+    if (input.outcome === 'verified' && (shadow.independentVerify === 'pass' || shadow.independentVerify === 'fail')) {
+      const wrong = shadow.independentVerify === 'fail'
+      state.totals.acceptanceAudit.audited += 1
+      if (wrong) state.totals.acceptanceAudit.wrong += 1
+      const riskKey = shadow.risk?.trim() || 'unknown'
+      const riskAudit = state.totals.acceptanceAudit.byRisk[riskKey] ?? { audited: 0, wrong: 0 }
+      riskAudit.audited += 1
+      if (wrong) riskAudit.wrong += 1
+      state.totals.acceptanceAudit.byRisk = { ...state.totals.acceptanceAudit.byRisk, [riskKey]: riskAudit }
+    }
     const key = skillKey(shadow.skillId, shadow.skillVersion)
     const existing = state.skills[key]
     const skill: SkillSupervisorState = existing
@@ -634,22 +667,77 @@ export interface SupervisorRateSummary {
   localIndependent: SupervisorMetricRatio
   /** 远端介入率：任一阶段调用远端模型 / 运行数。 */
   remoteIntervention: SupervisorMetricRatio
+  /** 错误验收率：独立复核判错的已报成功数 / 抽查的已报成功数（无抽查为 null）。 */
+  misacceptance: SupervisorMetricRatio
+  /** 抽查覆盖率：抽查的已报成功数 / 已报成功数（无已报成功为 null）。 */
+  auditCoverage: SupervisorMetricRatio
 }
 
 /** 方案 §7 统一指标口径：所有比例附分子和分母（分母为监督器运行数，空状态返回 null 而非 0%）。 */
 export function summarizeSupervisorRates(state: SupervisorState | undefined): SupervisorRateSummary {
   const totals = state?.totals
   const runs = totals?.runs ?? 0
-  const ratio = (numerator: number): SupervisorMetricRatio => ({
+  const ratio = (numerator: number, denominator = runs): SupervisorMetricRatio => ({
     numerator,
-    denominator: runs,
-    rate: runs > 0 ? numerator / runs : null,
+    denominator,
+    rate: denominator > 0 ? numerator / denominator : null,
   })
+  const reported = totals?.verified ?? 0
+  const audited = totals?.acceptanceAudit?.audited ?? 0
   return {
-    endToEndSuccess: ratio(totals?.verified ?? 0),
+    endToEndSuccess: ratio(reported),
     zeroGeneration: ratio(totals?.zeroGeneration ?? 0),
     localIndependent: ratio(totals?.localIndependent ?? 0),
     remoteIntervention: ratio(totals?.remoteInterventions ?? 0),
+    misacceptance: ratio(totals?.acceptanceAudit?.wrong ?? 0, audited),
+    auditCoverage: ratio(audited, reported),
+  }
+}
+
+export interface AcceptanceAuditRow {
+  risk: string
+  audited: number
+  wrong: number
+  misacceptance: SupervisorMetricRatio
+}
+
+export interface AcceptanceAuditSummary {
+  /** 已报成功数（独立证据通过目标数）：抽查覆盖率分母。 */
+  reportedSuccess: number
+  audited: number
+  wrong: number
+  auditCoverage: SupervisorMetricRatio
+  misacceptance: SupervisorMetricRatio
+  /** 按风险分层（按抽查数降序，同数按风险名），便于定位高风险误验收。 */
+  byRisk: AcceptanceAuditRow[]
+}
+
+/** 方案 §7 错误验收率与抽查覆盖率：按风险分层输出，比例附分子分母，无样本不虚构 0%。 */
+export function summarizeAcceptanceAudit(state: SupervisorState | undefined): AcceptanceAuditSummary {
+  const totals = state?.totals
+  const reportedSuccess = totals?.verified ?? 0
+  const audited = totals?.acceptanceAudit?.audited ?? 0
+  const wrong = totals?.acceptanceAudit?.wrong ?? 0
+  const ratio = (numerator: number, denominator: number): SupervisorMetricRatio => ({
+    numerator,
+    denominator,
+    rate: denominator > 0 ? numerator / denominator : null,
+  })
+  const byRisk = Object.entries(totals?.acceptanceAudit?.byRisk ?? {})
+    .map(([risk, counts]) => ({
+      risk,
+      audited: counts?.audited ?? 0,
+      wrong: counts?.wrong ?? 0,
+      misacceptance: ratio(counts?.wrong ?? 0, counts?.audited ?? 0),
+    }))
+    .sort((a, b) => b.audited - a.audited || a.risk.localeCompare(b.risk))
+  return {
+    reportedSuccess,
+    audited,
+    wrong,
+    auditCoverage: ratio(audited, reportedSuccess),
+    misacceptance: ratio(wrong, audited),
+    byRisk,
   }
 }
 
@@ -752,6 +840,7 @@ export function supervisorTelemetryPayload(update: SupervisorUpdate): Record<str
     urgentGaps: update.urgentGaps,
     clearedGaps: update.clearedGaps,
     rates: summarizeSupervisorRates(update.state),
+    acceptanceAudit: summarizeAcceptanceAudit(update.state),
   }
 }
 
@@ -955,6 +1044,12 @@ export function readSupervisorState(): SupervisorState | undefined {
     parsed.totals.teachingHints = {
       runs: parsed.totals.teachingHints?.runs ?? 0,
       saved: parsed.totals.teachingHints?.saved ?? 0,
+    }
+    const acceptanceAudit = parsed.totals.acceptanceAudit
+    parsed.totals.acceptanceAudit = {
+      audited: acceptanceAudit?.audited ?? 0,
+      wrong: acceptanceAudit?.wrong ?? 0,
+      byRisk: { ...(acceptanceAudit?.byRisk ?? {}) },
     }
     return parsed
   } catch {

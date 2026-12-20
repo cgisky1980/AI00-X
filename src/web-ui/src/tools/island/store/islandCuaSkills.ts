@@ -48,6 +48,8 @@ export interface SkillShadowRecord {
   skillId: string
   skillVersion: number
   command: string
+  /** 技能风险等级（用于方案 §7 错误验收率按风险分层抽查）。 */
+  risk: DeterministicSkillRisk
   /** 若开启确定性直达，本任务是否会绑定该技能。 */
   wouldBind: boolean
   /** 绑定成功即意味着可省去生成会话（仍走既有审批/执行/回执链）。 */
@@ -850,6 +852,7 @@ export function evaluateSkillShadow(input: ShadowSkillInput): SkillShadowRecord 
     skillId: skill.id,
     skillVersion: skill.version,
     command: skill.command,
+    risk: skill.risk,
     wouldBind: true,
     wouldSkipGeneration: true,
     independentVerify: verifyResult.status,

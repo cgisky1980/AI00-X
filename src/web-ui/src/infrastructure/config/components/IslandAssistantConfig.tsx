@@ -62,7 +62,7 @@ import {
 import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
-import { formatSupervisorRate, readSupervisorState, summarizeSupervisorBreakdowns, summarizeSupervisorRates, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
+import { formatSupervisorRate, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorRates, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
 import { readDeclarativeSkills, summarizeDeclarativeCapability, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
 import type { TeacherLesson } from '../../../tools/island/store/islandCua';
 import { syncWindowCliOverrides, type WindowCliAppInfo } from '../../../tools/island/store/windowCliCatalog';
@@ -1124,6 +1124,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
     : [];
   const declarativeCapability = summarizeDeclarativeCapability(declarativeSkills);
   const supervisorRates = supervisor ? summarizeSupervisorRates(supervisor) : null;
+  const supervisorAudit = supervisor ? summarizeAcceptanceAudit(supervisor) : null;
   const supervisorBreakdowns = supervisor ? summarizeSupervisorBreakdowns(supervisor) : null;
   return (
     <ConfigPageLayout className="ai00-x-island-assistant-config ai00-x-island-assistant-config--diagnostics">
@@ -1244,6 +1245,32 @@ export const IslandDiagnosticsPage: React.FC = () => {
                   </span>
                 </ConfigPageRow>
               )}
+              {supervisorAudit && (
+                <ConfigPageRow label={t('islandDiagnostics.supervisor.acceptanceAudit')} align="center">
+                  <span className="ai00-x-island-assistant-config__mono">
+                    {t('islandDiagnostics.supervisor.acceptanceAuditStats', {
+                      wrong: supervisorAudit.wrong,
+                      audited: supervisorAudit.audited,
+                      misaccept: formatSupervisorRate(supervisorAudit.misacceptance),
+                      coverage: formatSupervisorRate(supervisorAudit.auditCoverage),
+                    })}
+                  </span>
+                </ConfigPageRow>
+              )}
+              {supervisorAudit?.byRisk.map(row => (
+                <ConfigPageRow
+                  key={`audit:${row.risk}`}
+                  label={`${t('islandDiagnostics.supervisor.acceptanceRisk')} · ${row.risk}`}
+                >
+                  <span className="ai00-x-island-assistant-config__mono">
+                    {t('islandDiagnostics.supervisor.acceptanceRiskStats', {
+                      wrong: row.wrong,
+                      audited: row.audited,
+                      rate: formatSupervisorRate(row.misacceptance),
+                    })}
+                  </span>
+                </ConfigPageRow>
+              ))}
               {supervisorBreakdowns && (
                 ['versions', 'apps', 'actions'] as const
               ).flatMap(kind => supervisorBreakdowns[kind].map(row => (

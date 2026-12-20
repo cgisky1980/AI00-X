@@ -12,6 +12,7 @@ import {
   recordRepairOutcome,
   shouldEmitSupervisorTelemetry,
   skillKey,
+  summarizeAcceptanceAudit,
   summarizeSupervisor,
   summarizeSupervisorBreakdowns,
   summarizeSupervisorRates,
@@ -1036,6 +1037,8 @@ describe('产品内自我优化监督器', () => {
       zeroGeneration: { numerator: 0, denominator: 0, rate: null },
       localIndependent: { numerator: 0, denominator: 0, rate: null },
       remoteIntervention: { numerator: 0, denominator: 0, rate: null },
+      misacceptance: { numerator: 0, denominator: 0, rate: null },
+      auditCoverage: { numerator: 0, denominator: 0, rate: null },
     })
     expect(formatSupervisorRate({ numerator: 0, denominator: 0, rate: null })).toBe('— (0/0)')
     let state: SupervisorState | undefined
@@ -1099,9 +1102,88 @@ describe('产品内自我优化监督器', () => {
       zeroGeneration: { numerator: 1, denominator: 4, rate: 0.25 },
       localIndependent: { numerator: 2, denominator: 4, rate: 0.5 },
       remoteIntervention: { numerator: 2, denominator: 4, rate: 0.5 },
+      misacceptance: { numerator: 0, denominator: 0, rate: null },
+      auditCoverage: { numerator: 0, denominator: 3, rate: 0 },
     })
     expect(formatSupervisorRate(rates.endToEndSuccess)).toBe('75% (3/4)')
     expect(supervisorTelemetryPayload(last)).toMatchObject({ rates })
+  })
+
+  it('方案 §7 错误验收率与抽查覆盖率：按风险分层，只统计已报成功且有明确独立复核结论的抽查', () => {
+    expect(summarizeAcceptanceAudit(undefined)).toEqual({
+      reportedSuccess: 0,
+      audited: 0,
+      wrong: 0,
+      auditCoverage: { numerator: 0, denominator: 0, rate: null },
+      misacceptance: { numerator: 0, denominator: 0, rate: null },
+      byRisk: [],
+    })
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      const update = applySupervisorRun(state, input)
+      state = update.state
+      return update
+    }
+    const shadowBase = (overrides: Partial<NonNullable<SupervisorRunInput['shadow']>>) => ({
+      skillId: 'calculator.read-current-value',
+      skillVersion: 1,
+      risk: 'read',
+      wouldBind: true,
+      wouldSkipGeneration: true,
+      independentVerify: 'pass' as const,
+      bindingMismatch: false,
+      evidenceGap: false,
+      ...overrides,
+    })
+    // 1：已报成功 + 独立复核通过（read 风险）
+    run({ outcome: 'verified', failureStage: 'none', at: 1, shadow: shadowBase({}) })
+    // 2：已报成功 + 独立复核判错（write 风险，绑定误判）
+    const mismatch = run({
+      outcome: 'verified',
+      failureStage: 'none',
+      at: 2,
+      shadow: shadowBase({
+        skillId: 'notepad.write-text',
+        risk: 'write',
+        independentVerify: 'fail',
+        bindingMismatch: true,
+      }),
+    })
+    expect(mismatch.paused).toEqual([skillKey('notepad.write-text', 1)])
+    // 3：已报成功但无影子抽查（不计入抽查，只扩大覆盖率分母）
+    run({ outcome: 'verified', failureStage: 'none', appId: 'chrome', action: 'read', at: 3 })
+    // 4：未报成功 + 独立复核失败：不属于「已报成功」，不计入错误验收
+    run({
+      outcome: 'unverified',
+      failureStage: 'verify-unverified',
+      at: 4,
+      shadow: shadowBase({ risk: 'control', independentVerify: 'fail' }),
+    })
+    // 5：已报成功但复核证据未知（unknown）：不计入明确抽查结论
+    run({
+      outcome: 'verified',
+      failureStage: 'none',
+      at: 5,
+      shadow: shadowBase({ risk: 'read', independentVerify: 'unknown', evidenceGap: true }),
+    })
+    const audit = summarizeAcceptanceAudit(state)
+    expect(audit.reportedSuccess).toBe(4)
+    expect(audit.audited).toBe(2)
+    expect(audit.wrong).toBe(1)
+    expect(audit.misacceptance).toEqual({ numerator: 1, denominator: 2, rate: 0.5 })
+    expect(audit.auditCoverage).toEqual({ numerator: 2, denominator: 4, rate: 0.5 })
+    expect(audit.byRisk).toEqual([
+      { risk: 'read', audited: 1, wrong: 0, misacceptance: { numerator: 0, denominator: 1, rate: 0 } },
+      { risk: 'write', audited: 1, wrong: 1, misacceptance: { numerator: 1, denominator: 1, rate: 1 } },
+    ])
+    const rates = summarizeSupervisorRates(state)
+    expect(rates.misacceptance).toEqual({ numerator: 1, denominator: 2, rate: 0.5 })
+    expect(rates.auditCoverage).toEqual({ numerator: 2, denominator: 4, rate: 0.5 })
+    expect(formatSupervisorRate(rates.misacceptance)).toBe('50% (1/2)')
+    expect(formatSupervisorRate(rates.auditCoverage)).toBe('50% (2/4)')
+    const payload = supervisorTelemetryPayload(mismatch)
+    expect(payload.acceptanceAudit).toMatchObject({ audited: 2, wrong: 1 })
+    expect((payload.rates as Record<string, unknown>).misacceptance).toEqual({ numerator: 1, denominator: 2, rate: 0.5 })
   })
 
   it('方案 §7 拆分口径：按版本/应用/动作汇总运行与验证通过并降序截断', () => {

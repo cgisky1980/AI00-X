@@ -76,6 +76,7 @@ describe('计算器清除按钮技能验证器（控制影子）', () => {
     expect(shadow).toMatchObject({
       skillId: CALCULATOR_CLEAR_SKILL.id,
       command: 'clear-calculator',
+      risk: 'control',
       independentVerify: 'pass',
       extractedValue: '0',
       bindingMismatch: false,
