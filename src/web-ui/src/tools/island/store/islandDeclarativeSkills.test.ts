@@ -161,6 +161,15 @@ describe('声明式技能契约：从教师卡自动编译', () => {
     }
   })
 
+  it('教师卡脚本版本过期时拒绝编译为新版本契约，同版本与缺版本保持兼容', () => {
+    const versioned = (version?: number) => ({ ...app, ...(typeof version === 'number' ? { version } : {}) })
+    expect(compileDeclarativeSkillFromLesson({ ...lesson, appVersion: 1 }, versioned(2)).rejected).toBe('stale-lesson-version')
+    expect(compileDeclarativeSkillFromLesson({ ...lesson, appVersion: 2 }, versioned(2)).rejected).toBeUndefined()
+    // 旧教师卡缺 appVersion 或应用缺版本：保持兼容，不静默丢弃存量课程。
+    expect(compileDeclarativeSkillFromLesson(lesson, versioned(2)).rejected).toBeUndefined()
+    expect(compileDeclarativeSkillFromLesson({ ...lesson, appVersion: 1 }, versioned(undefined)).rejected).toBeUndefined()
+  })
+
   it('拒绝未知命令、占位符参数、空指令、应用错配及缺规范会话名', () => {
     expect(compileDeclarativeSkillFromLesson({ ...lesson, command: 'missing' }, app).rejected).toBe('unknown-command')
     expect(compileDeclarativeSkillFromLesson({ ...lesson, instruction: '' }, app).rejected).toBe('empty-instruction')

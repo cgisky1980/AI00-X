@@ -25,6 +25,8 @@ export interface DeclarativeLessonSource {
   canonicalChat?: string
   /** 首次产出该示范卡的任务 ID：用户撤销该任务样本时一并移除派生契约（方案 §4.2）。 */
   sourceTaskId?: string
+  /** 教师示范卡的脚本版本：与当前应用版本不一致时视为过期，不编译为声明式契约（方案 §2.1）。 */
+  appVersion?: number
 }
 
 /** 编译/迁移所需的最小应用目录信息（版本用于绑定技能与窗口 CLI 脚本版本）。 */
@@ -519,6 +521,11 @@ export function compileDeclarativeSkillFromLesson(
   const instruction = String(lesson.instruction ?? '').trim()
   if (!instruction) return { rejected: 'empty-instruction' }
   if (lesson.appId !== app.id) return { rejected: 'app-mismatch' }
+  // 教师卡脚本版本过期：脚本升级后旧示范不得重新编译成新版本契约（否则绕过版本过期过滤）。
+  if (typeof lesson.appVersion === 'number' && typeof app.version === 'number'
+    && lesson.appVersion !== app.version) {
+    return { rejected: 'stale-lesson-version' }
+  }
   const spec = app.commands.find(command => command.name === lesson.command)
   if (!spec) return { rejected: 'unknown-command' }
   const risk = catalogRisk(spec.risk)
