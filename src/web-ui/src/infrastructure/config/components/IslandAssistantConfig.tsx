@@ -1065,6 +1065,20 @@ export const IslandDiagnosticsPage: React.FC = () => {
         .sort((a, b) => (b.distinctTasks ?? b.count) - (a.distinctTasks ?? a.count) || b.lastAt - a.lastAt)
         .slice(0, 5)
     : [];
+  const coverageReasons = supervisor
+    ? [
+        ...Object.entries(supervisor.totals.coverage?.abstainReasons ?? {}).map(([reason, count]) => ({
+          kind: 'abstain' as const,
+          reason,
+          count,
+        })),
+        ...Object.entries(supervisor.totals.coverage?.unsupportedReasons ?? {}).map(([reason, count]) => ({
+          kind: 'unsupported' as const,
+          reason,
+          count,
+        })),
+      ].sort((a, b) => b.count - a.count).slice(0, 6)
+    : [];
   return (
     <ConfigPageLayout className="ai00-x-island-assistant-config ai00-x-island-assistant-config--diagnostics">
       <ConfigPageHeader
@@ -1172,6 +1186,26 @@ export const IslandDiagnosticsPage: React.FC = () => {
                   })}
                 </span>
               </ConfigPageRow>
+              <ConfigPageRow label={t('islandDiagnostics.supervisor.coverage')} align="center">
+                <span className="ai00-x-island-assistant-config__mono">
+                  {t('islandDiagnostics.supervisor.coverageStats', {
+                    direct: supervisor.totals.coverage?.predictedDirect ?? 0,
+                    notDirect: supervisor.totals.coverage?.predictedNotDirect ?? 0,
+                    abstain: supervisor.totals.predictions?.abstained ?? 0,
+                    unsupported: supervisor.totals.predictions?.unsupported ?? 0,
+                  })}
+                </span>
+              </ConfigPageRow>
+              {coverageReasons.map(item => (
+                <ConfigPageRow
+                  key={`${item.kind}:${item.reason}`}
+                  label={`${item.kind === 'abstain'
+                    ? t('islandDiagnostics.supervisor.abstain')
+                    : t('islandDiagnostics.supervisor.unsupported')} · ${item.reason}`}
+                >
+                  <span className="ai00-x-island-assistant-config__mono">{item.count}</span>
+                </ConfigPageRow>
+              ))}
               {Object.values(supervisor.skills).map(skill => (
                 <ConfigPageRow
                   key={`${skill.skillId}@${skill.skillVersion}`}

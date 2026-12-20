@@ -2315,7 +2315,9 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
         : shadowPrediction.reason === 'no-app-skills' || shadowPrediction.reason === 'missing-app'
           ? { outcome: 'unsupported' as const, reason: shadowPrediction.reason }
           : { outcome: 'abstained' as const, reason: shadowPrediction.reason }
-      : { outcome: 'unsupported' as const, reason: 'not-predicted' }
+      : zeroGeneration
+        ? { outcome: 'predicted' as const, reason: trace.directLesson ? 'declarative-teacher-direct' : 'deterministic-direct' }
+        : { outcome: 'unsupported' as const, reason: 'not-predicted' }
     recordSupervisorRun({
       outcome,
       taskId: trace.ticketId,

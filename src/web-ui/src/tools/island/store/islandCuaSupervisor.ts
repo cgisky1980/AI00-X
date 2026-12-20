@@ -61,6 +61,13 @@ export interface EvidenceSupervisorTotals {
   actions: Record<string, { runs: number; verified: number }>
   /** 确定性技能执行前预测统计：预测命中/弃权/无适用技能/预测未命中（完整覆盖率与未命中口径）。 */
   predictions: { predicted: number; abstained: number; unsupported: number; missed: number }
+  /** 能力覆盖率漏斗：预测直达 / 预测命中但未直达 / 各弃权原因 / 无适用技能或应用识别失败原因。 */
+  coverage: {
+    predictedDirect: number
+    predictedNotDirect: number
+    abstainReasons: Record<string, number>
+    unsupportedReasons: Record<string, number>
+  }
   lastRunAt: number
 }
 
@@ -192,6 +199,7 @@ export function createSupervisorState(): SupervisorState {
       apps: {},
       actions: {},
       predictions: { predicted: 0, abstained: 0, unsupported: 0, missed: 0 },
+      coverage: { predictedDirect: 0, predictedNotDirect: 0, abstainReasons: {}, unsupportedReasons: {} },
       lastRunAt: 0,
     },
     teaching: {},
@@ -278,6 +286,12 @@ export function applySupervisorRun(
         unsupported: base.totals.predictions?.unsupported ?? 0,
         missed: base.totals.predictions?.missed ?? 0,
       },
+      coverage: {
+        predictedDirect: base.totals.coverage?.predictedDirect ?? 0,
+        predictedNotDirect: base.totals.coverage?.predictedNotDirect ?? 0,
+        abstainReasons: { ...(base.totals.coverage?.abstainReasons ?? {}) },
+        unsupportedReasons: { ...(base.totals.coverage?.unsupportedReasons ?? {}) },
+      },
     },
     teaching: { ...(base.teaching ?? {}) },
     repairs: [...(base.repairs ?? [])],
@@ -310,9 +324,19 @@ export function applySupervisorRun(
   state.totals.actions[actionKey] = actionTotals
   if (input.prediction) {
     const stats = state.totals.predictions
-    if (input.prediction.outcome === 'predicted') stats.predicted += 1
-    else if (input.prediction.outcome === 'abstained') stats.abstained += 1
-    else stats.unsupported += 1
+    const reason = input.prediction.reason?.trim() || 'unknown'
+    if (input.prediction.outcome === 'predicted') {
+      stats.predicted += 1
+      // 能力覆盖率漏斗：预测命中且走了零生成直达 vs 预测命中但未走直达（本可直达却没直达）。
+      if (input.zeroGeneration) state.totals.coverage.predictedDirect += 1
+      else state.totals.coverage.predictedNotDirect += 1
+    } else if (input.prediction.outcome === 'abstained') {
+      stats.abstained += 1
+      bump(state.totals.coverage.abstainReasons, reason)
+    } else {
+      stats.unsupported += 1
+      bump(state.totals.coverage.unsupportedReasons, reason)
+    }
     if (input.prediction.missed) stats.missed += 1
   }
   const evidenceKey = input.evidenceKind?.trim() || 'unknown'
@@ -691,6 +715,13 @@ export function readSupervisorState(): SupervisorState | undefined {
       abstained: predictions?.abstained ?? 0,
       unsupported: predictions?.unsupported ?? 0,
       missed: predictions?.missed ?? 0,
+    }
+    const coverage = parsed.totals.coverage
+    parsed.totals.coverage = {
+      predictedDirect: coverage?.predictedDirect ?? 0,
+      predictedNotDirect: coverage?.predictedNotDirect ?? 0,
+      abstainReasons: { ...(coverage?.abstainReasons ?? {}) },
+      unsupportedReasons: { ...(coverage?.unsupportedReasons ?? {}) },
     }
     return parsed
   } catch {

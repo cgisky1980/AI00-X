@@ -611,6 +611,39 @@ describe('产品内自我优化监督器', () => {
     expect(localModel.state.totals.remoteInterventions).toBe(1)
   })
 
+  it('能力覆盖率漏斗：预测直达/预测未直达/弃权原因/无适配器原因分别累计', () => {
+    const direct = applySupervisorRun(undefined, {
+      ...shadowPass(1),
+      zeroGeneration: true,
+      prediction: { outcome: 'predicted', reason: 'unique-rule-match' },
+    })
+    expect(direct.state.totals.coverage.predictedDirect).toBe(1)
+    expect(direct.state.totals.coverage.predictedNotDirect).toBe(0)
+    const notDirect = applySupervisorRun(direct.state, {
+      outcome: 'verified',
+      evidenceKind: 'local-model-verify',
+      at: 2,
+      prediction: { outcome: 'predicted', reason: 'unique-rule-match' },
+    })
+    expect(notDirect.state.totals.coverage.predictedDirect).toBe(1)
+    expect(notDirect.state.totals.coverage.predictedNotDirect).toBe(1)
+    const abstain = applySupervisorRun(notDirect.state, {
+      outcome: 'verified',
+      evidenceKind: 'local-model-verify',
+      at: 3,
+      prediction: { outcome: 'abstained', reason: 'ambiguous-candidates' },
+    })
+    expect(abstain.state.totals.coverage.abstainReasons['ambiguous-candidates']).toBe(1)
+    const unsupported = applySupervisorRun(abstain.state, {
+      outcome: 'verified',
+      evidenceKind: 'local-model-verify',
+      at: 4,
+      prediction: { outcome: 'unsupported', reason: 'no-app-skills' },
+    })
+    expect(unsupported.state.totals.coverage.unsupportedReasons['no-app-skills']).toBe(1)
+    expect(unsupported.state.totals.predictions).toMatchObject({ predicted: 2, abstained: 1, unsupported: 1 })
+  })
+
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
     const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
     expect(shouldEmitSupervisorTelemetry(first)).toBe(false)

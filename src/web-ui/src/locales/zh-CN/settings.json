@@ -276,6 +276,10 @@
       "empty": "还没有界面操作监督记录",
       "runs": "运行与验证",
       "runStats": "运行 {{runs}} · 验证通过 {{verified}} · 零生成 {{zeroGeneration}} · 本地独立 {{localIndependent}} · 远端介入 {{remoteInterventions}}",
+      "coverage": "能力覆盖率漏斗",
+      "coverageStats": "预测直达 {{direct}} · 预测未直达 {{notDirect}} · 弃权 {{abstain}} · 无适配/未识别 {{unsupported}}",
+      "abstain": "弃权",
+      "unsupported": "无适配/未识别",
       "skillStats": "{{stage}} · 绑定 {{wouldBind}} · 独立通过 {{passes}}/{{runs}}",
       "teachingGap": "教学缺口 {{stage}}/{{reason}} · {{count}} 个任务",
       "stages": {
