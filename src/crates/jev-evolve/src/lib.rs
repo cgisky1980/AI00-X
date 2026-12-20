@@ -48,14 +48,16 @@ const SEMANTIC_LABELS: [&str; 10] = [
     "cancel",
 ];
 const CONTINUATION_LABELS: [&str; 2] = ["new", "followup"];
-/// 发布清单绑定的规则/技能/脚本契约文件（相对 client 根目录）；只记录摘要，不校验部署后的源码变化。
-const GOVERNANCE_FILES: [&str; 7] = [
+/// 发布清单绑定的规则/技能/脚本/验证器契约文件（相对 client 根目录）；只记录摘要，不校验部署后的源码变化。
+const GOVERNANCE_FILES: [&str; 9] = [
     "src/web-ui/src/tools/island/store/islandDispatchRules.ts",
     "src/web-ui/src/tools/island/store/islandCuaSkills.ts",
+    "src/web-ui/src/tools/island/store/islandDeclarativeSkills.ts",
     "src/web-ui/src/tools/island/store/windowCliCatalog.ts",
     "src/web-ui/src/tools/island/store/islandDecision.ts",
     "src/web-ui/src/tools/island/store/islandCuaSupervisor.ts",
     "src/web-ui/src/tools/island/store/islandCuaPolicy.ts",
+    "src/web-ui/src/tools/island/store/islandCua.ts",
     "dsh-plugins/cua-driver-proxy/window-cli/engine.cjs",
 ];
 
@@ -4149,5 +4151,46 @@ mod tests {
         let (train3, holdout3) = group_aware_holdout(&huge, 1);
         assert_eq!(holdout3.len(), 1);
         assert_eq!(train3.len(), 2);
+    }
+
+    #[test]
+    fn runtime_contract_binds_rules_skills_scripts_and_verifiers() {
+        // 方案 §5.3：版本清单绑定规则、技能、脚本及验证器摘要（含声明式验证器与执行/验收链路）。
+        for expected in [
+            "src/web-ui/src/tools/island/store/islandDispatchRules.ts",
+            "src/web-ui/src/tools/island/store/islandCuaSkills.ts",
+            "src/web-ui/src/tools/island/store/islandDeclarativeSkills.ts",
+            "src/web-ui/src/tools/island/store/islandCua.ts",
+            "dsh-plugins/cua-driver-proxy/window-cli/engine.cjs",
+        ] {
+            assert!(
+                GOVERNANCE_FILES.contains(&expected),
+                "missing governance file {expected}"
+            );
+        }
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let client =
+            std::env::temp_dir().join(format!("jev-contract-{}-{stamp}", std::process::id()));
+        let rule_path = client.join(GOVERNANCE_FILES[0]);
+        fs::create_dir_all(rule_path.parent().unwrap()).unwrap();
+        fs::write(&rule_path, b"rules-v1").unwrap();
+        let contract = runtime_contract(&client);
+        assert_eq!(contract["files"].as_object().unwrap().len(), 1);
+        assert_eq!(
+            contract["files"][GOVERNANCE_FILES[0]]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
+        let first_sha = contract["combined_sha256"].as_str().unwrap().to_string();
+        assert_eq!(first_sha.len(), 64);
+        // 文件内容变化 → 契约摘要随变化（缺失文件不虚构摘要）。
+        fs::write(&rule_path, b"rules-v2").unwrap();
+        let changed = runtime_contract(&client);
+        assert_ne!(changed["combined_sha256"].as_str().unwrap(), first_sha);
+        fs::remove_dir_all(&client).unwrap();
     }
 }
