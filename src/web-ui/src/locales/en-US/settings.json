@@ -308,6 +308,7 @@
       "directSource": "Direct source",
       "skillStats": "{{stage}} · bound {{wouldBind}} · independent pass {{passes}}/{{runs}}",
       "teachingGap": "Teaching gap {{stage}}/{{reason}} · {{count}} tasks",
+      "safetyIsolated": "Safety-isolated",
       "stages": {
         "shadow": "Shadow",
         "ready": "Ready",

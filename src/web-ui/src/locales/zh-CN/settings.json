@@ -308,6 +308,7 @@
       "directSource": "直达来源",
       "skillStats": "{{stage}} · 绑定 {{wouldBind}} · 独立通过 {{passes}}/{{runs}}",
       "teachingGap": "教学缺口 {{stage}}/{{reason}} · {{count}} 个任务",
+      "safetyIsolated": "安全隔离",
       "stages": {
         "shadow": "影子",
         "ready": "已就绪",

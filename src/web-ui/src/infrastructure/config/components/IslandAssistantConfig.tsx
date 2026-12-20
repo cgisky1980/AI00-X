@@ -62,7 +62,7 @@ import {
 import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
-import { formatSupervisorAverage, formatSupervisorDuration, formatSupervisorRate, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorLatency, summarizeSupervisorRates, summarizeSupervisorTemperature, summarizeTeachingCost, summarizeWarmSessions, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
+import { formatSupervisorAverage, formatSupervisorDuration, formatSupervisorRate, isSafetyGap, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorLatency, summarizeSupervisorRates, summarizeSupervisorTemperature, summarizeTeachingCost, summarizeWarmSessions, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
 import { readDeclarativeSkills, summarizeDeclarativeCapability, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
 import type { TeacherLesson } from '../../../tools/island/store/islandCua';
 import { syncWindowCliOverrides, type WindowCliAppInfo } from '../../../tools/island/store/windowCliCatalog';
@@ -1526,6 +1526,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
                       reason: gap.reason,
                       count: gap.distinctTasks ?? gap.count,
                     })}
+                    {isSafetyGap(gap) ? ` · ${t('islandDiagnostics.supervisor.safetyIsolated')}` : ''}
                   </span>
                 </ConfigPageRow>
               ))}
