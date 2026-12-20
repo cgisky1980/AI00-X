@@ -694,7 +694,10 @@ export function predictDeclarativeComposition(
     && isDeclarativeExecutable(skill, options)
     && skillAppMatches(skill, appId)
     && matchesDeclarativeSkill(instruction, skill))
-  return matched.length === 1 ? matched[0] : undefined
+  if (matched.length === 1) return matched[0]
+  // 与单步预测一致：本地教学提取的组合优先于迁移副本（目标应用重新教学后可能同时存在两条同义组合）。
+  const local = matched.filter(skill => skill.origin !== 'transfer')
+  return local.length === 1 ? local[0] : undefined
 }
 
 /**

@@ -1190,6 +1190,22 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
     const transferBinding = bindDeclarativeCompositionSlots(transferred, '打开开关并抓取最近9条条目')
     expect(transferBinding?.steps[0].args).toEqual({ name: '飞行模式' })
     expect(transferBinding?.steps[1].args).toEqual({ limit: 9 })
+    // 本地重新教学后与迁移副本同义并存：预测优先本地组合，两条本地歧义仍不猜。
+    const transferredReady = { ...transferred, stage: 'ready' as const, runs: 2, independentPass: 2, independentFail: 0, consecutivePass: 2 }
+    const localCopy: DeclarativeSkill = {
+      ...transferredReady,
+      id: 'declarative:slotcomp2:local',
+      origin: 'lesson',
+      transferredFrom: undefined,
+      transferredFromAppId: undefined,
+    }
+    expect(predictDeclarativeComposition('打开开关并抓取最近5条条目', 'slotcomp2', [transferredReady, localCopy], { requireReady: true })?.id)
+      .toBe(localCopy.id)
+    expect(predictDeclarativeComposition('打开开关并抓取最近5条条目', 'slotcomp2', [transferredReady], { requireReady: true })?.id)
+      .toBe(transferredReady.id)
+    const localCopy2: DeclarativeSkill = { ...localCopy, id: 'declarative:slotcomp2:local2' }
+    expect(predictDeclarativeComposition('打开开关并抓取最近5条条目', 'slotcomp2', [localCopy, localCopy2], { requireReady: true }))
+      .toBeUndefined()
   })
 
   it('写命令与 chat 参数不参数化；会话命令仅数字槽位可参数化且规范会话名校验保持不变', () => {
