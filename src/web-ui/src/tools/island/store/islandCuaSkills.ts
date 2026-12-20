@@ -217,9 +217,10 @@ export function verifyChromeReloadReceipt(receipt: string): SkillVerifyResult {
 export function verifyNotepadDocumentReceipt(receipt: string): SkillVerifyResult {
   const raw = String(receipt ?? '')
   if (!raw.trim()) return { status: 'unknown', reason: 'empty-receipt' }
-  if (ERROR_RECEIPT_RE.test(raw)) return { status: 'fail', reason: 'error-receipt' }
   if (!/记事本只读检查｜文档数量：1｜窗口标题：/.test(raw)) {
-    return { status: 'unknown', reason: 'missing-notepad-header' }
+    return ERROR_RECEIPT_RE.test(raw)
+      ? { status: 'fail', reason: 'error-receipt' }
+      : { status: 'unknown', reason: 'missing-notepad-header' }
   }
   const match = /(?:^|\r?\n)文档内容（(\d+)\s*字符）：\r?\n([\s\S]*)$/.exec(raw)
   if (!match) return { status: 'unknown', reason: 'missing-document-content' }

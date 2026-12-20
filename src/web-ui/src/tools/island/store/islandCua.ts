@@ -44,7 +44,7 @@ import {
 } from './windowCliCatalog'
 import {
   CALCULATOR_CLEAR_SKILL, CALCULATOR_READ_SKILL, CHROME_INSPECT_SKILL, CHROME_NEW_TAB_SKILL, CHROME_NEXT_TAB_SKILL,
-  DETERMINISTIC_SKILLS, evaluateSkillShadow, predictSkillBinding,
+  DETERMINISTIC_SKILLS, NOTEPAD_READ_SKILL, evaluateSkillShadow, predictSkillBinding,
   type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
@@ -4690,7 +4690,7 @@ export async function aimIslandCuaWindow(ticketId: string): Promise<WindowContex
 /**
  * 确定性技能零生成直达（用户优先级 #3/#4）：
  * 执行前独立预测命中、监督器已晋级 ready，且本轮不是接管/回退/工作台交付任务时：
- * - 只读技能（计算器读数、Chrome 标签页列表）直接调宿主原生 UIA 核验并完成；
+ * - 只读技能（计算器读数、Chrome 标签页列表、记事本内容）直接调宿主原生 UIA 核验并完成；
  * - 控制技能（Chrome next-tab / new-tab）先走票据审批（允许/拒绝/停止），获批后
  *   由宿主原生执行并用 UIA 独立核验状态变化。
  * 全程不建生成会话、不调用生成模型；前置条件不满足时返回 false 回退原会话链路。
@@ -4972,6 +4972,66 @@ async function runDirectChromeInspect(
   }
 }
 
+async function runDirectNotepadRead(
+  ticketId: string,
+  ticket: Ticket,
+  entry: PreparedCua,
+  context: WindowContext,
+  resolved: DirectSkillResolution,
+): Promise<boolean> {
+  const { appId, prediction, skill } = resolved
+  if (skill.id !== NOTEPAD_READ_SKILL.id || skill.risk !== 'read') return false
+  try {
+    const startedAt = Date.now()
+    const receipt = await invoke<string>('island_direct_notepad_read', {
+      windowId: context.windowId,
+      windowTitle: context.title,
+    })
+    const elapsedMs = Math.max(0, Date.now() - startedAt)
+    const verdict = skill.verify(receipt)
+    if (verdict.status !== 'pass') {
+      log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
+      return false
+    }
+    const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
+    if (!current || current.phase === 'stopped') {
+      reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+      return true
+    }
+    const trace = directSkillTrace({
+      ticketId, ticket, entry, context, skill, ...(appId ? { appId } : {}),
+      prediction, receipt, elapsedMs, startedAt, executed: true,
+    })
+    trace.shadowSkill = evaluateSkillShadow({
+      instruction: entry.instruction,
+      ...(appId ? { appId } : {}),
+      callLog: trace.callLog,
+      observations: trace.observations,
+      verified: true,
+      prediction,
+    })
+    trace.audit = {
+      verificationAttempted: true,
+      verifyResult: 'verified',
+      evidenceKind: 'deterministic-skill-receipt',
+      evidenceRef: receipt.slice(0, 120),
+      hardFailure: false,
+    }
+    reportTelemetry(trace, 'verified')
+    const content = /文档内容（\d+\s*字符）：\r?\n([\s\S]*)$/.exec(receipt)?.[1] ?? ''
+    const trimmed = content.trim()
+    const answer = trimmed
+      ? `记事本当前写的是：${Array.from(trimmed).length > 160 ? `${Array.from(trimmed).slice(0, 160).join('')}…` : trimmed}`
+      : '记事本当前是空的。'
+    finishDirectSkill(ticketId, ticket, skill, elapsedMs, answer, answer)
+    log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} ok elapsed=${elapsedMs}ms`)
+    return true
+  } catch (error) {
+    log.warn(`cua direct skill ${ticketId} fallback to session: ${String(error)}`)
+    return false
+  }
+}
+
 function directChromeApprovalReason(skillId: string): string | undefined {
   if (skillId === CHROME_NEXT_TAB_SKILL.id) return '将向 Chrome 窗口发送 Ctrl+Tab，切换到下一个标签页'
   if (skillId === CHROME_NEW_TAB_SKILL.id) return '将向 Chrome 窗口发送 Ctrl+T，新建一个标签页'
@@ -5176,6 +5236,9 @@ async function tryDirectSkill(
   }
   if (skill.id === CHROME_INSPECT_SKILL.id && skill.risk === 'read') {
     return runDirectChromeInspect(ticketId, ticket, entry, context, resolved)
+  }
+  if (skill.id === NOTEPAD_READ_SKILL.id && skill.risk === 'read') {
+    return runDirectNotepadRead(ticketId, ticket, entry, context, resolved)
   }
   const chromeApprovalReason = directChromeApprovalReason(skill.id)
   if (chromeApprovalReason && skill.risk === 'control') {

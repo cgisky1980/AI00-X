@@ -186,6 +186,7 @@ describe('记事本只读文档技能验证器（影子）', () => {
     expect(verifyNotepadDocumentReceipt('记事本只读检查｜文档数量：1｜窗口标题：X')).toMatchObject({ status: 'unknown', reason: 'missing-document-content' })
     expect(verifyNotepadDocumentReceipt('随便什么输出')).toMatchObject({ status: 'unknown', reason: 'missing-notepad-header' })
     expect(verifyNotepadDocumentReceipt('未找到可读的记事本文档（X）')).toMatchObject({ status: 'fail', reason: 'error-receipt' })
+    expect(verifyNotepadDocumentReceipt(receipt('这里有错误和无法识别的文字'))).toMatchObject({ status: 'pass' })
   })
 
   it('记事本读数影子绑定；清空/知识问法不绑定', () => {

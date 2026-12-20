@@ -272,6 +272,76 @@ pub fn direct_chrome_inspect(_window_id: &str) -> Result<String, String> {
     Err("当前平台不支持原生 UIA Chrome 标签页读取".to_string())
 }
 
+/// 确定性只读技能直连（记事本当前文档）：原生 UIA 读取名称匹配的 Document 控件文本，
+/// 返回与 `window_cli inspect` 兼容的「记事本只读检查｜文档数量：1｜窗口标题」回执。
+#[cfg(windows)]
+pub fn direct_notepad_read(window_id: &str, window_title: &str) -> Result<String, String> {
+    use uiautomation::patterns::UIValuePattern;
+    use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
+    use uiautomation::variants::Variant;
+    use uiautomation::UIAutomation;
+
+    let hwnd = parse_window_handle(window_id)?;
+    let automation =
+        UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
+    let root = automation
+        .element_from_handle(Handle::from(hwnd))
+        .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
+    let condition = automation
+        .create_property_condition(
+            UIProperty::ControlType,
+            Variant::from(ControlType::Document as i32),
+            None,
+        )
+        .map_err(|error| format!("创建文档控件 UIA 条件失败：{error}"))?;
+    let elements = root
+        .find_all(TreeScope::Descendants, &condition)
+        .map_err(|error| format!("遍历记事本控件失败：{error}"))?;
+    let mut values: Vec<String> = Vec::new();
+    for element in elements {
+        let Ok(pattern) = element.get_pattern::<UIValuePattern>() else {
+            continue;
+        };
+        let Ok(value) = pattern.get_value() else {
+            continue;
+        };
+        if !values.iter().any(|existing| existing == &value) {
+            values.push(value);
+        }
+    }
+    if values.is_empty() {
+        return Err("未找到可读的记事本文档".to_string());
+    }
+    if values.len() > 1 {
+        return Err(format!(
+            "记事本存在 {} 个不同内容的文档控件，无法唯一确认",
+            values.len()
+        ));
+    }
+    let content = values.remove(0);
+    // 与前端验证器（JS 字符串 length = UTF-16 码元数）保持一致。
+    let length = content.encode_utf16().count();
+    if length > 5000 {
+        return Err(format!("记事本文档内容过长（{length} 字符），跳过直接核验"));
+    }
+    let root_title = root.get_name().unwrap_or_default();
+    let title = if !root_title.trim().is_empty() {
+        root_title.trim().to_string()
+    } else if !window_title.trim().is_empty() {
+        window_title.trim().to_string()
+    } else {
+        "记事本".to_string()
+    };
+    Ok(format!(
+        "记事本只读检查｜文档数量：1｜窗口标题：{title}\n文档内容（{length} 字符）：\n{content}"
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn direct_notepad_read(_window_id: &str, _window_title: &str) -> Result<String, String> {
+    Err("当前平台不支持原生 UIA 记事本读取".to_string())
+}
+
 /// 读取计算器窗口全部「显示为 X」结果控件的去重值（用于只读核验与清除后归零复核）。
 #[cfg(windows)]
 fn calculator_display_values(
