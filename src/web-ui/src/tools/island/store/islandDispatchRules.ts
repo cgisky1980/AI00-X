@@ -127,6 +127,8 @@ export type CuaArgsLabel = 'complete' | 'missing'
 export interface CuaHeadsHint {
   action?: CuaActionLabel
   args?: CuaArgsLabel
+  /** JEV 版本包 model_version：仅用于遥测按版本归因，不参与分派判断。 */
+  modelVersion?: string
 }
 
 const CUA_ACTION_LABELS = ['read', 'write', 'control']
@@ -135,6 +137,7 @@ const CUA_ARGS_LABELS = ['complete', 'missing']
 /** 从 CUA 专用 action/args 头提取高置信提示；只供执行层参考，不绕过目标门禁与写审批。 */
 export function cuaHeadsHint(guess: TextIntent | undefined): CuaHeadsHint {
   const hint: CuaHeadsHint = {}
+  if (guess?.model_version) hint.modelVersion = guess.model_version
   const action = guess?.cua_action
   if (action && validDimension(action, CUA_ACTION_LABELS) && confident(action.confidence, 0.85) &&
     (action.label === 'read' || action.label === 'write' || action.label === 'control')) {

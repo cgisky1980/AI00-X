@@ -555,6 +555,8 @@ interface ExecutionTrace {
   model?: string
   /** 是否为本地纯文本模型尝试（无截图，强制 include_screenshot:false）。 */
   localTextOnly?: boolean
+  /** 本轮分派所用的 JEV 版本包（按版本归因统计；缺失时不写）。 */
+  jevVersion?: string
   /** 是否已从本地回退到远端（防止循环回退）。 */
   fallbackAttempted?: boolean
   /** 本轮是否为本地失败后的远端回退尝试。 */
@@ -2173,6 +2175,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     },
     ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     model: trace.model ?? null,
+    jevVersion: trace.jevVersion ?? null,
     localTextOnly: trace.localTextOnly ?? false,
     fallbackFromLocal: trace.fallbackFromLocal ?? false,
     // 本地学习样本（JEV CUA 决策头自动进化用）：只存用户指令、应用与失败后的成功命令名，
@@ -2228,6 +2231,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       appId: learningAppId ?? trace.learningAppId ?? trace.windowCliAppId,
       ...(cliCommands.length ? { action: learningActionFor(cliCommands.slice(-4)) } : {}),
       localTextOnly: trace.localTextOnly ?? false,
+      ...(trace.jevVersion ? { jevVersion: trace.jevVersion } : {}),
       at: Date.now(),
       ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     })
@@ -2327,12 +2331,14 @@ function reportAbortTelemetry(
   partial: { intent_ms?: number; scope_ms?: number; capture_ms?: number; session_create_ms?: number },
 ) {
   const { spans, nullSpans } = normalizeSpans(partial)
+  const jevVersion = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)?.cua?.jev?.modelVersion ?? null
   log.info(`cua run ${ticketId} aborted outcome=${outcome} reason=${reason}`)
   emitTelemetry({
     at: new Date().toISOString(),
     ticketId,
     outcome,
     reason,
+    jevVersion,
     workflowTimeoutMs: null,
     spans,
     nullSpans,
@@ -4841,6 +4847,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     windowTitle: context.title,
     model: cuaModel,
     localTextOnly,
+    ...(entry.jev?.modelVersion ? { jevVersion: entry.jev.modelVersion } : {}),
     fallbackFromLocal: options.fallbackFromLocal ?? false,
     cuaEntry: entry,
     callLog: [],

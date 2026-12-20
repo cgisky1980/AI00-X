@@ -273,6 +273,21 @@ describe('产品内自我优化监督器', () => {
     expect(state.repairs.at(-1)?.at).toBe(324)
   })
 
+  it('按 JEV 版本包拆分运行/验收/入训计数（缺失版本记 unknown）', () => {
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      state = applySupervisorRun(state, input).state
+    }
+    run({ outcome: 'verified', evidenceKind: 'teacher-contract-receipt', eligibleForTraining: true, failureStage: 'none', jevVersion: 'jev-zh-01b-r39', at: 1 })
+    run({ outcome: 'verified', evidenceKind: 'teacher-contract-receipt', eligibleForTraining: true, failureStage: 'none', jevVersion: 'jev-zh-01b-r39', at: 2 })
+    run({ outcome: 'unverified', evidenceKind: 'none', eligibleForTraining: false, failureStage: 'verify-unverified', jevVersion: 'jev-zh-01b-r38', at: 3 })
+    run({ outcome: 'turn-error', evidenceKind: 'none', eligibleForTraining: false, failureStage: 'tool-error', at: 4 })
+    expect(state!.totals.versions['jev-zh-01b-r39']).toEqual({ runs: 2, verified: 2, eligibleForTraining: 2 })
+    expect(state!.totals.versions['jev-zh-01b-r38']).toEqual({ runs: 1, verified: 0, eligibleForTraining: 0 })
+    expect(state!.totals.versions.unknown).toEqual({ runs: 1, verified: 0, eligibleForTraining: 0 })
+    expect(summarizeSupervisor(state!).totals.versions['jev-zh-01b-r39'].runs).toBe(2)
+  })
+
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
     const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
     expect(shouldEmitSupervisorTelemetry(first)).toBe(false)

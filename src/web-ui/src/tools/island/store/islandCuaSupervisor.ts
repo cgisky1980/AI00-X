@@ -32,6 +32,8 @@ export interface EvidenceSupervisorTotals {
   eligibleForTraining: number
   evidenceKinds: Record<string, number>
   failureStages: Record<string, number>
+  /** 按 JEV 版本包 model_version（缺失记 unknown）拆分：运行数 / 验收通过 / 可入训（方案 §7 版本拆分口径）。 */
+  versions: Record<string, { runs: number; verified: number; eligibleForTraining: number }>
   lastRunAt: number
 }
 
@@ -82,6 +84,8 @@ export interface SupervisorRunInput {
   appId?: string
   action?: string
   localTextOnly?: boolean
+  /** 本轮分派所用的 JEV 版本包；仅用于按版本归因统计。 */
+  jevVersion?: string
   at: number
   shadow?: {
     skillId: string
@@ -123,6 +127,7 @@ export function createSupervisorState(): SupervisorState {
       eligibleForTraining: 0,
       evidenceKinds: {},
       failureStages: {},
+      versions: {},
       lastRunAt: 0,
     },
     teaching: {},
@@ -182,6 +187,9 @@ export function applySupervisorRun(
       ...base.totals,
       evidenceKinds: { ...base.totals.evidenceKinds },
       failureStages: { ...base.totals.failureStages },
+      versions: Object.fromEntries(
+        Object.entries(base.totals.versions ?? {}).map(([version, counts]) => [version, { ...counts }]),
+      ),
     },
     teaching: { ...(base.teaching ?? {}) },
     repairs: [...(base.repairs ?? [])],
@@ -190,6 +198,12 @@ export function applySupervisorRun(
   state.totals.runs += 1
   if (input.outcome === 'verified') state.totals.verified += 1
   if (input.eligibleForTraining) state.totals.eligibleForTraining += 1
+  const versionKey = input.jevVersion?.trim() || 'unknown'
+  const versionTotals = state.totals.versions[versionKey] ?? { runs: 0, verified: 0, eligibleForTraining: 0 }
+  versionTotals.runs += 1
+  if (input.outcome === 'verified') versionTotals.verified += 1
+  if (input.eligibleForTraining) versionTotals.eligibleForTraining += 1
+  state.totals.versions[versionKey] = versionTotals
   const evidenceKey = input.evidenceKind?.trim() || 'unknown'
   const stageKey = input.failureStage?.trim() || 'unknown'
   bump(state.totals.evidenceKinds, evidenceKey)
@@ -433,6 +447,8 @@ export function readSupervisorState(): SupervisorState | undefined {
     if (!parsed || parsed.version !== SUPERVISOR_VERSION || typeof parsed.skills !== 'object') return undefined
     if (!parsed.teaching || typeof parsed.teaching !== 'object') parsed.teaching = {}
     if (!Array.isArray(parsed.repairs)) parsed.repairs = []
+    if (!parsed.totals || typeof parsed.totals !== 'object') parsed.totals = createSupervisorState().totals
+    if (!parsed.totals.versions || typeof parsed.totals.versions !== 'object') parsed.totals.versions = {}
     return parsed
   } catch {
     return undefined

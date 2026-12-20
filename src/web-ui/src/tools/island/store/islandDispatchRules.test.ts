@@ -298,6 +298,8 @@ describe('版本化语义头', () => {
       cua_args: { label: 'missing', confidence: 0.99, probabilities: { missing: 0.99 } },
     })).toEqual({ action: 'write' })
     expect(cuaHeadsHint({ ...guess, cua_action: action('other', 0.99) })).toEqual({})
+    expect(cuaHeadsHint({ ...guess, model_version: 'jev-zh-01b-r39', cua_action: action('write', 0.98) }))
+      .toEqual({ action: 'write', modelVersion: 'jev-zh-01b-r39' })
   })
 })
 
