@@ -1741,7 +1741,6 @@ export function syncDeclarativeSkillsFromTeacherLessons(): number {
     const apps = listWindowCliApps()
     let registered = 0
     for (const lesson of readTeacherLessons()) {
-      if (lesson.risk !== 'read') continue
       const dedicated = apps.find(app => app.id === lesson.appId)
       const app = dedicated ? withGenericInspect(dedicated) : syntheticInspectAppById(lesson.appId)
       if (!app) continue

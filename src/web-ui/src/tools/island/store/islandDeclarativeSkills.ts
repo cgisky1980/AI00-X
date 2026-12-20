@@ -61,6 +61,8 @@ export interface DeclarativeSkill {
   runs: number
   independentPass: number
   independentFail: number
+  /** 连续独立通过次数：失败归零；paused 需连续 minRuns 次通过才恢复 ready。 */
+  consecutivePass: number
   lastUsedAt?: number
 }
 
@@ -202,6 +204,7 @@ export function compileDeclarativeSkillFromLesson(
       runs: 0,
       independentPass: 0,
       independentFail: 0,
+      consecutivePass: 0,
     },
   }
 }
@@ -292,6 +295,7 @@ function normalizeStoredSkill(skill: DeclarativeSkill): DeclarativeSkill {
     runs: Number.isFinite(skill.runs) ? Math.max(0, skill.runs) : 0,
     independentPass: Number.isFinite(skill.independentPass) ? Math.max(0, skill.independentPass) : 0,
     independentFail: Number.isFinite(skill.independentFail) ? Math.max(0, skill.independentFail) : 0,
+    consecutivePass: Number.isFinite(skill.consecutivePass) ? Math.max(0, skill.consecutivePass) : 0,
   }
 }
 
@@ -308,7 +312,7 @@ export function readDeclarativeSkills(): DeclarativeSkill[] {
   }
 }
 
-/** 独立验收结果回写声明式技能生命周期：连续达标晋级 ready，任一失败暂停待重教。 */
+/** 独立验收结果回写声明式技能生命周期：连续通过晋级/恢复 ready，任一失败暂停待重教。 */
 export function applyDeclarativeOutcome(
   current: DeclarativeSkill,
   verified: boolean,
@@ -317,16 +321,27 @@ export function applyDeclarativeOutcome(
   const runs = current.runs + 1
   const independentPass = current.independentPass + (verified ? 1 : 0)
   const independentFail = current.independentFail + (verified ? 0 : 1)
+  let consecutivePass = verified ? current.consecutivePass + 1 : 0
   let stage = current.stage
-  if (independentFail > DECLARATIVE_PROMOTION.maxFail) stage = 'paused'
-  else if (runs >= DECLARATIVE_PROMOTION.minRuns && independentPass / runs >= DECLARATIVE_PROMOTION.minPassRate) stage = 'ready'
-  else if (stage !== 'ready') stage = 'shadow'
+  if (!verified) {
+    consecutivePass = 0
+    stage = 'paused'
+  } else if (current.stage === 'paused') {
+    // 暂停后需要连续 minRuns 次独立通过才能自愈恢复，避免单次偶发成功立即重新放行。
+    stage = consecutivePass >= DECLARATIVE_PROMOTION.minRuns ? 'ready' : 'paused'
+  } else if (current.stage === 'shadow') {
+    stage = consecutivePass >= DECLARATIVE_PROMOTION.minRuns
+      && independentPass / runs >= DECLARATIVE_PROMOTION.minPassRate
+      ? 'ready'
+      : 'shadow'
+  }
   return {
     ...current,
     stage,
     runs,
     independentPass,
     independentFail,
+    consecutivePass,
     lastUsedAt: now,
   }
 }
@@ -376,6 +391,7 @@ export function registerDeclarativeSkillFromLesson(
       runs: skills[existing].runs,
       independentPass: skills[existing].independentPass,
       independentFail: skills[existing].independentFail,
+      consecutivePass: skills[existing].consecutivePass,
       ...(skills[existing].lastUsedAt ? { lastUsedAt: skills[existing].lastUsedAt } : {}),
     }
   } else {

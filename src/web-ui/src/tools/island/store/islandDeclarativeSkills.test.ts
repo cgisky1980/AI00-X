@@ -110,15 +110,19 @@ describe('声明式技能验证器与匹配', () => {
     expect(predictDeclarativeSkill('设置窗口里目前有哪些项目', 'settings', [ready], { requireReady: true })?.id).toBe(skill.id)
   })
 
-  it('声明式技能生命周期：两次独立通过晋级 ready，任一失败暂停待重教', () => {
+  it('声明式技能生命周期：两次独立通过晋级 ready，失败暂停后需连续两次通过恢复', () => {
     const skill = compileDeclarativeSkillFromLesson(lesson, app).skill as DeclarativeSkill
     expect(skill.stage).toBe('shadow')
     const first = applyDeclarativeOutcome(skill, true, 100)
-    expect(first).toMatchObject({ stage: 'shadow', runs: 1, independentPass: 1, independentFail: 0, lastUsedAt: 100 })
+    expect(first).toMatchObject({ stage: 'shadow', runs: 1, independentPass: 1, independentFail: 0, consecutivePass: 1, lastUsedAt: 100 })
     const second = applyDeclarativeOutcome(first, true, 200)
-    expect(second).toMatchObject({ stage: 'ready', runs: 2, independentPass: 2, independentFail: 0 })
+    expect(second).toMatchObject({ stage: 'ready', runs: 2, independentPass: 2, independentFail: 0, consecutivePass: 2 })
     const failed = applyDeclarativeOutcome(second, false, 300)
-    expect(failed).toMatchObject({ stage: 'paused', runs: 3, independentPass: 2, independentFail: 1 })
+    expect(failed).toMatchObject({ stage: 'paused', runs: 3, independentPass: 2, independentFail: 1, consecutivePass: 0 })
+    const recoverOne = applyDeclarativeOutcome(failed, true, 400)
+    expect(recoverOne).toMatchObject({ stage: 'paused', runs: 4, consecutivePass: 1 })
+    const recoverTwo = applyDeclarativeOutcome(recoverOne, true, 500)
+    expect(recoverTwo).toMatchObject({ stage: 'ready', runs: 5, consecutivePass: 2 })
   })
 
   it('写/控制契约独立验收：前后状态均成功读取且确有变化才通过', () => {
