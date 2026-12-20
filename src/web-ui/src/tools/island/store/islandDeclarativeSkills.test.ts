@@ -89,6 +89,77 @@ describe('声明式技能契约：从教师卡自动编译', () => {
     ).rejected).toBe('knowledge-question-rejected')
   })
 
+  it('长期契约不保存原始写入文本：写/控制契约与组合步骤携带字面自由文本参数即拒绝', () => {
+    const noteApp = {
+      id: 'note-text',
+      commands: [
+        { name: 'write-note', risk: 'write' as const, usage: 'write-note <text>', description: '写入文本' },
+        { name: 'clear-note', risk: 'write' as const, usage: 'clear-note', description: '清空文本' },
+        { name: 'read-note', risk: 'read' as const, usage: 'read-note (query)', description: '读取文本' },
+      ],
+    }
+    expect(compileDeclarativeSkillFromLesson({
+      id: 'note-text|write-note|',
+      appId: 'note-text',
+      command: 'write-note',
+      risk: 'write',
+      instruction: '在便签里写入「明天开会」',
+      args: { text: '明天开会' },
+    }, noteApp).rejected).toBe('free-text-arg')
+    expect(compileDeclarativeSkillFromLesson({
+      id: 'note-text|clear-note|',
+      appId: 'note-text',
+      command: 'clear-note',
+      risk: 'write',
+      instruction: '把便签内容清空',
+      args: {},
+    }, noteApp).skill).toMatchObject({ command: 'clear-note', risk: 'write' })
+    expect(compileDeclarativeCompositionFromSteps({
+      appId: 'note-text',
+      instruction: '清空便签再写入「明天开会」',
+      sourceLessonId: 'note-text|clear-note+write-note',
+      steps: [{ command: 'clear-note' }, { command: 'write-note', args: { text: '明天开会' } }],
+    }, noteApp).rejected).toBe('free-text-arg')
+  })
+
+  it('读取旧登记表时丢弃携带原始写入文本的写/控制契约与组合', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const goodRead = compileDeclarativeSkillFromLesson(lesson, app, 100).skill as DeclarativeSkill
+      const legacyWrite: DeclarativeSkill = {
+        ...goodRead,
+        id: 'declarative:legacy:write',
+        command: 'write-note',
+        risk: 'write',
+        args: { text: '原始写入文本' },
+        verifier: { id: 'pre-post-state-changed' },
+      }
+      const legacyComposite: DeclarativeSkill = {
+        ...goodRead,
+        id: 'declarative:legacy:composite',
+        command: 'clear-note+write-note',
+        risk: 'write',
+        verifier: { id: 'composite-steps' },
+        steps: [
+          { command: 'clear-note', args: {}, risk: 'write', verifier: { id: 'pre-post-state-changed' } },
+          { command: 'write-note', args: { text: '新文本' }, risk: 'write', verifier: { id: 'pre-post-state-changed' } },
+        ],
+      }
+      writeDeclarativeSkills([goodRead, legacyWrite, legacyComposite])
+      expect(readDeclarativeSkills().map(skill => skill.id)).toEqual([goodRead.id])
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
+
   it('拒绝未知命令、占位符参数、空指令、应用错配及缺规范会话名', () => {
     expect(compileDeclarativeSkillFromLesson({ ...lesson, command: 'missing' }, app).rejected).toBe('unknown-command')
     expect(compileDeclarativeSkillFromLesson({ ...lesson, instruction: '' }, app).rejected).toBe('empty-instruction')

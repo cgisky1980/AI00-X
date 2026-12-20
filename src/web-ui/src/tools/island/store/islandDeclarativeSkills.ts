@@ -155,6 +155,21 @@ const PLACEHOLDER_RE = /<[^<>\r\n]{1,32}>/
 const APP_SPECIFIC_ARG_KEYS = new Set(['chat', 'conversation', 'contact', 'friend', 'username'])
 /** 参数化槽位 v1 不参数化会话/联系人参数：规范会话名必须与窗口真实标题一致，不能凭指令猜。 */
 const SLOT_EXCLUDED_ARG_KEYS = new Set(['chat', 'conversation', 'contact', 'friend', 'username'])
+/** 自由文本参数键：长期契约不保存原始写入文本（方案 §2.1），写/控制契约与组合步骤携带字面文本即拒绝。 */
+const FREE_TEXT_ARG_KEYS = new Set(['text', 'message', 'content', 'input', 'body', 'reply', 'msg'])
+
+/** 写/控制契约是否携带字面自由文本参数（只读契约不受限）。 */
+function hasLiteralFreeTextArg(risk: DeclarativeSkillRisk, args: Record<string, unknown> | undefined): boolean {
+  if (risk === 'read' || !args || typeof args !== 'object') return false
+  return Object.entries(args).some(([key, value]) =>
+    FREE_TEXT_ARG_KEYS.has(key.toLowerCase()) && typeof value === 'string' && Boolean(value.trim()))
+}
+
+/** 持久化契约是否违反「长期契约不保存原始写入文本」（旧数据读取时丢弃）。 */
+function hasStoredLiteralFreeText(skill: DeclarativeSkill): boolean {
+  if (hasLiteralFreeTextArg(skill.risk, skill.args)) return true
+  return (skill.steps ?? []).some(step => hasLiteralFreeTextArg(step.risk, step.args))
+}
 const SLOT_MAX_COUNT = 3
 const SLOT_MAX_LENGTH = 160
 /** 明显只读问法：写/控制契约不得命中，防止只读提问触发写审批。 */
@@ -420,6 +435,7 @@ export function compileDeclarativeSkillFromLesson(
   }
   const args = sanitizeArgs(lesson.args ?? {})
   if (!args) return { rejected: 'invalid-args' }
+  if (hasLiteralFreeTextArg(risk, args)) return { rejected: 'free-text-arg' }
   const hasChatArg = (typeof args.chat === 'string' && Boolean(args.chat.trim())) || /\bchat\b/i.test(spec.usage)
   const canonicalChat = String(lesson.canonicalChat ?? '').trim()
   if (hasChatArg && !canonicalChat) return { rejected: 'missing-canonical-chat' }
@@ -918,6 +934,8 @@ export function readDeclarativeSkills(): DeclarativeSkill[] {
     return parsed.skills.filter(isStoredSkill).map(normalizeStoredSkill)
       // 组合技能要求至少两步有效步骤；损坏/缺步骤的组合契约直接丢弃，避免被误当单步技能预测。
       .filter(skill => skill.verifier.id !== 'composite-steps' || isCompositeDeclarativeSkill(skill))
+      // 旧数据兼容：写/控制契约或组合步骤携带字面自由文本参数时丢弃（长期契约不保存原始写入文本）。
+      .filter(skill => !hasStoredLiteralFreeText(skill))
       .slice(-DECLARATIVE_SKILL_MAX)
   } catch {
     return []
@@ -1133,6 +1151,7 @@ export function compileDeclarativeCompositionFromSteps(
     if (!args) return { rejected: 'invalid-args' }
     if (typeof args.chat === 'string' && args.chat.trim()) return { rejected: 'chat-step-unsupported' }
     const stepRisk = catalogRisk(spec.risk)
+    if (hasLiteralFreeTextArg(stepRisk, args)) return { rejected: 'free-text-arg' }
     steps.push({
       command,
       args,
