@@ -48,6 +48,34 @@ const SEMANTIC_LABELS: [&str; 10] = [
     "cancel",
 ];
 const CONTINUATION_LABELS: [&str; 2] = ["new", "followup"];
+/// 发布清单绑定的规则/技能/脚本契约文件（相对 client 根目录）；只记录摘要，不校验部署后的源码变化。
+const GOVERNANCE_FILES: [&str; 6] = [
+    "src/web-ui/src/tools/island/store/islandDispatchRules.ts",
+    "src/web-ui/src/tools/island/store/islandCuaSkills.ts",
+    "src/web-ui/src/tools/island/store/islandDecision.ts",
+    "src/web-ui/src/tools/island/store/islandCuaSupervisor.ts",
+    "src/web-ui/src/tools/island/store/islandCuaPolicy.ts",
+    "dsh-plugins/cua-driver-proxy/window-cli/engine.cjs",
+];
+
+fn runtime_contract(client: &Path) -> Value {
+    let mut files = Map::new();
+    let mut combined = String::new();
+    for relative in GOVERNANCE_FILES {
+        let path = client.join(relative);
+        if let Ok(digest) = sha256_file(&path) {
+            files.insert(relative.to_string(), json!(digest));
+            combined.push_str(relative);
+            combined.push(':');
+            combined.push_str(&digest);
+            combined.push('\n');
+        }
+    }
+    json!({
+        "files": files,
+        "combined_sha256": sha256_str(&combined),
+    })
+}
 
 fn head_labels_for(name: &str) -> Option<&'static [&'static str]> {
     match name {
@@ -162,6 +190,14 @@ fn verify_active_release(models_root: &Path) -> R<Value> {
     }
     if manifest.get("locale").and_then(Value::as_str) != Some("zh") {
         return Err("locale mismatch".into());
+    }
+    if let Some(governance) = manifest
+        .get("evolve")
+        .and_then(|value| value.get("governance"))
+    {
+        if governance.get("validator_version").and_then(Value::as_str) != Some("cua-audit-v1") {
+            return Err("governance validator_version mismatch".into());
+        }
     }
     for (key, expected) in [("model_sha256", MODEL_SHA), ("vocab_sha256", VOCAB_SHA)] {
         let ok = manifest
@@ -1500,6 +1536,7 @@ fn install_release(
     version: &str,
     models_root: &Path,
     allow_regression: bool,
+    client: &Path,
 ) -> R<String> {
     let report: Value = serde_json::from_str(&fs::read_to_string(candidate.join("report.json"))?)?;
     if report["model_version"].as_str() != Some(version) {
@@ -1622,6 +1659,10 @@ fn install_release(
             "previous_manifest_sha256": sha256_bytes(&current_bytes),
             "report_sha256": &report_sha,
             "gates": report["gates"],
+            "governance": {
+                "validator_version": "cua-audit-v1",
+                "runtime_contract": runtime_contract(client),
+            },
         }),
     );
     let mut payload = serde_json::to_string_pretty(&package)?;
@@ -1661,8 +1702,9 @@ fn install_and_verify(
     version: &str,
     models_root: &Path,
     allow_regression: bool,
+    client: &Path,
 ) -> R<String> {
-    let installed = install_release(candidate, version, models_root, allow_regression)?;
+    let installed = install_release(candidate, version, models_root, allow_regression, client)?;
     match verify_active_release(models_root) {
         Ok(_) => Ok(installed),
         Err(error) => {
@@ -2948,7 +2990,13 @@ fn auto_evolve(args: &Args) -> R<()> {
             }
             chosen = candidate.clone();
             if args.install {
-                match install_and_verify(&candidate.dest, &candidate.version, &models_root, true) {
+                match install_and_verify(
+                    &candidate.dest,
+                    &candidate.version,
+                    &models_root,
+                    true,
+                    &client,
+                ) {
                     Ok(version) => {
                         installed = Some(version.clone());
                         println!(
@@ -2971,6 +3019,7 @@ fn auto_evolve(args: &Args) -> R<()> {
                 &candidate.version,
                 &models_root,
                 args.allow_regression,
+                &client,
             ) {
                 Ok(version) => {
                     installed = Some(version.clone());
@@ -3377,7 +3426,8 @@ mod tests {
         )
         .unwrap();
 
-        let error = install_and_verify(&candidate, "cand-v1", &base, false).unwrap_err();
+        let error = install_and_verify(&candidate, "cand-v1", &base, false, &base.join("client"))
+            .unwrap_err();
         assert!(
             error.to_string().contains("rolled back to test-r1"),
             "{error}"
@@ -3388,6 +3438,21 @@ mod tests {
         let history = fs::read_to_string(jev.join("evolve-history.ndjson")).unwrap();
         assert!(history.contains("\"install-verify-failed\""));
         assert!(history.contains("\"event\":\"rollback\""));
+        // 新版本（虽被回滚）清单仍保留发布治理字段：训练器版本 + 验证器版本 + 规则/技能/脚本契约摘要。
+        let installed_manifest: Value =
+            serde_json::from_slice(&fs::read(jev.join("releases/test-r2/manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(installed_manifest["evolve"]["trainer"], "jev-evolve");
+        assert_eq!(
+            installed_manifest["evolve"]["governance"]["validator_version"],
+            "cua-audit-v1"
+        );
+        assert_eq!(
+            installed_manifest["evolve"]["governance"]["runtime_contract"]["combined_sha256"]
+                .as_str()
+                .map(|value| value.len()),
+            Some(64)
+        );
         fs::remove_dir_all(&base).unwrap();
     }
 }
