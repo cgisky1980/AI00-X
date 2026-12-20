@@ -24,7 +24,7 @@ import { useTodoStore } from '../../todo/store/todoStore'
 import { transition, type Ticket } from './concierge'
 import { updateTicket, useConcierge } from './conciergeStore'
 import { islandCuaModel, isLocalEngineModel, takeDecisionLatency } from './islandDispatch'
-import { matchWindowsByMention, mentionedAppLabel, pickBestWindow, type CuaHeadsHint } from './islandDispatchRules'
+import { isKnowledgeQuestion, matchWindowsByMention, mentionMatchesApp, mentionedAppLabel, pickBestWindow, type CuaHeadsHint } from './islandDispatchRules'
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import { resolveLocalChatRef } from '@/infrastructure/config/services/modelClass'
 import {
@@ -3832,9 +3832,19 @@ export function matchDesktopTeacherLesson(
 ): { appId: string; appName: string; command: string } | undefined {
   const trimmed = (text ?? '').trim()
   if (!trimmed) return undefined
+  // 知识/教程问法（怎么/如何/为什么…）不走教师卡快速路由：即使与某条控制/只读课程关键词重合
+  // （实测「记事本怎么清空内容啊」与 clear-document 课程重合，快速路由后直接弹写审批），
+  // 应交给语义判断走普通问答。
+  if (isKnowledgeQuestion(trimmed)) return undefined
+  // 写/控制类任务（带写入正文、清空/清除等明确控制动作）且口令点名了该应用时，允许按「该应用唯一的
+  // 写/控制课程」宽松匹配——与执行阶段 findTeacherLessonForTask(..., looseInspect=true) 口径一致，
+  // 命中即省掉决策模型 ~2s 往返（实测「在记事本里写上：…」原本走决策模型 2084ms 才判 desktop）。
+  const routingLoose = mode !== 'read'
+  const appMentioned = (app: WindowCliAppInfo) => routingLoose
+    && mentionMatchesApp(trimmed, [app.id, app.name, ...(app.processes ?? [])].join(' '))
   for (const rawApp of listWindowCliApps()) {
     const app = withGenericInspect(rawApp)
-    const lesson = findTeacherLessonForTask(app, trimmed, context, mode)
+    const lesson = findTeacherLessonForTask(app, trimmed, context, mode, appMentioned(app))
     if (lesson) return { appId: app.id, appName: app.name, command: lesson.command }
   }
   // 没有专用脚本但有通用 inspect 教师卡的应用（浏览器/编辑器/办公软件等）同样支持快速路由。

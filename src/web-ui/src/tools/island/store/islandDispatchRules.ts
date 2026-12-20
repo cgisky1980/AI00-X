@@ -424,6 +424,32 @@ export function mentionedAppLabel(text: string): string | undefined {
   return undefined
 }
 
+/** 是否明确的知识/教程问法（怎么/如何/为什么等）；用于避免教师卡快速路由把知识问答带进桌面操作。 */
+export function isKnowledgeQuestion(text: string): boolean {
+  return KNOWLEDGE_QUESTION.test(text ?? '')
+}
+
+/**
+ * 口令点名的应用是否与窗口 CLI 应用元数据（id/名称/进程名拼接）对应：
+ * 用于写/控制类教师卡快速路由的宽松匹配前置校验，防止「随口提到别的应用」误套课程。
+ */
+export function mentionMatchesApp(text: string, appMeta: string): boolean {
+  const compactMeta = compactName(appMeta)
+  const raw = (text ?? '').trim()
+  if (!compactMeta || !raw) return false
+  const compactText = compactName(raw)
+  const aliasHit = WINDOW_MENTION_ALIASES.some(item =>
+    item.targets.some(target => {
+      const compactTarget = compactName(target)
+      if (!compactMeta.includes(compactTarget)) return false
+      return item.mentions.some(mention => compactText.includes(compactName(mention)))
+        || compactText.includes(compactTarget)
+    }))
+  if (aliasHit) return true
+  const label = mentionedAppLabel(raw)
+  return Boolean(label && compactMeta.includes(compactName(label)))
+}
+
 /**
  * 多个窗口命中同一口令时挑最可能的目标：
  * 1) 进程名与别名 target 精确匹配的主程序（微信 → Weixin.exe）优先于仅包含别名的子进程/内嵌窗口

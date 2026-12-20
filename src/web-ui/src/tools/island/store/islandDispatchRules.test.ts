@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  allowChatSearch, clarificationSlot, cuaHeadsHint, islandEngineModel, isLocalEngineModel, matchWindowsByMention, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
+  allowChatSearch, clarificationSlot, cuaHeadsHint, islandEngineModel, isKnowledgeQuestion, isLocalEngineModel, matchWindowsByMention, mentionMatchesApp, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 import {
   GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent, isGenericInspectApp, isWindowCliControlInstruction, profileWindowScope, syncWindowCliOverrides,
@@ -497,5 +497,21 @@ describe('通用 inspect 教师应用', () => {
     expect(inferWindowCliIntent('把记事本内容改成：第二十轮测试')).toBe('write')
     expect(inferWindowCliIntent('不要写入任何内容，只读查看')).toBe('read')
     expect(inferWindowCliIntent('看看记事本里写了什么')).toBe('read')
+  })
+})
+
+describe('教师卡快速路由的应用点名与知识问法守卫', () => {
+  it('口令点名的应用要与窗口 CLI 应用元数据对应', () => {
+    expect(mentionMatchesApp('在记事本里写上：第四十一轮测试', 'notepad-type-last 记事本只读检查 notepad.exe')).toBe(true)
+    expect(mentionMatchesApp('在记事本里写上：第四十一轮测试', 'chrome Chrome 标签页只读计数')).toBe(false)
+    expect(mentionMatchesApp('把设置窗口里的项目列出来', 'applicationframehost-f3c259dd 系统设置只读摘要')).toBe(true)
+    expect(mentionMatchesApp('把计算器上的数字清掉', 'applicationframehost-3cc345eb 计算器显示控件只读核验')).toBe(true)
+  })
+
+  it('知识/教程问法被识别，避免教师卡快速路由误判', () => {
+    expect(isKnowledgeQuestion('记事本怎么清空内容')).toBe(true)
+    expect(isKnowledgeQuestion('如何把计算器里的记录删掉')).toBe(true)
+    expect(isKnowledgeQuestion('计算器屏幕上显示的是什么')).toBe(false)
+    expect(isKnowledgeQuestion('在记事本里写上：第四十一轮测试')).toBe(false)
   })
 })
