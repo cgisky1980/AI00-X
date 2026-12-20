@@ -5259,8 +5259,9 @@ async function runDirectControlSkill(
       baselineSnapshot = await options.snapshot()
     } catch (error) {
       if (ticketStopped()) return true
-      log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target snapshot failed before approval: ${String(error)} fallback to session`)
-      return false
+      // 正文过长/多控件等导致快照不可用时不影响窗口级复核与原生前置核验；保持直达能力（如超长文档清空）。
+      log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target snapshot unavailable before approval: ${String(error)}; continue with window-level revalidation`)
+      baselineSnapshot = undefined
     }
   }
   // 控制直达保留与既有界面代理写操作一致的审批门：票据 approval + 允许/拒绝按钮/语音口令 + 停止；
@@ -5347,7 +5348,7 @@ async function runDirectControlSkill(
       promptReason = `${approvalReason}（复核发现${drift.summary ?? '目标已变化'}，原批准已失效，请重新确认）`
       continue
     }
-    if (options.snapshot) {
+    if (options.snapshot && baselineSnapshot !== undefined) {
       let postApprovalSnapshot: string
       try {
         postApprovalSnapshot = await options.snapshot()
