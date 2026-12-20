@@ -572,15 +572,24 @@ function matchesNotepadAppend(instruction: string): boolean {
 const DIRECT_LESSON_READ_EXCLUDE_RE = /历史|内存|缓存|版本|快捷键|字体|字号|主题|颜色|编码|路径|行号|按钮|按键|扩展|插件|书签|下载|刷新率|刷新频率|恢复|撤销|找回|占用|磁盘|网址|URL|地址栏|页面(?:标题|内容|正文)|网页(?:标题|内容|正文)|窗口(?:是否|有没有)?(?:标题|大小|位置|坐标|尺寸|分辨率|句柄|进程|置顶|最大化|最小化|激活|前台)|标题栏|字数|字符数|多少字|几行|行数|段落数|设置(?:里|中|内|页|菜单|面板|选项)|配置(?:里|中|内|页|菜单|面板|选项)|浏览记录|访问记录|搜索记录|最近文件/
 
 /**
+ * 只读直达的外发/多动作排除：指令含复制、粘贴、转发、发送、打印、导出、上传、保存等副作用动作，
+ * 或命令式打开/启动/运行其他应用时，目标已不只是「读当前窗口内容」；宽松匹配的只读教师卡
+ * 若提前命中会漏掉用户真正要求的动作（例如「把记事本里的内容复制到微信」只回了记事本内容）。
+ * 「打开了…」等完成态描述不触发，避免误杀「看看 Chrome 当前打开了哪些标签页」这类只读任务。
+ */
+const DIRECT_LESSON_READ_MUTATION_RE = /复制|剪切|粘贴|转发|分享|打印|导出|上传|发送|发给|另存|保存|移动(?:到|至|给|进)|重命名|压缩|解压|删除|修改|更改|改成|改为|替换|输入(?!框)|填写|提交|发布|回复|撤回|添加|增加|新建|创建|(?:^|[，,。；;：:\s])(?:(?:请|帮我|麻烦|给我|帮忙)\s*)*(?:打开|启动|运行|关闭|关掉|退出)/
+
+/**
  * 教师卡只读零生成直连的指令护栏：
  * 宽松匹配的只读教师卡只应处理「看窗口/读内容」类任务，排除应用元信息、设置、历史记录、恢复等问题，
- * 避免像「计算器历史记录里有多少条」被固定 query 的 inspect 课程误答。
+ * 以及带副作用/外发的多动作指令，避免只读课程提前截胡真实动作。
  */
 export function isDirectLessonReadInstruction(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || isKnowledgeQuestion(text)) return false
   if (isNotepadAppendInstruction(text)) return false
   if (DIRECT_LESSON_READ_EXCLUDE_RE.test(text)) return false
+  if (DIRECT_LESSON_READ_MUTATION_RE.test(text)) return false
   return true
 }
 
