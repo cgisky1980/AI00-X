@@ -51,9 +51,9 @@ import {
   type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
-  actionableTeachingGaps, applySupervisorRun, markRepairOutcome, markTeachingAttempt, readSupervisorState,
-  recordSkillAdapterFailure, shouldEmitSupervisorTelemetry, skillKey, supervisorTelemetryPayload, writeSupervisorState,
-  type SupervisorRunInput,
+  actionableTeachingGaps, applySupervisorRun, buildTeachingBriefHint, markRepairOutcome, markTeachingAttempt,
+  readSupervisorState, recordSkillAdapterFailure, shouldEmitSupervisorTelemetry, skillKey, supervisorTelemetryPayload,
+  writeSupervisorState, type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
   blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable, isDeclarativeVersionStale,
@@ -642,6 +642,8 @@ interface ExecutionTrace {
   directSkill?: { skillId: string; skillVersion: number; elapsedMs: number }
   /** 教师卡只读脚本零生成直达记录（独立 Node 运行器执行已保存 window_cli 只读命令，无生成会话/无模型调用）。 */
   directLesson?: { lessonId: string; appId: string; command: string; elapsedMs: number; origin?: 'teacher' | 'declarative' | 'transfer' }
+  /** 本轮任务书注入的系统主动教学提示对应缺口 key（用于核对提示是否带来能力补齐）。 */
+  teachingHintKeys?: string[]
 }
 
 /**
@@ -2302,6 +2304,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     ...(trace.directSkill ? { directSkill: trace.directSkill } : {}),
     ...(trace.directLesson ? { directLesson: trace.directLesson } : {}),
+    ...(trace.teachingHintKeys?.length ? { teachingHintKeys: trace.teachingHintKeys } : {}),
     model: trace.model ?? null,
     jevVersion: trace.jevVersion ?? null,
     localTextOnly: trace.localTextOnly ?? false,
@@ -6709,6 +6712,15 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     windowCliNote = [windowCliNote, appendCaution].filter(Boolean).join('\n')
   }
   if (cliApp) trace.windowCliAppId = cliApp.id
+  // 主动教学闭环：完整代理模式下把监督器里该应用的高频缺口（覆盖缺口/重复失败）注入任务书，
+  // 让下一次教学直接针对缺口补齐脚本，而不是等任务结束后再事后优化。
+  const teachingHint = !localTextOnly
+    ? buildTeachingBriefHint(readSupervisorState(), cliApp?.id ?? trace.learningAppId)
+    : undefined
+  if (teachingHint) {
+    trace.teachingHintKeys = teachingHint.gapKeys
+    log.info(`cua teaching hint ${ticketId}: gaps=${teachingHint.gapKeys.join(',')}`)
+  }
   if (cliApp && matchedLesson?.command === 'inspect' && matchedLesson.appId.startsWith('inspect-')) {
     // 只读 inspect 课程归通用只读应用，遥测学习样本也记到 inspect-<进程> 上。
     trace.learningAppId = matchedLesson.appId
@@ -6819,6 +6831,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     modeNote,
     ...(jevActionNote ? [jevActionNote] : []),
     ...(jevArgsNote ? [jevArgsNote] : []),
+    ...(teachingHint ? [teachingHint.text] : []),
     ...(teacherLessonNote ? [teacherLessonNote] : []),
     ...(cliGuideNote ? [cliGuideNote] : []),
     ...(appProfileNote ? [appProfileNote] : []),

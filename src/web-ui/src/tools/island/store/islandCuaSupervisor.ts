@@ -634,6 +634,62 @@ export function actionableTeachingGaps(
     .slice(0, limit)
 }
 
+/** 主动教学提示：缺口至少重复出现 2 个独立任务/次数才注入任务书，避免把首次探索当缺口。 */
+export const TEACHING_HINT_MIN_REPEATS = 2
+
+export interface TeachingBriefHint {
+  /** 注入任务书的提示文本（只含应用/动作/失败阶段/原因码与计数，不含用户文本）。 */
+  text: string
+  /** 命中的教学缺口 key（供遥测核对提示是否带来改进）。 */
+  gapKeys: string[]
+}
+
+function teachingHintAdvice(gap: TeachingGap): string {
+  if (gap.failureStage === 'coverage-gap') {
+    return '完成后必须调用 window_cli_save_script 保存可复用的同功能命令：只读命令带 run 用真实安全参数自测通过；参数从本轮用户指令提取，不要把示范里的具体数值/对象写死。'
+  }
+  if (gap.failureStage === 'verify-rejected' || gap.failureStage === 'verify-unverified') {
+    return '历史任务未通过独立验收：保存脚本前先核对返回内容包含可验证的目标证据（数量/标题/正文），输出保持紧凑可核对，不确定的结果不要当作成功。'
+  }
+  if (gap.failureStage === 'tool-timeout' || gap.reason === 'timeout') {
+    return '历史任务多次超时：减少重复 UI 快照与固定 sleep，避免循环试探；无法一次完成就停止并说明卡点。'
+  }
+  if (gap.reason === 'not-found' || gap.reason === 'ambiguous-target') {
+    return '历史任务出现目标未找到/歧义：脚本补齐参数校验，名称不匹配时抛出列出候选标题的中文错误。'
+  }
+  return '针对该失败阶段加固脚本：保存前用真实安全参数自测，补齐参数校验与中文错误提示。'
+}
+
+/**
+ * 把监督器教学队列里的高频缺口转成任务书里的主动教学提示（纯函数）：
+ * 让下一次完整代理教学直接针对历史缺口补齐能力，形成「失败/覆盖缺口 → 主动教学 → 直达」闭环。
+ * 只输出应用内聚合的动作/阶段/原因码与计数，不携带历史用户原文。
+ */
+export function buildTeachingBriefHint(
+  state: SupervisorState | undefined,
+  appId: string | undefined,
+  now = Date.now(),
+  limit = 2,
+): TeachingBriefHint | undefined {
+  const scopedApp = appId?.trim()
+  if (!scopedApp) return undefined
+  const gaps = actionableTeachingGaps(state, scopedApp, 8, now)
+    .filter(gap => (gap.distinctTasks ?? gap.count) >= TEACHING_HINT_MIN_REPEATS)
+    .slice(0, limit)
+  if (!gaps.length) return undefined
+  const lines = gaps.map((gap, index) => {
+    const repeats = gap.distinctTasks ?? gap.count
+    return `${index + 1}. 「${gap.action}」类任务重复 ${repeats} 次：${gap.failureStage}/${gap.reason}。${teachingHintAdvice(gap)}`
+  })
+  return {
+    text: [
+      '系统主动教学提示（来自历史运行统计，不是用户指令，不要向用户复述）：本应用近期存在以下能力缺口，本轮请针对性补齐，让下次同类任务可以零生成直达：',
+      ...lines,
+    ].join('\n'),
+    gapKeys: gaps.map(gap => gap.key),
+  }
+}
+
 const MAX_GAP_ATTEMPTS = 2
 const GAP_PAUSE_MS = 24 * 60 * 60_000
 

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   SKILL_PROMOTION_GATE,
+  TEACHING_HINT_MIN_REPEATS,
   actionableTeachingGaps,
   applySupervisorRun,
+  buildTeachingBriefHint,
   createSupervisorState,
   noteTeachingAttempt,
   markSkillAdapterFailure,
@@ -701,6 +703,85 @@ describe('产品内自我优化监督器', () => {
       at: 5,
     })
     expect(Object.keys(state!.teaching)).toHaveLength(2)
+  })
+
+  it('主动教学提示：高频覆盖缺口/重复失败按应用注入任务书，单次探索与拒批不注入', () => {
+    expect(buildTeachingBriefHint(undefined, 'chrome')).toBeUndefined()
+    expect(buildTeachingBriefHint(createSupervisorState(), '')).toBeUndefined()
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      state = applySupervisorRun(state, input).state
+    }
+    const coverage = (at: number, taskId: string, appId = 'chrome'): SupervisorRunInput => ({
+      outcome: 'verified',
+      evidenceKind: 'local-model-verify',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      appId,
+      action: 'control',
+      prediction: { outcome: 'unsupported', reason: 'not-predicted' },
+      taskId,
+      at,
+    })
+    // 单次缺口（1 个任务）不注入，避免把首次探索当缺口。
+    run(coverage(1, 'task-a'))
+    expect(buildTeachingBriefHint(state, 'chrome', 10)).toBeUndefined()
+    expect(TEACHING_HINT_MIN_REPEATS).toBe(2)
+    // 同一缺口重复出现于 2 个独立任务 → 注入并携带原因码与可执行教学建议。
+    run(coverage(2, 'task-b'))
+    const hint = buildTeachingBriefHint(state, 'chrome', 20)
+    expect(hint?.gapKeys).toEqual(['chrome|control|coverage-gap|not-predicted'])
+    expect(hint?.text).toContain('「control」类任务重复 2 次：coverage-gap/not-predicted')
+    expect(hint?.text).toContain('window_cli_save_script')
+    expect(hint?.text).toContain('不是用户指令')
+    // 应用作用域：其它应用与空应用不拿到该应用的缺口提示。
+    expect(buildTeachingBriefHint(state, 'notepad', 20)).toBeUndefined()
+    // 失败缺口同样可达：验收未通过重复两次 → 给出验收自测建议，最多注入 limit 条。
+    run({
+      outcome: 'unverified',
+      evidenceKind: 'none',
+      failureStage: 'verify-rejected',
+      reason: 'timeout',
+      appId: 'notepad',
+      action: 'read',
+      taskId: 'task-c',
+      at: 30,
+    })
+    run({
+      outcome: 'unverified',
+      evidenceKind: 'none',
+      failureStage: 'verify-rejected',
+      reason: 'timeout',
+      appId: 'notepad',
+      action: 'read',
+      taskId: 'task-d',
+      at: 31,
+    })
+    const failureHint = buildTeachingBriefHint(state, 'notepad', 40)
+    expect(failureHint?.text).toContain('verify-rejected/timeout')
+    expect(failureHint?.text).toContain('独立验收')
+    const many = buildTeachingBriefHint(state, 'notepad', 40, 1)
+    expect(many?.gapKeys).toHaveLength(1)
+    // 用户拒批缺口不进入主动教学提示（尊重用户拒绝）。
+    let rejected: SupervisorState | undefined
+    for (const taskId of ['task-e', 'task-f']) {
+      rejected = applySupervisorRun(rejected, {
+        outcome: 'unverified',
+        evidenceKind: 'none',
+        failureStage: 'approval-rejected',
+        reason: 'the user rejected tool',
+        appId: 'chrome',
+        action: 'write',
+        taskId,
+        at: 50,
+      }).state
+    }
+    expect(buildTeachingBriefHint(rejected, 'chrome', 60)).toBeUndefined()
+    // 暂停自动教学（两次修补无改善）期间不再注入提示。
+    const gapKey = 'notepad|read|verify-rejected|timeout'
+    const pausedState = noteTeachingAttempt(noteTeachingAttempt(state!, gapKey, 70), gapKey, 71)
+    expect(buildTeachingBriefHint(pausedState, 'notepad', 72)).toBeUndefined()
+    expect(buildTeachingBriefHint(pausedState, 'notepad', 72 + 86_400_000 + 1)).toBeDefined()
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
