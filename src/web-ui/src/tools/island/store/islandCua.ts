@@ -5833,6 +5833,8 @@ async function tryDeclarativeCompositionSkill(
   entry: PreparedCua,
   context: WindowContext,
 ): Promise<boolean> {
+  // 快速路径：本地尚无组合技能时不触发目录同步/应用解析，避免拖慢每条既有直达链路。
+  if (!readDeclarativeSkills().some(skill => Array.isArray(skill.steps) && skill.steps.length >= 2)) return false
   try {
     await syncWindowCliCatalogFromDisk()
   } catch {
@@ -6323,11 +6325,11 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   let forceRemote = false
   // 用户优先级 #3/#4：确定性技能零生成直达（只读直读；控制类保留审批 + 独立状态核验）。
   if (!options.fallbackFromLocal && !options.takeover && !ticket.handoff) {
+    // 已自动提取的多步骤组合技能（审批 + 逐步独立状态核验）优先于单步确定性/声明式技能，避免多步指令被单步技能截胡。
+    if (await tryDeclarativeCompositionSkill(ticketId, ticket, entry, context)) return
+    if (stopped(ticketId)) return
     if (await tryDirectSkill(ticketId, ticket, entry, context)) return
     // 直达失败/回退路径期间用户已停止：不得继续拉起会话链路复活任务。
-    if (stopped(ticketId)) return
-    // 已自动提取的多步骤组合技能（审批 + 逐步独立状态核验）优先于单步声明式契约，避免只执行组合的第一步。
-    if (await tryDeclarativeCompositionSkill(ticketId, ticket, entry, context)) return
     if (stopped(ticketId)) return
     // 已自动提取并晋级 ready 的写/控制声明式契约：审批 + 目标复核 + 前后界面状态独立核验后零生成执行。
     if (await tryDeclarativeControlSkill(ticketId, ticket, entry, context)) return
