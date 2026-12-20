@@ -1825,6 +1825,18 @@ function isFlakyTeacherLesson(item: TeacherLesson): boolean {
   return fail >= 3 && teacherLessonConversion(item) < 0.34
 }
 
+/** 该应用在同类任务里是否有被暂停（最近学生复用失败）或低转化的教师课程：有则优先交远端重教/加固，不再盲试本地。 */
+function hasPausedTeacherLesson(app: WindowCliAppInfo, mode: 'read' | 'write' | 'control'): boolean {
+  const riskAllowed = (risk: string) =>
+    mode === 'write' ? risk === 'write' : mode === 'control' ? risk !== 'read' : risk === 'read'
+  return readTeacherLessons().some(item => {
+    if (!appOwnsLesson(app, item.appId)) return false
+    const spec = app.commands.find(command => command.name === item.command)
+    if (!spec || !riskAllowed(spec.risk)) return false
+    return (item.lastStudentFailAt ?? 0) > (item.lastStudentAt ?? 0) || isFlakyTeacherLesson(item)
+  })
+}
+
 /** 窗口脚本被远端加固/优化保存后解除教师卡失败暂停：给本地小模型再次接手的机会。 */
 function clearTeacherLessonFails(appId?: string) {
   if (!appId) return
@@ -4162,6 +4174,7 @@ async function resolveIslandCuaModel(
       synced = true
       await syncWindowCliCatalogFromDisk()
     }
+    let pausedTeacherLesson = false
     if (!uiaEmpty && !profile?.needsVision && (profile?.localUia?.consecutiveFails ?? 0) < LOCAL_TRIAL_FAIL_LIMIT) {
       await ensureCatalog()
       const cliApp = resolveTeacherCliApp(processName, windowClass, windowTitle)
@@ -4175,6 +4188,8 @@ async function resolveIslandCuaModel(
         log.info(`cua backend routing -> local (teacher-lesson): ${target} app=${cliApp.id} command=${lesson.command} studentHits=${lesson.studentHits ?? 0} studentFails=${lesson.studentFails ?? 0}`)
         return 'local'
       }
+      // 没有可复用课程、但同类课程被暂停/低转化：先交远端重教/加固，避免无示范盲试本地后再次失败形成循环。
+      if (cliApp && !lesson && hasPausedTeacherLesson(cliApp, teacherMode)) pausedTeacherLesson = true
     }
     if (explicitRemote) return explicitRemote
     const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models')
@@ -4207,6 +4222,10 @@ async function resolveIslandCuaModel(
       if ((cuaAction === 'write' || inferWindowCliIntent(instruction) === 'write') &&
         !cliApp.commands.some(command => command.risk === 'write')) {
         log.info(`cua backend routing -> remote (no-write-cli-command): ${target}`)
+        return resolveIslandCuaRemoteModel()
+      }
+      if (pausedTeacherLesson) {
+        log.info(`cua backend routing -> remote (paused-teacher-lesson): ${target}`)
         return resolveIslandCuaRemoteModel()
       }
       log.info(`cua backend routing -> local (experience trial): ${target}`)
