@@ -3746,6 +3746,9 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
             // 带会话参数的命令必须有带「」的规范标题才能作为教师契约；通用窗口命令凭非空首行即可登记。
             if ((chatArg || /\bchat\b/i.test(spec.usage)) && !sample.windowCliCanonicalChat) continue
             if (!sample.windowCliHeader && !sample.windowCliCanonicalChat) continue
+            // 记事本追加任务走「先读原文 + input-text 整体写回」（text 是拼好的全文，不是可复用模板）：
+            // 不登记成替换写教师课程，避免追加示范/全文污染普通替换写入课程。
+            if (sample.windowCliCommand === 'input-text' && isNotepadAppendInstruction(instruction)) continue
             recordTeacherLesson(sample, recordApp, instruction)
             recorded += 1
             recordedApps.add(recordApp.id)
