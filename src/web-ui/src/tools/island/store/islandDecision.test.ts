@@ -25,6 +25,13 @@ describe('影子决策契约 decide(context, candidates)', () => {
       reason: 'unique-rule-match',
       abstain: false,
     })
+    // write/control 同属变更类：JEV 把「清空文档」判 control 时不与 write 技能冲突。
+    const clear = [candidate('notepad.clear-document', 'write', '清空')]
+    expect(decide({ instruction: '把记事本清空', actionHint: 'control' }, clear)).toMatchObject({
+      choice: 'notepad.clear-document',
+      reason: 'rule-match-and-action-hint',
+      abstain: false,
+    })
   })
 
   it('缺参、无候选、无规则命中或动作提示冲突时弃权', () => {
@@ -43,7 +50,7 @@ describe('影子决策契约 decide(context, candidates)', () => {
       reason: 'no-rule-match',
       abstain: true,
     })
-    expect(decide({ instruction: '刷新', actionHint: 'write' }, chrome)).toMatchObject({
+    expect(decide({ instruction: '刷新', actionHint: 'read' }, chrome)).toMatchObject({
       choice: null,
       reason: 'action-hint-conflict',
       abstain: true,
@@ -66,9 +73,14 @@ describe('影子决策契约 decide(context, candidates)', () => {
       abstain: false,
     })
     expect(decide({ instruction: '计算器里显示什么', actionHint: 'write' }, ambiguous)).toMatchObject({
-      choice: null,
-      reason: 'action-hint-conflict',
-      abstain: true,
+      choice: 'calc.clear',
+      reason: 'rule-match-narrowed-by-action-hint',
+      abstain: false,
+    })
+    expect(decide({ instruction: '计算器里显示什么', actionHint: 'read' }, ambiguous)).toMatchObject({
+      choice: 'calc.read',
+      reason: 'rule-match-narrowed-by-action-hint',
+      abstain: false,
     })
   })
 })

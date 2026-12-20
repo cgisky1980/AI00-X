@@ -32,6 +32,15 @@ export interface DecisionSuggestion {
   abstain: boolean
 }
 
+/**
+ * JEV action 头在 write/control 边界不稳定（实测「把记事本当前的内容清空掉」判 control，
+ * 而脚本清单按写操作记 write）：两者视为同一「变更类」互不否决；只有读/变更冲突才否决或收窄。
+ */
+function actionCompatible(hint: DecisionRisk, risk: DecisionRisk): boolean {
+  if (hint === 'read' || risk === 'read') return hint === risk
+  return true
+}
+
 export function decide(
   context: DecisionContext,
   candidates: readonly DecisionCandidate[],
@@ -52,7 +61,7 @@ export function decide(
   }
   if (matched.length === 1) {
     const only = matched[0]
-    if (context.actionHint && context.actionHint !== only.risk) {
+    if (context.actionHint && !actionCompatible(context.actionHint, only.risk)) {
       return { choice: null, reason: 'action-hint-conflict', confidence: 0.6, abstain: true }
     }
     return {
@@ -63,7 +72,7 @@ export function decide(
     }
   }
   if (context.actionHint) {
-    const compatible = matched.filter(candidate => candidate.risk === context.actionHint)
+    const compatible = matched.filter(candidate => actionCompatible(context.actionHint!, candidate.risk))
     if (compatible.length === 1) {
       return {
         choice: compatible[0].id,
