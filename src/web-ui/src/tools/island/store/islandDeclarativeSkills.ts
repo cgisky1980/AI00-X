@@ -67,6 +67,16 @@ export interface DeclarativeCompositionSource {
   steps: Array<{ command: string; args?: Record<string, unknown> }>
 }
 
+/** 参数化槽位类型（只读技能 v1）：number 从指令数字位提取；quoted 从引号内文本提取。 */
+export type DeclarativeSlotType = 'number' | 'quoted'
+
+export interface DeclarativeSlotBinding {
+  /** 槽位填充后的最终参数（保留非槽位静态参数）。 */
+  args: Record<string, string | number | boolean>
+  /** 本轮从指令提取到的槽位值。 */
+  values: Record<string, string | number>
+}
+
 export interface DeclarativeSkill {
   id: string
   version: number
@@ -77,6 +87,10 @@ export interface DeclarativeSkill {
   verifier: DeclarativeVerifierSpec
   /** 多步骤组合技能：按顺序执行的窗口 CLI 步骤（存在即组合技能，不参与单命令预测）。 */
   steps?: DeclarativeStep[]
+  /** 参数化槽位（仅只读单步技能 v1）：执行时按 slotTemplate 从本轮指令提取并覆盖同名静态参数。 */
+  slots?: Record<string, DeclarativeSlotType>
+  /** 槽位提取模板：示范指令中的槽位原值替换为 {key}（仅带 slots 的技能存在）。 */
+  slotTemplate?: string
   /** 从示范指令自动提取的检索特征（去除常见口语停用词后的连续二字/英文词）。 */
   keywords: string[]
   sourceLessonId: string
@@ -128,6 +142,12 @@ export interface DeclarativeVerifyContext {
 
 const ERROR_HEADER_RE = /未找到|没有找到|找到多个|多个相近|不存在|失败|错误|异常|ambiguous|not found|error/i
 const PLACEHOLDER_RE = /<[^<>\r\n]{1,32}>/
+/** 跨应用迁移时禁止复制的应用专属命令/参数：聊天、会话、联系人语义因应用而异。 */
+const APP_SPECIFIC_ARG_KEYS = new Set(['chat', 'conversation', 'contact', 'friend', 'username'])
+/** 参数化槽位 v1 不参数化会话/联系人参数：规范会话名必须与窗口真实标题一致，不能凭指令猜。 */
+const SLOT_EXCLUDED_ARG_KEYS = new Set(['chat', 'conversation', 'contact', 'friend', 'username'])
+const SLOT_MAX_COUNT = 3
+const SLOT_MAX_LENGTH = 160
 /** 明显只读问法：写/控制契约不得命中，防止只读提问触发写审批。 */
 const READ_QUESTION_RE = /[?？]|吗|呢|什么|哪些|哪里|哪个|是否|有没有|查看|看看|读取|显示|列出|为什么|怎么/
 
@@ -210,6 +230,129 @@ function catalogRisk(specRisk: 'read' | 'navigate' | 'write'): DeclarativeSkillR
   return 'read'
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+const SLOT_QUOTE_DELIMITERS: ReadonlyArray<readonly [string, string]> = [
+  ['「', '」'],
+  ['『', '』'],
+  ['“', '”'],
+  ['"', '"'],
+]
+
+/**
+ * 从一次教师示范推断显式参数槽位（只读技能 v1）：
+ * - 数字参数值在示范指令里恰好作为完整数字串出现一次（如 最近3条 → limit=3）；
+ * - 字符串参数值在示范指令里恰好出现在一对引号内一次（如 「会议」→ query=会议）；
+ * - 会话/联系人参数永不参数化，避免凭指令猜规范会话名；歧义或重复出现一律放弃该参数。
+ * 至少推断出 1 个槽位时返回槽位表与把原值替换成 {key} 的提取模板。
+ */
+function inferDeclarativeSlots(
+  instruction: string,
+  args: Record<string, string | number | boolean>,
+): { slots: Record<string, DeclarativeSlotType>; slotTemplate: string } | undefined {
+  const text = instruction.trim()
+  if (!text || text.length > SLOT_MAX_LENGTH) return undefined
+  let template = text
+  const slots: Record<string, DeclarativeSlotType> = {}
+  for (const [key, value] of Object.entries(args).sort(([a], [b]) => a.localeCompare(b))) {
+    if (Object.keys(slots).length >= SLOT_MAX_COUNT) break
+    if (SLOT_EXCLUDED_ARG_KEYS.has(key.toLowerCase())) continue
+    if (typeof value === 'number') {
+      if (!Number.isInteger(value) || value < 0 || value > 9999) continue
+      const token = String(value)
+      const runs = [...template.matchAll(/\d+/g)].filter(match => match[0] === token)
+      if (runs.length !== 1) continue
+      const index = runs[0].index ?? -1
+      if (index < 0) continue
+      template = `${template.slice(0, index)}{${key}}${template.slice(index + token.length)}`
+      slots[key] = 'number'
+      continue
+    }
+    if (typeof value !== 'string') continue
+    const raw = value.trim()
+    if (!raw || raw.length > 24 || /[{}]/.test(raw)) continue
+    let chosen: { open: string; close: string; index: number } | undefined
+    let ambiguous = false
+    for (const [open, close] of SLOT_QUOTE_DELIMITERS) {
+      const token = `${open}${raw}${close}`
+      const count = template.split(token).length - 1
+      if (count === 0) continue
+      if (count > 1 || chosen) {
+        ambiguous = true
+        break
+      }
+      chosen = { open, close, index: template.indexOf(token) }
+    }
+    if (ambiguous || !chosen) continue
+    const token = `${chosen.open}${raw}${chosen.close}`
+    template = `${template.slice(0, chosen.index)}${chosen.open}{${key}}${chosen.close}${template.slice(chosen.index + token.length)}`
+    slots[key] = 'quoted'
+  }
+  if (!Object.keys(slots).length) return undefined
+  return { slots, slotTemplate: template }
+}
+
+/** 技能是否带参数化槽位（且模板完整）。 */
+export function isParameterizedDeclarativeSkill(
+  skill: Pick<DeclarativeSkill, 'args' | 'slots' | 'slotTemplate'>,
+): boolean {
+  if (!skill.slots || typeof skill.slots !== 'object') return false
+  if (typeof skill.slotTemplate !== 'string' || !skill.slotTemplate.trim()) return false
+  return Object.keys(skill.slots).length > 0
+}
+
+/** 用静态示范参数回填槽位模板，还原教师示范原句（用于槽位技能的关键词覆盖判定）。 */
+function renderDeclarativeSlotTemplate(
+  skill: Pick<DeclarativeSkill, 'args' | 'slots' | 'slotTemplate'>,
+): string {
+  const template = typeof skill.slotTemplate === 'string' ? skill.slotTemplate : ''
+  if (!template) return ''
+  return template.replace(/\{([A-Za-z_][\w]*)\}/g, (whole, key: string) =>
+    (skill.slots && skill.slots[key] && key in skill.args ? String(skill.args[key]) : whole))
+}
+
+/**
+ * 把本轮指令绑定到槽位模板：模板必须完整匹配（锚定），数字槽位只接受 1–4 位数字，引号槽位只接受
+ * 非空且不含引号/换行的 1–24 字文本；任一校验失败返回 undefined（交回会话教学，不猜参数）。
+ */
+export function bindDeclarativeSlots(
+  skill: Pick<DeclarativeSkill, 'args' | 'slots' | 'slotTemplate'>,
+  instruction: string,
+): DeclarativeSlotBinding | undefined {
+  if (!isParameterizedDeclarativeSkill(skill)) return undefined
+  const template = String(skill.slotTemplate ?? '').trim()
+  const text = String(instruction ?? '').trim()
+  if (!template || !text) return undefined
+  const keys: Array<{ key: string; type: DeclarativeSlotType }> = []
+  const pattern = template.split(/(\{[A-Za-z_][\w]*\})/g).map(part => {
+    const match = /^\{([A-Za-z_][\w]*)\}$/.exec(part)
+    const type = match ? skill.slots?.[match[1]] : undefined
+    if (match && type) {
+      keys.push({ key: match[1], type })
+      return type === 'number' ? '([0-9]{1,4})' : '([^「」『』“”"\'\\r\\n]{1,24})'
+    }
+    return escapeRegExp(part)
+  }).join('')
+  if (!keys.length) return undefined
+  const matched = new RegExp(`^${pattern}$`).exec(text)
+  if (!matched) return undefined
+  const values: Record<string, string | number> = {}
+  for (let i = 0; i < keys.length; i += 1) {
+    const raw = String(matched[i + 1] ?? '').trim()
+    const { key, type } = keys[i]
+    if (type === 'number') {
+      if (!/^\d{1,4}$/.test(raw)) return undefined
+      values[key] = Number(raw)
+    } else {
+      if (!raw || raw.length > 24 || PLACEHOLDER_RE.test(raw)) return undefined
+      values[key] = raw
+    }
+  }
+  return { args: { ...skill.args, ...values }, values }
+}
+
 /**
  * 把一条教师示范卡自动编译成声明式技能契约：
  * - 风险由窗口 CLI 目录命令解析，教师卡自述风险不作为依据；
@@ -241,6 +384,8 @@ export function compileDeclarativeSkillFromLesson(
   if (!keywords.length) return { rejected: 'no-keywords' }
   const id = `declarative:${app.id}:${lesson.command}:${stableHash(`${instruction}\n${JSON.stringify(args)}`)}`
   const verifierId: DeclarativeVerifierId = spec.risk === 'read' ? 'teacher-read-contract' : 'pre-post-state-changed'
+  // 参数化槽位 v1（只读）：教一次后按示范模板从新指令提取数字/引号文本槽位，覆盖同名静态参数。
+  const slotInference = spec.risk === 'read' ? inferDeclarativeSlots(instruction, args) : undefined
   return {
     skill: {
       id,
@@ -253,6 +398,7 @@ export function compileDeclarativeSkillFromLesson(
         id: verifierId,
         ...(verifierId === 'teacher-read-contract' && hasChatArg && canonicalChat ? { canonicalChat } : {}),
       },
+      ...(slotInference ? { slots: slotInference.slots, slotTemplate: slotInference.slotTemplate } : {}),
       keywords,
       sourceLessonId: lesson.id,
       createdAt: now,
@@ -320,7 +466,13 @@ export function matchesDeclarativeSkill(instruction: string, skill: DeclarativeS
     // 写/控制契约只接受变更/控制指令，避免只读问句被写契约误匹配而弹出审批。
     return false
   }
-  const grams = extractDeclarativeKeywords(text)
+  let keywordSource = text
+  if (isParameterizedDeclarativeSkill(skill)) {
+    // 槽位技能：先要求模板完整匹配（含槽位格式校验），再用回填静态值的示范原句做关键词覆盖判定。
+    if (!bindDeclarativeSlots(skill, text)) return false
+    keywordSource = renderDeclarativeSlotTemplate(skill) || text
+  }
+  const grams = extractDeclarativeKeywords(keywordSource)
   if (!grams.length || !skill.keywords.length) return false
   // 已存关键词同样按同义词规则归一，使旧登记表也能命中「开启/打开」等口语变体。
   const set = new Set(
@@ -411,6 +563,8 @@ export interface DeclarativeCapabilitySummary {
   lesson: number
   transfer: number
   composite: number
+  /** 带参数化槽位的只读技能数。 */
+  parameterized: number
   runs: number
   independentPass: number
   independentFail: number
@@ -425,6 +579,7 @@ export function summarizeDeclarativeCapability(skills: readonly DeclarativeSkill
   let lesson = 0
   let transfer = 0
   let composite = 0
+  let parameterized = 0
   let runs = 0
   let independentPass = 0
   let independentFail = 0
@@ -434,6 +589,7 @@ export function summarizeDeclarativeCapability(skills: readonly DeclarativeSkill
     if (skill.origin === 'transfer') transfer += 1
     else lesson += 1
     if (isCompositeDeclarativeSkill(skill)) composite += 1
+    if (isParameterizedDeclarativeSkill(skill)) parameterized += 1
     runs += skill.runs
     independentPass += skill.independentPass
     independentFail += skill.independentFail
@@ -445,6 +601,7 @@ export function summarizeDeclarativeCapability(skills: readonly DeclarativeSkill
     lesson,
     transfer,
     composite,
+    parameterized,
     runs,
     independentPass,
     independentFail,
@@ -454,7 +611,6 @@ export function summarizeDeclarativeCapability(skills: readonly DeclarativeSkill
 
 /** 跨应用迁移时禁止复制的应用专属命令/参数：聊天、会话、联系人语义因应用而异。 */
 const APP_SPECIFIC_COMMAND_RE = /(?:^|[-_])(?:chat|message|msg|conversation|contact|friend|group)(?:$|[-_])|会话|聊天|消息/i
-const APP_SPECIFIC_ARG_KEYS = new Set(['chat', 'conversation', 'contact', 'friend', 'username'])
 
 export interface DeclarativeTransferResult {
   skill?: DeclarativeSkill
@@ -645,8 +801,9 @@ function normalizeSteps(raw: unknown): DeclarativeStep[] | undefined {
 
 function normalizeStoredSkill(skill: DeclarativeSkill): DeclarativeSkill {
   const steps = normalizeSteps(skill.steps)
-  return {
+  const next: DeclarativeSkill = {
     ...skill,
+    args: skill.args && typeof skill.args === 'object' && !Array.isArray(skill.args) ? skill.args : {},
     ...(skill.steps !== undefined ? { steps } : {}),
     stage: skill.stage === 'ready' || skill.stage === 'paused' ? skill.stage : 'shadow',
     runs: Number.isFinite(skill.runs) ? Math.max(0, skill.runs) : 0,
@@ -654,6 +811,29 @@ function normalizeStoredSkill(skill: DeclarativeSkill): DeclarativeSkill {
     independentFail: Number.isFinite(skill.independentFail) ? Math.max(0, skill.independentFail) : 0,
     consecutivePass: Number.isFinite(skill.consecutivePass) ? Math.max(0, skill.consecutivePass) : 0,
   }
+  // 槽位契约完整性校验：槽位键必须在静态参数内、类型合法、模板含对应占位；损坏则丢弃槽位层退回静态参数技能。
+  const slots = skill.slots
+  const template = typeof skill.slotTemplate === 'string' ? skill.slotTemplate.trim() : ''
+  let validSlots: Record<string, DeclarativeSlotType> | undefined
+  if (skill.risk === 'read' && slots && typeof slots === 'object' && !Array.isArray(slots) && template) {
+    const candidate: Record<string, DeclarativeSlotType> = {}
+    let valid = true
+    for (const [key, value] of Object.entries(slots as Record<string, unknown>)) {
+      if (value !== 'number' && value !== 'quoted') { valid = false; break }
+      if (!(key in next.args) || SLOT_EXCLUDED_ARG_KEYS.has(key.toLowerCase())) { valid = false; break }
+      if (!template.includes(`{${key}}`)) { valid = false; break }
+      candidate[key] = value
+    }
+    if (valid && Object.keys(candidate).length) validSlots = candidate
+  }
+  if (validSlots) {
+    next.slots = validSlots
+    next.slotTemplate = template
+  } else {
+    delete next.slots
+    delete next.slotTemplate
+  }
+  return next
 }
 
 export function readDeclarativeSkills(): DeclarativeSkill[] {

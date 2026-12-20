@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyDeclarativeOutcome,
+  bindDeclarativeSlots,
   blockedDeclarativeComposition,
   compileDeclarativeCompositionFromSteps,
   compileDeclarativeSkillFromLesson,
@@ -9,6 +10,7 @@ import {
   isCompositeDeclarativeSkill,
   isDeclarativeExecutable,
   isDeclarativeVersionStale,
+  isParameterizedDeclarativeSkill,
   isTransferableDeclarativeSkill,
   matchesDeclarativeSkill,
   normalizeDeclarativeSynonyms,
@@ -618,6 +620,7 @@ describe('声明式技能能力构成摘要', () => {
       independentPass: 0,
       independentFail: 0,
       passRate: 0,
+      parameterized: 0,
     })
     const base: DeclarativeSkill = {
       id: 'declarative:demo:inspect:00000001',
@@ -779,6 +782,185 @@ describe('声明式技能与脚本版本绑定', () => {
       expect(changed).toMatchObject({ appId: 'edge-settings', appVersion: 2, stage: 'shadow', runs: 0, independentPass: 0 })
       expect(readDeclarativeSkills()).toHaveLength(1)
       expect(readDeclarativeSkills()[0]).toMatchObject({ appVersion: 2, stage: 'shadow' })
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
+})
+
+describe('声明式技能参数化槽位 v1（只读）', () => {
+  const slotApp = {
+    id: 'slotapp',
+    commands: [
+      { name: 'recent-items', risk: 'read' as const, usage: 'recent-items [limit=3]', description: '列出最近条目' },
+      { name: 'search-item', risk: 'read' as const, usage: 'search-item <query>', description: '搜索条目' },
+      { name: 'chat-recent', risk: 'read' as const, usage: 'chat-recent (chat) [limit=3]', description: '读取会话最近消息' },
+      { name: 'toggle', risk: 'write' as const, usage: 'toggle <name>', description: '切换开关' },
+    ],
+  }
+
+  it('数字槽位：教「最近3条」后不同数量指令按模板绑定并预测命中，格式不符不猜', () => {
+    const { skill } = compileDeclarativeSkillFromLesson({
+      id: 'slotapp|recent-items|最近3条',
+      appId: 'slotapp',
+      command: 'recent-items',
+      risk: 'read',
+      instruction: '看看最近3条条目',
+      args: { limit: 3 },
+    }, slotApp, 100)
+    const numeric = skill as DeclarativeSkill
+    expect(numeric.slots).toEqual({ limit: 'number' })
+    expect(numeric.slotTemplate).toBe('看看最近{limit}条条目')
+    expect(isParameterizedDeclarativeSkill(numeric)).toBe(true)
+    expect(bindDeclarativeSlots(numeric, '看看最近10条条目')).toEqual({
+      args: { limit: 10 },
+      values: { limit: 10 },
+    })
+    expect(numeric.args).toEqual({ limit: 3 })
+    // 12 条不是槽位：超长数字/非数字/多出文本/关键词被加工都不得命中。
+    expect(bindDeclarativeSlots(numeric, '看看最近12345条条目')).toBeUndefined()
+    expect(bindDeclarativeSlots(numeric, '看看最近三条条目')).toBeUndefined()
+    expect(bindDeclarativeSlots(numeric, '看看最近5条条目吧')).toBeUndefined()
+    expect(matchesDeclarativeSkill('看看最近5条条目', numeric)).toBe(true)
+    expect(matchesDeclarativeSkill('看看最近三条条目', numeric)).toBe(false)
+    expect(matchesDeclarativeSkill('看看最近5条条目并翻译成英文', numeric)).toBe(false)
+    const ready = { ...numeric, stage: 'ready' as const, runs: 2, independentPass: 2, independentFail: 0, consecutivePass: 2 }
+    expect(predictDeclarativeSkill('看看最近5条条目', 'slotapp', [ready], { requireReady: true })?.id).toBe(ready.id)
+    // 数字值在指令里出现多次（歧义）或根本没出现（中文数字）时不推断槽位，保持静态参数。
+    const ambiguous = compileDeclarativeSkillFromLesson({
+      id: 'slotapp|recent-items|重3',
+      appId: 'slotapp',
+      command: 'recent-items',
+      risk: 'read',
+      instruction: '看看3条条目，只要3条',
+      args: { limit: 3 },
+    }, slotApp, 100).skill as DeclarativeSkill
+    expect(ambiguous.slots).toBeUndefined()
+    expect(ambiguous.slotTemplate).toBeUndefined()
+    const chinese = compileDeclarativeSkillFromLesson({
+      id: 'slotapp|recent-items|三条',
+      appId: 'slotapp',
+      command: 'recent-items',
+      risk: 'read',
+      instruction: '看看最近三条条目',
+      args: { limit: 3 },
+    }, slotApp, 100).skill as DeclarativeSkill
+    expect(chinese.slots).toBeUndefined()
+  })
+
+  it('引号槽位：教「会议」后「预算」按模板绑定，值超长或改写成加工指令不命中', () => {
+    const { skill } = compileDeclarativeSkillFromLesson({
+      id: 'slotapp|search-item|会议',
+      appId: 'slotapp',
+      command: 'search-item',
+      risk: 'read',
+      instruction: '看看条目里「会议」相关信息',
+      args: { query: '会议' },
+    }, slotApp, 100)
+    const quoted = skill as DeclarativeSkill
+    expect(quoted.slots).toEqual({ query: 'quoted' })
+    expect(quoted.slotTemplate).toBe('看看条目里「{query}」相关信息')
+    expect(bindDeclarativeSlots(quoted, '看看条目里「预算」相关信息')).toEqual({
+      args: { query: '预算' },
+      values: { query: '预算' },
+    })
+    // 即便新指令不含教师原关键词「会议」，模板完整匹配 + 静态回填使关键词覆盖仍然成立。
+    expect(matchesDeclarativeSkill('看看条目里「预算」相关信息', quoted)).toBe(true)
+    expect(bindDeclarativeSlots(quoted, '看看条目里预算相关信息')).toBeUndefined()
+    expect(bindDeclarativeSlots(quoted, '看看条目里「」相关信息')).toBeUndefined()
+    expect(bindDeclarativeSlots(quoted, `看看条目里「${'长'.repeat(25)}」相关信息`)).toBeUndefined()
+    expect(matchesDeclarativeSkill('看看条目里「预算」相关信息并总结一下', quoted)).toBe(false)
+    // 同一引号值重复出现：歧义，不参数化。
+    const repeated = compileDeclarativeSkillFromLesson({
+      id: 'slotapp|search-item|重复',
+      appId: 'slotapp',
+      command: 'search-item',
+      risk: 'read',
+      instruction: '看看「会议」和「会议」',
+      args: { query: '会议' },
+    }, slotApp, 100).skill as DeclarativeSkill
+    expect(repeated.slots).toBeUndefined()
+  })
+
+  it('写命令与 chat 参数不参数化；会话命令仅数字槽位可参数化且规范会话名校验保持不变', () => {
+    const write = compileDeclarativeSkillFromLesson({
+      id: 'slotapp|toggle|飞行模式',
+      appId: 'slotapp',
+      command: 'toggle',
+      risk: 'read',
+      instruction: '把设置里的「飞行模式」打开',
+      args: { name: '飞行模式' },
+    }, slotApp, 100).skill as DeclarativeSkill
+    expect(write.risk).toBe('write')
+    expect(write.slots).toBeUndefined()
+    const chat = compileDeclarativeSkillFromLesson({
+      id: 'slotapp|chat-recent|工作群|3',
+      appId: 'slotapp',
+      command: 'chat-recent',
+      risk: 'read',
+      instruction: '看看工作群最近3条消息',
+      args: { chat: '工作群', limit: 3 },
+      canonicalChat: '工作群',
+    }, slotApp, 100).skill as DeclarativeSkill
+    expect(chat.slots).toEqual({ limit: 'number' })
+    expect(chat.slotTemplate).toBe('看看工作群最近{limit}条消息')
+    expect(bindDeclarativeSlots(chat, '看看工作群最近8条消息')).toEqual({
+      args: { chat: '工作群', limit: 8 },
+      values: { limit: 8 },
+    })
+    expect(chat.verifier).toEqual({ id: 'teacher-read-contract', canonicalChat: '工作群' })
+  })
+
+  it('读取存储校验槽位契约完整性：损坏槽位/模板丢弃退回静态技能，能力摘要统计参数化数量', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const good = compileDeclarativeSkillFromLesson({
+        id: 'slotapp|recent-items|最近3条',
+        appId: 'slotapp',
+        command: 'recent-items',
+        risk: 'read',
+        instruction: '看看最近3条条目',
+        args: { limit: 3 },
+      }, slotApp, 100).skill as DeclarativeSkill
+      const brokenSlot = {
+        ...good,
+        id: 'declarative:slotapp:recent-items:broken1',
+        slots: { missingKey: 'number' },
+        slotTemplate: '看看最近{missingKey}条条目',
+      }
+      const missingTemplate = { ...good, id: 'declarative:slotapp:recent-items:broken2', slotTemplate: undefined }
+      const badType = { ...good, id: 'declarative:slotapp:recent-items:broken3', slots: { limit: 'regex' } }
+      writeDeclarativeSkills([good, brokenSlot as unknown as DeclarativeSkill, missingTemplate, badType as unknown as DeclarativeSkill])
+      const loaded = readDeclarativeSkills()
+      expect(loaded).toHaveLength(4)
+      expect(loaded.find(item => item.id === good.id)).toMatchObject({
+        slots: { limit: 'number' },
+        slotTemplate: '看看最近{limit}条条目',
+      })
+      for (const id of ['broken1', 'broken2', 'broken3']) {
+        const item = loaded.find(skill => skill.id.endsWith(id))!
+        expect(item.slots, id).toBeUndefined()
+        expect(item.slotTemplate, id).toBeUndefined()
+      }
+      expect(summarizeDeclarativeCapability(loaded).parameterized).toBe(1)
+      // 迁移副本不复制槽位（静态参数保守语义），目标应用行为不因源模板改变。
+      const ready = { ...good, stage: 'ready' as const, runs: 2, independentPass: 2, independentFail: 0, consecutivePass: 2 }
+      const target = {
+        id: 'otherapp',
+        commands: [{ name: 'recent-items', risk: 'read' as const, usage: 'recent-items [limit=3]', description: '列出最近条目' }],
+      }
+      const transferred = transferDeclarativeSkillToApp(ready, target, 100).skill as DeclarativeSkill
+      expect(transferred.slots).toBeUndefined()
+      expect(transferred.slotTemplate).toBeUndefined()
+      expect(transferred.args).toEqual({ limit: 3 })
     } finally {
       if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
       else (globalThis as { localStorage?: unknown }).localStorage = previous

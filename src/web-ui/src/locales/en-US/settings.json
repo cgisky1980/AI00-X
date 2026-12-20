@@ -296,8 +296,9 @@
       "stats": "{{stage}} · {{risk}} · {{verifier}} · pass {{passes}}/{{runs}}",
       "transferredFrom": "transferred from {{app}}",
       "composition": "{{count}}-step composition",
+      "slots": "{{count}} parameter slots",
       "capability": "Capability summary",
-      "capabilityStats": "Total {{total}} · ready {{ready}} / shadow {{shadow}} / paused {{paused}} · transfer {{transfer}} · composite {{composite}} · independent pass {{rate}}%",
+      "capabilityStats": "Total {{total}} · ready {{ready}} / shadow {{shadow}} / paused {{paused}} · transfer {{transfer}} · composite {{composite}} · parameterized {{parameterized}} · independent pass {{rate}}%",
       "lastFailure": "last failure: {{reason}}"
     },
     "samples": {

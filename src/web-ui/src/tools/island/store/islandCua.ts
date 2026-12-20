@@ -56,8 +56,9 @@ import {
   writeSupervisorState, type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
-  blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable, isDeclarativeVersionStale,
-  matchesDeclarativeSkill, predictDeclarativeComposition, predictDeclarativeSkill, readDeclarativeSkills,
+  bindDeclarativeSlots, blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable,
+  isDeclarativeVersionStale, isParameterizedDeclarativeSkill, matchesDeclarativeSkill,
+  predictDeclarativeComposition, predictDeclarativeSkill, readDeclarativeSkills,
   recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome, registerDeclarativeCompositionFromSteps,
   registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill, verifyDeclarativeSkillReceipt,
   type DeclarativeSkill,
@@ -6233,8 +6234,15 @@ async function tryDirectLessonRead(
         if (transferred && isDeclarativeExecutable(transferred, { requireReady: true })) declarativeSkill = transferred
       }
       if (!declarativeSkill) return 'skip'
+      if (isParameterizedDeclarativeSkill(declarativeSkill)) {
+        // 参数化槽位 v1（只读）：按示范模板从本轮指令提取参数值；提取失败不猜，交回会话重新教学。
+        const binding = bindDeclarativeSlots(declarativeSkill, entry.instruction)
+        if (!binding) return 'skip'
+        rawArgs = binding.args
+      } else {
+        rawArgs = declarativeSkill.args
+      }
       commandName = declarativeSkill.command
-      rawArgs = declarativeSkill.args
       canonicalChat = declarativeSkill.verifier.canonicalChat
       lessonId = declarativeSkill.sourceLessonId
     }

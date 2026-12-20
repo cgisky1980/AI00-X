@@ -1281,6 +1281,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
                   paused: declarativeCapability.byStage.paused,
                   transfer: declarativeCapability.transfer,
                   composite: declarativeCapability.composite,
+                  parameterized: declarativeCapability.parameterized,
                   rate: Math.round(declarativeCapability.passRate * 100),
                 })}
               </span>
@@ -1295,6 +1296,8 @@ export const IslandDiagnosticsPage: React.FC = () => {
                 ? `（${t('islandDiagnostics.declarative.composition', { count: skill.steps.length })}）`
                 : ''}${skill.transferredFromAppId
                 ? ` · ${t('islandDiagnostics.declarative.transferredFrom', { app: skill.transferredFromAppId })}`
+                : ''}${skill.slots && Object.keys(skill.slots).length
+                ? ` · ${t('islandDiagnostics.declarative.slots', { count: Object.keys(skill.slots).length })}`
                 : ''}`}
             >
               <span className="ai00-x-island-assistant-config__mono">

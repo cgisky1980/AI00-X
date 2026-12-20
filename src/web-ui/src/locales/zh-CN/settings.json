@@ -296,8 +296,9 @@
       "stats": "{{stage}} · {{risk}} · {{verifier}} · 通过 {{passes}}/{{runs}}",
       "transferredFrom": "迁移自 {{app}}",
       "composition": "{{count}} 步组合",
+      "slots": "{{count}} 参数槽位",
       "capability": "能力构成",
-      "capabilityStats": "共 {{total}} 项 · ready {{ready}} / shadow {{shadow}} / paused {{paused}} · 迁移 {{transfer}} · 组合 {{composite}} · 独立通过率 {{rate}}%",
+      "capabilityStats": "共 {{total}} 项 · ready {{ready}} / shadow {{shadow}} / paused {{paused}} · 迁移 {{transfer}} · 组合 {{composite}} · 参数化 {{parameterized}} · 独立通过率 {{rate}}%",
       "lastFailure": "最近失败：{{reason}}"
     },
     "samples": {
