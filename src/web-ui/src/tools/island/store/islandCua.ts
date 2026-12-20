@@ -2212,6 +2212,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
   const evidenceKind = trace.audit?.evidenceKind ?? (outcome === 'verified' ? 'unknown' : 'none')
   const eligibleForTraining = outcome === 'verified' && !trace.audit?.hardFailure
   const zeroGeneration = Boolean(trace.directSkill || trace.directLesson)
+  const localIndependent = zeroGeneration || (trace.model === 'local' && !trace.fallbackFromLocal)
   const skillVersion = trace.shadowSkill ? `${trace.shadowSkill.skillId}@${trace.shadowSkill.skillVersion}` : null
   emitTelemetry({
     at: new Date().toISOString(),
@@ -2312,6 +2313,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       evidenceKind,
       eligibleForTraining,
       ...(zeroGeneration ? { zeroGeneration: true } : {}),
+      ...(localIndependent ? { localIndependent: true } : {}),
       failureStage,
       reason: trace.audit?.reason ?? (trace.error ? clipTraceText(trace.error, 120) : undefined),
       // 监督器/教学缺口按窗口 CLI 应用 id 归因（与脚本自优化、确定性技能影子作用域一致）；
