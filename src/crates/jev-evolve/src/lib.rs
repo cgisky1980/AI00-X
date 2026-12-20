@@ -1920,6 +1920,38 @@ fn combined_action(commands: &[String]) -> Option<String> {
     }
 }
 
+/// P0 证据链入训守卫：带新审计字段（eligibleForTraining/goalStatus/userFeedback/evidenceKind）的遥测
+/// 必须独立通过且无冲突反馈；缺这些字段的历史记录保持旧 `learning.verified` 兼容（方案 §4.2）。
+fn training_sample_eligible(record: &Value, learn: &Map<String, Value>) -> bool {
+    if learn.get("verified").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    if let Some(outcome) = record.get("outcome").and_then(Value::as_str) {
+        if outcome != "verified" {
+            return false;
+        }
+    }
+    if record.get("eligibleForTraining").and_then(Value::as_bool) == Some(false) {
+        return false;
+    }
+    if let Some(goal) = record.get("goalStatus").and_then(Value::as_str) {
+        if matches!(goal, "fail" | "unknown") {
+            return false;
+        }
+    }
+    if let Some(feedback) = record.get("userFeedback").and_then(Value::as_str) {
+        if matches!(feedback, "approval-rejected" | "stopped") {
+            return false;
+        }
+    }
+    if let Some(kind) = record.get("evidenceKind").and_then(Value::as_str) {
+        if matches!(kind, "none" | "unknown") {
+            return false;
+        }
+    }
+    true
+}
+
 fn telemetry_examples(path: &Path) -> Vec<SampleRow> {
     let mut rows = Vec::new();
     if !path.is_file() {
@@ -1939,7 +1971,7 @@ fn telemetry_examples(path: &Path) -> Vec<SampleRow> {
         let Some(learn) = record.get("learning").and_then(|v| v.as_object()) else {
             continue;
         };
-        if learn.get("verified").and_then(|v| v.as_bool()) != Some(true) {
+        if !training_sample_eligible(&record, learn) {
             continue;
         }
         let sample_text = learn
@@ -3357,6 +3389,83 @@ mod tests {
         assert!(verify_active_release(&base).is_err());
         assert!(verify_release(&base).is_err());
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn telemetry_examples_respects_audit_fields_and_keeps_legacy_compat() {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "jev-telemetry-{}-{stamp}.ndjson",
+            std::process::id()
+        ));
+        let lines = [
+            json!({"kind": "routing", "text": "忽略的路由记录"}),
+            json!({
+                "outcome": "verified",
+                "eligibleForTraining": true,
+                "goalStatus": "pass",
+                "userFeedback": "none",
+                "evidenceKind": "teacher-contract-receipt",
+                "learning": {
+                    "text": "打开计算器并读当前值",
+                    "appId": "calc",
+                    "verified": true,
+                    "commands": ["inspect"],
+                    "action": "read"
+                }
+            }),
+            json!({
+                "outcome": "verified",
+                "eligibleForTraining": false,
+                "goalStatus": "fail",
+                "userFeedback": "approval-rejected",
+                "evidenceKind": "none",
+                "learning": {
+                    "text": "被拒绝的写任务",
+                    "appId": "notepad",
+                    "verified": true,
+                    "commands": ["clear-document"],
+                    "action": "write"
+                }
+            }),
+            json!({
+                "outcome": "verified",
+                "learning": {
+                    "text": "历史旧记录无审计字段",
+                    "appId": "chrome",
+                    "verified": true,
+                    "commands": ["next-tab"],
+                    "action": "control"
+                }
+            }),
+            json!({
+                "outcome": "verified",
+                "eligibleForTraining": true,
+                "goalStatus": "unknown",
+                "evidenceKind": "unknown",
+                "learning": {
+                    "text": "证据未知样本",
+                    "appId": "chrome",
+                    "verified": true,
+                    "commands": ["inspect"],
+                    "action": "read"
+                }
+            }),
+        ];
+        let body = lines
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, body).unwrap();
+        let rows = telemetry_examples(&path);
+        let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
+        assert_eq!(texts, vec!["打开计算器并读当前值", "历史旧记录无审计字段"]);
+        assert!(rows.iter().all(|row| row.route.as_deref() == Some("cua")));
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]
