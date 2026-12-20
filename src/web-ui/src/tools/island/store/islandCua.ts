@@ -44,8 +44,8 @@ import {
 } from './windowCliCatalog'
 import { evaluateSkillShadow, type SkillShadowRecord } from './islandCuaSkills'
 import {
-  actionableTeachingGaps, applySupervisorRun, readSupervisorState, shouldEmitSupervisorTelemetry, summarizeSupervisor,
-  writeSupervisorState,
+  actionableTeachingGaps, applySupervisorRun, markTeachingAttempt, readSupervisorState, shouldEmitSupervisorTelemetry,
+  summarizeSupervisor, writeSupervisorState,
 } from './islandCuaSupervisor'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -1115,6 +1115,8 @@ interface ScriptOptimizationDecision {
   reasons: string[]
   commands: string[]
   reviewOnly: boolean
+  /** 触发本次自优化的监督器教学缺口 key（调度成功后记一次修补尝试）。 */
+  queueGapKey?: string
 }
 
 /**
@@ -1142,9 +1144,10 @@ function detectScriptOptimization(trace: ExecutionTrace, app: WindowCliAppInfo, 
   }
   if (!success) reasons.add('本轮未通过验收，需要检查脚本是否可靠')
   const queueTop = actionableTeachingGaps(readSupervisorState(), app.id, 1)[0]
-  if (queueTop && queueTop.count >= 2) {
-    reasons.add(`监督器教学队列：${queueTop.action}/${queueTop.failureStage}/${queueTop.reason} 重复 ${queueTop.count} 次`)
-  }
+  const queueGapKey = queueTop && queueTop.count >= 2 ? queueTop.key : undefined
+  const queueReason = queueGapKey
+    ? `监督器教学队列：${queueTop!.action}/${queueTop!.failureStage}/${queueTop!.reason} 重复 ${queueTop!.count} 次`
+    : undefined
   const stats = app.stats
   if (stats && stats.calls >= 5 && stats.fails / stats.calls >= 0.35) {
     reasons.add(`历史失败占比高（${stats.fails}/${stats.calls}）`)
@@ -1153,11 +1156,17 @@ function detectScriptOptimization(trace: ExecutionTrace, app: WindowCliAppInfo, 
   const version = app.version ?? 0
   const state = readScriptOptimizerStates()[app.id]
   const unreviewed = version > 0 && state?.reviewedVersion !== version
-  if (!reasons.size) {
+  if (!reasons.size && !queueReason) {
     if (!success || !unreviewed) return undefined
     return { reasons: [`新脚本版本 v${version} 例行复核（速度 / 强壮 / 参数说明）`], commands, reviewOnly: true }
   }
-  return { reasons: [...reasons].slice(0, 5), commands, reviewOnly: false }
+  const orderedReasons = queueReason ? [queueReason, ...reasons] : [...reasons]
+  return {
+    reasons: orderedReasons.slice(0, 5),
+    commands,
+    reviewOnly: false,
+    ...(queueGapKey ? { queueGapKey } : {}),
+  }
 }
 
 /** 系统自动优化窗口脚本的任务书：只允许保存改进脚本并用真实轨迹作证据，不重复执行用户任务。 */
@@ -1252,6 +1261,7 @@ function scheduleScriptOptimization(
   }
   hardeningTurns.set(sessionId, state)
   markScriptOptimizerScheduled(app.id, decision.reasons)
+  if (decision.queueGapKey) markTeachingAttempt(decision.queueGapKey)
   publish(ticket, '正在自动复盘并优化窗口脚本…')
   log.info(`cua script auto-optimize scheduled: ticket=${ticket.id} app=${app.id} v${app.version ?? 0} reviewOnly=${decision.reviewOnly} reasons=${decision.reasons.join(' | ')}`)
   void dshSession.prompt(sessionId, formatOptimizeBrief(trace, app, instruction, pid, windowId, decision), { mode: 'queue' })

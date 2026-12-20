@@ -4,6 +4,7 @@ import {
   actionableTeachingGaps,
   applySupervisorRun,
   createSupervisorState,
+  noteTeachingAttempt,
   shouldEmitSupervisorTelemetry,
   skillKey,
   summarizeSupervisor,
@@ -186,6 +187,29 @@ describe('产品内自我优化监督器', () => {
     expect(chrome[0]).toMatchObject({ action: 'read', failureStage: 'tool-error', reason: 'timeout', count: 2 })
     expect(actionableTeachingGaps(state, 'notepad')[0].reason).toBe('not-found')
     expect(actionableTeachingGaps(state).some(gap => gap.reason === 'approval-rejected' || gap.action === 'skill')).toBe(false)
+  })
+
+  it('同一缺口两次修补尝试后暂停自动教学 24h，到期恢复', () => {
+    let state: SupervisorState | undefined
+    for (let i = 1; i <= 2; i += 1) {
+      state = applySupervisorRun(state, {
+        outcome: 'turn-error',
+        failureStage: 'tool-error',
+        reason: 'timeout',
+        appId: 'chrome',
+        action: 'read',
+        at: i,
+      }).state
+    }
+    const gap = actionableTeachingGaps(state, 'chrome', 3, 1_000)[0]
+    expect(gap).toBeDefined()
+    const first = noteTeachingAttempt(state!, gap.key, 2_000)
+    expect(first.teaching[gap.key]).toMatchObject({ attempts: 1 })
+    expect(actionableTeachingGaps(first, 'chrome', 3, 2_001)).toHaveLength(1)
+    const second = noteTeachingAttempt(first, gap.key, 3_000)
+    expect(second.teaching[gap.key]).toMatchObject({ attempts: 2, pausedUntil: 3_000 + 86_400_000 })
+    expect(actionableTeachingGaps(second, 'chrome', 3, 4_000)).toEqual([])
+    expect(actionableTeachingGaps(second, 'chrome', 3, 3_000 + 86_400_000 + 1)).toHaveLength(1)
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

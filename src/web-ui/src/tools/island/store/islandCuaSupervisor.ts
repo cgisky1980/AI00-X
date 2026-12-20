@@ -52,6 +52,11 @@ export interface TeachingGap {
   reason: string
   count: number
   lastAt: number
+  /** 已为该缺口安排过的自动修复尝试次数（同一版本同一缺口不无限重排）。 */
+  attempts?: number
+  lastAttemptAt?: number
+  /** 连续两次修补后暂停自动教学至该时间（毫秒时间戳）。 */
+  pausedUntil?: number
 }
 
 export interface SupervisorRunInput {
@@ -309,13 +314,46 @@ export function actionableTeachingGaps(
   state: SupervisorState | undefined,
   appId?: string,
   limit = 3,
+  now = Date.now(),
 ): TeachingGap[] {
   if (!state) return []
   return Object.values(state.teaching ?? {})
     .filter(gap => gap.action !== 'skill' && gap.reason !== 'approval-rejected')
+    .filter(gap => !gap.pausedUntil || gap.pausedUntil <= now)
     .filter(gap => !appId || gap.appId === appId)
     .sort((a, b) => b.count - a.count || b.lastAt - a.lastAt)
     .slice(0, limit)
+}
+
+const MAX_GAP_ATTEMPTS = 2
+const GAP_PAUSE_MS = 24 * 60 * 60_000
+
+/**
+ * 记录一次针对教学缺口的自动修复尝试：同一缺口连续两次修补后暂停自动教学 24h，
+ * 避免「反复修但无改善」持续消耗预算（方案 §4.1）。
+ */
+export function noteTeachingAttempt(state: SupervisorState, gapKey: string, now: number): SupervisorState {
+  const gap = state.teaching?.[gapKey]
+  if (!gap) return state
+  const attempts = (gap.attempts ?? 0) + 1
+  const nextGap: TeachingGap = {
+    ...gap,
+    attempts,
+    lastAttemptAt: now,
+    ...(attempts >= MAX_GAP_ATTEMPTS ? { pausedUntil: now + GAP_PAUSE_MS } : {}),
+  }
+  return {
+    ...state,
+    teaching: { ...(state.teaching ?? {}), [gapKey]: nextGap },
+    updatedAt: now,
+  }
+}
+
+/** 持久化记录一次缺口修复尝试（供脚本自优化调度后调用）。 */
+export function markTeachingAttempt(gapKey: string, now = Date.now()): void {
+  const state = readSupervisorState()
+  if (!state) return
+  writeSupervisorState(noteTeachingAttempt(state, gapKey, now))
 }
 
 export function readSupervisorState(): SupervisorState | undefined {
