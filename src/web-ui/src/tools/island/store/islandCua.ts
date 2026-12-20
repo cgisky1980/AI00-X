@@ -152,7 +152,9 @@ const warmCuaSessions = new Map<string, WarmCuaEntry>()
 const warmCuaKey = (preset: string, model?: string) => `${preset}|${model ?? ''}`
 
 async function buildWarmCuaSession(preset: string, model?: string): Promise<{ sessionId: string; cwd: string }> {
-  const cwd = await invoke<string>('island_cua_workspace', { requestId: `warm-${crypto.randomUUID()}` })
+  // 预热会话只是占位空会话，共用固定 `warm` 工作目录：此前每次预热用 `warm-<uuid>` 新建目录，
+  // 每轮任务多留一个 cwd 目录 + 引擎会话目录（实测累积 340 个），拖慢引擎启动扫描。
+  const cwd = await invoke<string>('island_cua_workspace', { requestId: 'warm' })
   const sessionId = await createWorkbenchPresetSession(cwd, preset, model)
   return { sessionId, cwd }
 }
@@ -4057,7 +4059,9 @@ export async function startIslandCua(
   let projectDir: string | undefined = project?.dir ?? ticket.cua?.projectDir
   if (!projectDir) {
     try {
-      projectDir = await invoke<string>('island_cua_workspace', { requestId: ticketId })
+      // 岛内任务共用固定工作目录：引擎按 cwd 分项目目录存放会话，每个任务新建 cwd 会让
+      // 项目目录数线性累积，而引擎按会话反查日志会扫描全部项目目录（O(会话×项目)，实测 759 目录时启动索引十几分钟）。
+      projectDir = await invoke<string>('island_cua_workspace', { requestId: 'task' })
     } catch (error) {
       reportAbortTelemetry(ticketId, 'aborted-workspace', String(error), { intent_ms: takeDecisionLatency(), capture_ms: captureMs })
       abort(ticketId, '无法准备岛内工作目录。', `界面操作未启动：${String(error)}`, 'failed')
@@ -4468,17 +4472,20 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   }
   let sessionId: string | undefined
   let createError: unknown
-  // Project directories can be shared. Only a ticket-owned cwd identifies this creation.
+  // 岛内任务共用固定 `task` 工作目录；超时认领改由 cwd + 创建时间窗（见 recoverCreate）。
   let sessionDir = entry.projectId || entry.dirPicked
-    ? await invoke<string>('island_cua_workspace', { requestId: ticketId })
+    ? await invoke<string>('island_cua_workspace', { requestId: 'task' })
     : projectDir
   const pathKey = (dir: string) => dir.replaceAll('\\', '/').replace(/\/$/, '').toLowerCase()
   let alreadyDispatched = false
-  async function recoverCreate(error: unknown) {
+  async function recoverCreate(error: unknown, attemptStartedAt: number) {
     if (!/timeout|timed out/i.test(String(error))) throw error
     for (let lookup = 0; lookup < 3; lookup++) {
       const { items } = await dshSession.list()
-      const matches = items.filter(s => s.cwd && pathKey(s.cwd) === pathKey(sessionDir) && !s.parentSessionId)
+      // 岛内任务共用固定工作目录后不能再靠 cwd 唯一识别本次创建：按会话最近更新时间落在本次
+      // 创建尝试之后来认领（新建会话的 updatedAt 即创建/首事件时刻），旧会话不满足。
+      const matches = items.filter(s => s.cwd && pathKey(s.cwd) === pathKey(sessionDir)
+        && !s.parentSessionId && s.updatedAt >= attemptStartedAt - 3000)
       if (matches.length > 1) throw Error('同一请求关联了多个会话，无法确认执行进度。')
       if (matches.length === 1) {
         const session = matches[0]
@@ -4514,17 +4521,23 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
         log.info(`cua run ${ticketId} adopted warm session ${warm.sessionId} (${Math.round(performance.now() - createStarted)}ms)`)
       } catch (error) {
         log.info(`cua run ${ticketId} warm session unavailable: ${String(error)}`)
+        // 等不到预热会话时改走冷启动创建；原本仍在进行的预热若稍后创建成功，
+        // 立刻取消回收，避免空白会话残留并和本轮补建的预热叠加。
+        void pendingWarm.then(warm => {
+          if (!watched.has(warm.sessionId)) return dshSession.cancel(warm.sessionId)
+        }).catch(() => undefined)
       }
     }
   }
   if (!warmedSession) {
     for (let attempt = 0; attempt < 5; attempt++) {
+      const attemptStartedAt = Date.now()
       try {
         // createWorkbenchPresetSession 内部还会 await dshEngine.ensureReady()（同样无总
         // 超时），外层再压一道上限；超时按目录认领已建会话，不留孤儿也不丢进度。
         sessionId = await withDeadline(
           // 本地小模型用精简 preset：只挂 window_cli + 极简 persona，缩小提示词/工具 schema。
-          createWorkbenchPresetSession(sessionDir, cuaPreset, cuaModel, recoverCreate),
+          createWorkbenchPresetSession(sessionDir, cuaPreset, cuaModel, error => recoverCreate(error, attemptStartedAt)),
           240_000,
           'timeout: 创建界面代理会话超时。',
         )
@@ -4533,7 +4546,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
         createError = error
         if (error instanceof DeadlineError) {
           try {
-            sessionId = (await recoverCreate(`timeout: ${String(error)}`)).sessionId
+            sessionId = (await recoverCreate(`timeout: ${String(error)}`, attemptStartedAt)).sessionId
           } catch (adoptError) {
             createError = adoptError
           }

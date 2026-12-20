@@ -2142,6 +2142,9 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         if (teacherHit) {
           noteDecisionLatency(performance.now() - routeStarted)
           decision = { kind: 'desktop', steps: [] }
+          // 路由遥测如实反映最终决策来源：JEV 自己没判桌面（如 semantic-chat）而被教师卡快速路由兜底时，
+          // reason 标为 teacher-lesson；JEV 已给出 desktop 语义时保留原因，避免把模型自身判断误记为救回。
+          if (hint !== 'desktop') routeReason = 'teacher-lesson'
           recordIslandIntent({ source: 'teacher-lesson', label: `desktop (${teacherHit.appId}/${teacherHit.command})`, confidence: 1, latencyMs: Math.round(performance.now() - routeStarted) })
         }
       }
