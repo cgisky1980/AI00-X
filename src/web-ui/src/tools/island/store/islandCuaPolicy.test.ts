@@ -4,7 +4,8 @@ import {
   bumpCuaCaseMisses, bumpCuaGuideMisses, bumpCuaSkillMisses, calculateToolTimeout, calculateWorkflowTimeout,
   compileCuaSkill, confirmCuaGuide, cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice,
   extractIntentKeywords, findSimilarCuaCases, findSimilarCuaGuide, findSimilarCuaSkills, formatAppProfileNote,
-  friendlyTool, hasCuaExperience, isCuaStopCommand, isDeliveryHint, mergeCuaCase, mergeCuaGuide, mergeCuaSkill,
+  friendlyTool, hasCuaExperience, isCuaStopCommand, isDeliveryHint, isTeacherLessonVersionStale, mergeCuaCase,
+  mergeCuaGuide, mergeCuaSkill,
   mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, parsedSteps,
   requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary, updateVisionInference,
   type CuaAppProfile,
@@ -591,5 +592,16 @@ describe('CUA 远端先行与本地经验试用（新流程）', () => {
     expect(profile.skills?.[0].keywords).toEqual(expect.arrayContaining(['hello-two', '记事']))
     expect(profile.skills?.[0].queries).toEqual(expect.arrayContaining(['文档']))
     expect(findSimilarCuaSkills(profile, '在记事本窗口里输入 hello-three', 1, 200)).toHaveLength(1)
+  })
+})
+
+describe('教师示范卡脚本版本过期判定', () => {
+  it('卡与当前应用脚本版本不一致视为过期，缺任一侧版本保持兼容', () => {
+    expect(isTeacherLessonVersionStale({ appVersion: 1 }, 2)).toBe(true)
+    expect(isTeacherLessonVersionStale({ appVersion: 2 }, 2)).toBe(false)
+    // 旧教师卡无版本或应用版本缺省：按旧行为继续可用（保守兼容，不静默丢弃存量课程）。
+    expect(isTeacherLessonVersionStale({}, 2)).toBe(false)
+    expect(isTeacherLessonVersionStale({ appVersion: 1 }, undefined)).toBe(false)
+    expect(isTeacherLessonVersionStale(undefined, 2)).toBe(false)
   })
 })

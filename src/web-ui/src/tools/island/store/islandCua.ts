@@ -32,8 +32,9 @@ import {
   bumpCuaCaseMisses, bumpCuaGuideMisses, bumpCuaSkillMisses,
   calculateToolTimeout, calculateWorkflowTimeout, compileCuaSkill, confirmCuaGuide, cuaBackendPreference,
   deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords, findSimilarCuaCases, findSimilarCuaGuide,
-  findSimilarCuaSkills, formatAppProfileNote, friendlyTool, hasCuaExperience, isCuaStopCommand, isDeliveryHint, mergeCuaCase,
-  mergeCuaGuide, mergeCuaSkill, mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs,
+  findSimilarCuaSkills, formatAppProfileNote, friendlyTool, hasCuaExperience, isCuaStopCommand, isDeliveryHint,
+  isTeacherLessonVersionStale, mergeCuaCase, mergeCuaGuide, mergeCuaSkill, mergeProfileLesson, mergeProfileRun,
+  mergeQueryHint, mergeRecipe, parseArgs,
   parseDeliveryHint, parsedSteps, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary,
   updateVisionInference,
   type CuaAppProfile, type CuaCase, type CuaGuide, type CuaLessonKind, type CuaSkill,
@@ -1641,6 +1642,8 @@ export interface TeacherLesson {
   lastDirectFailAt?: number
   /** 最近一次产出/更新该教师卡的任务 ID：用户撤销该任务样本时一并移除派生教学项（方案 §4.2）。 */
   sourceTaskId?: string
+  /** 登记/更新时窗口 CLI 脚本版本：与当前应用版本不一致时视为过期，不再直接复用（方案 §2.1）。 */
+  appVersion?: number
   createdAt: number
   updatedAt: number
 }
@@ -1824,6 +1827,11 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
   const existingIndex = lessons.findIndex(item => item.id === id)
   const now = Date.now()
   const previous = existingIndex >= 0 ? lessons[existingIndex] : undefined
+  // 脚本版本变化（加固/更新后重新教）：旧版本的成功/失败统计不能继承到新版本（方案 §2.1），从零开始累计。
+  const versionChanged = typeof app.version === 'number'
+    && typeof previous?.appVersion === 'number'
+    && previous.appVersion !== app.version
+  const statsFrom = versionChanged ? undefined : previous
   const next: TeacherLesson = {
     id,
     appId: app.id,
@@ -1835,15 +1843,16 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
     args,
     ...(canonicalChat ? { canonicalChat } : {}),
     ...(sample.windowCliHeader ? { header: sample.windowCliHeader } : {}),
-    uses: (previous?.uses ?? 0) + 1,
-    ...(previous?.fastHits ? { fastHits: previous.fastHits } : {}),
-    ...(previous?.studentHits ? { studentHits: previous.studentHits } : {}),
-    ...(previous?.studentFails ? { studentFails: previous.studentFails } : {}),
-    ...(previous?.lastStudentAt ? { lastStudentAt: previous.lastStudentAt } : {}),
+    uses: (statsFrom?.uses ?? 0) + 1,
+    ...(statsFrom?.fastHits ? { fastHits: statsFrom.fastHits } : {}),
+    ...(statsFrom?.studentHits ? { studentHits: statsFrom.studentHits } : {}),
+    ...(statsFrom?.studentFails ? { studentFails: statsFrom.studentFails } : {}),
+    ...(statsFrom?.lastStudentAt ? { lastStudentAt: statsFrom.lastStudentAt } : {}),
     // 最近失败时间保留：脚本未加固前暂停自动接手，等窗口脚本保存成功后再解除（clearTeacherLessonFails）；
     // 通用 inspect 没有脚本可加固，大模型重新做成即视为重新教会，解除暂停。
-    ...(!syntheticInspect && previous?.lastStudentFailAt ? { lastStudentFailAt: previous.lastStudentFailAt } : {}),
+    ...(!syntheticInspect && statsFrom?.lastStudentFailAt ? { lastStudentFailAt: statsFrom.lastStudentFailAt } : {}),
     ...(sourceTaskId ? { sourceTaskId } : {}),
+    ...(typeof app.version === 'number' ? { appVersion: app.version } : {}),
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
   }
@@ -1930,6 +1939,7 @@ function hasPausedTeacherLesson(app: WindowCliAppInfo, mode: 'read' | 'write' | 
     mode === 'write' ? risk === 'write' : mode === 'control' ? risk !== 'read' : risk === 'read'
   return readTeacherLessons().some(item => {
     if (!appOwnsLesson(app, item.appId)) return false
+    if (isTeacherLessonVersionStale(item, app.version)) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec || !riskAllowed(spec.risk)) return false
     return (item.lastStudentFailAt ?? 0) > (item.lastStudentAt ?? 0)
@@ -1974,6 +1984,7 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
   const slotResolutions = new Map<string, ReturnType<typeof resolveTeacherSlotArgs>>()
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
+    if (isTeacherLessonVersionStale(item, app.version)) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec) return false
     // 课程最近一次学生复用失败晚于成功：先暂停注入，等远端重新教/加固脚本后再示范。
@@ -4215,6 +4226,7 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     mode === 'write' ? risk === 'write' : mode === 'control' ? risk !== 'read' : risk === 'read'
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
+    if (isTeacherLessonVersionStale(item, app.version)) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec) return false
     return riskAllowed(spec.risk)

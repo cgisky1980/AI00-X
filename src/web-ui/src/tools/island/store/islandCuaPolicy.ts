@@ -1241,3 +1241,15 @@ export function requiresApproval(
   }
   return { required: false }
 }
+
+/**
+ * 教师示范卡脚本版本过期判定（方案 §2.1「升级后停用旧适配器、局部重教后恢复」）：
+ * 卡片与当前应用脚本都带版本号且不一致时视为过期，不得直接复用旧示范，需重新教学后写入新版本。
+ */
+export function isTeacherLessonVersionStale(
+  lesson: { appVersion?: number } | undefined,
+  appVersion?: number,
+): boolean {
+  if (!lesson || typeof lesson.appVersion !== 'number' || typeof appVersion !== 'number') return false
+  return lesson.appVersion !== appVersion
+}
