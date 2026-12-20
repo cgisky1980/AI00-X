@@ -45,11 +45,26 @@ describe('声明式技能契约：从教师卡自动编译', () => {
     expect(skill?.keywords.length).toBeGreaterThan(0)
   })
 
-  it('写/控制命令暂无登记验证器时拒绝编译，不采信教师卡自述风险', () => {
-    expect(compileDeclarativeSkillFromLesson(
-      { ...lesson, command: 'toggle', risk: 'read', args: { name: '飞行模式' } },
+  it('写/控制命令由前后状态变化验证器编译，风险不采信教师卡自述且占位符仍拒绝', () => {
+    const write = compileDeclarativeSkillFromLesson(
+      { ...lesson, command: 'toggle', risk: 'read', args: { name: '飞行模式' }, instruction: '把设置里的飞行模式打开' },
       app,
-    ).rejected).toBe('verifier-not-registered:write')
+    )
+    expect(write.rejected).toBeUndefined()
+    expect(write.skill).toMatchObject({
+      command: 'toggle',
+      risk: 'write',
+      verifier: { id: 'pre-post-state-changed' },
+      stage: 'shadow',
+    })
+    expect(compileDeclarativeSkillFromLesson(
+      { ...lesson, command: 'toggle', args: { name: '<开关名>' }, instruction: '把设置里的飞行模式打开' },
+      app,
+    ).rejected).toBe('invalid-args')
+    expect(compileDeclarativeSkillFromLesson(
+      { ...lesson, command: 'toggle', args: { name: '飞行模式' }, instruction: '为什么飞行模式连不上网' },
+      app,
+    ).rejected).toBe('knowledge-question-rejected')
   })
 
   it('拒绝未知命令、占位符参数、空指令、应用错配及缺规范会话名', () => {
@@ -104,6 +119,31 @@ describe('声明式技能验证器与匹配', () => {
     expect(second).toMatchObject({ stage: 'ready', runs: 2, independentPass: 2, independentFail: 0 })
     const failed = applyDeclarativeOutcome(second, false, 300)
     expect(failed).toMatchObject({ stage: 'paused', runs: 3, independentPass: 2, independentFail: 1 })
+  })
+
+  it('写/控制契约独立验收：前后状态均成功读取且确有变化才通过', () => {
+    const writeSkill = compileDeclarativeSkillFromLesson(
+      { ...lesson, command: 'toggle', args: { name: '飞行模式' }, instruction: '把设置里的飞行模式打开' },
+      app,
+    ).skill as DeclarativeSkill
+    const receipt = '已切换设置里的飞行模式'
+    expect(verifyDeclarativeSkillReceipt(writeSkill, receipt, {})).toMatchObject({ status: 'unknown', reason: 'missing-pre-post-state' })
+    expect(verifyDeclarativeSkillReceipt(writeSkill, receipt, {
+      preState: '- Window "设置"\n- Toggle "飞行模式" [off]',
+      postState: '- Window "设置"\n- Toggle "飞行模式" [on]',
+    })).toMatchObject({ status: 'pass', value: 'state-changed' })
+    expect(verifyDeclarativeSkillReceipt(writeSkill, receipt, {
+      preState: '- Window "设置"\n- Toggle "飞行模式" [off]',
+      postState: '  - Window "设置"  \n  - Toggle "飞行模式" [off] ',
+    })).toMatchObject({ status: 'fail', reason: 'state-unchanged' })
+    expect(verifyDeclarativeSkillReceipt(writeSkill, '未找到开关', {
+      preState: 'a', postState: 'b',
+    })).toMatchObject({ status: 'fail', reason: 'error-or-empty-header' })
+    expect(verifyDeclarativeSkillReceipt(writeSkill, receipt, {
+      preState: '未找到控件', postState: 'b',
+    })).toMatchObject({ status: 'unknown', reason: 'state-read-error' })
+    expect(matchesDeclarativeSkill('把设置里的飞行模式打开', writeSkill)).toBe(true)
+    expect(matchesDeclarativeSkill('记事本里写了什么', writeSkill)).toBe(false)
   })
 
   it('关键词提取去除口语停用词并保留稳定二字/英文特征', () => {

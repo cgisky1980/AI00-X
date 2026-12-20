@@ -7,6 +7,7 @@
  */
 
 import { isDirectLessonReadInstruction, type SkillVerifyResult } from './islandCuaSkills'
+import { isKnowledgeQuestion } from './islandDispatchRules'
 import type { WindowCliAppInfo } from './windowCliCatalog'
 
 export const DECLARATIVE_SKILLS_KEY = 'ai00-x:cua-declarative-skills'
@@ -24,7 +25,7 @@ export interface DeclarativeLessonSource {
   canonicalChat?: string
 }
 
-export type DeclarativeVerifierId = 'teacher-read-contract'
+export type DeclarativeVerifierId = 'teacher-read-contract' | 'pre-post-state-changed'
 
 export interface DeclarativeVerifierSpec {
   id: DeclarativeVerifierId
@@ -74,7 +75,17 @@ export interface DeclarativeCompileResult {
 }
 
 /** 登记在案的声明式验证器：只接受这些谓词，教师/卡片不能自定义成功条件。 */
-export const DECLARATIVE_VERIFIER_IDS: readonly DeclarativeVerifierId[] = ['teacher-read-contract']
+export const DECLARATIVE_VERIFIER_IDS: readonly DeclarativeVerifierId[] = [
+  'teacher-read-contract',
+  'pre-post-state-changed',
+]
+
+export interface DeclarativeVerifyContext {
+  /** 写/控制命令执行前独立观测（通用 inspect 原始树）。 */
+  preState?: string
+  /** 写/控制命令执行后独立观测（通用 inspect 原始树）。 */
+  postState?: string
+}
 
 const ERROR_HEADER_RE = /未找到|没有找到|找到多个|多个相近|不存在|失败|错误|异常|ambiguous|not found|error/i
 const PLACEHOLDER_RE = /<[^<>\r\n]{1,32}>/
@@ -156,8 +167,11 @@ export function compileDeclarativeSkillFromLesson(
   const spec = app.commands.find(command => command.name === lesson.command)
   if (!spec) return { rejected: 'unknown-command' }
   const risk = catalogRisk(spec.risk)
-  if (spec.risk !== 'read') return { rejected: `verifier-not-registered:${spec.risk}` }
-  if (!isDirectLessonReadInstruction(instruction)) return { rejected: 'read-guard-rejected' }
+  if (spec.risk === 'read') {
+    if (!isDirectLessonReadInstruction(instruction)) return { rejected: 'read-guard-rejected' }
+  } else if (isKnowledgeQuestion(instruction)) {
+    return { rejected: 'knowledge-question-rejected' }
+  }
   const args = sanitizeArgs(lesson.args ?? {})
   if (!args) return { rejected: 'invalid-args' }
   const hasChatArg = (typeof args.chat === 'string' && Boolean(args.chat.trim())) || /\bchat\b/i.test(spec.usage)
@@ -166,6 +180,7 @@ export function compileDeclarativeSkillFromLesson(
   const keywords = extractDeclarativeKeywords(instruction)
   if (!keywords.length) return { rejected: 'no-keywords' }
   const id = `declarative:${app.id}:${lesson.command}:${stableHash(`${instruction}\n${JSON.stringify(args)}`)}`
+  const verifierId: DeclarativeVerifierId = spec.risk === 'read' ? 'teacher-read-contract' : 'pre-post-state-changed'
   return {
     skill: {
       id,
@@ -175,8 +190,8 @@ export function compileDeclarativeSkillFromLesson(
       args,
       risk,
       verifier: {
-        id: 'teacher-read-contract',
-        ...(hasChatArg && canonicalChat ? { canonicalChat } : {}),
+        id: verifierId,
+        ...(verifierId === 'teacher-read-contract' && hasChatArg && canonicalChat ? { canonicalChat } : {}),
       },
       keywords,
       sourceLessonId: lesson.id,
@@ -189,8 +204,16 @@ export function compileDeclarativeSkillFromLesson(
   }
 }
 
-/** 登记表验证器：只读教师契约（首行非错误提示；带规范会话名时必须匹配「」里的会话名）。 */
-export function verifyDeclarativeSkillReceipt(skill: DeclarativeSkill, receipt: string): SkillVerifyResult {
+function normalizeObservedState(text: string | undefined): string {
+  return String(text ?? '').replace(/\r/g, '').split('\n').map(line => line.trim()).filter(Boolean).join('\n')
+}
+
+/** 登记表验证器：只读教师契约（首行非错误 + 规范会话名）；写/控制契约要求前后状态均成功读取且确有变化。 */
+export function verifyDeclarativeSkillReceipt(
+  skill: DeclarativeSkill,
+  receipt: string,
+  context: DeclarativeVerifyContext = {},
+): SkillVerifyResult {
   if (!DECLARATIVE_VERIFIER_IDS.includes(skill.verifier.id)) {
     return { status: 'unknown', reason: 'verifier-not-registered' }
   }
@@ -198,6 +221,14 @@ export function verifyDeclarativeSkillReceipt(skill: DeclarativeSkill, receipt: 
   if (!text) return { status: 'unknown', reason: 'empty-receipt' }
   const header = (text.split(/\r?\n/).find(line => line.trim()) ?? '').trim().slice(0, 160)
   if (!header || ERROR_HEADER_RE.test(header)) return { status: 'fail', reason: 'error-or-empty-header' }
+  if (skill.verifier.id === 'pre-post-state-changed') {
+    const pre = normalizeObservedState(context.preState)
+    const post = normalizeObservedState(context.postState)
+    if (!pre || !post) return { status: 'unknown', reason: 'missing-pre-post-state' }
+    if (ERROR_HEADER_RE.test(pre) || ERROR_HEADER_RE.test(post)) return { status: 'unknown', reason: 'state-read-error' }
+    if (pre === post) return { status: 'fail', reason: 'state-unchanged' }
+    return { status: 'pass', value: 'state-changed' }
+  }
   if (skill.verifier.canonicalChat) {
     const found = /「([^」]{1,80})」/.exec(header)?.[1]?.trim()
     if (!found || found !== skill.verifier.canonicalChat) {
@@ -215,7 +246,12 @@ function skillAppMatches(skill: DeclarativeSkill, appId: string): boolean {
 /** 指令是否落在声明式技能适用范围：只读护栏通过 + 关键词覆盖率 ≥0.6。 */
 export function matchesDeclarativeSkill(instruction: string, skill: DeclarativeSkill): boolean {
   const text = String(instruction ?? '').trim()
-  if (!text || !isDirectLessonReadInstruction(text)) return false
+  if (!text) return false
+  if (skill.risk === 'read') {
+    if (!isDirectLessonReadInstruction(text)) return false
+  } else if (isKnowledgeQuestion(text)) {
+    return false
+  }
   const grams = extractDeclarativeKeywords(text)
   if (!grams.length || !skill.keywords.length) return false
   const set = new Set(skill.keywords)

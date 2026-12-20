@@ -1811,8 +1811,9 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
   const sameApp = lessons.filter(item => item.appId === app.id).sort((a, b) => b.updatedAt - a.updatedAt)
   const kept = new Set(sameApp.slice(0, TEACHER_LESSON_MAX_PER_APP).map(item => item.id))
   writeTeacherLessons(lessons.filter(item => item.appId !== app.id || kept.has(item.id)))
-  // 教学成功即自动提取声明式技能契约（目前仅只读教师卡可通过目录风险与验证器登记校验）。
-  registerDeclarativeSkillFromLesson(next, app)
+  // 教学成功即自动提取声明式技能契约，并以本次远端验收通过记为一次独立通过推动自动晋级。
+  const declarative = registerDeclarativeSkillFromLesson(next, app)
+  if (declarative) recordDeclarativeSkillOutcome(declarative.id, true)
 }
 
 /** 快速验收命中后回写课程效果；本地小模型成功命中权重更高。 */
@@ -5803,7 +5804,12 @@ async function tryDirectLessonRead(
       lessonId = lesson.id
     } else {
       // 教师卡缺失时由声明式技能契约接管执行：同应用 + 只读护栏 + 关键词唯一命中 + 已晋级 ready 才执行。
-      declarativeSkill = predictDeclarativeSkill(entry.instruction, cliApp.id, readDeclarativeSkills(), { requireReady: true })
+      declarativeSkill = predictDeclarativeSkill(
+        entry.instruction,
+        cliApp.id,
+        readDeclarativeSkills().filter(skill => skill.risk === 'read'),
+        { requireReady: true },
+      )
       if (!declarativeSkill) return 'skip'
       commandName = declarativeSkill.command
       rawArgs = declarativeSkill.args
