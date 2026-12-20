@@ -102,6 +102,25 @@ export function verifyCalculatorDisplayReceipt(receipt: string): SkillVerifyResu
 }
 
 /**
+ * 计算器清除按钮独立验证器（控制影子）：解析 `clear-calculator` 脚本回执
+ * 「已点击「清除」；显示为 0；清除条目」——要求存在唯一「显示为 X」且 X 为 0，
+ * 非 0/多候选判 fail，缺显示值记 unknown。与记事本清空全文（删除文档）语义/风险分开。
+ */
+export function verifyCalculatorClearReceipt(receipt: string): SkillVerifyResult {
+  const text = String(receipt ?? '').trim()
+  if (!text) return { status: 'unknown', reason: 'empty-receipt' }
+  if (ERROR_RECEIPT_RE.test(text)) return { status: 'fail', reason: 'error-receipt' }
+  if (!/已点击「清除」/.test(text)) return { status: 'unknown', reason: 'missing-click-confirmation' }
+  const values = [...new Set(
+    [...text.matchAll(/显示为\s*(-?[0-9][0-9,.]*)/g)].map(match => match[1].trim()),
+  )]
+  if (!values.length) return { status: 'unknown', reason: 'missing-display' }
+  if (values.length > 1) return { status: 'fail', reason: 'ambiguous-display' }
+  if (!/^-?0(?:\.0+)?$/.test(values[0])) return { status: 'fail', reason: 'not-zero' }
+  return { status: 'pass', value: values[0] }
+}
+
+/**
  * Chrome 下一个标签页独立验证器：只验证窗口 CLI 回执的契约结构——
  * 必须带「切换前：X；切换后：Y」前后读回，X/Y 非空且标题不同（同标题标签无法从标题证明选中位次变化，记 unknown）。
  * 注意：这是回执契约级验证，脚本自述成分仍存；影子阶段用于估计可省去生成的范围与误绑定。
@@ -196,6 +215,8 @@ export function verifyChromeNewTabReceipt(receipt: string): SkillVerifyResult {
 }
 
 const CALCULATOR_READ_INTENT_RE = /(?:显示|读数|数字|结果|当前值|现在显示|现在是多少|是多少|多少)/u
+const CALCULATOR_CLEAR_RE = /清空|清除|清掉|擦掉|擦除|抹掉|抹除|删掉|删除|重置|清零/
+const CALCULATOR_CLEAR_NEGATION_RE = /(?:不要|别|不用|禁止|勿)[^，。；,;.\n]*(?:清空|清除|清掉|擦掉|擦除|抹掉|抹除|删掉|删除|重置|清零)/
 const NOTEPAD_RE = /记事本|notepad/i
 const NOTEPAD_READ_INTENT_RE = /(?:写了什么|写的什么|写的是什么|写了哪些|有哪些内容|现在写|当前写|显示|内容|文字|文本|是什么)/u
 const CHROME_TAB_RE = /标签页|标签|网页|页面|tab/i
@@ -208,6 +229,15 @@ function matchesCalculatorRead(instruction: string): boolean {
   if (!text || isKnowledgeQuestion(text)) return false
   if (isWindowCliControlInstruction(text) || inferWindowCliIntent(text) === 'write') return false
   return CALCULATOR_READ_INTENT_RE.test(text)
+}
+
+/** 计算器清除：与只读读数分开语义（control），否定/知识问法/清除历史条目不匹配。 */
+function matchesCalculatorClear(instruction: string): boolean {
+  const text = (instruction ?? '').trim()
+  if (!text || isKnowledgeQuestion(text)) return false
+  if (CALCULATOR_CLEAR_NEGATION_RE.test(text)) return false
+  if (/清除条目|历史记录|历史|记录里|记忆/.test(text)) return false
+  return CALCULATOR_CLEAR_RE.test(text)
 }
 
 function matchesChromeNextTab(instruction: string): boolean {
@@ -325,8 +355,22 @@ export const CHROME_NEW_TAB_SKILL: DeterministicSkill = {
   verify: verifyChromeNewTabReceipt,
 }
 
+export const CALCULATOR_CLEAR_SKILL: DeterministicSkill = {
+  id: 'calculator.clear-entry',
+  version: 1,
+  appId: CALCULATOR_APP_ID,
+  adapter: 'uia-calculator-display-v1',
+  command: 'clear-calculator',
+  risk: 'control',
+  requires: ['uniqueClearButton', 'readableDisplayValue', 'zeroAfterClear'],
+  expected: 'displayZeroAfterClear',
+  matches: matchesCalculatorClear,
+  verify: verifyCalculatorClearReceipt,
+}
+
 export const DETERMINISTIC_SKILLS: DeterministicSkill[] = [
   CALCULATOR_READ_SKILL,
+  CALCULATOR_CLEAR_SKILL,
   CHROME_NEXT_TAB_SKILL,
   CHROME_RELOAD_SKILL,
   CHROME_NEW_TAB_SKILL,

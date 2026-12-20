@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CALCULATOR_CLEAR_SKILL,
   CALCULATOR_READ_SKILL,
   CHROME_NEW_TAB_SKILL,
   NOTEPAD_CLEAR_SKILL,
   NOTEPAD_READ_SKILL,
+  verifyCalculatorClearReceipt,
   verifyCalculatorDisplayReceipt,
   verifyChromeNextTabReceipt,
   verifyChromeNewTabReceipt,
@@ -32,6 +34,68 @@ describe('计算器读数确定性技能验证器', () => {
     expect(verifyCalculatorDisplayReceipt('未找到唯一格式的「显示为 …」结果控件')).toMatchObject({ status: 'fail', reason: 'error-receipt' })
     expect(verifyCalculatorDisplayReceipt('  - Window "计算器"')).toMatchObject({ status: 'unknown', reason: 'missing-display' })
     expect(verifyCalculatorDisplayReceipt('')).toMatchObject({ status: 'unknown', reason: 'empty-receipt' })
+  })
+})
+
+describe('计算器清除按钮技能验证器（控制影子）', () => {
+  it('点击清除且显示为 0 通过；非 0/多候选判 fail；缺显示值或错误回执分别 unknown/fail', () => {
+    expect(verifyCalculatorClearReceipt('已点击「清除」；显示为 0；清除条目')).toEqual({ status: 'pass', value: '0' })
+    expect(verifyCalculatorClearReceipt('已点击「清除」；显示为 5')).toMatchObject({ status: 'fail', reason: 'not-zero' })
+    expect(verifyCalculatorClearReceipt('已点击「清除」；显示为 0；显示为 5')).toMatchObject({ status: 'fail', reason: 'ambiguous-display' })
+    expect(verifyCalculatorClearReceipt('已点击「清除」按钮，未读取到明确的显示值')).toMatchObject({ status: 'unknown', reason: 'missing-display' })
+    expect(verifyCalculatorClearReceipt('计算器未找到目标控件：清除')).toMatchObject({ status: 'fail', reason: 'error-receipt' })
+  })
+
+  it('计算器清除影子绑定，读数/历史条目/否定/知识问法不误绑', () => {
+    const clearObs = {
+      text: '已点击「清除」；显示为 0；清除条目',
+      sample: { tool: 'window_cli', ok: true, windowCliCommand: 'clear-calculator' },
+    }
+    const shadow = evaluateSkillShadow({
+      instruction: '把计算器上的结果显示清除掉',
+      appId: 'applicationframehost-3cc345eb',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-calculator' }],
+      observations: [clearObs],
+      verified: true,
+      actionHint: 'control',
+    })
+    expect(shadow).toMatchObject({
+      skillId: CALCULATOR_CLEAR_SKILL.id,
+      command: 'clear-calculator',
+      independentVerify: 'pass',
+      extractedValue: '0',
+      bindingMismatch: false,
+      evidenceGap: false,
+      decision: { choice: CALCULATOR_CLEAR_SKILL.id, abstain: false, agreed: true },
+    })
+    expect(evaluateSkillShadow({
+      instruction: '计算器现在显示多少',
+      appId: 'applicationframehost-3cc345eb',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-calculator' }],
+      observations: [clearObs],
+      verified: true,
+    })).toBeUndefined()
+    expect(evaluateSkillShadow({
+      instruction: '计算器里清除历史记录',
+      appId: 'applicationframehost-3cc345eb',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-calculator' }],
+      observations: [clearObs],
+      verified: true,
+    })).toBeUndefined()
+    expect(evaluateSkillShadow({
+      instruction: '不要清空计算器，显示多少',
+      appId: 'applicationframehost-3cc345eb',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-calculator' }],
+      observations: [clearObs],
+      verified: true,
+    })).toBeUndefined()
+    expect(evaluateSkillShadow({
+      instruction: '计算器怎么清空',
+      appId: 'applicationframehost-3cc345eb',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-calculator' }],
+      observations: [clearObs],
+      verified: true,
+    })).toBeUndefined()
   })
 })
 
@@ -350,8 +414,8 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
     expect(evaluateSkillShadow({
       instruction: '把计算器清空',
       appId: 'applicationframehost-3cc345eb',
-      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-calculator' }],
-      observations: [obs('已点击「清除」；显示为 0；清除条目', 'clear-calculator')],
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-history' }],
+      observations: [obs('已清除历史', 'clear-history')],
       verified: true,
     })).toBeUndefined()
     expect(evaluateSkillShadow({
