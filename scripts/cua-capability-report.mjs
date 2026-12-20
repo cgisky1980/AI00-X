@@ -224,6 +224,35 @@ function collectGoalMetrics(rows) {
   return { runs, summaries, preCancels, evaluated }
 }
 
+function computeCore(rows) {
+  const { summaries, preCancels, evaluated } = collectGoalMetrics(rows)
+  const activeSamples = evaluated.filter(goal => goal.hasActive).map(goal => goal.activeMs)
+  const wc = evaluated.filter(goal => goal.learningAction === 'write' || goal.learningAction === 'control')
+  return {
+    allGoals: summaries.length,
+    preCancels: preCancels.length,
+    N: evaluated.length,
+    success: evaluated.filter(goal => goal.verified).length,
+    zeroGeneration: evaluated.filter(goal => goal.zeroGeneration).length,
+    localIndependent: evaluated.filter(goal => goal.localIndependent).length,
+    remote: evaluated.filter(goal => goal.remote).length,
+    covered: evaluated.filter(goal => goal.covered).length,
+    wcTotal: wc.length,
+    wcFailed: wc.length - wc.filter(goal => goal.learningVerified).length,
+    activeSamples: activeSamples.length,
+    activeP50: nearestRankPercentile(activeSamples, 0.5),
+    activeP95: nearestRankPercentile(activeSamples, 0.95),
+  }
+}
+
+function rowsInRange(rows, startMs, endMs) {
+  return rows.filter(row => {
+    if (row.kind !== undefined) return true
+    const at = Date.parse(row.at)
+    return Number.isFinite(at) && at > startMs && at <= endMs
+  })
+}
+
 function summarizeReuse(rows, snapshot) {
   const { supervisor, declarativeSkills, teacherLessons } = readProductState(snapshot)
   const declSuccess = declarativeSkills.filter(skill => skill.firstReuseOutcome === 'success').length
@@ -475,6 +504,34 @@ lines.push(`- 遥测影子记录：wouldBind ${skillStats.telemetryShadow.wouldB
 lines.push(`- 写/控制独立验收：${wcVerified}/${wcGoals.length} 通过，失败 ${wcFailed}/${wcGoals.length}；仅按 learning.action 标注的写/控制目标统计（${wcGoals.length}/${N} 个目标有标注），未标注动作的目标不混入分母。`)
 lines.push(`- 一次教学复用（教师卡）：有后续遥测请求的教师卡 ${reuse.teacher.observed}/${reuse.teacher.total}，其中首次后续请求本地独立成功 ${reuse.teacher.success}/${reuse.teacher.observed}；无后续观测 ${reuse.teacher.noFollowup}（${reuse.teacher.unobservedLessons.slice(0, 4).join('；') || '—'}）。声明式契约 firstReuse：观测 ${reuse.declarative.observed}/${reuse.declarative.total}，成功 ${reuse.declarative.success}，失败 ${reuse.declarative.failed}，尚无后续 ${reuse.declarative.pending}。`)
 lines.push('')
+const compareDays = Number(args['compare-days'] || 7)
+if (Number.isFinite(compareDays) && compareDays > 0) {
+  const runTimes = runs.map(row => Date.parse(row.at)).filter(Number.isFinite)
+  if (runTimes.length) {
+    const anchor = Math.max(...runTimes)
+    const dayMs = 86_400_000
+    const currentStart = anchor - compareDays * dayMs
+    const previousStart = anchor - 2 * compareDays * dayMs
+    const current = computeCore(rowsInRange(rows, currentStart, anchor))
+    const previous = computeCore(rowsInRange(rows, previousStart, currentStart))
+    const deltaPP = (a, b) => (a === null || b === null ? '—' : `${a - b >= 0 ? '+' : ''}${((a - b) * 100).toFixed(1)}pp`)
+    const rateOf = (num, den) => (den > 0 ? num / den : null)
+    const deltaMs = (a, b) => (a === null || b === null ? '—' : `${a - b >= 0 ? '+' : ''}${a - b}ms`)
+    lines.push(`### 周环比：最近 ${compareDays} 天 vs 前 ${compareDays} 天（以最新遥测时间 ${new Date(anchor).toISOString()} 为锚点）`)
+    lines.push('')
+    lines.push('| 指标 | 前窗口 | 近窗口 | 变化 |')
+    lines.push('| --- | --- | --- | --- |')
+    lines.push(`| 评估分母 N | ${previous.N}（原始 ${previous.allGoals}，取消 ${previous.preCancels}） | ${current.N}（原始 ${current.allGoals}，取消 ${current.preCancels}） | ${current.N - previous.N} |`)
+    lines.push(`| 端到端成功率 | ${ratio(previous.success, previous.N)} | ${ratio(current.success, current.N)} | ${deltaPP(rateOf(current.success, current.N), rateOf(previous.success, previous.N))} |`)
+    lines.push(`| 零生成完成率 | ${ratio(previous.zeroGeneration, previous.N)} | ${ratio(current.zeroGeneration, current.N)} | ${deltaPP(rateOf(current.zeroGeneration, current.N), rateOf(previous.zeroGeneration, previous.N))} |`)
+    lines.push(`| 本地独立完成率 | ${ratio(previous.localIndependent, previous.N)} | ${ratio(current.localIndependent, current.N)} | ${deltaPP(rateOf(current.localIndependent, current.N), rateOf(previous.localIndependent, previous.N))} |`)
+    lines.push(`| 远端介入率 | ${ratio(previous.remote, previous.N)} | ${ratio(current.remote, current.N)} | ${deltaPP(rateOf(current.remote, current.N), rateOf(previous.remote, previous.N))} |`)
+    lines.push(`| 技能覆盖率 | ${ratio(previous.covered, previous.N)} | ${ratio(current.covered, current.N)} | ${deltaPP(rateOf(current.covered, current.N), rateOf(previous.covered, previous.N))} |`)
+    lines.push(`| 写/控制独立验收失败率 | ${ratio(previous.wcFailed, previous.wcTotal)} | ${ratio(current.wcFailed, current.wcTotal)} | ${deltaPP(rateOf(current.wcFailed, current.wcTotal), rateOf(previous.wcFailed, previous.wcTotal))} |`)
+    lines.push(`| 活跃耗时 P50 / P95 | P50 ${previous.activeP50 ?? '—'}ms / P95 ${previous.activeP95 ?? '—'}ms（样本 ${previous.activeSamples}/${previous.N}） | P50 ${current.activeP50 ?? '—'}ms / P95 ${current.activeP95 ?? '—'}ms（样本 ${current.activeSamples}/${current.N}） | P50 ${deltaMs(current.activeP50, previous.activeP50)} / P95 ${deltaMs(current.activeP95, previous.activeP95)} |`)
+    lines.push('')
+  }
+}
 lines.push('## 二、产品内监督器当前窗口（与全量遥测口径分开列示）')
 lines.push('')
 lines.push(...formatSupervisorWindow(supervisor, snapshot))
