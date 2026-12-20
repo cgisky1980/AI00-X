@@ -398,7 +398,10 @@ export function mentionedAppAlias(text: string): string | undefined {
 /** 知识/教程问法：点名了应用（如「Excel怎么冻结第一行」）也不该被当成窗口任务。
  *  注意「是什么」多半是窗口读数问法（如「计算器屏幕上显示的数字是什么」），不能一概排除，
  *  只拦截明确的软件/概念/含义类问法。 */
-const KNOWLEDGE_QUESTION = /(?:怎么|如何|怎样|为什么|为啥|什么意思|什么原理|什么概念|是什么软件|是什么东西|有什么区别|区别|教程|用法|能不能|可以吗)/u
+const KNOWLEDGE_QUESTION = /(?:怎么|如何|怎样|为什么|为啥|什么意思|什么原理|什么概念|是什么软件|有什么区别|区别|教程|用法|能不能|可以吗)/u
+const WHAT_IS_THING = /是什么东西/u
+/** 窗口读数语境词：与「是什么东西」同现时（如「画图窗口里画的是什么东西」）属于界面读数问法。 */
+const WINDOW_READOUT_HINT = /(?:窗口|屏幕|画面|界面|页面|文档|标签页|显示|写着|画着|画的是|写的是|读数|内容|标题|网址)/u
 
 /** 命令里点名的应用展示名（如「微信」「QQ」「滴答清单」）；没点名应用返回 undefined。 */
 export function mentionedAppLabel(text: string): string | undefined {
@@ -426,7 +429,12 @@ export function mentionedAppLabel(text: string): string | undefined {
 
 /** 是否明确的知识/教程问法（怎么/如何/为什么等）；用于避免教师卡快速路由把知识问答带进桌面操作。 */
 export function isKnowledgeQuestion(text: string): boolean {
-  return KNOWLEDGE_QUESTION.test(text ?? '')
+  const raw = text ?? ''
+  if (KNOWLEDGE_QUESTION.test(raw)) return true
+  if (!WHAT_IS_THING.test(raw)) return false
+  // 「画图窗口里画的是什么东西 / 窗口里显示的是什么东西」是界面读数问法，不是知识/概念问法；
+  // 没有窗口/读数语境（如「区块链是什么东西」）时仍按知识问法拦截。
+  return !WINDOW_READOUT_HINT.test(raw)
 }
 
 /**

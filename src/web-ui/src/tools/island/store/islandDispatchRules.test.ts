@@ -514,4 +514,10 @@ describe('教师卡快速路由的应用点名与知识问法守卫', () => {
     expect(isKnowledgeQuestion('计算器屏幕上显示的是什么')).toBe(false)
     expect(isKnowledgeQuestion('在记事本里写上：第四十一轮测试')).toBe(false)
   })
+
+  it('界面读数里的「是什么东西」不算知识问法，概念问法仍拦截', () => {
+    expect(isKnowledgeQuestion('画图窗口现在画的是什么东西')).toBe(false)
+    expect(isKnowledgeQuestion('窗口里显示的是什么东西')).toBe(false)
+    expect(isKnowledgeQuestion('区块链是什么东西')).toBe(true)
+  })
 })
