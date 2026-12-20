@@ -315,6 +315,30 @@ describe('产品内自我优化监督器', () => {
     })
   })
 
+  it('基础设施失败计入分母与版本分布，但不进入教学缺口', () => {
+    let state: SupervisorState | undefined
+    state = applySupervisorRun(state, {
+      outcome: 'aborted-capture',
+      evidenceKind: 'none',
+      eligibleForTraining: false,
+      failureStage: 'aborted-capture',
+      reason: 'timeout',
+      infraFailure: true,
+      jevVersion: 'jev-zh-01b-r39',
+      at: 1,
+    }).state
+    expect(state.totals).toMatchObject({
+      runs: 1,
+      verified: 0,
+      eligibleForTraining: 0,
+      infraFailures: 1,
+      outcomes: { 'aborted-capture': 1 },
+      versions: { 'jev-zh-01b-r39': { runs: 1, verified: 0, eligibleForTraining: 0 } },
+    })
+    expect(Object.keys(state.teaching)).toEqual([])
+    expect(actionableTeachingGaps(state)).toEqual([])
+  })
+
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
     const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
     expect(shouldEmitSupervisorTelemetry(first)).toBe(false)

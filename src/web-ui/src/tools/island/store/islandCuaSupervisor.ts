@@ -36,6 +36,10 @@ export interface EvidenceSupervisorTotals {
   eligibleForTraining: number
   evidenceKinds: Record<string, number>
   failureStages: Record<string, number>
+  /** 按结果类型计数（verified/unverified/turn-error/aborted-* 等，含中止轮次的分母口径）。 */
+  outcomes: Record<string, number>
+  /** 基础设施失败数（预检/截图/会话创建/派发失败）：计入分母，但不进入教学缺口与训练池。 */
+  infraFailures: number
   /** 按 JEV 版本包 model_version（缺失记 unknown）拆分：运行数 / 验收通过 / 可入训（方案 §7 版本拆分口径）。 */
   versions: Record<string, { runs: number; verified: number; eligibleForTraining: number }>
   lastRunAt: number
@@ -90,6 +94,8 @@ export interface SupervisorRunInput {
   localTextOnly?: boolean
   /** 本轮分派所用的 JEV 版本包；仅用于按版本归因统计。 */
   jevVersion?: string
+  /** 基础设施失败（预检/截图/会话创建/派发失败）：只计入分母，不进入教学缺口。 */
+  infraFailure?: boolean
   at: number
   shadow?: {
     skillId: string
@@ -138,6 +144,8 @@ export function createSupervisorState(): SupervisorState {
       eligibleForTraining: 0,
       evidenceKinds: {},
       failureStages: {},
+      outcomes: {},
+      infraFailures: 0,
       versions: {},
       lastRunAt: 0,
     },
@@ -198,6 +206,8 @@ export function applySupervisorRun(
       ...base.totals,
       evidenceKinds: { ...base.totals.evidenceKinds },
       failureStages: { ...base.totals.failureStages },
+      outcomes: { ...(base.totals.outcomes ?? {}) },
+      infraFailures: base.totals.infraFailures ?? 0,
       versions: Object.fromEntries(
         Object.entries(base.totals.versions ?? {}).map(([version, counts]) => [version, { ...counts }]),
       ),
@@ -209,6 +219,8 @@ export function applySupervisorRun(
   state.totals.runs += 1
   if (input.outcome === 'verified') state.totals.verified += 1
   if (input.eligibleForTraining) state.totals.eligibleForTraining += 1
+  bump(state.totals.outcomes, input.outcome?.trim() || 'unknown')
+  if (input.infraFailure) state.totals.infraFailures += 1
   const versionKey = input.jevVersion?.trim() || 'unknown'
   const versionTotals = state.totals.versions[versionKey] ?? { runs: 0, verified: 0, eligibleForTraining: 0 }
   versionTotals.runs += 1
@@ -243,7 +255,8 @@ export function applySupervisorRun(
       for (const item of drop) delete state.teaching[item.key]
     }
   }
-  if (input.outcome !== 'verified') {
+  // 基础设施失败（预检/截图/会话创建/派发）只进分母与失败阶段分布，不进入教学缺口（方案 §4.1）。
+  if (input.outcome !== 'verified' && !input.infraFailure) {
     recordGap({
       appId: input.appId?.trim() || 'unknown',
       action: input.action?.trim() || 'unknown',
@@ -471,6 +484,8 @@ export function readSupervisorState(): SupervisorState | undefined {
     if (!Array.isArray(parsed.repairs)) parsed.repairs = []
     if (!parsed.totals || typeof parsed.totals !== 'object') parsed.totals = createSupervisorState().totals
     if (!parsed.totals.versions || typeof parsed.totals.versions !== 'object') parsed.totals.versions = {}
+    if (!parsed.totals.outcomes || typeof parsed.totals.outcomes !== 'object') parsed.totals.outcomes = {}
+    if (typeof parsed.totals.infraFailures !== 'number') parsed.totals.infraFailures = 0
     return parsed
   } catch {
     return undefined

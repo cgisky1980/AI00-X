@@ -45,7 +45,7 @@ import {
 import { evaluateSkillShadow, type SkillShadowRecord } from './islandCuaSkills'
 import {
   actionableTeachingGaps, applySupervisorRun, markRepairOutcome, markTeachingAttempt, readSupervisorState,
-  shouldEmitSupervisorTelemetry, summarizeSupervisor, writeSupervisorState,
+  shouldEmitSupervisorTelemetry, summarizeSupervisor, writeSupervisorState, type SupervisorRunInput,
 } from './islandCuaSupervisor'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -2095,6 +2095,25 @@ function learningActionFor(commands: string[]): 'read' | 'write' | 'control' {
   return control ? 'control' : 'read'
 }
 
+/** 写入一次运行到产品内监督器，并在阶段变化/达到周期时落一条 supervisor 遥测摘要。 */
+function recordSupervisorRun(input: SupervisorRunInput) {
+  const update = applySupervisorRun(readSupervisorState(), input)
+  writeSupervisorState(update.state)
+  if (shouldEmitSupervisorTelemetry(update)) {
+    if (update.promoted.length || update.paused.length) {
+      log.info(`cua supervisor skill update: promoted=${update.promoted.join(',') || '-'} paused=${update.paused.join(',') || '-'}`)
+    }
+    emitTelemetry({
+      kind: 'supervisor',
+      at: new Date().toISOString(),
+      ...summarizeSupervisor(update.state),
+      promoted: update.promoted,
+      paused: update.paused,
+    })
+  }
+  return update
+}
+
 function reportTelemetry(trace: ExecutionTrace, outcome: string) {
   if (trace.reported) return
   trace.reported = true
@@ -2222,7 +2241,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
   // 产品内自我优化监督器：每次运行自动聚合证据/影子计数，按门槛晋级技能、遇误绑定暂停；
   // 阶段变化或每 20 轮产出 supervisor 遥测摘要（替代外部 Python 审计脚本）。
   try {
-    const update = applySupervisorRun(readSupervisorState(), {
+    recordSupervisorRun({
       outcome,
       evidenceKind,
       eligibleForTraining,
@@ -2235,22 +2254,9 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       at: Date.now(),
       ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     })
-    writeSupervisorState(update.state)
     // 产品内自动进化触发：新的可入训样本出现后最多每 6h 请求一次 Rust 训练器；
     // 训练器自身按 min_new 阈值决定是否真正训练/安装（未达阈值快速跳过）。
     if (eligibleForTraining) maybeTriggerCuaEvolve()
-    if (shouldEmitSupervisorTelemetry(update)) {
-      if (update.promoted.length || update.paused.length) {
-        log.info(`cua supervisor skill update: promoted=${update.promoted.join(',') || '-'} paused=${update.paused.join(',') || '-'}`)
-      }
-      emitTelemetry({
-        kind: 'supervisor',
-        at: new Date().toISOString(),
-        ...summarizeSupervisor(update.state),
-        promoted: update.promoted,
-        paused: update.paused,
-      })
-    }
   } catch {
     // 监督器失败不能阻断主遥测与回执。
   }
@@ -2351,6 +2357,21 @@ function reportAbortTelemetry(
     envelopeFallbacks: 0,
     uiFeedbackMaxMs: 0,
   })
+  // 中止轮次同样计入监督器分母与版本分布，但归为基础设施失败：不进入教学缺口与训练池（方案 §4.1/§7）。
+  try {
+    recordSupervisorRun({
+      outcome,
+      evidenceKind: 'none',
+      eligibleForTraining: false,
+      failureStage: outcome,
+      reason,
+      infraFailure: true,
+      ...(jevVersion ? { jevVersion } : {}),
+      at: Date.now(),
+    })
+  } catch {
+    // 监督器失败不阻断中止遥测。
+  }
 }
 
 /** 记录「工具回执到达 → 界面可见刷新」的延迟（rAF 兜底 250ms，防后台窗口不绘制）。 */
