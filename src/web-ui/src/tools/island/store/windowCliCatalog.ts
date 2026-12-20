@@ -59,6 +59,29 @@ export function inferWindowCliIntent(instruction: string): WindowCliIntent {
   return 'unknown'
 }
 
+/**
+ * 无参控制课程与指令的控制语义是否相容：单控制课程宽松匹配时防止「关闭标签页」套到 new-tab、
+ * 「点一下保存」套到 clear-document 这类张冠李戴（同应用出现第二种控制动作时也靠它兜底）。
+ */
+export function controlActionCompatible(command: string, instruction: string): boolean {
+  const name = (command ?? '').trim().toLowerCase()
+  const text = (instruction ?? '').trim()
+  if (!name) return true
+  if (/^(?:clear|reset|wipe|erase)(?:[-_]|$)/.test(name)) {
+    return /清空|清除|清掉|擦掉|擦除|抹掉|抹除|重置|删除|删掉|删了|去掉|清理|归零/.test(text)
+  }
+  if (/^(?:new|open)[-_]?(?:tab|tabs|window)$/.test(name)) {
+    return /(?:再|新|多|额外)?开(?:一个|个)?(?:新的?)?标签页|(?:新建|创建|增加|添加|加)(?:一个|个)?(?:新的?)?标签页|打开(?:一个|个)?(?:新的?)?标签页|ctrl\s*\+\s*t/i.test(text)
+  }
+  if (/^close[-_]?(?:tab|tabs|window)$/.test(name)) {
+    return /关闭|关掉|关标签/.test(text)
+  }
+  if (/^(?:switch|next|prev)[-_]?(?:tab|tabs|window)?$/.test(name)) {
+    return /切换|下一个|上一个/.test(text)
+  }
+  return true
+}
+
 function pickWindowCliCommand(app: WindowCliAppInfo, instruction: string, intentHint?: WindowCliIntent): WindowCliCommandInfo | undefined {
   if (!app.commands.length) return undefined
   const intent = intentHint && intentHint !== 'unknown' ? intentHint : inferWindowCliIntent(instruction)

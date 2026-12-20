@@ -3,7 +3,7 @@ import {
   allowChatSearch, clarificationSlot, cuaHeadsHint, islandEngineModel, isKnowledgeQuestion, isLocalEngineModel, matchWindowsByMention, mentionMatchesApp, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 import {
-  GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent, isGenericInspectApp, isWindowCliControlInstruction, profileWindowScope, syncWindowCliOverrides,
+  GENERIC_INSPECT_COMMAND, controlActionCompatible, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent, isGenericInspectApp, isWindowCliControlInstruction, profileWindowScope, syncWindowCliOverrides,
 } from './windowCliCatalog'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -530,5 +530,18 @@ describe('教师卡快速路由的应用点名与知识问法守卫', () => {
     expect(isKnowledgeQuestion('画图窗口现在画的是什么东西')).toBe(false)
     expect(isKnowledgeQuestion('窗口里显示的是什么东西')).toBe(false)
     expect(isKnowledgeQuestion('区块链是什么东西')).toBe(true)
+  })
+})
+
+describe('无参控制课程的语义相容守卫', () => {
+  it('清空课程只接受清空/删除类指令，标签页课程按新建/关闭/切换区分', () => {
+    expect(controlActionCompatible('clear-document', '把记事本里的文字全部删掉')).toBe(true)
+    expect(controlActionCompatible('clear-document', '在记事本里点一下保存按钮')).toBe(false)
+    expect(controlActionCompatible('clear-calculator', '把计算器上的结果清掉')).toBe(true)
+    expect(controlActionCompatible('clear-calculator', '在计算器里点一下 5 按钮')).toBe(false)
+    expect(controlActionCompatible('new-tab', '在Chrome里再开一个新标签页')).toBe(true)
+    expect(controlActionCompatible('new-tab', '在Chrome里按一下Ctrl+T打开新标签页')).toBe(true)
+    expect(controlActionCompatible('new-tab', '在Chrome里关闭当前标签页')).toBe(false)
+    expect(controlActionCompatible('close-tab', '在Chrome里关闭当前标签页')).toBe(true)
   })
 })

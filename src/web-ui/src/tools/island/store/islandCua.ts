@@ -38,7 +38,7 @@ import {
   type CuaAppProfile, type CuaCase, type CuaGuide, type CuaLessonKind, type CuaSkill,
 } from './islandCuaPolicy'
 import {
-  GENERIC_INSPECT_COMMAND, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent,
+  GENERIC_INSPECT_COMMAND, controlActionCompatible, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent,
   isGenericInspectApp, isKnownWindowCliCommand, isSharedWindowHost, isWindowCliControlInstruction, listWindowCliApps, profileWindowScope, syncWindowCliOverrides,
   type WindowCliAppInfo,
 } from './windowCliCatalog'
@@ -3790,8 +3790,10 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     const looseInspectHit = looseInspect && mode === 'read' && lesson.command === 'inspect'
     // 应用只有一个无参只读命令时，只读口语改写（如「系统设置现在展示了什么内容」）同样宽松复用。
     const looseReadHit = looseInspect && singleReadApp && spec.risk === 'read' && noArgCommand
-    // 应用只有一个非只读控制命令时，控制类口语改写（如「把计算器清空」）同样宽松复用。
+    // 应用只有一个非只读控制命令时，控制类口语改写（如「把计算器清空」）同样宽松复用；
+    // 但必须与课程语义相容，避免「关闭标签页」套到 new-tab、「点一下保存」套到 clear-document。
     const looseControlHit = looseInspect && singleControlApp && spec.risk !== 'read' && noArgCommand
+      && controlActionCompatible(lesson.command, instruction)
     // 应用只有一个写命令且指令自带写入正文时，写类口语改写同样宽松复用（仍走写审批）。
     const looseWriteHit = looseInspect && singleWriteApp && spec.risk === 'write' && hasInlinePayload
     if (!looseInspectHit && !looseReadHit && !looseControlHit && !looseWriteHit &&
