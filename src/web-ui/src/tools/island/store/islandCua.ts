@@ -43,8 +43,8 @@ import {
   type WindowCliAppInfo,
 } from './windowCliCatalog'
 import {
-  CALCULATOR_READ_SKILL, CHROME_INSPECT_SKILL, CHROME_NEW_TAB_SKILL, CHROME_NEXT_TAB_SKILL, DETERMINISTIC_SKILLS,
-  evaluateSkillShadow, predictSkillBinding,
+  CALCULATOR_CLEAR_SKILL, CALCULATOR_READ_SKILL, CHROME_INSPECT_SKILL, CHROME_NEW_TAB_SKILL, CHROME_NEXT_TAB_SKILL,
+  DETERMINISTIC_SKILLS, evaluateSkillShadow, predictSkillBinding,
   type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
@@ -4706,11 +4706,21 @@ interface DirectApprovalOutcome {
   cancelled?: boolean
 }
 
-interface DirectChromeControlResult {
+interface DirectControlExecution {
   acted: boolean
   ok: boolean
   receipt: string
   reason: string
+}
+
+interface DirectControlOptions {
+  approvalReason: string
+  /** 异常信息里的动作名（如「Chrome 控制」「计算器清除」）。 */
+  label: string
+  /** 核验失败时的状态描述（如「Chrome 状态已变化」「计算器显示值已归零」）。 */
+  failureLabel: string
+  execute: () => Promise<DirectControlExecution>
+  answer: (receipt: string) => string
 }
 
 const directApprovals = new Map<string, (outcome: DirectApprovalOutcome) => void>()
@@ -4983,16 +4993,17 @@ function directChromeAnswer(skillId: string, receipt: string): string {
   return '已新建标签页。'
 }
 
-async function runDirectChromeControl(
+async function runDirectControlSkill(
   ticketId: string,
   ticket: Ticket,
   entry: PreparedCua,
   context: WindowContext,
   resolved: DirectSkillResolution,
+  options: DirectControlOptions,
 ): Promise<boolean> {
   const { appId, prediction, skill } = resolved
-  const approvalReason = directChromeApprovalReason(skill.id)
-  if (!approvalReason || skill.risk !== 'control') return false
+  if (skill.risk !== 'control') return false
+  const { approvalReason } = options
   // 控制直达保留与既有界面代理写操作一致的审批门：票据 approval + 允许/拒绝按钮/语音口令 + 停止。
   updateTicket(ticketId, t => transition({
     ...t,
@@ -5036,14 +5047,11 @@ async function runDirectChromeControl(
     cua: t.cua ? { ...t.cua, approval: undefined } : t.cua,
   }))
   const startedAt = Date.now()
-  let result: DirectChromeControlResult
+  let result: DirectControlExecution
   try {
-    result = await invoke<DirectChromeControlResult>('island_direct_chrome_control', {
-      action: skill.command,
-      windowId: context.windowId,
-    })
+    result = await options.execute()
   } catch (error) {
-    // 已批准并已调用宿主动作：无法确认按键是否已发出，不自动回退生成会话（避免重复操作）。
+    // 已批准并已调用宿主动作：无法确认动作是否已发生，不自动回退生成会话（避免重复操作）。
     const elapsedMs = Math.max(0, Date.now() - startedAt)
     const reason = clipTraceText(String(error), 120)
     const trace = directSkillTrace({
@@ -5053,7 +5061,7 @@ async function runDirectChromeControl(
     trace.error = reason
     trace.audit = { verificationAttempted: true, verifyResult: 'rejected', evidenceKind: 'none', hardFailure: true, reason }
     reportTelemetry(trace, 'turn-error')
-    const message = `Chrome 控制执行异常：${reason}`
+    const message = `${options.label}执行异常：${reason}`
     updateTicket(ticketId, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message].slice(-20) }, 'failed'))
     publish(ticket, message, 'chat', elapsedSince(ticket))
     narrate(`这次没做成：${reason}`, { interrupt: true })
@@ -5089,7 +5097,7 @@ async function runDirectChromeControl(
     return true
   }
   if (!result.acted) {
-    // 前置检查失败、未发送任何按键：安全回退普通会话链路（由它处理聚焦/探索）。
+    // 前置检查失败、未执行动作：安全回退普通会话链路（由它处理聚焦/探索/审批）。
     log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} not acted (${result.reason}) fallback to session`)
     return false
   }
@@ -5116,12 +5124,12 @@ async function runDirectChromeControl(
       hardFailure: false,
     }
     reportTelemetry(trace, 'verified')
-    const answer = directChromeAnswer(skill.id, result.receipt)
+    const answer = options.answer(result.receipt)
     finishDirectSkill(ticketId, ticket, skill, elapsedMs, answer, `搞定，${answer}`)
     log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} ok elapsed=${elapsedMs}ms`)
     return true
   }
-  const reason = result.reason || `状态变化核验未通过（${verdict.reason ?? 'unknown'}）`
+  const reason = result.reason || `状态核验未通过（${verdict.reason ?? 'unknown'}）`
   trace.audit = {
     verificationAttempted: true,
     verifyResult: 'rejected',
@@ -5130,7 +5138,7 @@ async function runDirectChromeControl(
     reason: clipTraceText(reason, 120),
   }
   reportTelemetry(trace, 'unverified')
-  const message = `未能确认 Chrome 状态已变化：${reason}`
+  const message = `未能确认${options.failureLabel}：${reason}`
   updateTicket(ticketId, t => transition({
     ...t,
     waiting: undefined,
@@ -5139,6 +5147,13 @@ async function runDirectChromeControl(
   publish(ticket, message, 'chat', elapsedSince(ticket))
   narrate(`这次没做成：${reason}`, { interrupt: true })
   return true
+}
+
+function directCalculatorClearAnswer(receipt: string): string {
+  const display = /显示为\s*(-?[0-9][0-9,.]*)/.exec(receipt)?.[1]
+  return display
+    ? `已点击计算器的「清除」按钮，当前显示为 ${display}。`
+    : '已点击计算器的「清除」按钮。'
 }
 
 async function tryDirectSkill(
@@ -5155,14 +5170,36 @@ async function tryDirectSkill(
     return false
   }
   if (!resolved) return false
-  if (resolved.skill.id === CALCULATOR_READ_SKILL.id && resolved.skill.risk === 'read') {
+  const { skill } = resolved
+  if (skill.id === CALCULATOR_READ_SKILL.id && skill.risk === 'read') {
     return runDirectCalculatorRead(ticketId, ticket, entry, context, resolved)
   }
-  if (resolved.skill.id === CHROME_INSPECT_SKILL.id && resolved.skill.risk === 'read') {
+  if (skill.id === CHROME_INSPECT_SKILL.id && skill.risk === 'read') {
     return runDirectChromeInspect(ticketId, ticket, entry, context, resolved)
   }
-  if (directChromeApprovalReason(resolved.skill.id) && resolved.skill.risk === 'control') {
-    return runDirectChromeControl(ticketId, ticket, entry, context, resolved)
+  const chromeApprovalReason = directChromeApprovalReason(skill.id)
+  if (chromeApprovalReason && skill.risk === 'control') {
+    return runDirectControlSkill(ticketId, ticket, entry, context, resolved, {
+      approvalReason: chromeApprovalReason,
+      label: 'Chrome 控制',
+      failureLabel: 'Chrome 状态已变化',
+      execute: () => invoke<DirectControlExecution>('island_direct_chrome_control', {
+        action: skill.command,
+        windowId: context.windowId,
+      }),
+      answer: receipt => directChromeAnswer(skill.id, receipt),
+    })
+  }
+  if (skill.id === CALCULATOR_CLEAR_SKILL.id && skill.risk === 'control') {
+    return runDirectControlSkill(ticketId, ticket, entry, context, resolved, {
+      approvalReason: '将点击计算器窗口的「清除」按钮（清除当前输入）',
+      label: '计算器清除',
+      failureLabel: '计算器显示值已归零',
+      execute: () => invoke<DirectControlExecution>('island_direct_calculator_clear', {
+        windowId: context.windowId,
+      }),
+      answer: directCalculatorClearAnswer,
+    })
   }
   return false
 }

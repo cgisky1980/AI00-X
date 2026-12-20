@@ -154,7 +154,7 @@ pub fn capture_at_cursor() -> Result<WindowContext, CaptureError> {
 /// Chrome 控制类确定性技能直连结果（原生 UIA 读标签页 + 前台快捷键 + 状态变化独立核验）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DirectChromeControlResult {
+pub struct DirectControlResult {
     /// 是否已实际发送控制动作（false = 前置检查失败、界面未改变，可安全回退普通会话链路）。
     pub acted: bool,
     /// 动作执行后独立 UIA 状态变化核验是否通过。
@@ -272,19 +272,14 @@ pub fn direct_chrome_inspect(_window_id: &str) -> Result<String, String> {
     Err("当前平台不支持原生 UIA Chrome 标签页读取".to_string())
 }
 
-/// 确定性只读技能直连：用原生 UIA 读取计算器结果控件，不创建生成会话、不调用模型，
-/// 返回与 `window_cli inspect` 兼容的紧凑回执供确定性技能验证器独立核验。
+/// 读取计算器窗口全部「显示为 X」结果控件的去重值（用于只读核验与清除后归零复核）。
 #[cfg(windows)]
-pub fn direct_calculator_read(window_id: &str, window_title: &str) -> Result<String, String> {
-    use uiautomation::types::{Handle, TreeScope};
-    use uiautomation::UIAutomation;
+fn calculator_display_values(
+    root: &uiautomation::UIElement,
+    automation: &uiautomation::UIAutomation,
+) -> Result<Vec<String>, String> {
+    use uiautomation::types::TreeScope;
 
-    let hwnd = parse_window_handle(window_id)?;
-    let automation =
-        UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
-    let root = automation
-        .element_from_handle(Handle::from(hwnd))
-        .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
     let condition = automation
         .create_true_condition()
         .map_err(|error| format!("创建 UIA 条件失败：{error}"))?;
@@ -309,6 +304,23 @@ pub fn direct_calculator_read(window_id: &str, window_title: &str) -> Result<Str
             values.push(value);
         }
     }
+    Ok(values)
+}
+
+/// 确定性只读技能直连：用原生 UIA 读取计算器结果控件，不创建生成会话、不调用模型，
+/// 返回与 `window_cli inspect` 兼容的紧凑回执供确定性技能验证器独立核验。
+#[cfg(windows)]
+pub fn direct_calculator_read(window_id: &str, window_title: &str) -> Result<String, String> {
+    use uiautomation::types::Handle;
+    use uiautomation::UIAutomation;
+
+    let hwnd = parse_window_handle(window_id)?;
+    let automation =
+        UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
+    let root = automation
+        .element_from_handle(Handle::from(hwnd))
+        .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
+    let values = calculator_display_values(&root, &automation)?;
     if values.is_empty() {
         return Err("未找到计算器显示值控件".to_string());
     }
@@ -331,15 +343,136 @@ pub fn direct_calculator_read(_window_id: &str, _window_title: &str) -> Result<S
     Err("当前平台不支持原生 UIA 直接读取".to_string())
 }
 
+/// 确定性控制技能直连（计算器清除）：前置确认唯一显示值与唯一「清除」按钮后，
+/// 通过 UIA Invoke 点击清除并在限时内轮询显示值归零，返回可被验证器核验的回执。
+/// 前置失败（acted=false）表示尚未点击，可安全回退普通会话链路。
+#[cfg(windows)]
+pub fn direct_calculator_clear(window_id: &str) -> Result<DirectControlResult, String> {
+    use std::time::{Duration, Instant};
+
+    use uiautomation::patterns::UIInvokePattern;
+    use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
+    use uiautomation::variants::Variant;
+    use uiautomation::UIAutomation;
+
+    let hwnd = parse_window_handle(window_id)?;
+    let automation =
+        UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
+    let root = automation
+        .element_from_handle(Handle::from(hwnd))
+        .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
+    let precheck = |reason: &str| DirectControlResult {
+        acted: false,
+        ok: false,
+        receipt: String::new(),
+        reason: reason.to_string(),
+    };
+    let before = calculator_display_values(&root, &automation)?;
+    if before.is_empty() {
+        return Ok(precheck("未找到计算器显示值控件，未点击清除"));
+    }
+    if before.len() > 1 {
+        return Ok(precheck(
+            "计算器存在多个候选显示值，状态无法唯一确认，未点击清除",
+        ));
+    }
+    let type_condition = automation
+        .create_property_condition(
+            UIProperty::ControlType,
+            Variant::from(ControlType::Button as i32),
+            None,
+        )
+        .map_err(|error| format!("创建按钮 UIA 条件失败：{error}"))?;
+    let name_condition = automation
+        .create_property_condition(UIProperty::Name, Variant::from("清除"), None)
+        .map_err(|error| format!("创建按钮名称条件失败：{error}"))?;
+    let button_condition = automation
+        .create_and_condition(type_condition, name_condition)
+        .map_err(|error| format!("组合清除按钮条件失败：{error}"))?;
+    let elements = root
+        .find_all(TreeScope::Descendants, &button_condition)
+        .map_err(|error| format!("查找清除按钮失败：{error}"))?;
+    let mut buttons = Vec::new();
+    for element in elements {
+        buttons.push(element);
+    }
+    let button = match buttons.as_slice() {
+        [] => return Ok(precheck("未找到名称恰为「清除」的按钮，未点击清除")),
+        [only] => only,
+        _ => {
+            return Ok(precheck(
+                "找到多个「清除」按钮，状态无法唯一确认，未点击清除",
+            ))
+        }
+    };
+    let pattern = match button.get_pattern::<UIInvokePattern>() {
+        Ok(pattern) => pattern,
+        Err(error) => return Ok(precheck(&format!("清除按钮不支持 UIA 调用：{error}"))),
+    };
+    if let Err(error) = pattern.invoke() {
+        return Ok(precheck(&format!("点击清除按钮失败：{error}")));
+    }
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    let mut reason: String;
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        match calculator_display_values(&root, &automation) {
+            Ok(values) if values.len() == 1 => {
+                let value = &values[0];
+                let absolute = value.trim().trim_start_matches('-');
+                let zero = match absolute.split_once('.') {
+                    None => absolute == "0",
+                    Some((integer, fraction)) => {
+                        integer == "0"
+                            && !fraction.is_empty()
+                            && fraction.chars().all(|ch| ch == '0')
+                    }
+                };
+                if zero {
+                    return Ok(DirectControlResult {
+                        acted: true,
+                        ok: true,
+                        receipt: format!("已点击「清除」；显示为 {value}"),
+                        reason: String::new(),
+                    });
+                }
+                reason = format!("清除后显示值未归零（当前显示为 {value}）");
+            }
+            Ok(values) if values.is_empty() => {
+                reason = "清除后未读到计算器显示值控件".to_string();
+            }
+            Ok(_) => {
+                reason = "清除后出现多个候选显示值，状态无法唯一确认".to_string();
+            }
+            Err(error) => reason = error,
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    Ok(DirectControlResult {
+        acted: true,
+        ok: false,
+        receipt: String::new(),
+        reason: if reason.is_empty() {
+            "清除动作已发送，但未在限时内确认显示值归零".to_string()
+        } else {
+            reason
+        },
+    })
+}
+
+#[cfg(not(windows))]
+pub fn direct_calculator_clear(_window_id: &str) -> Result<DirectControlResult, String> {
+    Err("当前平台不支持原生 UIA 计算器清除".to_string())
+}
+
 /// 确定性控制技能直连（Chrome next-tab / new-tab）：
 /// 前置只读 UIA 读取标签页；把目标窗口切到前台并核对前台句柄后才发送快捷键；
 /// 发送后用 UIA 轮询复核标签页状态变化（选中位次 +1 / 标签数量 +1），返回紧凑回执。
 /// 前置检查失败时 `acted=false`（未发送按键，可安全回退普通会话链路）。
 #[cfg(windows)]
-pub fn direct_chrome_control(
-    action: &str,
-    window_id: &str,
-) -> Result<DirectChromeControlResult, String> {
+pub fn direct_chrome_control(action: &str, window_id: &str) -> Result<DirectControlResult, String> {
     use std::time::{Duration, Instant};
 
     use uiautomation::inputs::Keyboard;
@@ -392,7 +525,7 @@ pub fn direct_chrome_control(
             name.to_string()
         }
     };
-    let precheck = |reason: &str| DirectChromeControlResult {
+    let precheck = |reason: &str| DirectControlResult {
         acted: false,
         ok: false,
         receipt: String::new(),
@@ -471,7 +604,7 @@ pub fn direct_chrome_control(
     let send_result = keyboard.send_keys(key);
     let release_result = keyboard.end_hold_keys();
     if let Err(error) = send_result {
-        return Ok(DirectChromeControlResult {
+        return Ok(DirectControlResult {
             acted: true,
             ok: false,
             receipt: String::new(),
@@ -479,7 +612,7 @@ pub fn direct_chrome_control(
         });
     }
     if let Err(error) = release_result {
-        return Ok(DirectChromeControlResult {
+        return Ok(DirectControlResult {
             acted: true,
             ok: false,
             receipt: String::new(),
@@ -505,7 +638,7 @@ pub fn direct_chrome_control(
             let expected = (before_index + 1) % before.len();
             match selected_index(&current) {
                 Ok(after_index) if current.len() == before.len() && after_index == expected => {
-                    return Ok(DirectChromeControlResult {
+                    return Ok(DirectControlResult {
                         acted: true,
                         ok: true,
                         receipt: format!(
@@ -532,7 +665,7 @@ pub fn direct_chrome_control(
             }
         } else if current.len() == before.len() + 1 {
             let after_index = selected_index(&current).unwrap_or(0);
-            return Ok(DirectChromeControlResult {
+            return Ok(DirectControlResult {
                 acted: true,
                 ok: true,
                 receipt: format!(
@@ -552,7 +685,7 @@ pub fn direct_chrome_control(
             break;
         }
     }
-    Ok(DirectChromeControlResult {
+    Ok(DirectControlResult {
         acted: true,
         ok: false,
         receipt: String::new(),
@@ -568,7 +701,7 @@ pub fn direct_chrome_control(
 pub fn direct_chrome_control(
     _action: &str,
     _window_id: &str,
-) -> Result<DirectChromeControlResult, String> {
+) -> Result<DirectControlResult, String> {
     Err("当前平台不支持原生 UIA Chrome 控制".to_string())
 }
 

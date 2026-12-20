@@ -570,6 +570,7 @@ pub async fn run() {
             island_direct_calculator_read,
             island_direct_chrome_control,
             island_direct_chrome_inspect,
+            island_direct_calculator_clear,
             island_summon::island_capture_region,
             island_summon::island_read_attachments,
             island_summon::island_read_image,

@@ -250,7 +250,7 @@ pub async fn island_direct_calculator_read(
 pub async fn island_direct_chrome_control(
     action: String,
     window_id: String,
-) -> Result<island_cua::DirectChromeControlResult, String> {
+) -> Result<island_cua::DirectControlResult, String> {
     tokio::task::spawn_blocking(move || island_cua::direct_chrome_control(&action, &window_id))
         .await
         .map_err(|error| format!("direct chrome control task failed: {error}"))?
@@ -262,6 +262,16 @@ pub async fn island_direct_chrome_inspect(window_id: String) -> Result<String, S
     tokio::task::spawn_blocking(move || island_cua::direct_chrome_inspect(&window_id))
         .await
         .map_err(|error| format!("direct chrome inspect task failed: {error}"))?
+}
+
+/// 确定性控制技能直连：原生 UIA 点击计算器「清除」并复核显示值归零（不创建生成会话/不调用模型）。
+#[tauri::command]
+pub async fn island_direct_calculator_clear(
+    window_id: String,
+) -> Result<island_cua::DirectControlResult, String> {
+    tokio::task::spawn_blocking(move || island_cua::direct_calculator_clear(&window_id))
+        .await
+        .map_err(|error| format!("direct calculator clear task failed: {error}"))?
 }
 
 /// 给没有绑定项目的岛内 CUA 会话准备一个独立工作目录。
