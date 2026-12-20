@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
-  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, bumpCuaGuideMisses,
-  bumpCuaSkillMisses, calculateToolTimeout, calculateWorkflowTimeout, compileCuaSkill, confirmCuaGuide,
-  cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords, findSimilarCuaCases,
-  findSimilarCuaGuide, findSimilarCuaSkills, formatAppProfileNote, friendlyTool, hasCuaExperience, isCuaStopCommand,
-  isDeliveryHint, mergeCuaCase, mergeCuaGuide, mergeCuaSkill, mergeProfileLesson, mergeProfileRun, mergeQueryHint,
-  mergeRecipe, parseArgs, parseDeliveryHint, parsedSteps, requiresApproval, runStepsOkCount, toolActionLabel,
-  toolNarration, toolSummary, updateVisionInference,
+  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, approvalTargetDrift, bumpCuaCaseMisses,
+  bumpCuaGuideMisses, bumpCuaSkillMisses, calculateToolTimeout, calculateWorkflowTimeout, compileCuaSkill,
+  confirmCuaGuide, cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords,
+  findSimilarCuaCases, findSimilarCuaGuide, findSimilarCuaSkills, formatAppProfileNote, friendlyTool,
+  hasCuaExperience, isCuaStopCommand, isDeliveryHint, mergeCuaCase, mergeCuaGuide, mergeCuaSkill,
+  mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, parsedSteps,
+  requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary, updateVisionInference,
   type CuaAppProfile,
 } from './islandCuaPolicy'
 
@@ -208,6 +208,32 @@ describe('工具名与参数解析', () => {
     expect(runStepsOkCount('Error: run_steps: step 2 of 2 failed; 1 step(s) ran before it, 0 not run')).toBe(1)
     expect(runStepsOkCount('Error: run_steps: step 1 of 1 failed; 0 step(s) ran before it, 0 not run')).toBe(0)
     expect(runStepsOkCount('Error: window not found')).toBe(0)
+  })
+})
+
+describe('审批返回后的目标复核', () => {
+  const before = { windowId: '0x430B5C', processName: 'Notepad.exe', processId: 1234, title: '*待办 - 记事本' }
+
+  it('目标窗口与标题未变时批准继续有效', () => {
+    expect(approvalTargetDrift(before, { ...before, title: '  *待办 - 记事本 ' })).toEqual({ changed: false, gone: false })
+  })
+
+  it('同一窗口标题变化（如编辑产生未保存标记）时原批准失效并给出差异', () => {
+    const drift = approvalTargetDrift(before, { ...before, title: '*待办 已修改 - 记事本' })
+    expect(drift.changed).toBe(true)
+    expect(drift.gone).toBe(false)
+    expect(drift.summary).toContain('窗口标题已从')
+    expect(drift.summary).toContain('已修改')
+  })
+
+  it('窗口句柄/进程变化或无法读取时视为目标不可用，不得继续执行', () => {
+    expect(approvalTargetDrift(before, { ...before, windowId: '0x1111' }).gone).toBe(true)
+    expect(approvalTargetDrift(before, { ...before, processName: 'chrome.exe' }).gone).toBe(true)
+    expect(approvalTargetDrift(before, { ...before, processId: 5678 }).gone).toBe(true)
+    const missing = approvalTargetDrift(before, null)
+    expect(missing.changed).toBe(true)
+    expect(missing.gone).toBe(true)
+    expect(missing.summary).toContain('无法读取')
   })
 })
 

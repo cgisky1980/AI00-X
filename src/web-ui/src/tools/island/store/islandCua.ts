@@ -28,7 +28,8 @@ import { isKnowledgeQuestion, matchWindowsByMention, mentionMatchesApp, mentione
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import { resolveLocalChatRef } from '@/infrastructure/config/services/modelClass'
 import {
-  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, bumpCuaCaseMisses, bumpCuaGuideMisses, bumpCuaSkillMisses,
+  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, approvalTargetDrift, bumpCuaCaseMisses,
+  bumpCuaGuideMisses, bumpCuaSkillMisses,
   calculateToolTimeout, calculateWorkflowTimeout, compileCuaSkill, confirmCuaGuide, cuaBackendPreference,
   deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords, findSimilarCuaCases, findSimilarCuaGuide,
   findSimilarCuaSkills, formatAppProfileNote, friendlyTool, hasCuaExperience, isCuaStopCommand, isDeliveryHint, mergeCuaCase,
@@ -5202,44 +5203,87 @@ async function runDirectControlSkill(
   const { appId, prediction, skill } = resolved
   if (skill.risk === 'read') return false
   const { approvalReason } = options
-  // 控制直达保留与既有界面代理写操作一致的审批门：票据 approval + 允许/拒绝按钮/语音口令 + 停止。
-  updateTicket(ticketId, t => transition({
-    ...t,
-    waiting: `请确认：${approvalReason}`,
-    cua: t.cua ? {
-      ...t.cua,
-      approval: {
-        rpcId: 'direct-skill',
-        approvalId: `${skill.id}@${skill.version}`,
-        toolName: `直接执行 ${skill.command}`,
-        reason: approvalReason,
-        direct: true,
-      },
-    } : t.cua,
-  }, 'question'))
-  narrate(`这一步需要你点个头确认一下：${approvalReason}。说“允许”或者“拒绝”都行`, { interrupt: true })
-  const approvalStartedAt = Date.now()
-  const outcome = await new Promise<DirectApprovalOutcome>(resolve => {
-    directApprovals.set(ticketId, resolve)
-  })
-  const approvalWaitMs = Math.max(0, Date.now() - approvalStartedAt)
-  const latest = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
-  if (outcome.cancelled || !latest || latest.phase === 'stopped') {
-    reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作', approvalWaitMs)
-    return true
+  const captureTarget = () => invoke<WindowContext>('island_capture_window', { windowId: context.windowId })
+  let freshTarget: WindowContext
+  try {
+    freshTarget = await captureTarget()
+  } catch (error) {
+    log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target unavailable before approval: ${String(error)} fallback to session`)
+    return false
   }
-  if (!outcome.allow) {
-    reportDirectStopped(ticketId, ticket, entry, context, resolved, 'rejected', '用户拒绝执行确定性控制技能', approvalWaitMs)
-    const message = '已拒绝该操作。'
+  const initialDrift = approvalTargetDrift(context, freshTarget)
+  if (initialDrift.changed) {
+    log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target changed before approval (${initialDrift.summary ?? '-'}) fallback to session`)
+    return false
+  }
+  let approvedTarget = freshTarget
+  let approvalWaitMs = 0
+  let promptReason = approvalReason
+  // 控制直达保留与既有界面代理写操作一致的审批门：票据 approval + 允许/拒绝按钮/语音口令 + 停止；
+  // 审批返回后复核目标窗口（方案 §4.2）：标题变化使原批准失效并带差异重新确认，窗口/进程消失则安全回退。
+  for (;;) {
     updateTicket(ticketId, t => transition({
       ...t,
-      waiting: undefined,
-      notes: [...t.notes, message].slice(-20),
+      waiting: `请确认：${promptReason}`,
+      cua: t.cua ? {
+        ...t.cua,
+        approval: {
+          rpcId: 'direct-skill',
+          approvalId: `${skill.id}@${skill.version}`,
+          toolName: `直接执行 ${skill.command}`,
+          reason: promptReason,
+          direct: true,
+        },
+      } : t.cua,
+    }, 'question'))
+    narrate(`这一步需要你点个头确认一下：${promptReason}。说“允许”或者“拒绝”都行`, { interrupt: true })
+    const approvalStartedAt = Date.now()
+    const outcome = await new Promise<DirectApprovalOutcome>(resolve => {
+      directApprovals.set(ticketId, resolve)
+    })
+    approvalWaitMs += Math.max(0, Date.now() - approvalStartedAt)
+    const latest = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
+    if (outcome.cancelled || !latest || latest.phase === 'stopped') {
+      reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作', approvalWaitMs)
+      return true
+    }
+    if (!outcome.allow) {
+      reportDirectStopped(ticketId, ticket, entry, context, resolved, 'rejected', '用户拒绝执行确定性控制技能', approvalWaitMs)
+      const message = '已拒绝该操作。'
+      updateTicket(ticketId, t => transition({
+        ...t,
+        waiting: undefined,
+        notes: [...t.notes, message].slice(-20),
+        cua: t.cua ? { ...t.cua, approval: undefined } : t.cua,
+      }, 'failed'))
+      publish(ticket, message, 'chat', elapsedSince(ticket))
+      narrate('好，那这一步我就不做了', { interrupt: true })
+      return true
+    }
+    updateTicket(ticketId, t => ({
+      ...t,
+      waiting: '正在复核目标窗口…',
       cua: t.cua ? { ...t.cua, approval: undefined } : t.cua,
-    }, 'failed'))
-    publish(ticket, message, 'chat', elapsedSince(ticket))
-    narrate('好，那这一步我就不做了', { interrupt: true })
-    return true
+    }))
+    let postApprovalTarget: WindowContext
+    try {
+      postApprovalTarget = await captureTarget()
+    } catch (error) {
+      log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target unavailable after approval: ${String(error)} fallback to session`)
+      return false
+    }
+    const drift = approvalTargetDrift(approvedTarget, postApprovalTarget)
+    if (drift.gone) {
+      log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target gone after approval (${drift.summary ?? '-'}) fallback to session`)
+      return false
+    }
+    if (drift.changed) {
+      log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} approval invalidated (${drift.summary ?? '-'}) re-confirm`)
+      approvedTarget = postApprovalTarget
+      promptReason = `${approvalReason}（复核发现${drift.summary ?? '目标已变化'}，原批准已失效，请重新确认）`
+      continue
+    }
+    break
   }
   updateTicket(ticketId, t => ({
     ...t,

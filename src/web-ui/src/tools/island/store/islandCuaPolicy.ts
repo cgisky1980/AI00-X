@@ -85,6 +85,63 @@ function shorten(text: string, max = 24): string {
   return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('')
 }
 
+export interface ApprovalTargetSnapshot {
+  windowId: string
+  processName: string
+  processId?: number
+  title: string
+}
+
+export interface ApprovalTargetDrift {
+  /** 目标状态发生变化（含窗口不可用），原批准应失效。 */
+  changed: boolean
+  /** 目标窗口或进程已不可用（关闭/句柄或进程变化），不能继续执行。 */
+  gone: boolean
+  summary?: string
+}
+
+function normalizeTargetTitle(title: string): string {
+  return String(title ?? '').replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * 审批返回后的目标复核（方案 §4.2「审批返回后一律复核，目标变化使原批准失效」）：
+ * - 目标窗口无法读取、句柄或进程变化：视为原目标已不可用（gone）；
+ * - 同一窗口的标题变化（如记事本出现未保存标记「*」、Chrome 活动标签页标题改变）：
+ *   视为目标状态已变（changed），原批准失效，应带差异重新确认。
+ */
+export function approvalTargetDrift(
+  before: ApprovalTargetSnapshot,
+  after: ApprovalTargetSnapshot | null | undefined,
+): ApprovalTargetDrift {
+  if (!after) {
+    return { changed: true, gone: true, summary: '目标窗口已关闭或无法读取' }
+  }
+  const beforePid = typeof before.processId === 'number' ? before.processId : undefined
+  const afterPid = typeof after.processId === 'number' ? after.processId : undefined
+  if (
+    after.windowId !== before.windowId
+    || after.processName !== before.processName
+    || (beforePid !== undefined && afterPid !== undefined && beforePid !== afterPid)
+  ) {
+    return {
+      changed: true,
+      gone: true,
+      summary: `目标窗口或进程已变化（${before.processName} → ${after.processName}）`,
+    }
+  }
+  const beforeTitle = normalizeTargetTitle(before.title)
+  const afterTitle = normalizeTargetTitle(after.title)
+  if (beforeTitle !== afterTitle) {
+    return {
+      changed: true,
+      gone: false,
+      summary: `窗口标题已从「${shorten(beforeTitle, 32)}」变为「${shorten(afterTitle, 32)}」`,
+    }
+  }
+  return { changed: false, gone: false }
+}
+
 /** 把一次工具调用翻成岛上一句话（只取关键参数，不回显长文本）。 */
 export function toolSummary(name: string, args: Record<string, unknown>): string {
   const tool = name.split('__').at(-1) ?? name
