@@ -303,6 +303,8 @@
       "slots": "{{count}} parameter slots",
       "capability": "Capability summary",
       "capabilityStats": "Total {{total}} · ready {{ready}} / shadow {{shadow}} / paused {{paused}} · transfer {{transfer}} · composite {{composite}} · parameterized {{parameterized}} · independent pass {{rate}}%",
+      "firstReuse": "First-teaching reuse",
+      "firstReuseStats": "next independent success {{success}}/{{observed}} ({{rate}}) · no follow-up yet {{pending}}",
       "lastFailure": "last failure: {{reason}}"
     },
     "samples": {
