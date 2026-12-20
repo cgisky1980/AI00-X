@@ -401,6 +401,37 @@ describe('产品内自我优化监督器', () => {
     expect(actionableTeachingGaps(state, 'chrome', 3, 2 + 30 * DAY + 6)).toHaveLength(1)
   })
 
+  it('教学缺口按去重任务数排序，遥测摘要隐藏任务 ID 列表', () => {
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      state = applySupervisorRun(state, input).state
+    }
+    const fail = (appId: string, at: number, taskId?: string): SupervisorRunInput => ({
+      outcome: 'turn-error',
+      failureStage: 'tool-error',
+      reason: 'timeout',
+      appId,
+      action: 'read',
+      at,
+      ...(taskId ? { taskId } : {}),
+    })
+    // 同一任务重复 3 次：distinctTasks=1。
+    run(fail('chrome', 1, 'task-a'))
+    run(fail('chrome', 2, 'task-a'))
+    run(fail('chrome', 3, 'task-a'))
+    // 两个不同任务各 1 次：distinctTasks=2（总数更少但覆盖不同任务，应排在前面）。
+    run(fail('notepad', 4, 'task-b'))
+    run(fail('notepad', 5, 'task-c'))
+    const ordered = actionableTeachingGaps(state, undefined, 3, 100)
+    expect(ordered.map(gap => gap.appId)).toEqual(['notepad', 'chrome'])
+    expect(ordered[0]).toMatchObject({ count: 2, distinctTasks: 2 })
+    expect(ordered[1]).toMatchObject({ count: 3, distinctTasks: 1 })
+    const summary = summarizeSupervisor(state!)
+    expect(summary.teachingQueue[0]).toMatchObject({ appId: 'notepad', distinctTasks: 2 })
+    expect('taskIds' in summary.teachingQueue[0]).toBe(false)
+    expect(JSON.stringify(summary)).not.toContain('task-a')
+  })
+
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
     const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
     expect(shouldEmitSupervisorTelemetry(first)).toBe(false)

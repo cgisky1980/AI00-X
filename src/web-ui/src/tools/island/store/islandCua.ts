@@ -2243,6 +2243,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
   try {
     recordSupervisorRun({
       outcome,
+      taskId: trace.ticketId,
       evidenceKind,
       eligibleForTraining,
       failureStage,
@@ -2361,6 +2362,7 @@ function reportAbortTelemetry(
   try {
     recordSupervisorRun({
       outcome,
+      taskId: ticketId,
       evidenceKind: 'none',
       eligibleForTraining: false,
       failureStage: outcome,

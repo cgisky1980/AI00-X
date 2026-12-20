@@ -72,6 +72,10 @@ export interface TeachingGap {
   /** 最近一次修补结果与所修版本（新脚本保存后记录，用于核对修补是否带来改善）。 */
   lastRepairAt?: number
   repairedVersion?: number
+  /** 近窗口内去重任务数（方案 §4.1 教学排序口径）；无 taskId 的历史记录回退为 count。 */
+  distinctTasks?: number
+  /** 近窗口内见过的任务 ID（有界，仅用于去重计数；不进入 supervisor 遥测摘要）。 */
+  taskIds?: string[]
 }
 
 export interface RepairAttempt {
@@ -96,6 +100,8 @@ export interface SupervisorRunInput {
   jevVersion?: string
   /** 基础设施失败（预检/截图/会话创建/派发失败）：只计入分母，不进入教学缺口。 */
   infraFailure?: boolean
+  /** 任务 ID：同一用户目标重复失败按去重任务数聚合教学缺口（不存用户文本）。 */
+  taskId?: string
   at: number
   shadow?: {
     skillId: string
@@ -241,13 +247,23 @@ export function applySupervisorRun(
   state.totals.lastRunAt = input.at
 
   const urgentGaps: string[] = []
-  const recordGap = (gap: Omit<TeachingGap, 'key' | 'count' | 'lastAt'>) => {
+  const recordGap = (
+    gap: Omit<TeachingGap, 'key' | 'count' | 'lastAt' | 'taskIds' | 'distinctTasks'>,
+    taskId?: string,
+  ) => {
     const key = `${gap.appId}|${gap.action}|${gap.failureStage}|${gap.reason}`
     const previousGap = state.teaching[key]
     // 超出近 30 天窗口的旧缺口按新窗口重新计数（旧的修补预算/暂停状态不继承）。
     const stale = Boolean(previousGap && input.at - previousGap.lastAt > TEACHING_WINDOW_MS)
     const baseGap = stale ? undefined : previousGap
     const count = (baseGap?.count ?? 0) + 1
+    const normalizedTask = taskId?.trim()
+    const taskIds = [...(baseGap?.taskIds ?? [])]
+    if (normalizedTask && !taskIds.includes(normalizedTask)) taskIds.push(normalizedTask)
+    const boundedTaskIds = taskIds.slice(-20)
+    const distinctTasks = normalizedTask
+      ? boundedTaskIds.length
+      : (baseGap?.distinctTasks ?? (boundedTaskIds.length || count))
     // 保留既有的修补预算/暂停状态/修补记录：后续失败不能把暂停或尝试次数冲掉。
     state.teaching[key] = {
       ...baseGap,
@@ -255,12 +271,14 @@ export function applySupervisorRun(
       key,
       count,
       lastAt: input.at,
+      distinctTasks,
+      ...(boundedTaskIds.length ? { taskIds: boundedTaskIds } : {}),
     }
     if (count === URGENT_GAP_COUNT) urgentGaps.push(key)
     const entries = Object.values(state.teaching)
     if (entries.length > MAX_TEACHING_GAPS) {
       const drop = entries
-        .sort((a, b) => a.count - b.count || a.lastAt - b.lastAt)
+        .sort((a, b) => (a.distinctTasks ?? a.count) - (b.distinctTasks ?? b.count) || a.lastAt - b.lastAt)
         .slice(0, entries.length - MAX_TEACHING_GAPS)
       for (const item of drop) delete state.teaching[item.key]
     }
@@ -272,7 +290,7 @@ export function applySupervisorRun(
       action: input.action?.trim() || 'unknown',
       failureStage: stageKey,
       reason: normalizeGapReason(input.reason),
-    })
+    }, input.taskId)
   }
 
   const promoted: string[] = []
@@ -315,7 +333,7 @@ export function applySupervisorRun(
         action: 'skill',
         failureStage: 'shadow-binding',
         reason: 'binding-mismatch',
-      })
+      }, input.taskId)
       if (skill.stage !== 'paused') {
         skill.stage = 'paused'
         skill.pausedReason = 'binding-mismatch'
@@ -375,8 +393,13 @@ export function summarizeSupervisor(state: SupervisorState): SupervisorTelemetry
     }
   }
   const teachingQueue = Object.values(state.teaching ?? {})
-    .sort((a, b) => b.count - a.count || b.lastAt - a.lastAt)
+    .sort((a, b) => (b.distinctTasks ?? b.count) - (a.distinctTasks ?? a.count) || b.count - a.count || b.lastAt - a.lastAt)
     .slice(0, 8)
+    .map(gap => {
+      const copy: TeachingGap = { ...gap }
+      delete copy.taskIds
+      return copy
+    })
   const recentRepairs = [...(state.repairs ?? [])].slice(-8)
   return { totals: state.totals, skills, teachingQueue, recentRepairs }
 }
@@ -403,7 +426,7 @@ export function actionableTeachingGaps(
     .filter(gap => now - gap.lastAt <= TEACHING_WINDOW_MS)
     .filter(gap => !gap.pausedUntil || gap.pausedUntil <= now)
     .filter(gap => !appId || gap.appId === appId)
-    .sort((a, b) => b.count - a.count || b.lastAt - a.lastAt)
+    .sort((a, b) => (b.distinctTasks ?? b.count) - (a.distinctTasks ?? a.count) || b.count - a.count || b.lastAt - a.lastAt)
     .slice(0, limit)
 }
 
