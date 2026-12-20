@@ -955,11 +955,14 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
     for (const instruction of [
       '在记事本末尾追加「明天开会」',
       '在Notepad最后加上「你好」',
-      '把明天开会追加到记事本末尾',
     ]) {
       expect(isNotepadAppendInstruction(instruction), instruction).toBe(true)
       expect(predictSkillBinding({ instruction, appId: 'notepad-type-last' }).skillId, instruction).toBe(NOTEPAD_APPEND_SKILL.id)
     }
+    // 追加语义但未用引号/冒号给显式文本槽位：识别为追加（走远端安全路径），不绑定直达技能。
+    expect(isNotepadAppendInstruction('把明天开会追加到记事本末尾')).toBe(true)
+    expect(predictSkillBinding({ instruction: '把明天开会追加到记事本末尾', appId: 'notepad-type-last' }).skillId)
+      .not.toBe(NOTEPAD_APPEND_SKILL.id)
     for (const instruction of [
       '记事本怎么追加内容',
       '不要追加到记事本',
@@ -969,5 +972,9 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
     ]) {
       expect(isNotepadAppendInstruction(instruction), instruction).toBe(false)
     }
+    // 追加意图但缺显式文本槽位：仍识别为追加（安全路由远端），但不绑定追加直达技能。
+    expect(isNotepadAppendInstruction('在记事本末尾追加')).toBe(true)
+    expect(predictSkillBinding({ instruction: '在记事本末尾追加', appId: 'notepad-type-last' }).skillId)
+      .not.toBe(NOTEPAD_APPEND_SKILL.id)
   })
 })

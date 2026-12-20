@@ -554,6 +554,11 @@ export function extractNotepadAppendText(instruction: string): string | undefine
   return collect(colon)
 }
 
+/** 追加技能绑定：必须在追加语义之外提取到显式文本槽位；缺槽位不绑定（避免空跑直达）。 */
+function matchesNotepadAppend(instruction: string): boolean {
+  return isNotepadAppendInstruction(instruction) && Boolean(extractNotepadAppendText(instruction))
+}
+
 const DIRECT_LESSON_READ_EXCLUDE_RE = /历史|内存|缓存|版本|快捷键|字体|字号|主题|颜色|编码|路径|行号|按钮|按键|扩展|插件|书签|下载|刷新率|刷新频率|恢复|撤销|找回|占用|磁盘|网址|URL|地址栏|页面(?:标题|内容|正文)|网页(?:标题|内容|正文)|窗口(?:是否|有没有)?(?:标题|大小|位置|坐标|尺寸|分辨率|句柄|进程|置顶|最大化|最小化|激活|前台)|标题栏|字数|字符数|多少字|几行|行数|段落数|设置(?:里|中|内|页|菜单|面板|选项)|配置(?:里|中|内|页|菜单|面板|选项)|浏览记录|访问记录|搜索记录|最近文件/
 
 /**
@@ -656,7 +661,7 @@ export const NOTEPAD_APPEND_SKILL: DeterministicSkill = {
   risk: 'write',
   requires: ['uniqueDocumentControl', 'editableDocumentValue', 'explicitAppendSlot', 'beforeAfterReadback'],
   expected: 'documentValueEqualsBeforePlusAppend',
-  matches: isNotepadAppendInstruction,
+  matches: matchesNotepadAppend,
   verify: verifyNotepadAppendReceipt,
 }
 
