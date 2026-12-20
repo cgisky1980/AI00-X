@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   CALCULATOR_READ_SKILL,
+  CHROME_NEW_TAB_SKILL,
   NOTEPAD_CLEAR_SKILL,
   NOTEPAD_READ_SKILL,
   verifyCalculatorDisplayReceipt,
   verifyChromeNextTabReceipt,
+  verifyChromeNewTabReceipt,
   verifyChromeReloadReceipt,
   verifyNotepadClearReceipt,
   verifyNotepadDocumentReceipt,
@@ -46,6 +48,14 @@ describe('Chrome 控制技能验证器（影子）', () => {
     expect(verifyChromeReloadReceipt(receipt)).toMatchObject({ status: 'unknown', reason: 'reload-needs-load-evidence' })
     expect(verifyChromeReloadReceipt('已向当前激活标签页发送 Ctrl+R')).toMatchObject({ status: 'unknown', reason: 'missing-before-after-readback' })
     expect(verifyChromeReloadReceipt('刷新失败：无法连接')).toMatchObject({ status: 'fail', reason: 'error-receipt' })
+  })
+
+  it('新建标签页只发送 Ctrl+T 且无标签计数读回时记 unknown', () => {
+    expect(verifyChromeNewTabReceipt('已在 Chrome 中发送 Ctrl+T'))
+      .toMatchObject({ status: 'unknown', reason: 'new-tab-needs-tab-count-evidence' })
+    expect(verifyChromeNewTabReceipt('')).toMatchObject({ status: 'unknown', reason: 'empty-receipt' })
+    expect(verifyChromeNewTabReceipt('新建标签页失败：无法连接'))
+      .toMatchObject({ status: 'fail', reason: 'error-receipt' })
   })
 })
 
@@ -247,6 +257,33 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
       verified: true,
     })
     expect(broken).toMatchObject({ independentVerify: 'fail', bindingMismatch: true, evidenceGap: false })
+  })
+
+  it('Chrome 新建标签页影子绑定记证据缺口，不与下一标签页技能混淆', () => {
+    const shadow = evaluateSkillShadow({
+      instruction: 'Chrome里新建一个标签页',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'new-tab' }],
+      observations: [obs('已在 Chrome 中发送 Ctrl+T', 'new-tab')],
+      verified: true,
+      actionHint: 'control',
+    })
+    expect(shadow).toMatchObject({
+      skillId: CHROME_NEW_TAB_SKILL.id,
+      command: 'new-tab',
+      independentVerify: 'unknown',
+      reason: 'new-tab-needs-tab-count-evidence',
+      bindingMismatch: false,
+      evidenceGap: true,
+      decision: { choice: CHROME_NEW_TAB_SKILL.id, abstain: false, agreed: true },
+    })
+    expect(evaluateSkillShadow({
+      instruction: 'Chrome里切到下一个标签页',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'new-tab' }],
+      observations: [obs('已在 Chrome 中发送 Ctrl+T', 'new-tab')],
+      verified: true,
+    })).toBeUndefined()
   })
 
   it('指令不匹配技能适用范围时不产生影子绑定（知识问法/其他控制动作）', () => {

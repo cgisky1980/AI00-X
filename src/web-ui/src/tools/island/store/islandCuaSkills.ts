@@ -181,12 +181,27 @@ export function verifyNotepadClearReceipt(receipt: string): SkillVerifyResult {
   return { status: 'pass', value: 'empty' }
 }
 
+/**
+ * Chrome 新建标签页独立验证器（影子）：当前脚本只发送 Ctrl+T 并自述已发送，
+ * 没有新建前后 TabItem 数量/选中位次读回，无法独立证明新标签页已打开，按方案只报「已发出，结果未确认」。
+ */
+export function verifyChromeNewTabReceipt(receipt: string): SkillVerifyResult {
+  const text = String(receipt ?? '').trim()
+  if (!text) return { status: 'unknown', reason: 'empty-receipt' }
+  if (ERROR_RECEIPT_RE.test(text)) return { status: 'fail', reason: 'error-receipt' }
+  if (/已在 Chrome 中发送 Ctrl\+T/.test(text)) {
+    return { status: 'unknown', reason: 'new-tab-needs-tab-count-evidence' }
+  }
+  return { status: 'unknown', reason: 'missing-send-confirmation' }
+}
+
 const CALCULATOR_READ_INTENT_RE = /(?:显示|读数|数字|结果|当前值|现在显示|现在是多少|是多少|多少)/u
 const NOTEPAD_RE = /记事本|notepad/i
 const NOTEPAD_READ_INTENT_RE = /(?:写了什么|写的什么|写的是什么|写了哪些|有哪些内容|现在写|当前写|显示|内容|文字|文本|是什么)/u
 const CHROME_TAB_RE = /标签页|标签|网页|页面|tab/i
 const CHROME_NEXT_TAB_RE = /(?:下一个|下个|后一个|切换到下一|切到下一|next)/i
 const CHROME_RELOAD_RE = /(?:刷新|重新加载|重新载入|reload)/i
+const CHROME_NEW_TAB_RE = /(?:新建|新开|新加|打开|创建|增加|添加)(?:一个|个)?(?:新的?)?(?:标签页|标签|网页|页面|tab)|new\s*-?\s*tab/i
 
 function matchesCalculatorRead(instruction: string): boolean {
   const text = (instruction ?? '').trim()
@@ -205,6 +220,13 @@ function matchesChromeReload(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || isKnowledgeQuestion(text)) return false
   return CHROME_RELOAD_RE.test(text)
+}
+
+function matchesChromeNewTab(instruction: string): boolean {
+  const text = (instruction ?? '').trim()
+  if (!text || isKnowledgeQuestion(text)) return false
+  if (CHROME_NEXT_TAB_RE.test(text) && CHROME_TAB_RE.test(text)) return false
+  return CHROME_NEW_TAB_RE.test(text)
 }
 
 function matchesNotepadRead(instruction: string): boolean {
@@ -290,10 +312,24 @@ export const NOTEPAD_CLEAR_SKILL: DeterministicSkill = {
   verify: verifyNotepadClearReceipt,
 }
 
+export const CHROME_NEW_TAB_SKILL: DeterministicSkill = {
+  id: 'chrome.new-tab',
+  version: 1,
+  appId: CHROME_APP_ID,
+  adapter: 'chrome-tabs-v1',
+  command: 'new-tab',
+  risk: 'control',
+  requires: ['foregroundTarget', 'tabCountBefore', 'tabCountAfter'],
+  expected: 'newTabOpenedWithCountEvidence',
+  matches: matchesChromeNewTab,
+  verify: verifyChromeNewTabReceipt,
+}
+
 export const DETERMINISTIC_SKILLS: DeterministicSkill[] = [
   CALCULATOR_READ_SKILL,
   CHROME_NEXT_TAB_SKILL,
   CHROME_RELOAD_SKILL,
+  CHROME_NEW_TAB_SKILL,
   NOTEPAD_READ_SKILL,
   NOTEPAD_CLEAR_SKILL,
 ]
