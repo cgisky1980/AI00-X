@@ -3761,6 +3761,9 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     // 用户明确给了要写入的正文时，只匹配带自由文本参数的写命令（如 input-text），
     // 避免旧「清空记事本」上下文把 clear-document 这类无参写命令错配给本轮写文本任务。
     if (mode === 'write' && hasInlinePayload && !hasFreeTextArg(spec)) continue
+    // 控制类任务必须与课程语义相容（不只在宽松匹配时）：即使与旧示范关键词有重合，
+    // 「关闭当前标签页」也不能套到 new-tab 这类不同控制动作课程上。
+    if (mode === 'control' && !controlActionCompatible(lesson.command, instruction)) continue
     // 最近一次本地复用失败（晚于最近成功）：先交远端接管；待远端重新教/加固写入示范卡后再自动接手。
     if ((lesson.lastStudentFailAt ?? 0) > (lesson.lastStudentAt ?? 0)) continue
     // 累计失败 ≥3 且成功率 <1/3 的课程不再自动切本地（脚本加固保存会把 studentFails 清零重新给机会）。
