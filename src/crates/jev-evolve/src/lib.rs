@@ -3133,6 +3133,7 @@ fn auto_evolve(args: &Args) -> R<()> {
     {
         let obj = state.as_object_mut().ok_or("state root not object")?;
         obj.insert("last_trained".into(), json!(now));
+        obj.remove("last_skipped");
         obj.insert("last_version".into(), json!(version));
         obj.insert("last_gates".into(), report["gates"].clone());
         obj.insert("trained_sample_count".into(), json!(merged.len()));

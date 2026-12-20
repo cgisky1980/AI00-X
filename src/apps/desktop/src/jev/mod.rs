@@ -91,6 +91,9 @@ pub struct JevStatus {
     pub model_version: Option<String>,
     pub feature_version: Option<String>,
     pub locale: Option<String>,
+    pub governance_validator: Option<String>,
+    pub governance_combined_sha256: Option<String>,
+    pub governance_files: Option<usize>,
     pub error: Option<String>,
 }
 
@@ -167,6 +170,9 @@ pub fn status() -> JevStatus {
             .as_ref()
             .map(|_| release::FEATURE.to_owned()),
         locale: package.version.as_ref().map(|_| "zh".to_owned()),
+        governance_validator: package.governance_validator.clone(),
+        governance_combined_sha256: package.governance_combined_sha256.clone(),
+        governance_files: (package.governance_files > 0).then_some(package.governance_files),
         error: (!package.errors.is_empty()).then(|| package.errors.join(", ")),
     }
 }

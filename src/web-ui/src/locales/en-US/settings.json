@@ -259,6 +259,8 @@
       "modelVersion": "Active version",
       "featureVersion": "Feature contract",
       "manifest": "Release manifest",
+      "governance": "Governance contract",
+      "governanceValue": "{{validator}} · {{files}} files · {{sha}}",
       "rollback": "Roll back",
       "rollbackConfirm": "Confirm rollback",
       "rollbackCancel": "Cancel",

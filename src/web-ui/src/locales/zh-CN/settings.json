@@ -259,6 +259,8 @@
       "modelVersion": "生效版本",
       "featureVersion": "特征契约",
       "manifest": "版本清单",
+      "governance": "治理契约",
+      "governanceValue": "{{validator}} · {{files}} 个文件 · {{sha}}",
       "rollback": "回滚上一版本",
       "rollbackConfirm": "确认回滚",
       "rollbackCancel": "取消",

@@ -929,6 +929,9 @@ interface JevStatus {
   model_version?: string | null;
   feature_version?: string | null;
   locale?: string | null;
+  governance_validator?: string | null;
+  governance_combined_sha256?: string | null;
+  governance_files?: number | null;
   error?: string | null;
 }
 
@@ -1076,6 +1079,17 @@ export const IslandDiagnosticsPage: React.FC = () => {
           {jev?.manifest && (
             <ConfigPageRow label={t('islandDiagnostics.jev.manifest')} align="center">
               <span className="ai00-x-island-assistant-config__mono">{jev.manifest}</span>
+            </ConfigPageRow>
+          )}
+          {(jev?.governance_validator || jev?.governance_combined_sha256) && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.governance')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">
+                {t('islandDiagnostics.jev.governanceValue', {
+                  validator: jev.governance_validator || '—',
+                  files: jev.governance_files ?? 0,
+                  sha: (jev.governance_combined_sha256 || '—').slice(0, 12),
+                })}
+              </span>
             </ConfigPageRow>
           )}
           {jev?.model && (

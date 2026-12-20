@@ -31,6 +31,30 @@ struct Manifest {
     locale: String,
     enabled: bool,
     files: BTreeMap<String, String>,
+    #[serde(default)]
+    evolve: Option<ManifestEvolve>,
+}
+
+#[derive(Deserialize, Default)]
+struct ManifestEvolve {
+    #[serde(default)]
+    governance: Option<ManifestGovernance>,
+}
+
+#[derive(Deserialize, Default)]
+struct ManifestGovernance {
+    #[serde(default)]
+    validator_version: Option<String>,
+    #[serde(default)]
+    runtime_contract: Option<ManifestRuntimeContract>,
+}
+
+#[derive(Deserialize, Default)]
+struct ManifestRuntimeContract {
+    #[serde(default)]
+    combined_sha256: Option<String>,
+    #[serde(default)]
+    files: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -48,6 +72,9 @@ pub(super) struct Release {
     pub cua_route: Option<Head>,
     pub cua_action: Option<Head>,
     pub cua_args: Option<Head>,
+    pub governance_validator: Option<String>,
+    pub governance_combined_sha256: Option<String>,
+    pub governance_files: usize,
     pub errors: Vec<String>,
 }
 
@@ -303,6 +330,17 @@ impl Release {
         // unrelated M0 head from the host process.
         self.expects_workbench = manifest.files.contains_key("island-workbench-head.json")
             || manifest.files.contains_key("island-semantic-head.json");
+        if let Some(governance) = manifest
+            .evolve
+            .as_ref()
+            .and_then(|evolve| evolve.governance.as_ref())
+        {
+            self.governance_validator = governance.validator_version.clone();
+            if let Some(contract) = governance.runtime_contract.as_ref() {
+                self.governance_combined_sha256 = contract.combined_sha256.clone();
+                self.governance_files = contract.files.len();
+            }
+        }
         for (name, expected) in &manifest.files {
             if !head_enabled(name) {
                 continue;
@@ -557,6 +595,42 @@ mod tests {
             let result = dimension(package.semantic_for(locale), &vec![0.0; HIDDEN_DIM]);
             assert_eq!(result.as_ref().map(|r| r.label.as_str()), expected);
         }
+    }
+
+    #[test]
+    fn manifest_governance_metadata_is_surfaced() {
+        let base = std::env::temp_dir().join(format!("jev-gov-{}", uuid::Uuid::new_v4()));
+        let jev = base.join("jev");
+        let dir = jev.join("releases/test-gov");
+        std::fs::create_dir_all(&dir).unwrap();
+        let route = head(&ROUTE_LABELS);
+        std::fs::write(dir.join("island-route-head.json"), &route).unwrap();
+        let mut data = manifest();
+        data["model_version"] = json!("test-gov");
+        data["files"] = json!({"island-route-head.json": hex::encode(Sha256::digest(&route))});
+        data["evolve"] = json!({
+            "governance": {
+                "validator_version": "cua-audit-v1",
+                "runtime_contract": {
+                    "combined_sha256": "deadbeef",
+                    "files": {"islandCuaSkills.ts": "abc", "islandCua.ts": "def"}
+                }
+            }
+        });
+        let active = jev.join("manifest.json");
+        std::fs::write(&active, data.to_string()).unwrap();
+        let mut package = Release::default();
+        package.load(&active, Source::Installed).unwrap();
+        assert_eq!(
+            package.governance_validator.as_deref(),
+            Some("cua-audit-v1")
+        );
+        assert_eq!(
+            package.governance_combined_sha256.as_deref(),
+            Some("deadbeef")
+        );
+        assert_eq!(package.governance_files, 2);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
