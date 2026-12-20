@@ -11,6 +11,8 @@ import { islandComplete, islandModel } from './islandDispatch'
  */
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { join, tempDir } from '@tauri-apps/api/path'
+import { mkdir } from '@tauri-apps/plugin-fs'
 import { aiApi } from '@/infrastructure/api/service-api/AIApi'
 import {
   broadcastHostFrame, connectMux, dshApproval, dshEngine, dshSession,
@@ -151,10 +153,23 @@ interface WarmCuaEntry {
 const warmCuaSessions = new Map<string, WarmCuaEntry>()
 const warmCuaKey = (preset: string, model?: string) => `${preset}|${model ?? ''}`
 
+/**
+ * 岛内 CUA 会话工作目录：放在系统临时目录，而不是 user_data（开发态 `client/target/release/data` 位于 client 仓库内）。
+ * 引擎 workspace-changes 插件会在每轮 turn/start 与停止/结束时对会话 cwd 所在 git 仓库各做一次全仓库快照
+ * （git add --all + write-tree），cwd 落在 client 仓库时实测每轮多花 ~4s：首个工具调用前要等快照完成（审批延后
+ * ~2s）、turn/end 收尾再等一次（~2s）。临时目录不在任何仓库内，快照直接跳过。
+ * 预热与任务各用固定子目录，避免引擎按 cwd 分项目目录存放会话而线性膨胀（O(会话×项目目录) 启动索引）。
+ */
+async function islandCuaScratchDir(name: 'warm' | 'task'): Promise<string> {
+  const dir = await join(await tempDir(), 'ai00x-island-cua', name)
+  await mkdir(dir, { recursive: true }).catch(() => undefined)
+  return dir
+}
+
 async function buildWarmCuaSession(preset: string, model?: string): Promise<{ sessionId: string; cwd: string }> {
   // 预热会话只是占位空会话，共用固定 `warm` 工作目录：此前每次预热用 `warm-<uuid>` 新建目录，
   // 每轮任务多留一个 cwd 目录 + 引擎会话目录（实测累积 340 个），拖慢引擎启动扫描。
-  const cwd = await invoke<string>('island_cua_workspace', { requestId: 'warm' })
+  const cwd = await islandCuaScratchDir('warm')
   const sessionId = await createWorkbenchPresetSession(cwd, preset, model)
   return { sessionId, cwd }
 }
@@ -4059,9 +4074,9 @@ export async function startIslandCua(
   let projectDir: string | undefined = project?.dir ?? ticket.cua?.projectDir
   if (!projectDir) {
     try {
-      // 岛内任务共用固定工作目录：引擎按 cwd 分项目目录存放会话，每个任务新建 cwd 会让
-      // 项目目录数线性累积，而引擎按会话反查日志会扫描全部项目目录（O(会话×项目)，实测 759 目录时启动索引十几分钟）。
-      projectDir = await invoke<string>('island_cua_workspace', { requestId: 'task' })
+      // 岛内任务共用固定临时工作目录：既避免引擎按 cwd 分项目目录线性膨胀，
+      // 也让 cwd 落在 git 仓库外（否则 workspace-changes 每轮对全仓库做两次快照，白耗 ~4s）。
+      projectDir = await islandCuaScratchDir('task')
     } catch (error) {
       reportAbortTelemetry(ticketId, 'aborted-workspace', String(error), { intent_ms: takeDecisionLatency(), capture_ms: captureMs })
       abort(ticketId, '无法准备岛内工作目录。', `界面操作未启动：${String(error)}`, 'failed')
@@ -4472,9 +4487,9 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   }
   let sessionId: string | undefined
   let createError: unknown
-  // 岛内任务共用固定 `task` 工作目录；超时认领改由 cwd + 创建时间窗（见 recoverCreate）。
+  // 岛内任务共用固定 `task` 临时工作目录；超时认领改由 cwd + 创建时间窗（见 recoverCreate）。
   let sessionDir = entry.projectId || entry.dirPicked
-    ? await invoke<string>('island_cua_workspace', { requestId: 'task' })
+    ? await islandCuaScratchDir('task')
     : projectDir
   const pathKey = (dir: string) => dir.replaceAll('\\', '/').replace(/\/$/, '').toLowerCase()
   let alreadyDispatched = false
