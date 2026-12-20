@@ -125,6 +125,25 @@ const READ_QUESTION_RE = /[?？]|吗|呢|什么|哪些|哪里|哪个|是否|有�
 
 const KEYWORD_STOP_PHRASES = /请帮我|帮我|麻烦|看一下|看看|查看|读取|告诉我|当前|现在|里面|里的|里都|有哪些|有什么|都有哪些|是什么|一下子|一下|内容|文字|文本/g
 
+/** 声明式技能匹配的同义操作词归一：把常见口语变体映射到规范词，提升「教一次复用」召回（只影响检索特征，不改变语义护栏与验证器）。 */
+const DECLARATIVE_SYNONYM_RULES: Array<[RegExp, string]> = [
+  [/开启|启动|启用|打开/g, '打开'],
+  [/关掉|关闭|停用|退出/g, '关闭'],
+  [/看一下|看下|看看|读取|显示|列出|查看/g, '查看'],
+  [/清除|清空|清掉|擦除|抹掉|重置/g, '清空'],
+  [/新建|新开|新加|创建|新增/g, '新建'],
+  [/切到|切换到|换到|切换/g, '切换'],
+  [/重新加载|重新载入|刷新页面|刷新一下|刷新/g, '刷新'],
+  [/写上|写下|写入|输入|打字/g, '写入'],
+]
+
+/** 对指令/关键词应用同义操作词归一（仅用于关键词检索，不改变指令原语义与验收条件）。 */
+export function normalizeDeclarativeSynonyms(text: string): string {
+  let out = String(text ?? '')
+  for (const [pattern, replacement] of DECLARATIVE_SYNONYM_RULES) out = out.replace(pattern, replacement)
+  return out
+}
+
 function stableHash(text: string): string {
   let hash = 2166136261
   for (let i = 0; i < text.length; i += 1) {
@@ -139,7 +158,7 @@ function stableHash(text: string): string {
  * 生成稳定、可解释的关键词集合，用于后续技能匹配与影子预测。
  */
 export function extractDeclarativeKeywords(instruction: string): string[] {
-  const cleaned = String(instruction ?? '')
+  const cleaned = normalizeDeclarativeSynonyms(String(instruction ?? ''))
     .replace(/[，。；：、,.!?！？:;「」『』“”"'()（）\[\]【】\s]/g, ' ')
     .replace(KEYWORD_STOP_PHRASES, ' ')
   const grams = new Set<string>()
@@ -294,9 +313,13 @@ export function matchesDeclarativeSkill(instruction: string, skill: DeclarativeS
   }
   const grams = extractDeclarativeKeywords(text)
   if (!grams.length || !skill.keywords.length) return false
-  const set = new Set(skill.keywords)
+  // 已存关键词同样按同义词规则归一，使旧登记表也能命中「开启/打开」等口语变体。
+  const set = new Set(
+    skill.keywords.flatMap(keyword => extractDeclarativeKeywords(normalizeDeclarativeSynonyms(keyword))),
+  )
+  if (!set.size) return false
   const hits = grams.filter(gram => set.has(gram)).length
-  return hits / Math.min(grams.length, skill.keywords.length) >= 0.6
+  return hits / Math.min(grams.length, set.size) >= 0.6
 }
 
 /** 是否为多步骤组合技能（带 2 个以上步骤）。 */

@@ -9,6 +9,7 @@ import {
   isDeclarativeExecutable,
   isTransferableDeclarativeSkill,
   matchesDeclarativeSkill,
+  normalizeDeclarativeSynonyms,
   predictDeclarativeComposition,
   predictDeclarativeSkill,
   readDeclarativeSkills,
@@ -167,6 +168,18 @@ describe('声明式技能验证器与匹配', () => {
     expect(grams).toContain('chrome')
     expect(grams).toEqual(expect.arrayContaining(['打开', '标签']))
     expect(grams).not.toContain('看看')
+  })
+
+  it('同义操作词归一提升召回：开启/打开、显示/查看等变体命中同一契约', () => {
+    const writeSkill = compileDeclarativeSkillFromLesson(
+      { ...lesson, command: 'toggle', args: { name: '飞行模式' }, instruction: '把设置里的飞行模式打开' },
+      app,
+    ).skill as DeclarativeSkill
+    expect(normalizeDeclarativeSynonyms('把设置里的飞行模式开启')).toContain('打开')
+    expect(matchesDeclarativeSkill('把设置里的飞行模式开启', writeSkill)).toBe(true)
+    const readSkill = compileDeclarativeSkillFromLesson(lesson, app).skill as DeclarativeSkill
+    expect(matchesDeclarativeSkill('设置窗口里现在显示了哪些项目', readSkill)).toBe(true)
+    expect(matchesDeclarativeSkill('记事本里写了什么', writeSkill)).toBe(false)
   })
 })
 
