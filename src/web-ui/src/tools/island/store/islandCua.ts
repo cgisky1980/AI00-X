@@ -44,7 +44,8 @@ import {
 } from './windowCliCatalog'
 import {
   CALCULATOR_CLEAR_SKILL, CALCULATOR_READ_SKILL, CHROME_INSPECT_SKILL, CHROME_NEW_TAB_SKILL, CHROME_NEXT_TAB_SKILL,
-  DETERMINISTIC_SKILLS, NOTEPAD_CLEAR_SKILL, NOTEPAD_READ_SKILL, evaluateSkillShadow, isDirectLessonReadInstruction, predictSkillBinding,
+  DETERMINISTIC_SKILLS, NOTEPAD_CLEAR_SKILL, NOTEPAD_READ_SKILL, NOTEPAD_WRITE_SKILL, evaluateSkillShadow,
+  extractNotepadWriteText, isDirectLessonReadInstruction, predictSkillBinding,
   type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
@@ -5212,7 +5213,9 @@ async function runDirectControlSkill(
     log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} not acted (${result.reason}) fallback to session`)
     return false
   }
-  const verdict = result.ok ? skill.verify(result.receipt) : { status: 'unknown' as const, reason: result.reason }
+  const verdict = result.ok
+    ? skill.verify(result.receipt, { instruction: entry.instruction })
+    : { status: 'unknown' as const, reason: result.reason }
   const verified = result.ok && verdict.status === 'pass'
   const trace = directSkillTrace({
     ticketId, ticket, entry, context, skill, ...(appId ? { appId } : {}),
@@ -5325,6 +5328,22 @@ async function tryDirectSkill(
         windowTitle: context.title,
       }),
       answer: () => '已清空记事本当前文档内容。',
+    })
+  }
+  if (skill.id === NOTEPAD_WRITE_SKILL.id && skill.risk === 'write') {
+    const text = extractNotepadWriteText(entry.instruction)
+    if (!text) return false
+    const preview = text.length > 80 ? `${text.slice(0, 80)}…` : text
+    return runDirectControlSkill(ticketId, ticket, entry, context, resolved, {
+      approvalReason: `将把「${preview}」写入记事本窗口「${context.title}」的当前文档（替换现有内容，不会保存文件）`,
+      label: '记事本写入',
+      failureLabel: '记事本文档内容已写入',
+      execute: () => invoke<DirectControlExecution>('island_direct_notepad_write', {
+        windowId: context.windowId,
+        windowTitle: context.title,
+        text,
+      }),
+      answer: () => `已把「${preview}」写入记事本当前文档（未保存文件）。`,
     })
   }
   return false

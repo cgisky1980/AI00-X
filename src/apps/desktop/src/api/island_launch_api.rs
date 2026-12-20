@@ -296,6 +296,20 @@ pub async fn island_direct_notepad_clear(
         .map_err(|error| format!("direct notepad clear task failed: {error}"))?
 }
 
+/// 确定性写技能直连：原生 UIA 将显式文本替换写入记事本当前文档并回读比对（不创建生成会话/不调用模型）。
+#[tauri::command]
+pub async fn island_direct_notepad_write(
+    window_id: String,
+    window_title: String,
+    text: String,
+) -> Result<island_cua::DirectControlResult, String> {
+    tokio::task::spawn_blocking(move || {
+        island_cua::direct_notepad_write(&window_id, &window_title, &text)
+    })
+    .await
+    .map_err(|error| format!("direct notepad write task failed: {error}"))?
+}
+
 /// 窗口 CLI 只读命令直连请求（已保存脚本命令 + 目标窗口）。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

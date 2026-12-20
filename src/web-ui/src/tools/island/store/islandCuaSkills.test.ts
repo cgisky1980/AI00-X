@@ -8,6 +8,7 @@ import {
   CHROME_RELOAD_SKILL,
   NOTEPAD_CLEAR_SKILL,
   NOTEPAD_READ_SKILL,
+  NOTEPAD_WRITE_SKILL,
   verifyCalculatorClearReceipt,
   verifyCalculatorDisplayReceipt,
   verifyChromeNextTabReceipt,
@@ -16,6 +17,8 @@ import {
   verifyChromeTabListReceipt,
   verifyNotepadClearReceipt,
   verifyNotepadDocumentReceipt,
+  verifyNotepadWriteReceipt,
+  extractNotepadWriteText,
   decideSkillMatch,
   evaluateSkillShadow,
   isDirectLessonReadInstruction,
@@ -287,6 +290,39 @@ describe('记事本只读文档技能验证器（影子）', () => {
       observations: [obs(receipt('明天开会'))],
       verified: true,
     })).toBeUndefined()
+  })
+
+  it('写入验证器：回执正文与显式槽位一致通过，不符判 fail，缺槽位/错误回执分别显示 unknown/fail', () => {
+    const instruction = '把记事本里的内容改成「明天开会」'
+    expect(extractNotepadWriteText(instruction)).toBe('明天开会')
+    expect(verifyNotepadWriteReceipt(receipt('明天开会'), { instruction })).toEqual({ status: 'pass', value: 'written 4 chars' })
+    expect(verifyNotepadWriteReceipt(receipt('别的文字'), { instruction })).toMatchObject({ status: 'fail', reason: 'content-mismatch' })
+    expect(verifyNotepadWriteReceipt(receipt('明天开会'))).toMatchObject({ status: 'unknown', reason: 'missing-expected-text' })
+    expect(verifyNotepadWriteReceipt('未找到可写的记事本文档', { instruction })).toMatchObject({ status: 'fail', reason: 'error-receipt' })
+    const raw = `window_id=4393820 pid=30380 elements=26 snapshot_id=s00000001\n\n- Window "*明天开会 - Notepad"\n    - [0] Document "文本编辑器" [value="明天开会" actions=[set_value,text,scroll]]`
+    expect(verifyNotepadWriteReceipt(raw, { instruction })).toEqual({ status: 'pass', value: 'written 4 chars' })
+  })
+
+  it('写入槽位提取：只认显式引号/冒号正文，追加/读取/清空/否定/缺槽位不绑定', () => {
+    for (const [instruction, expected] of [
+      ['把记事本里的内容改成「明天开会」', '明天开会'],
+      ['在记事本里写上“你好”', '你好'],
+      ['在记事本里输入：abc123', 'abc123'],
+      ['把记事本内容替换为「会议记录」', '会议记录'],
+    ] as const) {
+      expect(extractNotepadWriteText(instruction), instruction).toBe(expected)
+    }
+    for (const instruction of [
+      '在记事本末尾追加「明天开会」',
+      '记事本里现在写的是什么文字',
+      '把记事本里的内容清空',
+      '不要往记事本里写入「x」',
+      '记事本怎么写入文字',
+      '把记事本内容改成',
+      '把记事本内容改成<文本>',
+    ]) {
+      expect(extractNotepadWriteText(instruction), instruction).toBeUndefined()
+    }
   })
 
   it('清空文档验证器：空文档通过，仍含文字/未核验失败，缺回执字段未知', () => {
@@ -723,6 +759,69 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
     expect(predictSkillBinding({ instruction: 'Chrome历史记录里有哪些标签', appId }).skillId).toBeNull()
     expect(predictSkillBinding({ instruction: 'Chrome设置里有哪些标签页选项', appId }).skillId).toBeNull()
     expect(predictSkillBinding({ instruction: 'Chrome刷新率设置是多少', appId }).skillId).toBeNull()
+  })
+
+  it('记事本写入影子绑定：显式替换写入且回读一致通过；正文不符记误绑定，追加/读取不绑定', () => {
+    const writeObs = (text: string) => ({
+      text,
+      sample: { tool: 'window_cli', ok: true, windowCliCommand: 'input-text' },
+    })
+    const raw = '- Window "*明天开会 - Notepad"\n  - [0] Document "文本编辑器" [value="明天开会" actions=[set_value,text]]'
+    const shadow = evaluateSkillShadow({
+      instruction: '把记事本里的内容改成「明天开会」',
+      appId: 'notepad-type-last',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'input-text' }],
+      observations: [writeObs(raw)],
+      verified: true,
+      actionHint: 'write',
+    })
+    expect(shadow).toMatchObject({
+      skillId: NOTEPAD_WRITE_SKILL.id,
+      command: 'input-text',
+      independentVerify: 'pass',
+      extractedValue: 'written 4 chars',
+      bindingMismatch: false,
+      evidenceGap: false,
+      decision: { choice: NOTEPAD_WRITE_SKILL.id, abstain: false, agreed: true },
+    })
+    const mismatch = evaluateSkillShadow({
+      instruction: '把记事本里的内容改成「明天开会」',
+      appId: 'notepad-type-last',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'input-text' }],
+      observations: [writeObs('- Window "X"\n  - [0] Document "文本编辑器" [value="别的文字" actions=[set_value,text]]')],
+      verified: true,
+    })
+    expect(mismatch).toMatchObject({ independentVerify: 'fail', bindingMismatch: true, evidenceGap: false, reason: 'content-mismatch' })
+    expect(evaluateSkillShadow({
+      instruction: '在记事本末尾追加「明天开会」',
+      appId: 'notepad-type-last',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'input-text' }],
+      observations: [writeObs(raw)],
+      verified: true,
+    })).toBeUndefined()
+  })
+
+  it('记事本写入技能绑定矩阵：只认显式替换写入，追加/清空/否定/缺槽位不误绑', () => {
+    const appId = 'notepad-type-last'
+    for (const instruction of [
+      '把记事本里的内容改成「明天开会」',
+      '在记事本里写上“你好”',
+      '在记事本里输入：abc123',
+      '把记事本内容替换为「会议记录」',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBe(NOTEPAD_WRITE_SKILL.id)
+    }
+    for (const instruction of [
+      '在记事本末尾追加「明天开会」',
+      '记事本里现在写的是什么文字',
+      '把记事本里的内容清空',
+      '不要往记事本里写入「x」',
+      '记事本怎么写入文字',
+      '把记事本内容改成',
+      '把记事本内容改成<文本>',
+    ]) {
+      expect(predictSkillBinding({ instruction, appId }).skillId, instruction).not.toBe(NOTEPAD_WRITE_SKILL.id)
+    }
   })
 
   it('记事本读数只认文档内容语义，字体/行号/设置类问题不绑定', () => {

@@ -19,6 +19,11 @@ export interface SkillVerifyResult {
   reason?: string
 }
 
+export interface SkillVerifyContext {
+  /** 用户原始指令：仅用于核对显式槽位（如写入文本必须与回执正文一致），不参与取数。 */
+  instruction: string
+}
+
 export interface DeterministicSkill {
   id: string
   version: number
@@ -30,8 +35,8 @@ export interface DeterministicSkill {
   expected: string
   /** 指令适用范围判定：影子绑定前必须命中，避免仅凭命令名把不同意图算成可直达。 */
   matches: (instruction: string) => boolean
-  /** 独立验证器：只依据命令回执原文验证后置条件。 */
-  verify: (receipt: string) => SkillVerifyResult
+  /** 独立验证器：依据命令回执原文验证后置条件；确需槽位比对的技能读取 context.instruction。 */
+  verify: (receipt: string, context?: SkillVerifyContext) => SkillVerifyResult
 }
 
 export interface SkillShadowRecord {
@@ -220,14 +225,14 @@ export function verifyChromeReloadReceipt(receipt: string): SkillVerifyResult {
 }
 
 /**
- * 记事本只读文档独立验证器：兼容两种 inspect 回执——
- * 专用脚本紧凑格式「记事本只读检查｜文档数量：1｜窗口标题：X」+「文档内容（N 字符）：\n正文」
- * （声明字符数必须与实际一致，超长/可能被截断记 unknown）；
- * 通用 inspect 原始 UIA 树中的唯一 `Document "文本编辑器" [value="正文" …]` 行
- * （无 value 属性表示编辑区为空；树被截断/多文档控件/超长记 unknown）。
- * 错误回执判 fail；抽取正文前缀供影子记录（不存整篇文档）。
+ * 解析记事本文档回执（只读/写入回读共用），兼容：
+ * - 紧凑格式「记事本只读检查｜文档数量：1｜窗口标题：X」+「文档内容（N 字符）：\n正文」
+ *   （声明字符数必须与实际一致，超长/可能被截断记 unknown）；
+ * - 通用 inspect/input-text 原始 UIA 树中的唯一 `Document "文本编辑器" [value="正文" …]` 行
+ *   （无 value 属性表示编辑区为空；树被截断/多文档控件/超长记 unknown）；
+ * 错误回执判 fail。
  */
-export function verifyNotepadDocumentReceipt(receipt: string): SkillVerifyResult {
+function parseNotepadDocumentReceipt(receipt: string): { status: SkillVerifyResult['status']; content?: string; reason?: string } {
   const raw = String(receipt ?? '')
   if (!raw.trim()) return { status: 'unknown', reason: 'empty-receipt' }
   if (/记事本只读检查｜文档数量：1｜窗口标题：/.test(raw)) {
@@ -242,9 +247,9 @@ export function verifyNotepadDocumentReceipt(receipt: string): SkillVerifyResult
         : { status: 'fail', reason: 'length-mismatch' }
     }
     if (content.length > 5000) return { status: 'unknown', reason: 'content-too-long' }
-    return { status: 'pass', value: content.length > 80 ? `${content.slice(0, 80)}…` : content }
+    return { status: 'pass', content }
   }
-  // 通用 inspect 原始 UIA 树：要求存在 Window 行，并解析 Document 控件（编辑器正文在其 value 属性）。
+  // 通用 inspect/input-text 原始 UIA 树：要求存在 Window 行，并解析 Document 控件（正文在其 value 属性）。
   const rawTree = /(?:^|\r?\n)\s*-\s+Window\s+"/.test(raw)
   if (rawTree) {
     const docs = [...raw.matchAll(/^\s*-\s+(?:\[\d+\]\s+)?Document\s+"((?:[^"\\]|\\.)*)"(.*)$/gm)]
@@ -258,11 +263,21 @@ export function verifyNotepadDocumentReceipt(receipt: string): SkillVerifyResult
     const valueMatch = /\bvalue="((?:[^"\\]|\\.)*)"/.exec(docs[0][2])
     const content = (valueMatch?.[1] ?? '').replace(/\\"/g, '"').replace(/\\\\/g, '\\')
     if (content.length > 5000) return { status: 'unknown', reason: 'content-too-long' }
-    return { status: 'pass', value: content.length > 80 ? `${content.slice(0, 80)}…` : content }
+    return { status: 'pass', content }
   }
   return ERROR_RECEIPT_RE.test(raw)
     ? { status: 'fail', reason: 'error-receipt' }
     : { status: 'unknown', reason: 'missing-notepad-header' }
+}
+
+/** 记事本只读文档独立验证器：解析正文并只抽取前缀进影子记录（不存整篇文档）。 */
+export function verifyNotepadDocumentReceipt(receipt: string): SkillVerifyResult {
+  const parsed = parseNotepadDocumentReceipt(receipt)
+  if (parsed.status !== 'pass' || parsed.content === undefined) {
+    return { status: parsed.status, ...(parsed.reason ? { reason: parsed.reason } : {}) }
+  }
+  const content = parsed.content
+  return { status: 'pass', value: content.length > 80 ? `${content.slice(0, 80)}…` : content }
 }
 
 /**
@@ -286,6 +301,25 @@ export function verifyNotepadClearReceipt(receipt: string): SkillVerifyResult {
   const value = line.replace(/^.*Document\s*内容\s*[：:]\s*/, '').trim()
   if (value !== '（空）' && value !== '') return { status: 'fail', reason: 'document-not-empty' }
   return { status: 'pass', value: 'empty' }
+}
+
+/**
+ * 记事本写入文本独立验证器（写影子）：解析写入后回读回执的文档正文，
+ * 必须与指令显式槽位提取的文本逐字一致（规范化 CRLF）；缺少显式槽位记 unknown；
+ * 正文不符判 fail（触发误绑定/暂停），回执错误或缺文档按解析结果判定；不保存正文原文。
+ */
+export function verifyNotepadWriteReceipt(receipt: string, context?: SkillVerifyContext): SkillVerifyResult {
+  const expected = extractNotepadWriteText(context?.instruction ?? '')
+  if (!expected) return { status: 'unknown', reason: 'missing-expected-text' }
+  const parsed = parseNotepadDocumentReceipt(receipt)
+  if (parsed.status !== 'pass' || parsed.content === undefined) {
+    return { status: parsed.status, ...(parsed.reason ? { reason: parsed.reason } : {}) }
+  }
+  const normalize = (value: string) => value.replace(/\r\n/g, '\n')
+  if (normalize(parsed.content) !== normalize(expected)) {
+    return { status: 'fail', reason: 'content-mismatch' }
+  }
+  return { status: 'pass', value: `written ${parsed.content.length} chars` }
 }
 
 /**
@@ -400,6 +434,46 @@ function matchesNotepadClear(instruction: string): boolean {
   return NOTEPAD_CLEAR_RE.test(text)
 }
 
+const NOTEPAD_WRITE_VERB = '(?:写上|写下|写入|写|输入|打入|改成|改为|替换为|替换成|覆盖为|覆盖成|设为|设置为)'
+// 只接受显式槽位：引号内文本，或动词后的冒号正文；未给正文（如「写了什么」）不绑定。
+const NOTEPAD_WRITE_QUOTED_RE = new RegExp(
+  `${NOTEPAD_WRITE_VERB}\\s*(?:一段)?(?:文字|内容|文本)?\\s*[：:]?\\s*[「『“"']([^」』”"']+)[」』”"']`,
+)
+const NOTEPAD_WRITE_COLON_RE = new RegExp(
+  `${NOTEPAD_WRITE_VERB}\\s*(?:一段)?(?:文字|内容|文本)?\\s*[：:]\\s*([^\\r\\n]+?)\\s*$`,
+)
+// 追加/恢复/设置类语义不属于「替换写入」：要求显式开头替换，避免误覆盖原文档。
+const NOTEPAD_WRITE_EXCLUDE_RE = /追加|添加|加上|补上|末尾|结尾|最后|后面|恢复|撤销|历史|记录|最近文件|设置|字体|字号|颜色|主题|保存|路径|快捷键|菜单/
+const NOTEPAD_WRITE_NEGATION_RE = /(?:不要|别|不用|禁止|勿)[^，。；,;.\n]*(?:写上|写下|写入|写|输入|打入|改成|改为|替换为|替换成|覆盖为|覆盖成|设为|设置为)/
+
+/**
+ * 提取记事本显式写入文本槽位（仅引号内或冒号后正文）：
+ * 未给正文、追加/末尾语义、控制指令（清空等）、知识问法一律返回 undefined，避免误写。
+ */
+export function extractNotepadWriteText(instruction: string): string | undefined {
+  const text = (instruction ?? '').trim()
+  if (!text || !NOTEPAD_RE.test(text) || isKnowledgeQuestion(text)) return undefined
+  // 排除判定只看命令部分（去掉引号内/冒号后的正文），避免用户要写入的文本本身含「记录/清空」被误杀。
+  const commandOnly = text
+    .replace(/[「『“"']([^」』”"']+)[」』”"']/g, ' ')
+    .replace(/[：:]\s*[^\r\n]+$/, ' ')
+  if (NOTEPAD_WRITE_NEGATION_RE.test(commandOnly)) return undefined
+  if (isWindowCliControlInstruction(commandOnly)) return undefined
+  if (NOTEPAD_CLEAR_RE.test(commandOnly) && !NOTEPAD_CLEAR_NEGATION_RE.test(commandOnly)) return undefined
+  if (NOTEPAD_WRITE_EXCLUDE_RE.test(commandOnly)) return undefined
+  const quoted = NOTEPAD_WRITE_QUOTED_RE.exec(text)?.[1]?.trim()
+  const colon = quoted ? undefined : NOTEPAD_WRITE_COLON_RE.exec(text)?.[1]?.trim()
+  const payload = quoted || colon
+  if (!payload || /<[A-Za-z_][\w]*>/.test(payload)) return undefined
+  if (payload.length > 2000) return undefined
+  return payload
+}
+
+/** 记事本替换写入：仅在指令给出显式文本槽位且非追加/清空语义时绑定。 */
+function matchesNotepadWrite(instruction: string): boolean {
+  return Boolean(extractNotepadWriteText(instruction))
+}
+
 const DIRECT_LESSON_READ_EXCLUDE_RE = /历史|内存|缓存|版本|快捷键|字体|字号|主题|颜色|编码|路径|行号|按钮|按键|扩展|插件|书签|下载|刷新率|刷新频率|恢复|撤销|找回|占用|磁盘|窗口(?:是否|有没有)?(?:标题|大小|位置|坐标|尺寸|分辨率|句柄|进程|置顶|最大化|最小化|激活|前台)|标题栏|字数|字符数|多少字|几行|行数|段落数|设置(?:里|中|内|页|菜单|面板|选项)|配置(?:里|中|内|页|菜单|面板|选项)|浏览记录|访问记录|搜索记录|最近文件/
 
 /**
@@ -479,6 +553,19 @@ export const NOTEPAD_CLEAR_SKILL: DeterministicSkill = {
   verify: verifyNotepadClearReceipt,
 }
 
+export const NOTEPAD_WRITE_SKILL: DeterministicSkill = {
+  id: 'notepad.write-text',
+  version: 1,
+  appId: NOTEPAD_APP_ID,
+  adapter: 'notepad-document-v1',
+  command: 'input-text',
+  risk: 'write',
+  requires: ['uniqueDocumentControl', 'editableDocumentValue', 'explicitTextSlot', 'postWriteReadback'],
+  expected: 'documentValueEqualsExplicitText',
+  matches: matchesNotepadWrite,
+  verify: verifyNotepadWriteReceipt,
+}
+
 export const CHROME_NEW_TAB_SKILL: DeterministicSkill = {
   id: 'chrome.new-tab',
   version: 1,
@@ -526,6 +613,7 @@ export const DETERMINISTIC_SKILLS: DeterministicSkill[] = [
   CHROME_RELOAD_SKILL,
   CHROME_NEW_TAB_SKILL,
   NOTEPAD_READ_SKILL,
+  NOTEPAD_WRITE_SKILL,
   NOTEPAD_CLEAR_SKILL,
 ]
 
@@ -618,7 +706,7 @@ export function evaluateSkillShadow(input: ShadowSkillInput): SkillShadowRecord 
   const verifyResult: SkillVerifyResult = !executedPredicted
     ? { status: 'unknown', reason: 'prediction-not-executed' }
     : receiptObs && receiptObs.text
-      ? skill.verify(receiptObs.text)
+      ? skill.verify(receiptObs.text, { instruction: input.instruction })
       : { status: 'unknown', reason: 'no-receipt' }
   const decision = prediction.decision
   return {
