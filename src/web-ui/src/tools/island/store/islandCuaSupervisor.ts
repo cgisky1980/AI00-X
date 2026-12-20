@@ -166,6 +166,8 @@ export interface SupervisorUpdate {
   demoted: string[]
   /** 本轮达到重复失败阈值（count=3）的教学缺口 key。 */
   urgentGaps: string[]
+  /** 零生成直达成功后已补齐并从教学队列移除的覆盖缺口 key。 */
+  clearedGaps: string[]
 }
 
 /** 影子晋级阈值：样本足够、零误绑定、零证据缺口、零决策弃权/分歧、独立验证通过率达标才进入 ready。 */
@@ -412,6 +414,20 @@ export function applySupervisorRun(
     }, input.taskId)
   }
 
+  // 教学缺口收敛：零生成直达成功说明该应用/动作已具备直达能力，移除对应覆盖缺口，
+  // 避免已补齐的能力仍留在教学队列/任务书提示里反复催促（失败缺口保留，由修补与版本治理处理）。
+  const clearedGaps: string[] = []
+  const successApp = input.appId?.trim()
+  const successAction = input.action?.trim()
+  if (input.outcome === 'verified' && input.zeroGeneration && successApp && successAction) {
+    for (const [key, gap] of Object.entries(state.teaching)) {
+      if (gap.appId === successApp && gap.action === successAction && gap.failureStage === 'coverage-gap') {
+        delete state.teaching[key]
+        clearedGaps.push(key)
+      }
+    }
+  }
+
   const promoted: string[] = []
   const paused: string[] = []
   const demoted: string[] = []
@@ -480,7 +496,7 @@ export function applySupervisorRun(
     }
     state.skills[key] = skill
   }
-  return { state, promoted, paused, demoted, urgentGaps }
+  return { state, promoted, paused, demoted, urgentGaps, clearedGaps }
 }
 
 /**
@@ -517,7 +533,7 @@ export function markSkillAdapterFailure(
     },
     updatedAt: now,
   }
-  return { state, promoted: [], paused: [], demoted: [key], urgentGaps: [] }
+  return { state, promoted: [], paused: [], demoted: [key], urgentGaps: [], clearedGaps: [] }
 }
 
 /** 持久化记录一次原生直达适配器失败（退回 shadow）并返回可用于遥测的 supervisor 更新。 */
@@ -598,6 +614,7 @@ export function summarizeSupervisor(state: SupervisorState): SupervisorTelemetry
 /** 是否值得发一条 supervisor 遥测（阶段变化、教学缺口达到重复阈值，或每 20 轮汇总一次）。 */
 export function shouldEmitSupervisorTelemetry(update: SupervisorUpdate): boolean {
   if (update.promoted.length || update.paused.length || update.demoted.length || update.urgentGaps.length) return true
+  if (update.clearedGaps.length) return true
   return update.state.totals.runs > 0 && update.state.totals.runs % 20 === 0
 }
 
@@ -611,6 +628,7 @@ export function supervisorTelemetryPayload(update: SupervisorUpdate): Record<str
     paused: update.paused,
     demoted: update.demoted,
     urgentGaps: update.urgentGaps,
+    clearedGaps: update.clearedGaps,
   }
 }
 

@@ -690,9 +690,9 @@ describe('产品内自我优化监督器', () => {
       distinctTasks: 2,
     })
     expect(actionableTeachingGaps(state, 'chrome', 3, 100)).toHaveLength(1)
-    // 零生成直达的成功任务不算覆盖缺口；失败任务仍按失败阶段记录。
+    // 零生成直达的成功任务不计覆盖缺口，并收敛同应用/动作已补齐的覆盖缺口；失败任务仍按失败阶段记录。
     run({ ...missed(4, 'task-c'), zeroGeneration: true, prediction: { outcome: 'predicted', reason: 'deterministic-direct' } })
-    expect(Object.values(state!.teaching)).toHaveLength(1)
+    expect(Object.values(state!.teaching)).toHaveLength(0)
     run({
       outcome: 'unverified',
       evidenceKind: 'none',
@@ -702,7 +702,7 @@ describe('产品内自我优化监督器', () => {
       action: 'read',
       at: 5,
     })
-    expect(Object.keys(state!.teaching)).toHaveLength(2)
+    expect(Object.keys(state!.teaching)).toEqual(['notepad|read|verify-unverified|timeout'])
   })
 
   it('主动教学提示：高频覆盖缺口/重复失败按应用注入任务书，单次探索与拒批不注入', () => {
@@ -782,6 +782,102 @@ describe('产品内自我优化监督器', () => {
     const pausedState = noteTeachingAttempt(noteTeachingAttempt(state!, gapKey, 70), gapKey, 71)
     expect(buildTeachingBriefHint(pausedState, 'notepad', 72)).toBeUndefined()
     expect(buildTeachingBriefHint(pausedState, 'notepad', 72 + 86_400_000 + 1)).toBeDefined()
+  })
+
+  it('零生成直达成功后收敛对应覆盖缺口并进入遥测，失败缺口与其他应用保持不变', () => {
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      const update = applySupervisorRun(state, input)
+      state = update.state
+      return update
+    }
+    const miss = (at: number, taskId: string, appId: string, action: string, reason = 'not-predicted'): SupervisorRunInput => ({
+      outcome: 'verified',
+      evidenceKind: 'local-model-verify',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      appId,
+      action,
+      prediction: { outcome: 'unsupported', reason },
+      taskId,
+      at,
+    })
+    for (const taskId of ['t1', 't2']) run(miss(1, taskId, 'chrome', 'control'))
+    for (const taskId of ['t3', 't4']) run(miss(2, taskId, 'chrome', 'read'))
+    for (const taskId of ['t5', 't6']) {
+      run({
+        outcome: 'unverified',
+        evidenceKind: 'none',
+        failureStage: 'verify-rejected',
+        reason: 'mismatch',
+        appId: 'notepad',
+        action: 'read',
+        taskId,
+        at: 3,
+      })
+    }
+    expect(Object.keys(state!.teaching)).toHaveLength(3)
+    // 零生成直达成功补齐 chrome/control：只移除对应 coverage-gap，其它应用与失败缺口/其它动作保留。
+    const cleared = run({
+      outcome: 'verified',
+      evidenceKind: 'teacher-contract-receipt',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      zeroGeneration: true,
+      appId: 'chrome',
+      action: 'control',
+      prediction: { outcome: 'predicted', reason: 'declarative-skill-direct' },
+      taskId: 't7',
+      at: 4,
+    })
+    expect(cleared.clearedGaps).toEqual(['chrome|control|coverage-gap|not-predicted'])
+    expect(Object.keys(state!.teaching).sort()).toEqual([
+      'chrome|read|coverage-gap|not-predicted',
+      'notepad|read|verify-rejected|mismatch',
+    ])
+    expect(shouldEmitSupervisorTelemetry(cleared)).toBe(true)
+    expect(supervisorTelemetryPayload(cleared)).toMatchObject({
+      clearedGaps: ['chrome|control|coverage-gap|not-predicted'],
+    })
+    // 非零生成成功不收敛（模型完成不代表直达能力已补齐）；缺动作也不盲清。
+    const modelDone = run({
+      outcome: 'verified',
+      evidenceKind: 'local-model-verify',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      appId: 'chrome',
+      action: 'read',
+      taskId: 't8',
+      at: 5,
+    })
+    expect(modelDone.clearedGaps).toEqual([])
+    expect(state!.teaching['chrome|read|coverage-gap|not-predicted']).toBeDefined()
+    const noAction = run({
+      outcome: 'verified',
+      evidenceKind: 'teacher-contract-receipt',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      zeroGeneration: true,
+      appId: 'chrome',
+      taskId: 't9',
+      at: 6,
+    })
+    expect(noAction.clearedGaps).toEqual([])
+    expect(state!.teaching['chrome|read|coverage-gap|not-predicted']).toBeDefined()
+    // 零生成成功补齐 chrome/read 后对应覆盖缺口消失；之前的失败缺口依旧保留。
+    const clearedRead = run({
+      outcome: 'verified',
+      evidenceKind: 'teacher-contract-receipt',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      zeroGeneration: true,
+      appId: 'chrome',
+      action: 'read',
+      taskId: 't10',
+      at: 7,
+    })
+    expect(clearedRead.clearedGaps).toEqual(['chrome|read|coverage-gap|not-predicted'])
+    expect(Object.keys(state!.teaching)).toEqual(['notepad|read|verify-rejected|mismatch'])
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
