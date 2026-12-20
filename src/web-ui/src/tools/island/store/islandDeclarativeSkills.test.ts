@@ -186,6 +186,44 @@ describe('声明式技能契约：从教师卡自动编译', () => {
     }
   })
 
+  it('组合技能来源步骤教师卡失败同步暂停组合，单步命中不虚假晋升整条组合', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const compApp = {
+        id: 'app',
+        commands: [
+          { name: 'write-cmd', risk: 'write' as const, usage: 'write-cmd', description: '写' },
+          { name: 'read-cmd', risk: 'read' as const, usage: 'read-cmd', description: '读' },
+        ],
+      }
+      const compiled = compileDeclarativeCompositionFromSteps({
+        appId: 'app',
+        instruction: '执行写入并读取结果',
+        sourceLessonId: 'app|write-cmd+app|read-cmd',
+        steps: [{ command: 'write-cmd', args: {} }, { command: 'read-cmd', args: {} }],
+      }, compApp, 100).skill as DeclarativeSkill
+      const ready: DeclarativeSkill = { ...compiled, stage: 'ready', runs: 2, independentPass: 2, consecutivePass: 2 }
+      writeDeclarativeSkills([ready])
+      // 单步教师卡命中（正向）不晋升/不改变组合独立记录。
+      expect(recordDeclarativeOutcomeForSourceLesson('app|read-cmd|chat|', true, 110)).toBe(0)
+      expect(readDeclarativeSkills()[0]).toMatchObject({ stage: 'ready', runs: 2 })
+      // 任一步骤课程复写失败 → 暂停整条派生组合，记录失败原因。
+      expect(recordDeclarativeOutcomeForSourceLesson('app|read-cmd|chat|', false, 120, 'student-reuse-failed')).toBe(1)
+      const paused = readDeclarativeSkills()[0]
+      expect(paused).toMatchObject({ stage: 'paused', lastFailReason: 'student-reuse-failed', consecutivePass: 0 })
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
+
   it('教师卡脚本版本过期时拒绝编译为新版本契约，同版本与缺版本保持兼容', () => {
     const versioned = (version?: number) => ({ ...app, ...(typeof version === 'number' ? { version } : {}) })
     expect(compileDeclarativeSkillFromLesson({ ...lesson, appVersion: 1 }, versioned(2)).rejected).toBe('stale-lesson-version')

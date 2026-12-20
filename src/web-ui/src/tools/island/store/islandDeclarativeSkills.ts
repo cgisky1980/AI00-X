@@ -1149,12 +1149,20 @@ export function recordDeclarativeOutcomeForSourceLesson(
 ): number {
   if (!sourceLessonId) return 0
   const skills = readDeclarativeSkills()
+  // 组合技能 sourceLessonId 为各步「app|command」以 + 连接；单个步骤课程失败时同步暂停派生组合，
+  // 避免某一步教师卡复用失败后整条组合仍按 ready 直达；正向命中只回写直接来源契约（不凭单步成功晋升整条组合）。
+  const lessonParts = sourceLessonId.split('|')
+  const componentKey = lessonParts.length >= 2 ? `${lessonParts[0]}|${lessonParts[1]}` : ''
   let updated = 0
   for (let i = 0; i < skills.length; i += 1) {
-    if (skills[i].sourceLessonId !== sourceLessonId) continue
+    const exact = skills[i].sourceLessonId === sourceLessonId
+    const componentFailure = !exact && !verified && Boolean(componentKey)
+      && isCompositeDeclarativeSkill(skills[i])
+      && skills[i].sourceLessonId.split('+').includes(componentKey)
+    if (!exact && !componentFailure) continue
     // 迁移副本只能在目标应用经自身执行独立验收晋级；源应用教师卡命中不得回写迁移副本，避免跨应用虚假通过。
     if (skills[i].origin === 'transfer') continue
-    skills[i] = applyDeclarativeOutcome(skills[i], verified, now, reason, options)
+    skills[i] = applyDeclarativeOutcome(skills[i], componentFailure ? false : verified, now, reason, options)
     updated += 1
   }
   if (updated) writeDeclarativeSkills(skills)
