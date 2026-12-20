@@ -5,6 +5,7 @@ import {
   applySupervisorRun,
   createSupervisorState,
   noteTeachingAttempt,
+  markSkillAdapterFailure,
   recordRepairOutcome,
   shouldEmitSupervisorTelemetry,
   skillKey,
@@ -549,6 +550,35 @@ describe('产品内自我优化监督器', () => {
     run({ outcome: 'unsupported', reason: 'no-app-skills' }, 6)
     run({ outcome: 'predicted', reason: 'unique-rule-match', missed: true }, 7)
     expect(state.totals.predictions).toEqual({ predicted: 2, abstained: 1, unsupported: 1, missed: 1 })
+  })
+
+  it('原生直达适配器失败：ready 退回 shadow 并计独立未知，需重新累计通过率才可再晋级', () => {
+    const key = skillKey('calculator.read-current-value', 1)
+    const promoted = applyMany(SKILL_PROMOTION_GATE.minWouldBind, i => shadowPass(i + 1))
+    expect(promoted.state.skills[key]?.stage).toBe('ready')
+    const failed = markSkillAdapterFailure(promoted.state, 'calculator.read-current-value', 1, 100)
+    expect(failed).toBeDefined()
+    expect(failed!.demoted).toEqual([key])
+    expect(failed!.state.skills[key]).toMatchObject({
+      stage: 'shadow',
+      demotedAt: 100,
+      runs: 6,
+      wouldBind: 6,
+      independentPass: 5,
+      independentUnknown: 1,
+    })
+    // 5/6=0.833 <0.9：一条通过不足以立刻重新晋级（3 条通过仍 8/9<0.9），第 4 条 9/10=0.9 才可行。
+    let state = failed!.state
+    let last = failed!
+    for (let i = 0; i < 3; i += 1) {
+      last = applySupervisorRun(state, shadowPass(101 + i))
+      state = last.state
+      expect(last.promoted).toEqual([])
+      expect(state.skills[key]?.stage).toBe('shadow')
+    }
+    last = applySupervisorRun(state, shadowPass(104))
+    expect(last.promoted).toEqual([key])
+    expect(last.state.skills[key]?.stage).toBe('ready')
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

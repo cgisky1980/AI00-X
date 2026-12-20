@@ -415,6 +415,51 @@ export function applySupervisorRun(
   return { state, promoted, paused, demoted, urgentGaps }
 }
 
+/**
+ * 原生直达适配器结构失配/核验失败时的自愈（纯函数）：已 ready 技能立即退回 shadow，
+ * 并记一次 wouldBind + independentUnknown，使通过率跌破门槛、不会下一次通过就立刻重新晋级；
+ * 需累计足够新通过样本后按原门槛重新晋级（结构不符的适配器先停用，交回教师/会话链路）。
+ */
+export function markSkillAdapterFailure(
+  previous: SupervisorState | undefined,
+  skillId: string,
+  skillVersion: number,
+  now = Date.now(),
+): SupervisorUpdate | undefined {
+  if (!previous || previous.version !== SUPERVISOR_VERSION) return undefined
+  const key = skillKey(skillId, skillVersion)
+  const skill = previous.skills[key]
+  if (!skill || skill.stage !== 'ready') return undefined
+  const state: SupervisorState = {
+    ...previous,
+    skills: {
+      ...previous.skills,
+      [key]: {
+        ...skill,
+        stage: 'shadow',
+        demotedAt: now,
+        runs: skill.runs + 1,
+        wouldBind: skill.wouldBind + 1,
+        independentUnknown: skill.independentUnknown + 1,
+        lastRunAt: now,
+      },
+    },
+    updatedAt: now,
+  }
+  return { state, promoted: [], paused: [], demoted: [key], urgentGaps: [] }
+}
+
+/** 持久化记录一次原生直达适配器失败（退回 shadow）并返回可用于遥测的 supervisor 更新。 */
+export function recordSkillAdapterFailure(
+  skillId: string,
+  skillVersion: number,
+  now = Date.now(),
+): SupervisorUpdate | undefined {
+  const update = markSkillAdapterFailure(readSupervisorState(), skillId, skillVersion, now)
+  if (update) writeSupervisorState(update.state)
+  return update
+}
+
 export interface SupervisorTelemetrySummary {
   totals: EvidenceSupervisorTotals
   skills: Record<string, {

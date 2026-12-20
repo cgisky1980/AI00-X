@@ -50,7 +50,8 @@ import {
 } from './islandCuaSkills'
 import {
   actionableTeachingGaps, applySupervisorRun, markRepairOutcome, markTeachingAttempt, readSupervisorState,
-  shouldEmitSupervisorTelemetry, skillKey, supervisorTelemetryPayload, writeSupervisorState, type SupervisorRunInput,
+  recordSkillAdapterFailure, shouldEmitSupervisorTelemetry, skillKey, supervisorTelemetryPayload, writeSupervisorState,
+  type SupervisorRunInput,
 } from './islandCuaSupervisor'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -4912,6 +4913,18 @@ function finishDirectSkill(ticketId: string, ticket: Ticket, skill: Deterministi
   narrate(spoken, { interrupt: true })
 }
 
+/** 原生直达适配器失配/核验失败：已 ready 技能退回 shadow 并发 supervisor 摘要，交回教师/会话链路重新累计。 */
+function demoteDirectSkillAdapter(skill: DeterministicSkill, reason: string) {
+  try {
+    const update = recordSkillAdapterFailure(skill.id, skill.version)
+    if (!update) return
+    log.warn(`cua direct skill adapter failure: ${skill.id}@${skill.version} reason=${reason} -> demoted shadow`)
+    if (shouldEmitSupervisorTelemetry(update)) emitTelemetry(supervisorTelemetryPayload(update))
+  } catch {
+    // 监督器失败不阻断回退。
+  }
+}
+
 async function runDirectCalculatorRead(
   ticketId: string,
   ticket: Ticket,
@@ -4923,14 +4936,22 @@ async function runDirectCalculatorRead(
   if (skill.id !== CALCULATOR_READ_SKILL.id || skill.risk !== 'read') return false
   try {
     const startedAt = Date.now()
-    const receipt = await invoke<string>('island_direct_calculator_read', {
-      windowId: context.windowId,
-      windowTitle: context.title,
-    })
+    let receipt: string
+    try {
+      receipt = await invoke<string>('island_direct_calculator_read', {
+        windowId: context.windowId,
+        windowTitle: context.title,
+      })
+    } catch (error) {
+      log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} native failed, fallback to session: ${String(error)}`)
+      demoteDirectSkillAdapter(skill, 'native-error')
+      return false
+    }
     const elapsedMs = Math.max(0, Date.now() - startedAt)
     const verdict = skill.verify(receipt)
     if (verdict.status !== 'pass' || !verdict.value) {
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
+      demoteDirectSkillAdapter(skill, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
       return false
     }
     const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
@@ -4980,11 +5001,19 @@ async function runDirectChromeInspect(
   if (skill.id !== CHROME_INSPECT_SKILL.id || skill.risk !== 'read') return false
   try {
     const startedAt = Date.now()
-    const receipt = await invoke<string>('island_direct_chrome_inspect', { windowId: context.windowId })
+    let receipt: string
+    try {
+      receipt = await invoke<string>('island_direct_chrome_inspect', { windowId: context.windowId })
+    } catch (error) {
+      log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} native failed, fallback to session: ${String(error)}`)
+      demoteDirectSkillAdapter(skill, 'native-error')
+      return false
+    }
     const elapsedMs = Math.max(0, Date.now() - startedAt)
     const verdict = skill.verify(receipt)
     if (verdict.status !== 'pass' || !verdict.value) {
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
+      demoteDirectSkillAdapter(skill, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
       return false
     }
     const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
@@ -5035,14 +5064,22 @@ async function runDirectNotepadRead(
   if (skill.id !== NOTEPAD_READ_SKILL.id || skill.risk !== 'read') return false
   try {
     const startedAt = Date.now()
-    const receipt = await invoke<string>('island_direct_notepad_read', {
-      windowId: context.windowId,
-      windowTitle: context.title,
-    })
+    let receipt: string
+    try {
+      receipt = await invoke<string>('island_direct_notepad_read', {
+        windowId: context.windowId,
+        windowTitle: context.title,
+      })
+    } catch (error) {
+      log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} native failed, fallback to session: ${String(error)}`)
+      demoteDirectSkillAdapter(skill, 'native-error')
+      return false
+    }
     const elapsedMs = Math.max(0, Date.now() - startedAt)
     const verdict = skill.verify(receipt)
     if (verdict.status !== 'pass') {
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
+      demoteDirectSkillAdapter(skill, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
       return false
     }
     const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
