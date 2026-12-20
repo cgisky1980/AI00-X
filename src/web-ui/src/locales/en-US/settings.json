@@ -306,6 +306,7 @@
       "transferredFrom": "transferred from {{app}}",
       "composition": "{{count}}-step composition",
       "slots": "{{count}} parameter slots",
+      "slotTemplate": "template: {{template}}",
       "capability": "Capability summary",
       "capabilityStats": "Total {{total}} · ready {{ready}} / shadow {{shadow}} / paused {{paused}} · transfer {{transfer}} · composite {{composite}} · parameterized {{parameterized}} · independent pass {{rate}}%",
       "firstReuse": "First-teaching reuse",

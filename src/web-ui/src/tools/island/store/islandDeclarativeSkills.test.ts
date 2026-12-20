@@ -1157,14 +1157,31 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
       }
       const missingTemplate = { ...good, id: 'declarative:slotapp:recent-items:broken2', slotTemplate: undefined }
       const badType = { ...good, id: 'declarative:slotapp:recent-items:broken3', slots: { limit: 'regex' } }
-      writeDeclarativeSkills([good, brokenSlot as unknown as DeclarativeSkill, missingTemplate, badType as unknown as DeclarativeSkill])
+      // 损坏的组合技能即使带槽位也不得保留槽位层（槽位仅允许只读单步技能）。
+      const brokenComposite = {
+        ...good,
+        id: 'declarative:composite:slotapp:broken4',
+        command: 'recent-items+recent-items',
+        verifier: { id: 'composite-steps' },
+        steps: [
+          { command: 'recent-items', args: { limit: 3 }, risk: 'read', verifier: { id: 'teacher-read-contract' } },
+          { command: 'recent-items', args: { limit: 4 }, risk: 'read', verifier: { id: 'teacher-read-contract' } },
+        ],
+      }
+      writeDeclarativeSkills([
+        good,
+        brokenSlot as unknown as DeclarativeSkill,
+        missingTemplate,
+        badType as unknown as DeclarativeSkill,
+        brokenComposite as unknown as DeclarativeSkill,
+      ])
       const loaded = readDeclarativeSkills()
-      expect(loaded).toHaveLength(4)
+      expect(loaded).toHaveLength(5)
       expect(loaded.find(item => item.id === good.id)).toMatchObject({
         slots: { limit: 'number' },
         slotTemplate: '看看最近{limit}条条目',
       })
-      for (const id of ['broken1', 'broken2', 'broken3']) {
+      for (const id of ['broken1', 'broken2', 'broken3', 'broken4']) {
         const item = loaded.find(skill => skill.id.endsWith(id))!
         expect(item.slots, id).toBeUndefined()
         expect(item.slotTemplate, id).toBeUndefined()

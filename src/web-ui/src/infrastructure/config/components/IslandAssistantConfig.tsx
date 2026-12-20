@@ -1380,6 +1380,9 @@ export const IslandDiagnosticsPage: React.FC = () => {
                 {skill.lastFailReason
                   ? ` · ${t('islandDiagnostics.declarative.lastFailure', { reason: skill.lastFailReason })}`
                   : ''}
+                {skill.slotTemplate
+                  ? ` · ${t('islandDiagnostics.declarative.slotTemplate', { template: skill.slotTemplate })}`
+                  : ''}
               </span>
             </ConfigPageRow>
           ))}

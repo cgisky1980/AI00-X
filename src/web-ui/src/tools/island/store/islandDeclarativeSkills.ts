@@ -881,7 +881,9 @@ function normalizeStoredSkill(skill: DeclarativeSkill): DeclarativeSkill {
   const slots = skill.slots
   const template = typeof skill.slotTemplate === 'string' ? skill.slotTemplate.trim() : ''
   let validSlots: Record<string, DeclarativeSlotType> | undefined
-  if (skill.risk === 'read' && slots && typeof slots === 'object' && !Array.isArray(slots) && template) {
+  // 槽位只允许挂在只读单步技能上；损坏的组合/写控制技能带槽位时一律丢弃槽位层。
+  if (skill.risk === 'read' && !isCompositeDeclarativeSkill(next)
+    && slots && typeof slots === 'object' && !Array.isArray(slots) && template) {
     const candidate: Record<string, DeclarativeSlotType> = {}
     let valid = true
     for (const [key, value] of Object.entries(slots as Record<string, unknown>)) {
