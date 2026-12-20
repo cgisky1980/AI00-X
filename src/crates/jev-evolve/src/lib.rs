@@ -2266,6 +2266,73 @@ fn split_real_negatives(negatives: &[String]) -> (Vec<String>, Vec<String>) {
     (negatives[..split].to_vec(), negatives[split..].to_vec())
 }
 
+/// 语义/来源分组留出（方案 §5.2「先按来源和语义组去重，再切分」）：
+/// 按整组切分，同一 group 的样本不得同时出现在训练与留出；单个超过目标规模 n 的巨大历史组
+/// 不进入留出（保留在训练集），避免一个模板组占满评估集；无可用组时回退按行尾部切分。
+fn sample_group(row: &SampleRow) -> Option<&str> {
+    row.group
+        .as_deref()
+        .map(str::trim)
+        .filter(|group| !group.is_empty())
+}
+
+fn group_aware_holdout(merged: &[SampleRow], n: usize) -> (Vec<SampleRow>, Vec<SampleRow>) {
+    let len = merged.len();
+    if n == 0 || n >= len {
+        let split = len.saturating_sub(n);
+        return (merged[..split].to_vec(), merged[split..].to_vec());
+    }
+    let mut group_sizes: HashMap<&str, usize> = HashMap::new();
+    for row in merged {
+        if let Some(group) = sample_group(row) {
+            *group_sizes.entry(group).or_insert(0) += 1;
+        }
+    }
+    let mut selected_groups: HashSet<&str> = HashSet::new();
+    let mut selected_ungrouped: HashSet<usize> = HashSet::new();
+    let mut selected_rows = 0usize;
+    for (index, row) in merged.iter().enumerate().rev() {
+        if selected_rows >= n {
+            break;
+        }
+        match sample_group(row) {
+            Some(group) => {
+                if selected_groups.contains(group) {
+                    continue;
+                }
+                // 超过目标规模的大组不放进留出，避免单组挤占评估集。
+                if group_sizes.get(group).copied().unwrap_or(0) > n {
+                    continue;
+                }
+                selected_groups.insert(group);
+                selected_rows += group_sizes.get(group).copied().unwrap_or(1);
+            }
+            None => {
+                selected_ungrouped.insert(index);
+                selected_rows += 1;
+            }
+        }
+    }
+    if selected_rows == 0 {
+        let split = len - n;
+        return (merged[..split].to_vec(), merged[split..].to_vec());
+    }
+    let mut train = Vec::with_capacity(len);
+    let mut holdout = Vec::with_capacity(selected_rows);
+    for (index, row) in merged.iter().enumerate() {
+        let in_holdout = match sample_group(row) {
+            Some(group) => selected_groups.contains(group),
+            None => selected_ungrouped.contains(&index),
+        };
+        if in_holdout {
+            holdout.push(row.clone());
+        } else {
+            train.push(row.clone());
+        }
+    }
+    (train, holdout)
+}
+
 fn dedup_rows(rows: &[SampleRow]) -> Vec<SampleRow> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -2918,10 +2985,7 @@ fn auto_evolve(args: &Args) -> R<()> {
         None
     };
     let (holdout_rows, mut train_real): (Vec<SampleRow>, Vec<SampleRow>) = match holdout_n {
-        Some(n) => (
-            merged[merged.len() - n..].to_vec(),
-            merged[..merged.len() - n].to_vec(),
-        ),
+        Some(n) => group_aware_holdout(&merged, n),
         None => (Vec::new(), merged.clone()),
     };
     for row in &mut train_real {
@@ -3742,5 +3806,51 @@ mod tests {
             serde_json::from_slice(&fs::read(jev.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(active["model_version"], "test-r1");
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn group_aware_holdout_keeps_groups_intact_and_skips_huge_groups() {
+        let make = |text: &str, group: Option<&str>| SampleRow {
+            text: text.into(),
+            group: group.map(str::to_string),
+            ..Default::default()
+        };
+        let rows = vec![
+            make("1", Some("core")),
+            make("2", Some("core")),
+            make("3", Some("a")),
+            make("4", Some("a")),
+            make("5", Some("b")),
+            make("6", Some("huge")),
+            make("7", Some("huge")),
+            make("8", Some("huge")),
+        ];
+        let (train, holdout) = group_aware_holdout(&rows, 2);
+        // 从末尾按组累计：huge 组(3) 超过 n=2 跳过；选入 b(1)+a(2)，a 组整组进入留出。
+        assert_eq!(
+            holdout.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+            vec!["3", "4", "5"]
+        );
+        assert_eq!(
+            train.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+            vec!["1", "2", "6", "7", "8"]
+        );
+        // 无 group 的行按独立行从尾部选择。
+        let ungrouped = vec![make("u1", None), make("u2", None), make("u3", None)];
+        let (train2, holdout2) = group_aware_holdout(&ungrouped, 2);
+        assert_eq!(
+            holdout2.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+            vec!["u2", "u3"]
+        );
+        assert_eq!(train2.len(), 1);
+        // 全是超大组时回退按行切分，不返回空留出。
+        let huge = vec![
+            make("h1", Some("g")),
+            make("h2", Some("g")),
+            make("h3", Some("g")),
+        ];
+        let (train3, holdout3) = group_aware_holdout(&huge, 1);
+        assert_eq!(holdout3.len(), 1);
+        assert_eq!(train3.len(), 2);
     }
 }
