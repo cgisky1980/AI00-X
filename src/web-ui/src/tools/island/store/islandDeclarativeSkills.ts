@@ -29,8 +29,13 @@ export interface DeclarativeLessonSource {
   appVersion?: number
 }
 
-/** 编译/迁移所需的最小应用目录信息（版本用于绑定技能与窗口 CLI 脚本版本）。 */
-export type DeclarativeCatalogApp = Pick<WindowCliAppInfo, 'id' | 'commands'> & { version?: number }
+/** 编译/迁移所需的最小应用目录信息（版本与脚本摘要用于绑定技能与窗口 CLI 脚本内容）。 */
+export type DeclarativeCatalogApp = Pick<WindowCliAppInfo, 'id' | 'commands'> & { version?: number; scriptSha256?: string }
+
+function catalogDigest(app: Pick<DeclarativeCatalogApp, 'scriptSha256'>): string | undefined {
+  const digest = app.scriptSha256?.trim().toLowerCase()
+  return digest && /^[0-9a-f]{64}$/.test(digest) ? digest : undefined
+}
 
 export type DeclarativeVerifierId = 'teacher-read-contract' | 'pre-post-state-changed' | 'composite-steps'
 
@@ -121,6 +126,8 @@ export interface DeclarativeSkill {
   transferredFromAppId?: string
   /** 登记时窗口 CLI 脚本版本：与当前应用版本不一致时视为过期，不直接执行（交回会话重新教学）。 */
   appVersion?: number
+  /** 登记时窗口 CLI 脚本内容 SHA-256（方案 §2.1 绑定脚本摘要）：同版本号内容变化同样视为过期。 */
+  scriptSha256?: string
   /** 最近一次独立验收失败原因（失败暂停时用于诊断与重教定位；恢复成功后清除）。 */
   lastFailReason?: string
   lastFailAt?: number
@@ -574,6 +581,7 @@ export function compileDeclarativeSkillFromLesson(
       consecutivePass: 0,
       origin: 'lesson',
       ...(typeof app.version === 'number' ? { appVersion: app.version } : {}),
+      ...(catalogDigest(app) ? { scriptSha256: catalogDigest(app) } : {}),
       ...(lesson.sourceTaskId ? { sourceTaskId: lesson.sourceTaskId } : {}),
     },
   }
@@ -834,12 +842,21 @@ export function isTransferableDeclarativeSkill(
   return !Object.keys(source.args).some(key => APP_SPECIFIC_ARG_KEYS.has(key.toLowerCase()))
 }
 
-/** 技能绑定的窗口 CLI 脚本版本是否已过期：仅当技能与当前应用版本都为数字且不同。 */
+/**
+ * 技能绑定的窗口 CLI 脚本是否已过期：版本不同，或双方都有脚本摘要且内容不一致（同版本号脚本改写也能识别）；
+ * 任一侧缺版本/摘要保持兼容（不静默作废存量契约）。
+ */
 export function isDeclarativeVersionStale(
-  skill: Pick<DeclarativeSkill, 'appVersion'>,
+  skill: Pick<DeclarativeSkill, 'appVersion' | 'scriptSha256'>,
   appVersion?: number,
+  scriptSha256?: string,
 ): boolean {
-  return typeof skill.appVersion === 'number' && typeof appVersion === 'number' && skill.appVersion !== appVersion
+  if (typeof skill.appVersion === 'number' && typeof appVersion === 'number' && skill.appVersion !== appVersion) {
+    return true
+  }
+  const bound = skill.scriptSha256?.trim().toLowerCase()
+  const current = scriptSha256?.trim().toLowerCase()
+  return Boolean(bound && current && bound !== current)
 }
 
 /** 目标命令解析：内置只读 inspect 对任意窗口可用（即使专用应用清单未声明），其余命令须在目标应用目录登记。 */
@@ -914,6 +931,7 @@ export function transferDeclarativeSkillToApp(
     transferredFromAppId: source.appId,
     ...(source.sourceTaskId ? { sourceTaskId: source.sourceTaskId } : {}),
     ...(typeof targetApp.version === 'number' ? { appVersion: targetApp.version } : {}),
+    ...(catalogDigest(targetApp) ? { scriptSha256: catalogDigest(targetApp) } : {}),
   }
   // 参数槽位属于应用无关契约（方案 §6）：迁移副本保留槽位与模板，避免把源应用示范的静态参数
   // 带进目标应用后在换参数指令上执行旧参数；同族命令参数名一致由迁移资格（同命令/同风险）保证。
@@ -977,7 +995,11 @@ export function registerTransferredDeclarativeSkill(
   const targetVersion = typeof targetApp.version === 'number' ? targetApp.version : undefined
   const existing = skills.find(skill =>
     skill.transferredFrom === source.id && skillAppMatches(skill, targetApp.id))
-  if (existing && existing.appVersion === targetVersion && !isDeclarativeVerifierStale(existing)) return existing
+  const targetDigest = catalogDigest(targetApp)
+  const digestCompatible = !existing?.scriptSha256 || !targetDigest || existing.scriptSha256 === targetDigest
+  if (existing && existing.appVersion === targetVersion && digestCompatible && !isDeclarativeVerifierStale(existing)) {
+    return existing
+  }
   const { skill } = transferDeclarativeSkillToApp(source, targetApp, now)
   if (!skill) return undefined
   if (existing) skills[skills.indexOf(existing)] = skill
@@ -1244,8 +1266,10 @@ export function registerDeclarativeSkillFromLesson(
     const versionChanged = typeof skill.appVersion === 'number'
       && typeof previous.appVersion === 'number'
       && skill.appVersion !== previous.appVersion
+    // 同版本号下脚本内容摘要变化也视为新脚本，不得沿用旧脚本下的通过统计。
+    const scriptChanged = Boolean(previous.scriptSha256 && skill.scriptSha256 && previous.scriptSha256 !== skill.scriptSha256)
     // 验证器版本过期后重新登记：验证语义已变化，不得继承旧版本的可信度统计（方案 §2.1）。
-    const invalidated = versionChanged || isDeclarativeVerifierStale(previous)
+    const invalidated = versionChanged || scriptChanged || isDeclarativeVerifierStale(previous)
     saved = invalidated
       ? { ...skill, version: previous.version, createdAt: previous.createdAt }
       : {
@@ -1356,6 +1380,7 @@ export function compileDeclarativeCompositionFromSteps(
       consecutivePass: 0,
       origin: 'lesson',
       ...(typeof app.version === 'number' ? { appVersion: app.version } : {}),
+      ...(catalogDigest(app) ? { scriptSha256: catalogDigest(app) } : {}),
       ...(source.sourceTaskId ? { sourceTaskId: source.sourceTaskId } : {}),
     },
   }
@@ -1377,8 +1402,10 @@ export function registerDeclarativeCompositionFromSteps(
     const versionChanged = typeof skill.appVersion === 'number'
       && typeof previous.appVersion === 'number'
       && skill.appVersion !== previous.appVersion
-    // 与单步一致：脚本版本变化或旧契约验证器版本过期时重置生命周期与可信度统计。
-    const invalidated = versionChanged || isDeclarativeVerifierStale(previous)
+    // 同版本号下脚本内容摘要变化也视为新脚本，不得沿用旧脚本下的通过统计。
+    const scriptChanged = Boolean(previous.scriptSha256 && skill.scriptSha256 && previous.scriptSha256 !== skill.scriptSha256)
+    // 与单步一致：脚本版本/摘要变化或旧契约验证器版本过期时重置生命周期与可信度统计。
+    const invalidated = versionChanged || scriptChanged || isDeclarativeVerifierStale(previous)
     saved = invalidated
       ? { ...skill, version: previous.version, createdAt: previous.createdAt }
       : {

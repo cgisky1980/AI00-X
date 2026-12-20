@@ -1668,4 +1668,56 @@ describe('声明式技能同步合并保留观测字段', () => {
       else (globalThis as { localStorage?: unknown }).localStorage = previous
     }
   })
+
+  it('契约绑定脚本摘要：同版本号内容变化判定过期且重新登记不继承旧统计', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const digestA = 'a'.repeat(64)
+      const digestB = 'b'.repeat(64)
+      const appA = { ...app, version: 2, scriptSha256: digestA }
+      const compiled = compileDeclarativeSkillFromLesson(lesson, appA, 100).skill as DeclarativeSkill
+      expect(compiled.scriptSha256).toBe(digestA)
+      expect(isDeclarativeVersionStale(compiled, 2, digestA)).toBe(false)
+      // 同版本号但脚本摘要变化 → 判定过期
+      expect(isDeclarativeVersionStale(compiled, 2, digestB)).toBe(true)
+      // 任一侧缺摘要保持兼容（旧数据不静默作废）
+      expect(isDeclarativeVersionStale(compiled, 2)).toBe(false)
+      expect(isDeclarativeVersionStale({ ...compiled, scriptSha256: undefined }, 2, digestB)).toBe(false)
+      // 同版本号摘要变化重新登记：重置生命周期与可信度统计并绑定新摘要
+      const registered = registerDeclarativeSkillFromLesson(lesson, appA, 100) as DeclarativeSkill
+      recordDeclarativeSkillOutcome(registered.id, true, 110, undefined, { teach: true })
+      recordDeclarativeSkillOutcome(registered.id, true, 120)
+      expect(readDeclarativeSkills()[0]).toMatchObject({ stage: 'ready', runs: 2, scriptSha256: digestA })
+      const rebound = registerDeclarativeSkillFromLesson(lesson, { ...app, version: 2, scriptSha256: digestB }, 200) as DeclarativeSkill
+      expect(rebound).toMatchObject({ stage: 'shadow', runs: 0, independentPass: 0, scriptSha256: digestB })
+      // 组合也绑定脚本摘要并据此判过期
+      const compApp = {
+        id: 'combo-digest',
+        version: 3,
+        scriptSha256: digestA,
+        commands: [
+          { name: 'read-a', risk: 'read' as const, usage: 'read-a', description: '读' },
+          { name: 'write-b', risk: 'write' as const, usage: 'write-b', description: '写' },
+        ],
+      }
+      const comp = compileDeclarativeCompositionFromSteps({
+        appId: 'combo-digest',
+        instruction: '先读取再写入',
+        sourceLessonId: 'c-digest',
+        steps: [{ command: 'read-a' }, { command: 'write-b' }],
+      }, compApp, 100).skill as DeclarativeSkill
+      expect(comp.scriptSha256).toBe(digestA)
+      expect(isDeclarativeVersionStale(comp, 3, digestB)).toBe(true)
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
 })

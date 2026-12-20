@@ -151,6 +151,8 @@ export interface WindowCliAppInfo {
   processes: string[]
   windowClasses?: string[]
   version?: number
+  /** 窗口脚本内容 SHA-256（方案 §2.1 绑定脚本摘要）：契约/卡片用于识别同版本号下的脚本内容变化。 */
+  scriptSha256?: string
   verified?: boolean
   stats?: WindowCliStats
   commands: WindowCliCommandInfo[]
@@ -299,6 +301,7 @@ function mergeApps(base: WindowCliAppInfo | undefined, override: WindowCliAppInf
     processes,
     ...(windowClasses.length ? { windowClasses } : {}),
     ...(override.version !== undefined ? { version: override.version } : {}),
+    ...(override.scriptSha256 ? { scriptSha256: override.scriptSha256 } : {}),
     ...(override.verified !== undefined ? { verified: override.verified } : {}),
     ...(override.stats ? { stats: override.stats } : {}),
     commands: mergeCommands(base?.commands ?? [], override.commands ?? []),
@@ -372,6 +375,9 @@ export function syncWindowCliOverrides(apps: WindowCliAppInfo[]): void {
       processes,
       ...(windowClasses.length ? { windowClasses } : {}),
       ...(Number.isFinite(Number(app.version)) && Number(app.version) > 0 ? { version: Number(app.version) } : {}),
+      ...(typeof app.scriptSha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(app.scriptSha256.trim())
+        ? { scriptSha256: app.scriptSha256.trim().toLowerCase() }
+        : {}),
       ...(app.verified !== undefined ? { verified: app.verified === true } : {}),
       ...(stats ? { stats } : {}),
       commands,

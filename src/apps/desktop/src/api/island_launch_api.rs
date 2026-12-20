@@ -649,6 +649,9 @@ pub struct WindowCliAppInfo {
     pub window_classes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<u64>,
+    /// 窗口脚本内容摘要（方案 §2.1 绑定脚本摘要）：同版本号脚本内容变化也能识别过期。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script_sha256: Option<String>,
     pub verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stats: Option<WindowCliStats>,
@@ -772,6 +775,12 @@ pub async fn window_cli_list_apps() -> Result<Vec<WindowCliAppInfo>, String> {
         let version = value
             .pointer("/source/version")
             .and_then(|item| item.as_u64());
+        let script_sha256 = std::fs::read(entry.path().join("script.cjs"))
+            .ok()
+            .map(|bytes| {
+                use sha2::{Digest, Sha256};
+                hex::encode(Sha256::digest(&bytes))
+            });
         let verified = value
             .pointer("/source/verified")
             .and_then(|item| item.as_bool())
@@ -804,6 +813,7 @@ pub async fn window_cli_list_apps() -> Result<Vec<WindowCliAppInfo>, String> {
             processes,
             window_classes,
             version,
+            script_sha256,
             verified,
             stats,
             commands,
