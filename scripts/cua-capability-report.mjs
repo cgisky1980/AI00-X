@@ -388,25 +388,102 @@ function summarizeSkillLifecycle(snapshot, supervisor) {
   const declStages = { shadow: 0, ready: 0, paused: 0 }
   let transfer = 0
   let verifierStale = 0
+  const readyItems = []
+  const pausedItems = []
   for (const skill of declarative) {
     if (declStages[skill.stage] !== undefined) declStages[skill.stage] += 1
     if (skill.origin === 'transfer') transfer += 1
     const versions = [skill.verifier, ...(skill.steps ?? []).map(step => step.verifier)]
     if (versions.some(verifier => typeof verifier?.version === 'string' && verifier.version !== 'verifier-v1')) verifierStale += 1
+    const item = {
+      id: skill.id,
+      origin: skill.origin ?? 'lesson',
+      runs: skill.runs ?? 0,
+      pass: skill.independentPass ?? 0,
+      fail: skill.independentFail ?? 0,
+      consecutivePass: skill.consecutivePass ?? 0,
+      firstReuseOutcome: skill.firstReuseOutcome ?? null,
+      lastFailReason: typeof skill.lastFailReason === 'string' ? skill.lastFailReason : null,
+      lastFailAt: skill.lastFailAt ?? null,
+    }
+    if (skill.stage === 'ready') readyItems.push(item)
+    else if (skill.stage === 'paused') pausedItems.push(item)
   }
   const deterministic = supervisor?.skills ?? {}
   const detStages = { shadow: 0, ready: 0, paused: 0 }
   const readyIds = []
+  const pausedIds = []
   for (const skill of Object.values(deterministic)) {
     if (detStages[skill.stage] !== undefined) detStages[skill.stage] += 1
     if (skill.stage === 'ready') readyIds.push(`${skill.skillId}@${skill.skillVersion}`)
+    else if (skill.stage === 'paused') pausedIds.push(`${skill.skillId}@${skill.skillVersion}`)
   }
   const lessons = Array.isArray(snapshot?.teacherLessons?.lessons) ? snapshot.teacherLessons.lessons : []
   return {
-    declarative: { total: declarative.length, stages: declStages, transfer, verifierStale },
-    deterministic: { total: Object.keys(deterministic).length, stages: detStages, readyIds },
+    declarative: { total: declarative.length, stages: declStages, transfer, verifierStale, readyItems, pausedItems },
+    deterministic: { total: Object.keys(deterministic).length, stages: detStages, readyIds, pausedIds },
     teacherLessons: { total: lessons.length },
   }
+}
+
+function formatDeclarativeBrief(skill) {
+  const parts = [
+    skill.origin === 'transfer' ? '迁移' : '教师示范',
+    `独立运行 ${skill.runs}`,
+    `通过 ${skill.pass}`,
+    `失败 ${skill.fail}`,
+    `连续通过 ${skill.consecutivePass}`,
+  ]
+  if (skill.firstReuseOutcome) parts.push(`首次后续复用 ${skill.firstReuseOutcome}`)
+  if (skill.lastFailReason) {
+    const at = skill.lastFailAt ? ` @ ${new Date(skill.lastFailAt).toISOString()}` : ''
+    parts.push(`失败原因 ${skill.lastFailReason}${at}`)
+  }
+  return `${skill.id}（${parts.join('，')}）`
+}
+
+/**
+ * 按目标首条记录的本地自然日（UTC+8）分桶，保持与全量报表相同的目标级口径；
+ * 同一目标跨日不拆开，避免把一次任务的失败与最终通过分到两天。
+ */
+function dailySummaries(rows, limitDays = 14) {
+  const { summaries } = collectGoalMetrics(rows)
+  const dayMs = 8 * 3600_000
+  const dayOf = goal => {
+    const first = [...goal.records].sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')))[0]
+    const at = Date.parse(first?.at ?? '')
+    return Number.isFinite(at) ? new Date(at + dayMs).toISOString().slice(0, 10) : null
+  }
+  const groups = new Map()
+  for (const goal of summaries) {
+    const day = dayOf(goal)
+    if (!day) continue
+    if (!groups.has(day)) groups.set(day, [])
+    groups.get(day).push(goal)
+  }
+  return [...groups.keys()].sort().slice(-limitDays).map(day => {
+    const goals = groups.get(day) ?? []
+    const preCancels = goals.filter(goal => goal.preExecutionCancel).length
+    const evaluated = goals.filter(goal => !goal.preExecutionCancel)
+    const activeSamples = evaluated.filter(goal => goal.hasActive).map(goal => goal.activeMs)
+    const wc = evaluated.filter(goal => goal.learningAction === 'write' || goal.learningAction === 'control')
+    return {
+      day,
+      allGoals: goals.length,
+      preCancels,
+      N: evaluated.length,
+      success: evaluated.filter(goal => goal.verified).length,
+      zeroGeneration: evaluated.filter(goal => goal.zeroGeneration).length,
+      localIndependent: evaluated.filter(goal => goal.localIndependent).length,
+      remote: evaluated.filter(goal => goal.remote).length,
+      covered: evaluated.filter(goal => goal.covered).length,
+      wcTotal: wc.length,
+      wcFailed: wc.length - wc.filter(goal => goal.learningVerified).length,
+      activeSamples: activeSamples.length,
+      activeP50: nearestRankPercentile(activeSamples, 0.5),
+      activeP95: nearestRankPercentile(activeSamples, 0.95),
+    }
+  })
 }
 
 function formatSupervisorWindow(supervisor, snapshot) {
@@ -530,7 +607,20 @@ if (Number.isFinite(compareDays) && compareDays > 0) {
     lines.push(`| 写/控制独立验收失败率 | ${ratio(previous.wcFailed, previous.wcTotal)} | ${ratio(current.wcFailed, current.wcTotal)} | ${deltaPP(rateOf(current.wcFailed, current.wcTotal), rateOf(previous.wcFailed, previous.wcTotal))} |`)
     lines.push(`| 活跃耗时 P50 / P95 | P50 ${previous.activeP50 ?? '—'}ms / P95 ${previous.activeP95 ?? '—'}ms（样本 ${previous.activeSamples}/${previous.N}） | P50 ${current.activeP50 ?? '—'}ms / P95 ${current.activeP95 ?? '—'}ms（样本 ${current.activeSamples}/${current.N}） | P50 ${deltaMs(current.activeP50, previous.activeP50)} / P95 ${deltaMs(current.activeP95, previous.activeP95)} |`)
     lines.push('')
+    lines.push('> 样本提示：任一窗口 N < 10 时仅如实列示分子/分母，不据此判断趋势；需累积自然任务后再对比。')
+    lines.push('')
   }
+}
+const daily = dailySummaries(filteredRows)
+if (daily.length) {
+  lines.push('### 按自然日趋势（本地 UTC+8 日期，最近 14 个有运行的自然日；每个比例附分子/分母）')
+  lines.push('')
+  lines.push('| 日期 | N（原始/取消） | 端到端成功 | 零生成完成 | 本地独立 | 远端介入 | 技能覆盖 | 写/控制失败 | 活跃耗时 P50 / P95 |')
+  lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- |')
+  for (const day of daily) {
+    lines.push(`| ${day.day} | ${day.N}（${day.allGoals}/${day.preCancels}） | ${ratio(day.success, day.N)} | ${ratio(day.zeroGeneration, day.N)} | ${ratio(day.localIndependent, day.N)} | ${ratio(day.remote, day.N)} | ${ratio(day.covered, day.N)} | ${ratio(day.wcFailed, day.wcTotal)} | P50 ${day.activeP50 ?? '—'}ms / P95 ${day.activeP95 ?? '—'}ms（样本 ${day.activeSamples}/${day.N}） |`)
+  }
+  lines.push('')
 }
 lines.push('## 二、产品内监督器当前窗口（与全量遥测口径分开列示）')
 lines.push('')
@@ -543,7 +633,9 @@ const driftGuard = summarizeDriftGuard(supervisor)
 const rollbackGuard = supervisor?.rollbackGuard ?? null
 const autoInstallFrozen = Boolean(supervisor?.autoInstallFrozen?.version)
 lines.push(`- 声明式契约：共 ${lifecycle.declarative.total} 条（ready ${lifecycle.declarative.stages.ready} / shadow ${lifecycle.declarative.stages.shadow} / paused ${lifecycle.declarative.stages.paused}）；迁移副本 ${lifecycle.declarative.transfer}；验证器版本过期 ${lifecycle.declarative.verifierStale}`)
-lines.push(`- 确定性影子技能：共 ${lifecycle.deterministic.total} 个（ready ${lifecycle.deterministic.stages.ready} / shadow ${lifecycle.deterministic.stages.shadow} / paused ${lifecycle.deterministic.stages.paused}）${lifecycle.deterministic.readyIds.length ? `；已就绪：${lifecycle.deterministic.readyIds.join(', ')}` : ''}`)
+lines.push(`- 声明式自动晋级（ready，${lifecycle.declarative.readyItems.length} 条）：${lifecycle.declarative.readyItems.length ? lifecycle.declarative.readyItems.slice(0, 8).map(formatDeclarativeBrief).join('；') : '无'}`)
+lines.push(`- 声明式失败暂停（paused，${lifecycle.declarative.pausedItems.length} 条）：${lifecycle.declarative.pausedItems.length ? lifecycle.declarative.pausedItems.slice(0, 8).map(formatDeclarativeBrief).join('；') : '无'}`)
+lines.push(`- 确定性影子技能：共 ${lifecycle.deterministic.total} 个（ready ${lifecycle.deterministic.stages.ready} / shadow ${lifecycle.deterministic.stages.shadow} / paused ${lifecycle.deterministic.stages.paused}）${lifecycle.deterministic.readyIds.length ? `；已就绪：${lifecycle.deterministic.readyIds.join(', ')}` : ''}${lifecycle.deterministic.pausedIds.length ? `；已暂停：${lifecycle.deterministic.pausedIds.join(', ')}` : ''}`)
 lines.push(`- 教师示范卡：共 ${lifecycle.teacherLessons.total} 条（遥测首次后续复用 ${reuse.teacher.success}/${reuse.teacher.observed}，无后续观测 ${reuse.teacher.noFollowup}）`)
 lines.push(`- 版本漂移守护：${driftGuard.status}${driftGuard.activeVersion ? `（活动 ${driftGuard.activeVersion} / 基线 ${driftGuard.previousVersion ?? '—'}；活动 ${driftGuard.activeRuns} 条）` : ''}${driftGuard.triggers?.length ? `；触发 ${driftGuard.triggers.join('/')}` : ''}`)
 lines.push(`- 最近自动回退：${rollbackGuard ? `${rollbackGuard.version} → ${rollbackGuard.toVersion ?? '—'}（${rollbackGuard.status}，${rollbackGuard.at}）` : '无记录'}；自动晋级冻结：${autoInstallFrozen ? `是（起因 ${supervisor.autoInstallFrozen.version}）` : '否'}`)
