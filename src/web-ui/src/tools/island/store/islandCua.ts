@@ -3260,7 +3260,16 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     const evidence = verifyOutcome.kind === 'verified' ? verifyOutcome.summary : undefined
     // 已取得可核验证据时，忽略被本地收敛门拒绝的冗余工具调用残留错误（模型已改正并完成读取），
     // 避免「本地已验证却仍判失败并重复交远端接管」。
-    const staleRejection = Boolean(evidence && trace?.error && /the user rejected tool/i.test(trace.error))
+    // 但控制/写任务若所有非只读 window_cli 尝试都失败/被拒（只有 inspect 成功），拒绝不是冗余：
+    // 不能用只读回执把未完成的控制动作救成 verified（实测关闭标签页被拒后误记 verified）。
+    const taskInstruction = ticket.cua?.instruction ?? ticket.goal?.request ?? ''
+    const failedNonInspectCli = Boolean(trace?.callLog.some(item => item.tool === 'window_cli' && !item.ok
+      && Boolean(item.windowCliCommand?.trim()) && item.windowCliCommand?.trim() !== 'inspect'))
+    const succeededNonInspectCli = Boolean(trace?.callLog.some(item => item.tool === 'window_cli' && item.ok
+      && Boolean(item.windowCliCommand?.trim()) && item.windowCliCommand?.trim() !== 'inspect'))
+    const neverActedOnControl = (isWindowCliControlInstruction(taskInstruction) || inferWindowCliIntent(taskInstruction) === 'write')
+      && failedNonInspectCli && !succeededNonInspectCli
+    const staleRejection = Boolean(evidence && trace?.error && /the user rejected tool/i.test(trace.error) && !neverActedOnControl)
     const hardFailure = error || (staleRejection ? undefined : trace?.error) || trace?.timeouts.at(-1)
     if (trace) {
       trace.verifyMs = Math.round(performance.now() - verifyStarted)
