@@ -3365,8 +3365,10 @@ fn auto_evolve(args: &Args) -> R<()> {
         rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal)
     });
     let mut chosen = ranked[0].clone();
+    let mut selected_action_gate: Option<Value> = None;
     let baseline_rank = production_eval.as_ref().map(|v| real_rank(Some(v)));
     for candidate in &ranked {
+        let mut candidate_action_gate: Option<Value> = None;
         let gates_ok = candidate.report["gates"]
             .as_object()
             .map(|m| m.values().all(|v| v.as_bool().unwrap_or(false)))
@@ -3404,6 +3406,12 @@ fn auto_evolve(args: &Args) -> R<()> {
             if let Some(prod_eval) = production_eval.as_ref() {
                 let (action_blocking, action_observed) =
                     action_slice_regressions(real_metrics, prod_eval, ACTION_GATE_MIN_SAMPLES);
+                // 记录分层门禁观察/阻断明细到状态（诊断页可见），供复盘样本不足时的单动作差异。
+                candidate_action_gate = Some(json!({
+                    "candidate": &candidate.version,
+                    "blocking": &action_blocking,
+                    "observed": &action_observed,
+                }));
                 if !action_observed.is_empty() {
                     println!(
                         "auto observe per-action gaps (n < {ACTION_GATE_MIN_SAMPLES}, non-blocking): {}",
@@ -3447,6 +3455,7 @@ fn auto_evolve(args: &Args) -> R<()> {
                 );
             }
             chosen = candidate.clone();
+            selected_action_gate = candidate_action_gate.clone();
             if args.install {
                 match install_and_verify(
                     &candidate.dest,
@@ -3606,6 +3615,9 @@ fn auto_evolve(args: &Args) -> R<()> {
                 "chosen_version": version,
                 "candidates": candidates_map,
             });
+            if let Some(gate) = &selected_action_gate {
+                eval_obj["action_gate"] = gate.clone();
+            }
             if let Some(prod) = &production_eval {
                 eval_obj["production"] = json!({
                     "version": manifest["model_version"],

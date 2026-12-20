@@ -970,6 +970,11 @@ interface JevStatus {
       version?: string | null;
       real?: { task_acc90?: number | null; route_fpr90?: number | null } | null;
     } | null;
+    action_gate?: {
+      candidate?: string | null;
+      blocking?: string[] | null;
+      observed?: string[] | null;
+    } | null;
   } | null;
   error?: string | null;
 }
@@ -1456,6 +1461,19 @@ export const IslandDiagnosticsPage: React.FC = () => {
                 </span>
               </ConfigPageRow>
             ))
+          })()}
+          {jev?.real_eval?.chosen_version && (() => {
+            const observed = jev.real_eval?.action_gate?.observed ?? []
+            if (!observed.length) return null
+            return (
+              <ConfigPageRow label={t('islandDiagnostics.jev.realEvalActionGate')} align="center">
+                <span className="ai00-x-island-assistant-config__mono">
+                  {t('islandDiagnostics.jev.realEvalActionGateObserved', {
+                    items: observed.slice(0, 3).join('；'),
+                  })}
+                </span>
+              </ConfigPageRow>
+            )
           })()}
           {jev?.real_eval?.chosen_version && (() => {
             const chosenReal = jev.real_eval?.candidates?.[jev.real_eval.chosen_version]?.real
