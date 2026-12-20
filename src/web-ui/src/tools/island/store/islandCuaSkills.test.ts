@@ -25,6 +25,7 @@ import {
   decideSkillMatch,
   evaluateSkillShadow,
   isDirectLessonReadInstruction,
+  isNotepadAppendForApp,
   isNotepadAppendInstruction,
   predictSkillBinding,
 } from './islandCuaSkills'
@@ -976,5 +977,9 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
     expect(isNotepadAppendInstruction('在记事本末尾追加')).toBe(true)
     expect(predictSkillBinding({ instruction: '在记事本末尾追加', appId: 'notepad-type-last' }).skillId)
       .not.toBe(NOTEPAD_APPEND_SKILL.id)
+    // 追加安全路由只在目标进程确为记事本时生效，跨应用不误伤。
+    expect(isNotepadAppendForApp('在记事本末尾追加「明天开会」', ['Notepad.exe'])).toBe(true)
+    expect(isNotepadAppendForApp('在记事本末尾追加「明天开会」', ['chrome.exe'])).toBe(false)
+    expect(isNotepadAppendForApp('在记事本末尾追加「明天开会」', undefined)).toBe(false)
   })
 })

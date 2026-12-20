@@ -45,7 +45,8 @@ import {
 import {
   CALCULATOR_CLEAR_SKILL, CALCULATOR_READ_SKILL, CHROME_INSPECT_SKILL, CHROME_NEW_TAB_SKILL, CHROME_NEXT_TAB_SKILL,
   DETERMINISTIC_SKILLS, NOTEPAD_APPEND_SKILL, NOTEPAD_CLEAR_SKILL, NOTEPAD_READ_SKILL, NOTEPAD_WRITE_SKILL, evaluateSkillShadow,
-  extractNotepadAppendText, extractNotepadWriteText, isDirectLessonReadInstruction, isNotepadAppendInstruction, predictSkillBinding,
+  extractNotepadAppendText, extractNotepadWriteText, isDirectLessonReadInstruction, isNotepadAppendForApp,
+  isNotepadAppendInstruction, predictSkillBinding,
   type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
@@ -4065,8 +4066,7 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   const contextKeywords = extractIntentKeywords(context, 60)
   const hitKeyword = (pool: string[], token: string) =>
     pool.some(item => item === token || item.includes(token) || token.includes(item))
-  const notepadAppend = isNotepadAppendInstruction(instruction)
-    && app.processes.some(proc => /^notepad(?:\.exe)?$/i.test(proc))
+  const notepadAppend = isNotepadAppendForApp(instruction, app.processes)
   let best: { lesson: TeacherLesson; score: number } | undefined
   for (const lesson of lessons) {
     const spec = app.commands.find(item => item.name === lesson.command)
@@ -4282,7 +4282,7 @@ async function resolveIslandCuaModel(
         log.info(`cua backend routing -> remote (no-write-cli-command): ${target}`)
         return resolveIslandCuaRemoteModel()
       }
-      if (isNotepadAppendInstruction(instruction) && cliApp.processes.some(proc => /^notepad(?:\.exe)?$/i.test(proc))) {
+      if (isNotepadAppendForApp(instruction, cliApp.processes)) {
         log.info(`cua backend routing -> remote (notepad-append-unsupported): ${target}`)
         return resolveIslandCuaRemoteModel()
       }

@@ -533,6 +533,16 @@ export function isNotepadAppendInstruction(instruction: string): boolean {
   return NOTEPAD_APPEND_RE.test(text)
 }
 
+/** 窗口进程是否记事本（追加安全路由/教师课程跳过共用判定，纯函数可单测）。 */
+export function isNotepadAppProcesses(processes: readonly string[] | undefined): boolean {
+  return Boolean(processes?.some(proc => /^notepad(?:\.exe)?$/i.test(proc)))
+}
+
+/** 记事本追加任务（指令追加语义 + 目标进程为记事本）：未就绪时走远端安全路径，禁止套用替换写课程。 */
+export function isNotepadAppendForApp(instruction: string, processes: readonly string[] | undefined): boolean {
+  return isNotepadAppendInstruction(instruction) && isNotepadAppProcesses(processes)
+}
+
 /** 提取记事本追加的显式文本槽位（引号内/冒号后/唯一引号），缺槽位/占位符/超长返回 undefined。 */
 export function extractNotepadAppendText(instruction: string): string | undefined {
   if (!isNotepadAppendInstruction(instruction)) return undefined
