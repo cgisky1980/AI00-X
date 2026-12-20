@@ -57,7 +57,7 @@ import {
   supervisorTelemetryPayload, writeSupervisorState, type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
-  bindDeclarativeSlots, blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable,
+  bindDeclarativeCompositionSlots, bindDeclarativeSlots, blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable,
   isDeclarativeVersionStale, isParameterizedDeclarativeSkill, matchesDeclarativeSkill,
   predictDeclarativeComposition, predictDeclarativeSkill, readDeclarativeSkills,
   recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome, registerDeclarativeCompositionFromSteps,
@@ -6033,13 +6033,19 @@ async function tryDeclarativeCompositionSkill(
   const declarative = resolved.skill
   const migrated = resolved.migrated
   if (!Array.isArray(declarative.steps) || declarative.steps.length < 2) return false
-  const steps = declarative.steps
+  let steps = declarative.steps
   // 逐步复核目录：所有步骤命令仍在当前目录且风险一致，任一步不满足则不执行（交回会话/教师链路）。
   for (const step of steps) {
     const spec = cliApp.commands.find(command => command.name === step.command)
       ?? (step.command === 'inspect' ? GENERIC_INSPECT_COMMAND : undefined)
     const catalogRiskValue = spec?.risk === 'write' ? 'write' : spec?.risk === 'navigate' ? 'control' : 'read'
     if (!spec || catalogRiskValue !== step.risk) return false
+  }
+  // 组合只读步骤槽位绑定：按本轮指令提取参数覆盖只读步骤静态值；绑定失败不猜参数，交回会话重新教学。
+  if (isParameterizedDeclarativeSkill(declarative)) {
+    const binding = bindDeclarativeCompositionSlots(declarative, entry.instruction)
+    if (!binding) return false
+    steps = binding.steps
   }
   let compositeVerified = false
   const dynamicSkill: DeterministicSkill = {

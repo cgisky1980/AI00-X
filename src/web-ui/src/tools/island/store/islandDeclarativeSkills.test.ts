@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyDeclarativeOutcome,
+  bindDeclarativeCompositionSlots,
   bindDeclarativeSlots,
   blockedDeclarativeComposition,
   compileDeclarativeCompositionFromSteps,
@@ -1116,6 +1117,39 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
     })
   })
 
+  it('组合只读步骤槽位：教一次后按指令改写只读步骤参数，写步骤保持静态，模板不符不猜', () => {
+    const compApp = {
+      id: 'slotcomp',
+      commands: [
+        { name: 'recent-items', risk: 'read' as const, usage: 'recent-items [limit=3]', description: '列出最近条目' },
+        { name: 'search-item', risk: 'read' as const, usage: 'search-item <query>', description: '搜索条目' },
+        { name: 'toggle', risk: 'write' as const, usage: 'toggle <name>', description: '切换开关' },
+      ],
+    }
+    const compiled = compileDeclarativeCompositionFromSteps({
+      appId: 'slotcomp',
+      instruction: '打开开关并抓取最近3条条目',
+      sourceLessonId: 'slotcomp|toggle+recent-items',
+      steps: [
+        { command: 'toggle', args: { name: '飞行模式' } },
+        { command: 'recent-items', args: { limit: 3 } },
+      ],
+    }, compApp, 100).skill as DeclarativeSkill
+    expect(compiled.slots).toEqual({ s1_limit: 'number' })
+    expect(compiled.slotTemplate).toBe('打开开关并抓取最近{s1_limit}条条目')
+    expect(isParameterizedDeclarativeSkill(compiled)).toBe(true)
+    const ready = { ...compiled, stage: 'ready' as const, runs: 2, independentPass: 2, independentFail: 0, consecutivePass: 2 }
+    expect(predictDeclarativeComposition('打开开关并抓取最近5条条目', 'slotcomp', [ready], { requireReady: true })?.id).toBe(ready.id)
+    expect(predictDeclarativeComposition('打开开关并抓取最近五条条目', 'slotcomp', [ready], { requireReady: true })).toBeUndefined()
+    // 绑定后只读步骤参数按本轮指令替换，写步骤参数保持示范静态值。
+    const binding = bindDeclarativeCompositionSlots(ready, '请帮我打开开关并抓取最近5条条目！')
+    expect(binding?.steps).toEqual([
+      { command: 'toggle', args: { name: '飞行模式' }, risk: 'write', verifier: { id: 'pre-post-state-changed' } },
+      { command: 'recent-items', args: { limit: 5 }, risk: 'read', verifier: { id: 'teacher-read-contract' } },
+    ])
+    expect(bindDeclarativeCompositionSlots(ready, '打开开关并抓取最近条条目')).toBeUndefined()
+  })
+
   it('写命令与 chat 参数不参数化；会话命令仅数字槽位可参数化且规范会话名校验保持不变', () => {
     const write = compileDeclarativeSkillFromLesson({
       id: 'slotapp|toggle|飞行模式',
@@ -1268,6 +1302,45 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
       expect(transferred.slots).toBeUndefined()
       expect(transferred.slotTemplate).toBeUndefined()
       expect(transferred.args).toEqual({ limit: 3 })
+      // 组合只读槽位：合法 s{i}_{key}（指向只读步骤）保留；指向写步骤参数的槽位在读取时丢弃。
+      const compApp = {
+        id: 'slotcomp',
+        commands: [
+          { name: 'recent-items', risk: 'read' as const, usage: 'recent-items [limit=3]', description: '列出最近条目' },
+          { name: 'toggle', risk: 'write' as const, usage: 'toggle <name>', description: '切换开关' },
+        ],
+      }
+      const validComposite = compileDeclarativeCompositionFromSteps({
+        appId: 'slotcomp',
+        instruction: '打开开关并抓取最近3条条目',
+        sourceLessonId: 'slotcomp|toggle+recent-items',
+        steps: [
+          { command: 'toggle', args: { name: '飞行模式' } },
+          { command: 'recent-items', args: { limit: 3 } },
+        ],
+      }, compApp, 100).skill as DeclarativeSkill
+      const badWriteComposite: DeclarativeSkill = {
+        ...good,
+        id: 'declarative:composite:slotcomp:bad-write',
+        command: 'toggle+recent-items',
+        risk: 'write',
+        verifier: { id: 'composite-steps' },
+        steps: [
+          { command: 'toggle', args: { name: '飞行模式' }, risk: 'write', verifier: { id: 'pre-post-state-changed' } },
+          { command: 'recent-items', args: { limit: 3 }, risk: 'read', verifier: { id: 'teacher-read-contract' } },
+        ],
+        slots: { s0_name: 'quoted' },
+        slotTemplate: '打开开关「{s0_name}」并抓取最近3条条目',
+      }
+      writeDeclarativeSkills([validComposite, badWriteComposite])
+      const withComposite = readDeclarativeSkills()
+      expect(withComposite.find(item => item.id === validComposite.id)).toMatchObject({
+        slots: { s1_limit: 'number' },
+        slotTemplate: '打开开关并抓取最近{s1_limit}条条目',
+      })
+      const dropped = withComposite.find(item => item.id === badWriteComposite.id)!
+      expect(dropped.slots).toBeUndefined()
+      expect(dropped.slotTemplate).toBeUndefined()
     } finally {
       if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
       else (globalThis as { localStorage?: unknown }).localStorage = previous

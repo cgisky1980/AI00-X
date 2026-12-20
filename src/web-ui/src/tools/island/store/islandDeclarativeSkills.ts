@@ -275,6 +275,47 @@ const SLOT_QUOTE_DELIMITERS: ReadonlyArray<readonly [string, string]> = [
   ['"', '"'],
 ]
 
+/** 在模板中为一个参数值推断槽位占位符（数字串恰好出现一次 / 引号内文本恰好出现一次）。 */
+function inferSlotPlaceholder(
+  template: string,
+  value: string | number | boolean,
+  placeholder: string,
+): { template: string; type: DeclarativeSlotType } | undefined {
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < 0 || value > 9999) return undefined
+    const token = String(value)
+    const runs = [...template.matchAll(/\d+/g)].filter(match => match[0] === token)
+    if (runs.length !== 1) return undefined
+    const index = runs[0].index ?? -1
+    if (index < 0) return undefined
+    return {
+      template: `${template.slice(0, index)}{${placeholder}}${template.slice(index + token.length)}`,
+      type: 'number',
+    }
+  }
+  if (typeof value !== 'string') return undefined
+  const raw = value.trim()
+  if (!raw || raw.length > 24 || /[{}]/.test(raw)) return undefined
+  let chosen: { open: string; close: string; index: number } | undefined
+  let ambiguous = false
+  for (const [open, close] of SLOT_QUOTE_DELIMITERS) {
+    const token = `${open}${raw}${close}`
+    const count = template.split(token).length - 1
+    if (count === 0) continue
+    if (count > 1 || chosen) {
+      ambiguous = true
+      break
+    }
+    chosen = { open, close, index: template.indexOf(token) }
+  }
+  if (ambiguous || !chosen) return undefined
+  const token = `${chosen.open}${raw}${chosen.close}`
+  return {
+    template: `${template.slice(0, chosen.index)}${chosen.open}{${placeholder}}${chosen.close}${template.slice(chosen.index + token.length)}`,
+    type: 'quoted',
+  }
+}
+
 /**
  * 从一次教师示范推断显式参数槽位（只读技能 v1）：
  * - 数字参数值在示范指令里恰好作为完整数字串出现一次（如 最近3条 → limit=3）；
@@ -293,39 +334,50 @@ function inferDeclarativeSlots(
   for (const [key, value] of Object.entries(args).sort(([a], [b]) => a.localeCompare(b))) {
     if (Object.keys(slots).length >= SLOT_MAX_COUNT) break
     if (SLOT_EXCLUDED_ARG_KEYS.has(key.toLowerCase())) continue
-    if (typeof value === 'number') {
-      if (!Number.isInteger(value) || value < 0 || value > 9999) continue
-      const token = String(value)
-      const runs = [...template.matchAll(/\d+/g)].filter(match => match[0] === token)
-      if (runs.length !== 1) continue
-      const index = runs[0].index ?? -1
-      if (index < 0) continue
-      template = `${template.slice(0, index)}{${key}}${template.slice(index + token.length)}`
-      slots[key] = 'number'
-      continue
-    }
-    if (typeof value !== 'string') continue
-    const raw = value.trim()
-    if (!raw || raw.length > 24 || /[{}]/.test(raw)) continue
-    let chosen: { open: string; close: string; index: number } | undefined
-    let ambiguous = false
-    for (const [open, close] of SLOT_QUOTE_DELIMITERS) {
-      const token = `${open}${raw}${close}`
-      const count = template.split(token).length - 1
-      if (count === 0) continue
-      if (count > 1 || chosen) {
-        ambiguous = true
-        break
-      }
-      chosen = { open, close, index: template.indexOf(token) }
-    }
-    if (ambiguous || !chosen) continue
-    const token = `${chosen.open}${raw}${chosen.close}`
-    template = `${template.slice(0, chosen.index)}${chosen.open}{${key}}${chosen.close}${template.slice(chosen.index + token.length)}`
-    slots[key] = 'quoted'
+    const inferred = inferSlotPlaceholder(template, value, key)
+    if (!inferred) continue
+    template = inferred.template
+    slots[key] = inferred.type
   }
   if (!Object.keys(slots).length) return undefined
   return { slots, slotTemplate: template }
+}
+
+/**
+ * 多步骤组合的参数槽位推断（只参数化只读步骤）：槽位键编码为 `s{stepIndex}_{argKey}`，
+ * 写/控制步骤参数保持静态（含原始写入文本的写参数已在编译期拒绝）；歧义/重复出现一律放弃。
+ */
+function inferCompositionSlots(
+  instruction: string,
+  steps: DeclarativeStep[],
+): { slots: Record<string, DeclarativeSlotType>; slotTemplate: string } | undefined {
+  const text = normalizeSlotInstruction(instruction)
+  if (!text || text.length > SLOT_MAX_LENGTH) return undefined
+  let template = text
+  const slots: Record<string, DeclarativeSlotType> = {}
+  for (let stepIndex = 0; stepIndex < steps.length; stepIndex += 1) {
+    const step = steps[stepIndex]
+    if (step.risk !== 'read') continue
+    for (const [key, value] of Object.entries(step.args).sort(([a], [b]) => a.localeCompare(b))) {
+      if (Object.keys(slots).length >= SLOT_MAX_COUNT) break
+      if (SLOT_EXCLUDED_ARG_KEYS.has(key.toLowerCase())) continue
+      const slotKey = `s${stepIndex}_${key}`
+      if (!/^s\d+_[A-Za-z_][\w]*$/.test(slotKey)) continue
+      const inferred = inferSlotPlaceholder(template, value, slotKey)
+      if (!inferred) continue
+      template = inferred.template
+      slots[slotKey] = inferred.type
+    }
+  }
+  if (!Object.keys(slots).length) return undefined
+  return { slots, slotTemplate: template }
+}
+
+/** 解析组合槽位键 `s{stepIndex}_{argKey}`。 */
+function parseCompositionSlotKey(key: string): { stepIndex: number; argKey: string } | undefined {
+  const match = /^s(\d+)_([A-Za-z_][\w]*)$/.exec(key)
+  if (!match) return undefined
+  return { stepIndex: Number(match[1]), argKey: match[2] }
 }
 
 /** 技能是否带参数化槽位（且模板完整）。 */
@@ -339,12 +391,20 @@ export function isParameterizedDeclarativeSkill(
 
 /** 用静态示范参数回填槽位模板，还原教师示范原句（用于槽位技能的关键词覆盖判定）。 */
 function renderDeclarativeSlotTemplate(
-  skill: Pick<DeclarativeSkill, 'args' | 'slots' | 'slotTemplate'>,
+  skill: Pick<DeclarativeSkill, 'args' | 'slots' | 'slotTemplate' | 'steps'> & { risk?: DeclarativeSkillRisk },
 ): string {
   const template = typeof skill.slotTemplate === 'string' ? skill.slotTemplate : ''
   if (!template) return ''
-  return template.replace(/\{([A-Za-z_][\w]*)\}/g, (whole, key: string) =>
-    (skill.slots && skill.slots[key] && key in skill.args ? String(skill.args[key]) : whole))
+  return template.replace(/\{([A-Za-z_][\w]*)\}/g, (whole, key: string) => {
+    if (!skill.slots || !skill.slots[key]) return whole
+    if (Array.isArray(skill.steps)) {
+      const parsed = parseCompositionSlotKey(key)
+      const step = parsed ? skill.steps[parsed.stepIndex] : undefined
+      if (parsed && step && parsed.argKey in step.args) return String(step.args[parsed.argKey])
+      return whole
+    }
+    return key in skill.args ? String(skill.args[key]) : whole
+  })
 }
 
 /**
@@ -385,6 +445,40 @@ export function bindDeclarativeSlots(
     }
   }
   return { args: { ...skill.args, ...values }, values }
+}
+
+export interface DeclarativeCompositionSlotBinding {
+  /** 槽位绑定后的步骤列表（仅只读步骤参数按槽位值替换，写/控制步骤保持静态）。 */
+  steps: DeclarativeStep[]
+  values: Record<string, string | number>
+}
+
+/**
+ * 把本轮指令绑定到多步骤组合的只读步骤槽位（模板完整匹配复用单步绑定校验）。
+ * 任一槽位无法安全绑定或目标步骤参数缺失时返回 undefined（交回会话重新教学，不猜参数）。
+ */
+export function bindDeclarativeCompositionSlots(
+  skill: DeclarativeSkill,
+  instruction: string,
+): DeclarativeCompositionSlotBinding | undefined {
+  if (!Array.isArray(skill.steps) || skill.steps.length < 2) return undefined
+  const bound = bindDeclarativeSlots(skill, instruction)
+  if (!bound) return undefined
+  const steps: DeclarativeStep[] = []
+  for (let index = 0; index < skill.steps.length; index += 1) {
+    const step = skill.steps[index]
+    const args = { ...step.args }
+    let changed = false
+    for (const [slotKey, value] of Object.entries(bound.values)) {
+      const parsed = parseCompositionSlotKey(slotKey)
+      if (!parsed || parsed.stepIndex !== index) continue
+      if (step.risk !== 'read' || !(parsed.argKey in args)) return undefined
+      args[parsed.argKey] = value
+      changed = true
+    }
+    steps.push(changed ? { ...step, args } : step)
+  }
+  return { steps, values: bound.values }
 }
 
 export type TeacherSlotArgsResolution =
@@ -894,18 +988,27 @@ function normalizeStoredSkill(skill: DeclarativeSkill): DeclarativeSkill {
     consecutivePass: Number.isFinite(skill.consecutivePass) ? Math.max(0, skill.consecutivePass) : 0,
   }
   // 槽位契约完整性校验：槽位键必须在静态参数内、类型合法、模板含对应占位；损坏则丢弃槽位层退回静态参数技能。
+  // 单步技能只允许只读技能带槽位；组合技能只允许指向只读步骤参数的 s{i}_{key} 槽位（写/控制步骤保持静态）。
   const slots = skill.slots
   const template = typeof skill.slotTemplate === 'string' ? skill.slotTemplate.trim() : ''
   let validSlots: Record<string, DeclarativeSlotType> | undefined
-  // 槽位只允许挂在只读单步技能上；损坏的组合/写控制技能带槽位时一律丢弃槽位层。
-  if (skill.risk === 'read' && !isCompositeDeclarativeSkill(next)
-    && slots && typeof slots === 'object' && !Array.isArray(slots) && template) {
+  const composite = isCompositeDeclarativeSkill(next)
+  const slotAllowed = composite || skill.risk === 'read'
+  if (slotAllowed && slots && typeof slots === 'object' && !Array.isArray(slots) && template) {
     const candidate: Record<string, DeclarativeSlotType> = {}
     let valid = true
     for (const [key, value] of Object.entries(slots as Record<string, unknown>)) {
       if (value !== 'number' && value !== 'quoted') { valid = false; break }
-      if (!(key in next.args) || SLOT_EXCLUDED_ARG_KEYS.has(key.toLowerCase())) { valid = false; break }
       if (!template.includes(`{${key}}`)) { valid = false; break }
+      if (composite) {
+        const parsed = parseCompositionSlotKey(key)
+        const step = parsed ? next.steps?.[parsed.stepIndex] : undefined
+        if (!parsed || !step || step.risk !== 'read' || !(parsed.argKey in step.args)
+          || SLOT_EXCLUDED_ARG_KEYS.has(parsed.argKey.toLowerCase())) { valid = false; break }
+        candidate[key] = value
+        continue
+      }
+      if (!(key in next.args) || SLOT_EXCLUDED_ARG_KEYS.has(key.toLowerCase())) { valid = false; break }
       candidate[key] = value
     }
     if (valid && Object.keys(candidate).length) validSlots = candidate
@@ -1163,6 +1266,8 @@ export function compileDeclarativeCompositionFromSteps(
   if (risk === 'read') return { rejected: 'read-only-composition-unsupported' }
   const keywords = extractDeclarativeKeywords(instruction)
   if (!keywords.length) return { rejected: 'no-keywords' }
+  // 组合参数槽位（只读步骤）：模板与单步一致，写/控制步骤保持静态参数。
+  const slotInference = inferCompositionSlots(instruction, steps)
   const id = `declarative:composite:${app.id}:${stableHash(`${instruction}\n${JSON.stringify(steps.map(step => [step.command, step.args]))}`)}`
   return {
     skill: {
@@ -1174,6 +1279,7 @@ export function compileDeclarativeCompositionFromSteps(
       risk,
       verifier: { id: 'composite-steps' },
       steps,
+      ...(slotInference ? { slots: slotInference.slots, slotTemplate: slotInference.slotTemplate } : {}),
       keywords,
       sourceLessonId: source.sourceLessonId,
       createdAt: now,
