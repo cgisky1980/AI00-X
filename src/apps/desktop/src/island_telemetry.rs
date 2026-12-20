@@ -320,3 +320,12 @@ pub async fn island_cua_rollback() -> Result<serde_json::Value, String> {
     .await
     .map_err(|error| format!("jev rollback task failed: {error}"))?
 }
+
+/// 重启后只读冒烟（方案 §5.3）：按活动清单核对版本、文件摘要与全部已知头加载契约，不改动任何文件。
+#[tauri::command]
+pub async fn island_cua_verify_release() -> Result<serde_json::Value, String> {
+    let models_root = crate::runtime::get_models_dir();
+    tokio::task::spawn_blocking(move || jev_evolve::verify_release(&models_root))
+        .await
+        .map_err(|error| format!("jev verify task failed: {error}"))?
+}

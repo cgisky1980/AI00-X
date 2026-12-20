@@ -998,6 +998,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const [supervisor, setSupervisor] = useState<SupervisorState | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [rollbackConfirm, setRollbackConfirm] = useState(false);
+  const [releaseVerify, setReleaseVerify] = useState<{ ok: boolean; version?: string; files?: number; error?: string } | null>(null);
   const [rollingBack, setRollingBack] = useState(false);
   const [rollbackResult, setRollbackResult] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [samples, setSamples] = useState<CuaLearningSample[]>([]);
@@ -1050,6 +1051,17 @@ export const IslandDiagnosticsPage: React.FC = () => {
       setJev(isTauri() ? await invoke<JevStatus>('jev_status') : null);
     } catch {
       setJev(null);
+    }
+
+    try {
+      if (isTauri()) {
+        const verified = await invoke<{ ok?: boolean; version?: string; files?: number }>('island_cua_verify_release');
+        setReleaseVerify({ ok: verified?.ok === true, version: verified?.version, files: verified?.files });
+      } else {
+        setReleaseVerify(null);
+      }
+    } catch (error) {
+      setReleaseVerify({ ok: false, error: String(error) });
     }
 
     try {
@@ -1356,6 +1368,23 @@ export const IslandDiagnosticsPage: React.FC = () => {
                   files: jev.governance_files ?? 0,
                   sha: (jev.governance_combined_sha256 || '—').slice(0, 12),
                 })}
+              </span>
+            </ConfigPageRow>
+          )}
+          {releaseVerify && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.verifyRelease')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">
+                {releaseVerify.ok
+                  ? (jev?.model_version && releaseVerify.version && releaseVerify.version !== jev.model_version)
+                    ? t('islandDiagnostics.jev.verifyReleaseMismatch', {
+                        manifest: releaseVerify.version,
+                        loaded: jev.model_version,
+                      })
+                    : t('islandDiagnostics.jev.verifyReleaseOk', {
+                        version: releaseVerify.version ?? '—',
+                        files: releaseVerify.files ?? 0,
+                      })
+                  : t('islandDiagnostics.jev.verifyReleaseFailed', { error: releaseVerify.error ?? '—' })}
               </span>
             </ConfigPageRow>
           )}
