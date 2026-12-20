@@ -304,6 +304,24 @@ describe('产品内自我优化监督器', () => {
     expect(state.repairs.map(item => item.outcome)).toEqual(['failed', 'saved'])
     expect(state.repairs[1]).toMatchObject({ gapKey, appId: 'chrome', baseVersion: 1, savedVersion: 2, at: 200 })
     expect(state.teaching[gapKey]).toMatchObject({ count: 1, attempts: 1, repairedVersion: 2, lastRepairAt: 200 })
+    // 暂停中的缺口在新脚本保存后解除暂停与提示冷却（历史 attempts 保留），新版本获得一次干净验证窗口。
+    const pausedState = noteTeachingAttempt(noteTeachingAttempt(state, gapKey, 210), gapKey, 220)
+    const hintedState: SupervisorState = {
+      ...pausedState,
+      teaching: {
+        ...pausedState.teaching,
+        [gapKey]: { ...pausedState.teaching[gapKey], hintStreak: 2, lastHintAt: 225 },
+      },
+    }
+    expect(hintedState.teaching[gapKey].pausedUntil).toBeDefined()
+    const repaired = recordRepairOutcome(hintedState, {
+      gapKey, appId: 'chrome', outcome: 'saved', baseVersion: 2, savedVersion: 3, at: 230,
+    })
+    expect(repaired.teaching[gapKey].pausedUntil).toBeUndefined()
+    expect(repaired.teaching[gapKey]).toMatchObject({ count: 1, attempts: 3, hintStreak: 0, repairedVersion: 3, lastRepairAt: 230 })
+    // attempts 保留：新版本若再安排一次修补会立刻重新进入 24h 暂停（更快触达预算上限）。
+    const pausedAgain = noteTeachingAttempt(repaired, gapKey, 240)
+    expect(pausedAgain.teaching[gapKey].pausedUntil).toBe(240 + 86_400_000)
     const summary = summarizeSupervisor(state)
     expect(summary.recentRepairs).toHaveLength(2)
     expect(JSON.stringify(summary)).not.toContain('instruction')

@@ -852,6 +852,10 @@ export function recordRepairOutcome(
       ...(input.outcome === 'saved'
         ? {
             count: Math.min(gap.count, 1),
+            // 新脚本版本落盘意味着缺口可能已修复：解除上一轮的提示冷却/暂停，给新版本一次干净的验证窗口
+            // （保留历史 attempts，若新版本仍失败会更快触达两次预算上限）。
+            pausedUntil: undefined,
+            hintStreak: 0,
             ...(input.savedVersion !== undefined ? { repairedVersion: input.savedVersion } : {}),
           }
         : {}),
