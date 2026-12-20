@@ -49,9 +49,10 @@ const SEMANTIC_LABELS: [&str; 10] = [
 ];
 const CONTINUATION_LABELS: [&str; 2] = ["new", "followup"];
 /// 发布清单绑定的规则/技能/脚本契约文件（相对 client 根目录）；只记录摘要，不校验部署后的源码变化。
-const GOVERNANCE_FILES: [&str; 6] = [
+const GOVERNANCE_FILES: [&str; 7] = [
     "src/web-ui/src/tools/island/store/islandDispatchRules.ts",
     "src/web-ui/src/tools/island/store/islandCuaSkills.ts",
+    "src/web-ui/src/tools/island/store/windowCliCatalog.ts",
     "src/web-ui/src/tools/island/store/islandDecision.ts",
     "src/web-ui/src/tools/island/store/islandCuaSupervisor.ts",
     "src/web-ui/src/tools/island/store/islandCuaPolicy.ts",
