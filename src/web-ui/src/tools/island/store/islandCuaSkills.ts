@@ -392,6 +392,11 @@ export function verifyChromeNewTabReceipt(receipt: string): SkillVerifyResult {
 }
 
 // 计算器读数：只匹配显示/读数语义；排除历史/记录/按钮数量/内存等非显示值问题（避免零生成误答）。
+/**
+ * 原始读数/列表不足以完成的加工类请求（翻译、总结、改写、换算等）：
+ * 只读技能与只读教师直达只能返回原始窗口状态，不能截胡需要模型再加工的指令。
+ */
+const READ_TRANSFORM_RE = /翻译|总结|概括|汇总|提炼|改写|润色|校对|解读|转写|转换|换算|整理成|归类|分类|意思|含义|错别字|语法|拼写/
 const CALCULATOR_READ_INTENT_RE = /(?:显示|读数|数值|数字|结果|当前值|现在(?:是)?多少|是多少|多少(?:了)?[？?。!！]*$)/u
 const CALCULATOR_READ_EXCLUDE_RE = /历史|记录|条目|内存|存储|按钮|按键|功能|模式|主题|语言|版本|时间|日期|汇率|单位|字体|字号|窗口(?:是否|有没有)?(?:标题|大小|位置|坐标|尺寸|分辨率|句柄|进程|置顶|最大化|最小化|激活|前台)|标题栏|菜单|快捷键|设置/
 const CALCULATOR_CLEAR_RE = /清空|清除|清掉|擦掉|擦除|抹掉|抹除|删掉|删除|重置|清零/
@@ -411,6 +416,7 @@ const CHROME_NEW_TAB_RE = /(?:新建|新开|新加|打开|创建|增加|添加)(
 function matchesCalculatorRead(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || isKnowledgeQuestion(text)) return false
+  if (READ_TRANSFORM_RE.test(text)) return false
   if (isWindowCliControlInstruction(text) || inferWindowCliIntent(text) === 'write') return false
   if (CALCULATOR_READ_EXCLUDE_RE.test(text)) return false
   return CALCULATOR_READ_INTENT_RE.test(text)
@@ -430,27 +436,27 @@ const CHROME_INSPECT_INTENT_RE = /(?:几个|哪些|多少|数量|列表|标题|�
 /** Chrome 只读标签页列表：只认标签页/tab 语义（页面/网页上的其他统计问题不绑定），排除知识问法/控制指令。 */
 function matchesChromeInspectTabs(instruction: string): boolean {
   const text = (instruction ?? '').trim()
-  if (!text || isKnowledgeQuestion(text) || CHROME_TAB_EXCLUDE_RE.test(text)) return false
+  if (!text || isKnowledgeQuestion(text) || READ_TRANSFORM_RE.test(text) || CHROME_TAB_EXCLUDE_RE.test(text)) return false
   if (isWindowCliControlInstruction(text) || inferWindowCliIntent(text) === 'write') return false
   return CHROME_TAB_STRICT_RE.test(text) && CHROME_INSPECT_INTENT_RE.test(text)
 }
 
 function matchesChromeNextTab(instruction: string): boolean {
   const text = (instruction ?? '').trim()
-  if (!text || isKnowledgeQuestion(text) || CHROME_TAB_EXCLUDE_RE.test(text)) return false
+  if (!text || isKnowledgeQuestion(text) || READ_TRANSFORM_RE.test(text) || CHROME_TAB_EXCLUDE_RE.test(text)) return false
   return CHROME_NEXT_TAB_RE.test(text) && CHROME_TAB_STRICT_RE.test(text)
 }
 
 function matchesChromeReload(instruction: string): boolean {
   const text = (instruction ?? '').trim()
-  if (!text || isKnowledgeQuestion(text)) return false
+  if (!text || isKnowledgeQuestion(text) || READ_TRANSFORM_RE.test(text)) return false
   if (CHROME_RELOAD_EXCLUDE_RE.test(text)) return false
   return CHROME_RELOAD_RE.test(text)
 }
 
 function matchesChromeNewTab(instruction: string): boolean {
   const text = (instruction ?? '').trim()
-  if (!text || isKnowledgeQuestion(text) || CHROME_TAB_EXCLUDE_RE.test(text)) return false
+  if (!text || isKnowledgeQuestion(text) || READ_TRANSFORM_RE.test(text) || CHROME_TAB_EXCLUDE_RE.test(text)) return false
   if (CHROME_NEXT_TAB_RE.test(text) && CHROME_TAB_STRICT_RE.test(text)) return false
   return CHROME_NEW_TAB_RE.test(text)
 }
@@ -462,6 +468,7 @@ const NOTEPAD_CLEAR_EXCLUDE_RE = /记录|历史|最近文件|设置|菜单|快�
 function matchesNotepadRead(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || !NOTEPAD_RE.test(text) || isKnowledgeQuestion(text)) return false
+  if (READ_TRANSFORM_RE.test(text)) return false
   if (isWindowCliControlInstruction(text) || inferWindowCliIntent(text) === 'write') return false
   // 未否定的清理动词属于写技能语义，避免“记事本内容删掉”同时命中读数与清空。
   if (NOTEPAD_CLEAR_RE.test(text) && !NOTEPAD_CLEAR_NEGATION_RE.test(text)) return false
@@ -473,7 +480,7 @@ function matchesNotepadRead(instruction: string): boolean {
 function matchesNotepadClear(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || !NOTEPAD_RE.test(text) || isKnowledgeQuestion(text)) return false
-  if (NOTEPAD_CLEAR_NEGATION_RE.test(text)) return false
+  if (READ_TRANSFORM_RE.test(text) || NOTEPAD_CLEAR_NEGATION_RE.test(text)) return false
   if (NOTEPAD_CLEAR_EXCLUDE_RE.test(text)) return false
   return NOTEPAD_CLEAR_RE.test(text)
 }
@@ -588,6 +595,7 @@ export function isDirectLessonReadInstruction(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || isKnowledgeQuestion(text)) return false
   if (isNotepadAppendInstruction(text)) return false
+  if (READ_TRANSFORM_RE.test(text)) return false
   if (DIRECT_LESSON_READ_EXCLUDE_RE.test(text)) return false
   if (DIRECT_LESSON_READ_MUTATION_RE.test(text)) return false
   return true

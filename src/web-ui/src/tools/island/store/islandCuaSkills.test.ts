@@ -725,6 +725,9 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '计算器上显示的是哪个主题',
       '计算器窗口标题是多少',
       '计算器窗口大小是多少',
+      '把计算器显示的数字换算成十六进制',
+      '计算器显示的数值翻译成英文',
+      '总结一下计算器现在显示的数字',
     ]) {
       expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBeNull()
     }
@@ -814,12 +817,18 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       'Chrome缓存占了多少磁盘',
       'Chrome打开下一个网页',
       'Chrome窗口大小是多少',
+      '把Chrome当前标签页标题翻译成中文',
+      '总结一下Chrome当前打开的标签页',
+      'Chrome标签页标题整理成表格',
     ]) {
       expect(predictSkillBinding({ instruction, appId }).skillId, instruction).not.toBe(CHROME_INSPECT_SKILL.id)
     }
     expect(predictSkillBinding({ instruction: 'Chrome历史记录里有哪些标签', appId }).skillId).toBeNull()
     expect(predictSkillBinding({ instruction: 'Chrome设置里有哪些标签页选项', appId }).skillId).toBeNull()
     expect(predictSkillBinding({ instruction: 'Chrome刷新率设置是多少', appId }).skillId).toBeNull()
+    expect(predictSkillBinding({ instruction: '把Chrome当前标签页标题翻译成中文', appId }).skillId).toBeNull()
+    expect(predictSkillBinding({ instruction: '总结一下Chrome当前打开的标签页', appId }).skillId).toBeNull()
+    expect(predictSkillBinding({ instruction: 'Chrome里切换到下一个标签页并总结一下', appId }).skillId).toBeNull()
   })
 
   it('记事本写入影子绑定：显式替换写入且回读一致通过；正文不符记误绑定，追加/读取不绑定', () => {
@@ -916,6 +925,11 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '记事本怎么清空内容啊',
       '记事本窗口标题是什么',
       '记事本窗口大小是多少',
+      '把记事本里的内容翻译成英文',
+      '总结一下记事本里的内容',
+      '帮我检查记事本里的文字有没有错别字',
+      '记事本里写的这句话是什么意思',
+      '把记事本里的内容整理成表格',
     ]) {
       expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBeNull()
     }
@@ -972,6 +986,11 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '请帮我打开记事本看看内容',
       '启动设置窗口',
       '运行一下计算器窗口',
+      '把记事本里的内容翻译成英文',
+      '总结一下记事本里的内容',
+      '把Chrome当前标签页标题翻译成中文',
+      '把资源管理器里的文件列表整理成表格',
+      '解释一下记事本里写的这句话是什么意思',
     ]) {
       expect(isDirectLessonReadInstruction(instruction), instruction).toBe(false)
     }
