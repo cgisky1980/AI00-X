@@ -108,6 +108,8 @@ export interface TeachingGap {
   taskIds?: string[]
   /** 该缺口被注入任务书主动教学提示的次数 / 最近一次提示时间 / 最近一次提示后成功保存脚本时间。 */
   hintRuns?: number
+  /** 连续注入提示但未保存脚本的次数：达到上限后进入提示冷却，保存脚本即清零。 */
+  hintStreak?: number
   lastHintAt?: number
   lastHintSavedAt?: number
 }
@@ -440,7 +442,9 @@ export function applySupervisorRun(
         ...gap,
         hintRuns: (gap.hintRuns ?? 0) + 1,
         lastHintAt: input.at,
-        ...(hint.scriptSaved ? { lastHintSavedAt: input.at } : {}),
+        ...(hint.scriptSaved
+          ? { lastHintSavedAt: input.at, hintStreak: 0 }
+          : { hintStreak: (gap.hintStreak ?? 0) + 1 }),
       }
     }
   }
@@ -727,6 +731,9 @@ export function actionableTeachingGaps(
 
 /** 主动教学提示：缺口至少重复出现 2 个独立任务/次数才注入任务书，避免把首次探索当缺口。 */
 export const TEACHING_HINT_MIN_REPEATS = 2
+/** 连续 2 次提示都未保存脚本 → 该缺口进入提示冷却，避免模型一直收到无效催促。 */
+export const TEACHING_HINT_MAX_STREAK = 2
+export const TEACHING_HINT_COOLDOWN_MS = 24 * 60 * 60_000
 
 export interface TeachingBriefHint {
   /** 注入任务书的提示文本（只含应用/动作/失败阶段/原因码与计数，不含用户文本）。 */
@@ -766,6 +773,10 @@ export function buildTeachingBriefHint(
   if (!scopedApp) return undefined
   const gaps = actionableTeachingGaps(state, scopedApp, 8, now)
     .filter(gap => (gap.distinctTasks ?? gap.count) >= TEACHING_HINT_MIN_REPEATS)
+    .filter(gap => {
+      if ((gap.hintStreak ?? 0) < TEACHING_HINT_MAX_STREAK) return true
+      return now - (gap.lastHintAt ?? 0) >= TEACHING_HINT_COOLDOWN_MS
+    })
     .slice(0, limit)
   if (!gaps.length) return undefined
   const lines = gaps.map((gap, index) => {

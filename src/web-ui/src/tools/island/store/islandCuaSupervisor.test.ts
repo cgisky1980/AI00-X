@@ -882,6 +882,67 @@ describe('产品内自我优化监督器', () => {
     expect(Object.keys(state!.teaching)).toEqual(['notepad|read|verify-rejected|mismatch'])
   })
 
+  it('主动教学提示退避：连续两次提示未保存脚本后冷却 24 小时，保存脚本或过期后恢复', () => {
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      state = applySupervisorRun(state, input).state
+    }
+    for (const taskId of ['task-a', 'task-b']) {
+      run({
+        outcome: 'verified',
+        evidenceKind: 'local-model-verify',
+        eligibleForTraining: true,
+        failureStage: 'none',
+        appId: 'chrome',
+        action: 'control',
+        prediction: { outcome: 'unsupported', reason: 'not-predicted' },
+        taskId,
+        at: 1,
+      })
+    }
+    const gapKey = 'chrome|control|coverage-gap|not-predicted'
+    expect(buildTeachingBriefHint(state, 'chrome', 2)).toBeDefined()
+    // 第一次提示未保存脚本：streak=1，仍可继续提示。
+    run({
+      outcome: 'verified',
+      evidenceKind: 'local-model-verify',
+      failureStage: 'none',
+      appId: 'chrome',
+      action: 'control',
+      teachingHint: { gapKeys: [gapKey], scriptSaved: false },
+      at: 10,
+    })
+    expect(state!.teaching[gapKey].hintStreak).toBe(1)
+    expect(buildTeachingBriefHint(state, 'chrome', 11)).toBeDefined()
+    // 第二次提示仍未保存：streak=2 → 进入 24h 冷却，不再注入。
+    run({
+      outcome: 'verified',
+      evidenceKind: 'local-model-verify',
+      failureStage: 'none',
+      appId: 'chrome',
+      action: 'control',
+      teachingHint: { gapKeys: [gapKey], scriptSaved: false },
+      at: 20,
+    })
+    expect(state!.teaching[gapKey].hintStreak).toBe(2)
+    expect(buildTeachingBriefHint(state, 'chrome', 21)).toBeUndefined()
+    expect(buildTeachingBriefHint(state, 'chrome', 20 + 23 * 60 * 60_000)).toBeUndefined()
+    // 冷却到期后重新允许一次提示。
+    expect(buildTeachingBriefHint(state, 'chrome', 20 + 24 * 60 * 60_000 + 1)).toBeDefined()
+    // 提示后保存脚本：streak 清零，立即恢复提示资格。
+    run({
+      outcome: 'verified',
+      evidenceKind: 'teacher-contract-receipt',
+      failureStage: 'none',
+      appId: 'chrome',
+      action: 'control',
+      teachingHint: { gapKeys: [gapKey], scriptSaved: true },
+      at: 30,
+    })
+    expect(state!.teaching[gapKey].hintStreak).toBe(0)
+    expect(buildTeachingBriefHint(state, 'chrome', 31)).toBeDefined()
+  })
+
   it('主动教学提示效果计量：按缺口累计提示运行与保存脚本次数，并进入摘要', () => {
     expect(createSupervisorState().totals.teachingHints).toEqual({ runs: 0, saved: 0 })
     let state: SupervisorState | undefined
