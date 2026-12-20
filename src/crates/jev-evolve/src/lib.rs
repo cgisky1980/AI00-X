@@ -1654,6 +1654,46 @@ fn install_release(
     Ok(new_version)
 }
 
+/// 安装后立刻对活动版本做一次全包只读冒烟：失败则自动回滚到上一份可验证清单，
+/// 并写 `install-verify-failed` 审计与返回错误（调用方按 install blocked 记录）。
+fn install_and_verify(
+    candidate: &Path,
+    version: &str,
+    models_root: &Path,
+    allow_regression: bool,
+) -> R<String> {
+    let installed = install_release(candidate, version, models_root, allow_regression)?;
+    match verify_active_release(models_root) {
+        Ok(_) => Ok(installed),
+        Err(error) => {
+            let rollback = rollback_previous_manifest_locked(models_root);
+            let note = match &rollback {
+                Ok(previous) => {
+                    format!("post-install verify failed: {error}; rolled back to {previous}")
+                }
+                Err(rollback_error) => {
+                    format!(
+                        "post-install verify failed: {error}; rollback failed: {rollback_error}"
+                    )
+                }
+            };
+            let at = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false);
+            if let Err(history_error) = append_history(
+                &models_root.join("jev"),
+                &json!({
+                    "at": &at,
+                    "event": "install-verify-failed",
+                    "candidate": version,
+                    "error": error.to_string(),
+                }),
+            ) {
+                println!("warning: evolve history not recorded: {history_error}");
+            }
+            Err(note.into())
+        }
+    }
+}
+
 /// 追加一条发布审计记录（`jev/evolve-history.ndjson`）。写失败只告警，不影响已完成的安装/回滚。
 fn append_history(jev: &Path, entry: &Value) -> std::io::Result<()> {
     use std::io::Write;
@@ -1706,6 +1746,16 @@ fn usable_manifest_version(jev: &Path, manifest: &Value) -> Option<String> {
 /// 回滚只切换活动清单；文件与当前版本均保留，被回滚版本的清单另存为 `rolled-back-<sha>.json`，
 /// 以免后续再次回滚时在相邻版本间来回弹跳。返回恢复后的版本号。
 fn rollback_previous_manifest(models_root: &Path) -> R<String> {
+    let evo_dir = models_root.join("jev/candidates/cua-evolve");
+    fs::create_dir_all(&evo_dir)?;
+    let Some(_lock) = acquire_evolve_lock(&evo_dir)? else {
+        return Err("evolution is running; rollback skipped".into());
+    };
+    rollback_previous_manifest_locked(models_root)
+}
+
+/// 调用方已持有 `.evolve.lock` 时的回滚实现（自动安装后的校验失败回滚复用）。
+fn rollback_previous_manifest_locked(models_root: &Path) -> R<String> {
     let jev = models_root.join("jev");
     let manifest_path = jev.join("manifest.json");
     let current_bytes = fs::read(&manifest_path).unwrap_or_default();
@@ -1717,11 +1767,6 @@ fn rollback_previous_manifest(models_root: &Path) -> R<String> {
                 .and_then(Value::as_str)
                 .map(str::to_string)
         });
-    let evo_dir = jev.join("candidates/cua-evolve");
-    fs::create_dir_all(&evo_dir)?;
-    let Some(_lock) = acquire_evolve_lock(&evo_dir)? else {
-        return Err("evolution is running; rollback skipped".into());
-    };
     let mut snapshots: Vec<(SystemTime, PathBuf)> = Vec::new();
     for entry in fs::read_dir(&jev)? {
         let entry = entry?;
@@ -2903,7 +2948,7 @@ fn auto_evolve(args: &Args) -> R<()> {
             }
             chosen = candidate.clone();
             if args.install {
-                match install_release(&candidate.dest, &candidate.version, &models_root, true) {
+                match install_and_verify(&candidate.dest, &candidate.version, &models_root, true) {
                     Ok(version) => {
                         installed = Some(version.clone());
                         println!(
@@ -2921,7 +2966,7 @@ fn auto_evolve(args: &Args) -> R<()> {
         }
         chosen = candidate.clone();
         if args.install {
-            match install_release(
+            match install_and_verify(
                 &candidate.dest,
                 &candidate.version,
                 &models_root,
@@ -3262,6 +3307,87 @@ mod tests {
         .unwrap();
         assert!(verify_active_release(&base).is_err());
         assert!(verify_release(&base).is_err());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn install_and_verify_rolls_back_when_post_install_smoke_fails() {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("jev-install-{}-{stamp}", std::process::id()));
+        let jev = base.join("jev");
+        let old_release = jev.join("releases/test-r1");
+        fs::create_dir_all(&old_release).unwrap();
+        let route = linear_head_bytes(&ROUTE_LABELS);
+        let action = linear_head_bytes(&ACTION_LABELS);
+        let args = linear_head_bytes(&ARGS_LABELS);
+        let unknown = b"{}".to_vec();
+        for (name, bytes) in [
+            ("island-cua-route-head.json", &route),
+            ("island-cua-action-head.json", &action),
+            ("island-cua-args-head.json", &args),
+            ("island-unknown-head.json", &unknown),
+        ] {
+            fs::write(old_release.join(name), bytes).unwrap();
+        }
+        let old_manifest = json!({
+            "enabled": true,
+            "model_version": "test-r1",
+            "feature_version": FEATURE_VERSION,
+            "model_sha256": MODEL_SHA,
+            "vocab_sha256": VOCAB_SHA,
+            "locale": "zh",
+            "files": {
+                "island-cua-route-head.json": sha256_bytes(&route),
+                "island-cua-action-head.json": sha256_bytes(&action),
+                "island-cua-args-head.json": sha256_bytes(&args),
+                "island-unknown-head.json": sha256_bytes(&unknown),
+            }
+        });
+        fs::write(
+            jev.join("manifest.json"),
+            serde_json::to_vec(&old_manifest).unwrap(),
+        )
+        .unwrap();
+        let candidate = base.join("candidate");
+        fs::create_dir_all(&candidate).unwrap();
+        let mut heads = Map::new();
+        for (name, bytes) in [
+            ("island-cua-route-head.json", &route),
+            ("island-cua-action-head.json", &action),
+            ("island-cua-args-head.json", &args),
+        ] {
+            fs::write(candidate.join(name), bytes).unwrap();
+            heads.insert(
+                name.to_string(),
+                json!({"sha256": sha256_bytes(bytes), "calibration": {}}),
+            );
+        }
+        let report = json!({
+            "model_version": "cand-v1",
+            "gates": {"action": true, "args": true, "route": true},
+            "heads": Value::Object(heads),
+            "route_threshold_scan": {},
+        });
+        fs::write(
+            candidate.join("report.json"),
+            serde_json::to_vec(&report).unwrap(),
+        )
+        .unwrap();
+
+        let error = install_and_verify(&candidate, "cand-v1", &base, false).unwrap_err();
+        assert!(
+            error.to_string().contains("rolled back to test-r1"),
+            "{error}"
+        );
+        let active: Value =
+            serde_json::from_slice(&fs::read(jev.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(active["model_version"], "test-r1");
+        let history = fs::read_to_string(jev.join("evolve-history.ndjson")).unwrap();
+        assert!(history.contains("\"install-verify-failed\""));
+        assert!(history.contains("\"event\":\"rollback\""));
         fs::remove_dir_all(&base).unwrap();
     }
 }
