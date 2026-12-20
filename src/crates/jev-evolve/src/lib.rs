@@ -2444,6 +2444,33 @@ fn select_app_isolation_split(
     Some((app.to_string(), train, eval))
 }
 
+/// 清理旧的留一应用隔离探针候选目录，仅保留名称序最近 keep 个（避免后台探针累积占盘）。
+fn prune_old_appiso_candidates(candidates_root: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(candidates_root) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains("-appiso"))
+        })
+        .collect();
+    dirs.sort();
+    let remove_count = dirs.len().saturating_sub(keep);
+    for path in dirs.into_iter().take(remove_count) {
+        if let Err(error) = fs::remove_dir_all(&path) {
+            println!(
+                "auto app isolation prune failed: {} ({error})",
+                path.display()
+            );
+        }
+    }
+}
+
 fn dedup_rows(rows: &[SampleRow]) -> Vec<SampleRow> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -3448,6 +3475,7 @@ fn auto_evolve(args: &Args) -> R<()> {
             }
         }
     }
+    prune_old_appiso_candidates(&candidates_root, 3);
     let version = chosen.version.clone();
     let report = chosen.report.clone();
     {
@@ -3943,6 +3971,40 @@ mod tests {
         // 留出应用样本不足，或排除后训练集不足时不做隔离探针。
         assert!(select_app_isolation_split(&rows, 5, 4).is_none());
         assert!(select_app_isolation_split(&rows, 4, 5).is_none());
+    }
+
+    #[test]
+    fn prune_old_appiso_candidates_keeps_latest_and_other_candidates() {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("jev-prune-{}-{stamp}", std::process::id()));
+        for name in [
+            "cua-heads-auto-20260101-000000-appiso",
+            "cua-heads-auto-20260102-000000-appiso",
+            "cua-heads-auto-20260103-000000-appiso",
+            "cua-heads-auto-20260103-000000-appiso-2",
+            "cua-heads-auto-20260101-000000",
+        ] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        prune_old_appiso_candidates(&root, 2);
+        let mut names: Vec<String> = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "cua-heads-auto-20260101-000000",
+                "cua-heads-auto-20260103-000000-appiso",
+                "cua-heads-auto-20260103-000000-appiso-2",
+            ]
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
