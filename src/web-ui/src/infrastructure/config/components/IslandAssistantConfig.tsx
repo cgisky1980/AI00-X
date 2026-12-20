@@ -62,7 +62,7 @@ import {
 import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
-import { formatSupervisorAverage, formatSupervisorDuration, formatSupervisorRate, isSafetyGap, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorLatency, summarizeSupervisorRates, summarizeSupervisorTemperature, summarizeTeachingCost, summarizeWarmSessions, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
+import { formatSupervisorAverage, formatSupervisorDuration, formatSupervisorRate, isSafetyGap, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorLatency, summarizeSupervisorRates, summarizeSupervisorTemperature, summarizeTeachingCost, summarizeVersionRollbackGuard, summarizeWarmSessions, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
 import { readDeclarativeSkills, summarizeDeclarativeCapability, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
 import type { TeacherLesson } from '../../../tools/island/store/islandCua';
 import { syncWindowCliOverrides, type WindowCliAppInfo } from '../../../tools/island/store/windowCliCatalog';
@@ -1265,6 +1265,14 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const supervisorWarm = supervisor ? summarizeWarmSessions(supervisor) : null;
   const supervisorTemperature = supervisor ? summarizeSupervisorTemperature(supervisor) : null;
   const supervisorBreakdowns = supervisor ? summarizeSupervisorBreakdowns(supervisor) : null;
+  const versionRollbackGuard = summarizeVersionRollbackGuard(supervisor ?? undefined);
+  const versionDriftLatest = versionRollbackGuard.windows[versionRollbackGuard.windows.length - 1];
+  const versionDriftBaseline = versionRollbackGuard.baseline;
+  const versionDriftTriggers = versionRollbackGuard.triggers
+    .map(trigger => trigger === 'success-drop'
+      ? t('islandDiagnostics.jev.versionDriftTriggerSuccess')
+      : t('islandDiagnostics.jev.versionDriftTriggerP95'))
+    .join(' / ');
   return (
     <ConfigPageLayout className="ai00-x-island-assistant-config ai00-x-island-assistant-config--diagnostics">
       <ConfigPageHeader
@@ -1402,6 +1410,46 @@ export const IslandDiagnosticsPage: React.FC = () => {
               </ConfigPageRow>
             ))
           })()}
+          {versionRollbackGuard.activeVersion && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.versionDrift')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">
+                {versionRollbackGuard.status === 'insufficient' || !versionDriftLatest || !versionDriftBaseline
+                  ? t('islandDiagnostics.jev.versionDriftInsufficient', {
+                      active: versionRollbackGuard.activeVersion,
+                      activeRuns: versionRollbackGuard.activeRuns,
+                      previous: versionRollbackGuard.previousVersion ?? '—',
+                      previousRuns: versionRollbackGuard.previousRuns,
+                      window: versionRollbackGuard.windowSize,
+                    })
+                  : t('islandDiagnostics.jev.versionDriftStats', {
+                      active: versionRollbackGuard.activeVersion,
+                      previous: versionRollbackGuard.previousVersion ?? '—',
+                      activeRate: formatSupervisorRate({
+                        numerator: versionDriftLatest.verified,
+                        denominator: versionDriftLatest.runs,
+                        rate: versionDriftLatest.successRate,
+                      }),
+                      previousRate: formatSupervisorRate({
+                        numerator: Math.round(versionDriftBaseline.successRate * versionDriftBaseline.runs),
+                        denominator: versionDriftBaseline.runs,
+                        rate: versionDriftBaseline.successRate,
+                      }),
+                      activeP95: formatSupervisorDuration(versionDriftLatest.p95Ms),
+                      previousP95: formatSupervisorDuration(versionDriftBaseline.p95Ms),
+                    })}
+              </span>
+            </ConfigPageRow>
+          )}
+          {versionRollbackGuard.status === 'rollback-recommended' && (
+            <Alert
+              type="warning"
+              message={t('islandDiagnostics.jev.versionDriftRollbackAlert', {
+                active: versionRollbackGuard.activeVersion ?? '—',
+                previous: versionRollbackGuard.previousVersion ?? '—',
+                triggers: versionDriftTriggers || '—',
+              })}
+            />
+          )}
           {jev?.error && <Alert type="error" message={jev.error} />}
           {rollbackResult && <Alert type={rollbackResult.type} message={rollbackResult.text} />}
         </ConfigPageSection>

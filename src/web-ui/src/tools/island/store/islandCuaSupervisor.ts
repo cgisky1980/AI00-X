@@ -102,6 +102,24 @@ export interface SupervisorTaskLedgerEntry {
 /** 任务去重账本上界（仅保留最近 500 个目标，避免监督器存储无界增长）。 */
 export const SUPERVISOR_TASK_LEDGER_MAX = 500
 
+/** 版本漂移守护单条运行记录（只存版本/是否验证通过/耗时/时间；taskId 仅本地用于重试就地归并，不进遥测摘要）。 */
+export interface SupervisorVersionRun {
+  version: string
+  verified: boolean
+  wallMs?: number
+  at: number
+  taskId?: string
+}
+
+/** 版本漂移守护运行账本上界：足够容纳两个版本各两个 50 任务窗口（含余量），避免无界增长。 */
+export const SUPERVISOR_VERSION_RUN_LOG_MAX = 400
+/** 方案 §5.3 回退门槛：每组 50 任务、连续两个不重叠窗口，成功率落后 >2pp 或 P95 增长 >10%。 */
+export const VERSION_DRIFT_WINDOW = 50
+export const VERSION_DRIFT_MAX_SUCCESS_DROP = 0.02
+export const VERSION_DRIFT_MAX_P95_GROWTH = 0.1
+/** 浮点比较容差：恰好 2.0pp 或 10% 不算「超过」。 */
+const VERSION_DRIFT_EPSILON = 1e-9
+
 export interface TemperatureBucket {
   runs: number
   verified: number
@@ -162,6 +180,8 @@ export interface SupervisorState {
   totals: EvidenceSupervisorTotals
   /** 目标级去重账本（不进入遥测摘要，避免泄露任务 ID）；旧状态缺省为空。 */
   tasks?: Record<string, SupervisorTaskLedgerEntry>
+  /** 最近非重试运行的有界按时间序列（版本/验证/耗时），供方案 §5.3 版本漂移回退守护；旧状态缺省为空。 */
+  recentRuns?: SupervisorVersionRun[]
   /** P2 失败驱动教学队列：按 应用|动作|失败阶段|原因码 聚合（不存用户文本）。 */
   teaching: Record<string, TeachingGap>
   /** 修补结果审计：按时间保留最近若干次脚本自优化结果（跨版本，只含计数/版本/结果码）。 */
@@ -292,6 +312,7 @@ export function createSupervisorState(): SupervisorState {
     version: SUPERVISOR_VERSION,
     skills: {},
     tasks: {},
+    recentRuns: [],
     totals: {
       runs: 0,
       verified: 0,
@@ -386,6 +407,7 @@ export function applySupervisorRun(
     version: SUPERVISOR_VERSION,
     skills: { ...base.skills },
     tasks: { ...(base.tasks ?? {}) },
+    recentRuns: [...(base.recentRuns ?? [])],
     totals: {
       ...base.totals,
       evidenceKinds: { ...base.totals.evidenceKinds },
@@ -512,6 +534,32 @@ export function applySupervisorRun(
   if (newlyVerified) versionTotals.verified += 1
   if (!isRetry && input.eligibleForTraining) versionTotals.eligibleForTraining += 1
   state.totals.versions[versionKey] = versionTotals
+  // 方案 §5.3 回退守护：按时间记录非重试运行（只保留版本/验证/耗时有界账本，重试不重复计入窗口样本）。
+  const rawWallMs = input.latency?.wallMs
+  const validWallMs = typeof rawWallMs === 'number' && Number.isFinite(rawWallMs) && rawWallMs >= 0
+    ? Math.round(rawWallMs)
+    : undefined
+  const runLog = state.recentRuns ?? (state.recentRuns = [])
+  if (!isRetry && versionKey !== 'unknown') {
+    runLog.push({
+      version: versionKey,
+      verified: input.outcome === 'verified',
+      ...(validWallMs !== undefined ? { wallMs: validWallMs } : {}),
+      at: input.at,
+      ...(ledgerTaskId ? { taskId: ledgerTaskId } : {}),
+    })
+    if (runLog.length > SUPERVISOR_VERSION_RUN_LOG_MAX) runLog.splice(0, runLog.length - SUPERVISOR_VERSION_RUN_LOG_MAX)
+  } else if (isRetry && ledgerTaskId) {
+    // 同一目标重试：就地补齐目标结果（通过即记通过）并累加含重试的耗时，不新增窗口样本。
+    for (let index = runLog.length - 1; index >= 0; index -= 1) {
+      const entry = runLog[index]
+      if (entry.taskId !== ledgerTaskId) continue
+      if (input.outcome === 'verified') entry.verified = true
+      if (validWallMs !== undefined) entry.wallMs = (entry.wallMs ?? 0) + validWallMs
+      entry.at = input.at
+      break
+    }
+  }
   const appKey = input.appId?.trim() || 'unknown'
   const appTotals = state.totals.apps[appKey] ?? { runs: 0, verified: 0, eligibleForTraining: 0 }
   if (!isRetry) appTotals.runs += 1
@@ -1062,6 +1110,111 @@ export function summarizeSupervisorLatency(state: SupervisorState | undefined): 
   }
 }
 
+export interface VersionDriftWindowResult {
+  /** 窗口序号：1=较早窗口，2=最近窗口（活动版本最近连续两个不重叠窗口）。 */
+  index: number
+  runs: number
+  verified: number
+  successRate: number
+  p95Ms: number | null
+  /** 成功率落后基线百分点差（基线成功率 − 本窗成功率）；正数表示落后。 */
+  successDrop: number
+  /** P95 相对基线增长比例（缺耗时样本时为 null，不参与判定）。 */
+  p95Growth: number | null
+  degraded: boolean
+}
+
+export interface VersionRollbackGuardSummary {
+  status: 'insufficient' | 'ok' | 'rollback-recommended'
+  activeVersion: string | null
+  previousVersion: string | null
+  windowSize: number
+  activeRuns: number
+  previousRuns: number
+  /** 基线：上一兼容版本最近一个等长窗口的成功率与 P95。 */
+  baseline: { runs: number; successRate: number; p95Ms: number | null } | null
+  windows: VersionDriftWindowResult[]
+  /** 判定依据（成功落后 / P95 增长），未触发时为空数组。 */
+  triggers: Array<'success-drop' | 'p95-growth'>
+}
+
+/**
+ * 方案 §5.3 回退守护（纯函数）：活动版本（最近连续运行块）在最近两个不重叠的每组 50 任务窗口中，
+ * 若每个窗口都出现成功率落后上一兼容版本 >2pp 或 P95 增长 >10%，给出回退建议；
+ * 样本不足（活动 <2 窗或基线 <1 窗）返回 insufficient，不虚构指标。
+ */
+export function summarizeVersionRollbackGuard(
+  state: SupervisorState | undefined,
+  windowSize = VERSION_DRIFT_WINDOW,
+): VersionRollbackGuardSummary {
+  const size = Math.max(1, Math.floor(windowSize))
+  const entries = (state?.recentRuns ?? []).filter(entry =>
+    Boolean(entry)
+    && typeof entry.version === 'string'
+    && Boolean(entry.version.trim())
+    && entry.version !== 'unknown')
+  const summary: VersionRollbackGuardSummary = {
+    status: 'insufficient',
+    activeVersion: null,
+    previousVersion: null,
+    windowSize: size,
+    activeRuns: 0,
+    previousRuns: 0,
+    baseline: null,
+    windows: [],
+    triggers: [],
+  }
+  if (!entries.length) return summary
+  const activeVersion = entries[entries.length - 1].version
+  let activeStart = entries.length
+  while (activeStart > 0 && entries[activeStart - 1].version === activeVersion) activeStart -= 1
+  const activeEntries = entries.slice(activeStart)
+  const previousVersion = activeStart > 0 ? entries[activeStart - 1].version : null
+  let previousStart = activeStart
+  while (previousStart > 0 && entries[previousStart - 1].version === previousVersion) previousStart -= 1
+  const previousEntries = previousVersion ? entries.slice(previousStart, activeStart) : []
+  summary.activeVersion = activeVersion
+  summary.previousVersion = previousVersion
+  summary.activeRuns = activeEntries.length
+  summary.previousRuns = previousEntries.length
+  if (!previousVersion || activeEntries.length < size * 2 || previousEntries.length < size) return summary
+  const wallSamples = (list: SupervisorVersionRun[]): number[] =>
+    list.map(entry => entry.wallMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)
+  // 基线取上一版本最近一个等长窗口，与活动窗口同规模可比。
+  const baselineEntries = previousEntries.slice(-size)
+  const baselineVerified = baselineEntries.filter(entry => entry.verified).length
+  const baselineRate = baselineVerified / size
+  const baselineP95 = nearestRankPercentile(wallSamples(baselineEntries), 0.95)
+  const buildWindow = (index: number, list: SupervisorVersionRun[]): VersionDriftWindowResult => {
+    const verified = list.filter(entry => entry.verified).length
+    const successRate = verified / size
+    const p95Ms = nearestRankPercentile(wallSamples(list), 0.95)
+    const successDrop = baselineRate - successRate
+    const p95Growth = p95Ms !== null && baselineP95 !== null && baselineP95 > 0
+      ? (p95Ms - baselineP95) / baselineP95
+      : null
+    const degraded = successDrop > VERSION_DRIFT_MAX_SUCCESS_DROP + VERSION_DRIFT_EPSILON
+      || (p95Growth !== null && p95Growth > VERSION_DRIFT_MAX_P95_GROWTH + VERSION_DRIFT_EPSILON)
+    return { index, runs: size, verified, successRate, p95Ms, successDrop, p95Growth, degraded }
+  }
+  const windows = [
+    buildWindow(1, activeEntries.slice(-size * 2, -size)),
+    buildWindow(2, activeEntries.slice(-size)),
+  ]
+  const triggers = new Set<'success-drop' | 'p95-growth'>()
+  for (const window of windows) {
+    if (window.successDrop > VERSION_DRIFT_MAX_SUCCESS_DROP + VERSION_DRIFT_EPSILON) triggers.add('success-drop')
+    if (window.p95Growth !== null && window.p95Growth > VERSION_DRIFT_MAX_P95_GROWTH + VERSION_DRIFT_EPSILON) triggers.add('p95-growth')
+  }
+  return {
+    ...summary,
+    status: windows.every(window => window.degraded) ? 'rollback-recommended' : 'ok',
+    baseline: { runs: size, successRate: baselineRate, p95Ms: baselineP95 },
+    windows,
+    triggers: [...triggers],
+  }
+}
+
 /** 毫秒格式化：无样本（null）显示 —。 */
 export function formatSupervisorDuration(ms: number | null): string {
   if (ms === null || !Number.isFinite(ms)) return '—'
@@ -1490,6 +1643,29 @@ export function readSupervisorState(): SupervisorState | undefined {
       }
     }
     parsed.tasks = tasks
+    const rawRecentRuns: unknown = parsed.recentRuns
+    parsed.recentRuns = Array.isArray(rawRecentRuns)
+      ? rawRecentRuns
+          .filter((item): item is Partial<SupervisorVersionRun> =>
+            Boolean(item) && typeof item === 'object')
+          .filter(item =>
+            typeof item.version === 'string'
+            && Boolean(item.version.trim())
+            && item.version !== 'unknown'
+            && typeof item.verified === 'boolean'
+            && typeof item.at === 'number'
+            && Number.isFinite(item.at))
+          .map(item => ({
+            version: String(item.version),
+            verified: Boolean(item.verified),
+            ...(typeof item.wallMs === 'number' && Number.isFinite(item.wallMs) && item.wallMs >= 0
+              ? { wallMs: Math.round(item.wallMs) }
+              : {}),
+            at: Number(item.at),
+            ...(typeof item.taskId === 'string' && item.taskId.trim() ? { taskId: item.taskId.trim() } : {}),
+          }))
+          .slice(-SUPERVISOR_VERSION_RUN_LOG_MAX)
+      : []
     const predictions = parsed.totals.predictions
     parsed.totals.predictions = {
       predicted: predictions?.predicted ?? 0,

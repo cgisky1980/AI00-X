@@ -24,8 +24,10 @@ import {
   summarizeSupervisorRates,
   summarizeSupervisorTemperature,
   summarizeTeachingCost,
+  summarizeVersionRollbackGuard,
   summarizeWarmSessions,
   supervisorTelemetryPayload,
+  VERSION_DRIFT_WINDOW,
   type SupervisorRunInput,
   type SupervisorState,
   type WarmSessionEventType,
@@ -1601,5 +1603,129 @@ describe('产品内自我优化监督器', () => {
       if (i === 19) emittedAt20 = shouldEmitSupervisorTelemetry(update)
     }
     expect(emittedAt20).toBe(true)
+  })
+
+  it('方案 §5.3 版本漂移回退守护：连续两个 50 任务窗口退化才建议回退，样本不足不虚构', () => {
+    expect(VERSION_DRIFT_WINDOW).toBe(50)
+    expect(summarizeVersionRollbackGuard(undefined)).toMatchObject({
+      status: 'insufficient',
+      activeVersion: null,
+      previousVersion: null,
+      activeRuns: 0,
+      previousRuns: 0,
+      windows: [],
+      triggers: [],
+    })
+    const runVersion = (
+      state: SupervisorState | undefined,
+      version: string,
+      at: number,
+      verified: boolean,
+      wallMs: number,
+      taskId?: string,
+    ) => applySupervisorRun(state, {
+      outcome: verified ? 'verified' : 'unverified',
+      evidenceKind: verified ? 'grounded-inspect' : 'none',
+      failureStage: verified ? 'none' : 'verify-unverified',
+      jevVersion: version,
+      ...(taskId ? { taskId } : {}),
+      latency: { wallMs },
+      at,
+    }).state
+    let at = 1
+    // 基线 r1：50 条全通过、耗时 1000ms
+    let state: SupervisorState | undefined
+    for (let i = 0; i < 50; i += 1) state = runVersion(state, 'r1', at++, true, 1000)
+    // 活动 r2 只有 99 条：缺第二个完整窗口，保持 insufficient
+    for (let i = 0; i < 99; i += 1) state = runVersion(state, 'r2', at++, true, 1000)
+    expect(summarizeVersionRollbackGuard(state)).toMatchObject({
+      status: 'insufficient',
+      activeVersion: 'r2',
+      previousVersion: 'r1',
+      activeRuns: 99,
+      previousRuns: 50,
+      baseline: null,
+      windows: [],
+    })
+    // 每窗恰好落后 2.0 个百分点（49/50 vs 50/50）：不算「超过」，不建议回退
+    state = runVersion(state, 'r2', at++, false, 1000)
+    const boundary = summarizeVersionRollbackGuard(state)
+    expect(boundary.status).toBe('ok')
+    expect(boundary.windows).toHaveLength(2)
+    expect(boundary.windows.map(window => window.verified)).toEqual([50, 49])
+    expect(boundary.windows.every(window => !window.degraded)).toBe(true)
+    expect(boundary.windows[1].successDrop).toBeCloseTo(0.02, 9)
+    // 再追加两个连续退化窗口（每窗 35/50，落后 30pp）→ 建议回退上一兼容版本
+    for (let i = 0; i < 100; i += 1) state = runVersion(state, 'r2', at++, i % 50 < 35, 1000)
+    const drifted = summarizeVersionRollbackGuard(state)
+    expect(drifted).toMatchObject({ status: 'rollback-recommended', triggers: ['success-drop'] })
+    expect(drifted.baseline).toMatchObject({ runs: 50, successRate: 1, p95Ms: 1000 })
+    expect(drifted.windows.map(window => window.verified)).toEqual([35, 35])
+    expect(drifted.windows.every(window => window.degraded && Math.abs(window.successDrop - 0.3) < 1e-9)).toBe(true)
+    expect(drifted.windows.every(window => window.p95Growth === 0)).toBe(true)
+
+    // P95 单独增长 >10%：成功不降，但两窗耗时 1200ms vs 基线 1000ms → 仅 p95-growth 触发
+    let slow: SupervisorState | undefined
+    let slowAt = 1
+    for (let i = 0; i < 50; i += 1) slow = runVersion(slow, 'r1', slowAt++, true, 1000)
+    for (let i = 0; i < 100; i += 1) slow = runVersion(slow, 'r2', slowAt++, true, 1200)
+    const slowGuard = summarizeVersionRollbackGuard(slow)
+    expect(slowGuard).toMatchObject({ status: 'rollback-recommended', triggers: ['p95-growth'] })
+    expect(slowGuard.windows.every(window => window.p95Growth !== null && window.p95Growth > 0.1)).toBe(true)
+    expect(slowGuard.windows.every(window => window.successDrop === 0)).toBe(true)
+
+    // 只有一个窗口退化（前一窗 30/50、后一窗 50/50）→ 持续性问题不足，保持 ok
+    let mixed: SupervisorState | undefined
+    let mixedAt = 1
+    for (let i = 0; i < 50; i += 1) mixed = runVersion(mixed, 'r1', mixedAt++, true, 1000)
+    for (let i = 0; i < 50; i += 1) mixed = runVersion(mixed, 'r2', mixedAt++, i < 30, 1000)
+    for (let i = 0; i < 50; i += 1) mixed = runVersion(mixed, 'r2', mixedAt++, true, 1000)
+    const mixedGuard = summarizeVersionRollbackGuard(mixed)
+    expect(mixedGuard.status).toBe('ok')
+    expect(mixedGuard.windows.map(window => window.degraded)).toEqual([true, false])
+  })
+
+  it('版本漂移账本：重试不新增窗口样本，就地补齐通过状态并累计含重试耗时', () => {
+    const apply = (state: SupervisorState | undefined, input: SupervisorRunInput) =>
+      applySupervisorRun(state, input).state
+    let at = 1
+    let state: SupervisorState | undefined
+    for (let i = 0; i < 50; i += 1) {
+      state = apply(state, {
+        outcome: 'verified', jevVersion: 'r1', latency: { wallMs: 1000 }, at: at++,
+      })
+    }
+    // 48 条正常 + 同一目标重试（先失败后成功）+ 1 条正常 = 50 个独立目标（窗口 1）
+    for (let i = 0; i < 48; i += 1) {
+      state = apply(state, {
+        outcome: 'verified', jevVersion: 'r2', latency: { wallMs: 1000 }, at: at++,
+      })
+    }
+    state = apply(state, {
+      outcome: 'unverified', jevVersion: 'r2', failureStage: 'verify-unverified', taskId: 'retry-1',
+      latency: { wallMs: 500 }, at: at++,
+    })
+    state = apply(state, {
+      outcome: 'verified', jevVersion: 'r2', taskId: 'retry-1', latency: { wallMs: 700 }, at: at++,
+    })
+    state = apply(state, {
+      outcome: 'verified', jevVersion: 'r2', latency: { wallMs: 1000 }, at: at++,
+    })
+    for (let i = 0; i < 50; i += 1) {
+      state = apply(state, {
+        outcome: 'verified', jevVersion: 'r2', latency: { wallMs: 1000 }, at: at++,
+      })
+    }
+    const runs = state?.recentRuns ?? []
+    const active = runs.filter(entry => entry.version === 'r2')
+    // 101 次运行（含 1 次重试）只记 100 个独立目标
+    expect(state?.totals.runs).toBe(150)
+    expect(state?.totals.retries).toBe(1)
+    expect(active).toHaveLength(100)
+    const retryEntry = active.find(entry => entry.taskId === 'retry-1')
+    expect(retryEntry).toMatchObject({ version: 'r2', verified: true, wallMs: 1200 })
+    const guard = summarizeVersionRollbackGuard(state)
+    expect(guard).toMatchObject({ status: 'ok', activeVersion: 'r2', previousVersion: 'r1', activeRuns: 100 })
+    expect(guard.windows.every(window => window.verified === 50)).toBe(true)
   })
 })
