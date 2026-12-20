@@ -1590,4 +1590,82 @@ describe('声明式技能同步合并保留观测字段', () => {
     }
     expect(findTransferSource('设置窗口里都有哪些项目', targetApp, [staleTop])).toBeUndefined()
   })
+
+  it('过期验证器契约重新登记/迁移时不继承旧可信度统计', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      // 单步：先累计 ready 统计，再把存储中的验证器版本改成旧版。
+      const registered = registerDeclarativeSkillFromLesson(lesson, app, 100) as DeclarativeSkill
+      recordDeclarativeSkillOutcome(registered.id, true, 110, undefined, { teach: true })
+      recordDeclarativeSkillOutcome(registered.id, true, 120)
+      const readyBefore = readDeclarativeSkills()[0]
+      expect(readyBefore).toMatchObject({ stage: 'ready', runs: 2, independentPass: 2 })
+      writeDeclarativeSkills([{ ...readyBefore, verifier: { ...readyBefore.verifier, version: 'verifier-v0' } }])
+      const reRegistered = registerDeclarativeSkillFromLesson(lesson, app, 200) as DeclarativeSkill
+      expect(reRegistered).toMatchObject({
+        stage: 'shadow',
+        runs: 0,
+        independentPass: 0,
+        independentFail: 0,
+        consecutivePass: 0,
+      })
+      expect(reRegistered.verifier.version).toBe(DECLARATIVE_VERIFIER_VERSION)
+      expect(reRegistered.createdAt).toBe(readyBefore.createdAt)
+
+      // 组合：旧验证器版本（含步骤）重新登记同样重置统计。
+      const compApp = {
+        id: 'combo-reset',
+        commands: [
+          { name: 'read-a', risk: 'read' as const, usage: 'read-a', description: '读' },
+          { name: 'write-b', risk: 'write' as const, usage: 'write-b', description: '写' },
+        ],
+      }
+      const compSource = {
+        appId: 'combo-reset',
+        instruction: '先读取再写入',
+        sourceLessonId: 'c-reset',
+        steps: [{ command: 'read-a' }, { command: 'write-b' }],
+      }
+      const composed = registerDeclarativeCompositionFromSteps(compSource, compApp, 100) as DeclarativeSkill
+      recordDeclarativeSkillOutcome(composed.id, true, 110, undefined, { teach: true })
+      recordDeclarativeSkillOutcome(composed.id, true, 120)
+      const composedReady = readDeclarativeSkills().find(item => item.id === composed.id)!
+      const staleSteps = (composedReady.steps ?? []).map((step, index) =>
+        index === 0 ? { ...step, verifier: { ...step.verifier, version: 'verifier-v0' } } : step)
+      writeDeclarativeSkills([{ ...composedReady, steps: staleSteps }])
+      const recomposed = registerDeclarativeCompositionFromSteps(compSource, compApp, 200) as DeclarativeSkill
+      expect(recomposed).toMatchObject({ stage: 'shadow', runs: 0, independentPass: 0 })
+      expect(recomposed.steps?.every(step => step.verifier.version === DECLARATIVE_VERIFIER_VERSION)).toBe(true)
+
+      // 迁移副本：目标版本相同但验证器版本过期时重新生成 shadow 副本，不沿用旧通过记录。
+      const source = { ...readyBefore, verifier: { ...readyBefore.verifier, version: DECLARATIVE_VERIFIER_VERSION } }
+      writeDeclarativeSkills([source])
+      const targetApp = {
+        id: 'other-app',
+        commands: [{ name: 'inspect', risk: 'read' as const, usage: 'inspect (query)', description: '读' }],
+      }
+      const transferred = registerTransferredDeclarativeSkill(source, targetApp, 100) as DeclarativeSkill
+      recordDeclarativeSkillOutcome(transferred.id, true, 110, undefined, { teach: true })
+      recordDeclarativeSkillOutcome(transferred.id, true, 120)
+      const currentTransfers = readDeclarativeSkills().filter(item => item.origin === 'transfer')
+      expect(currentTransfers[0]).toMatchObject({ stage: 'ready', runs: 2 })
+      writeDeclarativeSkills([
+        source,
+        { ...currentTransfers[0], verifier: { ...currentTransfers[0].verifier, version: 'verifier-v0' } },
+      ])
+      const rewritten = registerTransferredDeclarativeSkill(source, targetApp, 300) as DeclarativeSkill
+      expect(rewritten).toMatchObject({ stage: 'shadow', runs: 0, independentPass: 0 })
+      expect(rewritten.verifier.version).toBe(DECLARATIVE_VERIFIER_VERSION)
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
 })

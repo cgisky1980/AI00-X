@@ -977,7 +977,7 @@ export function registerTransferredDeclarativeSkill(
   const targetVersion = typeof targetApp.version === 'number' ? targetApp.version : undefined
   const existing = skills.find(skill =>
     skill.transferredFrom === source.id && skillAppMatches(skill, targetApp.id))
-  if (existing && existing.appVersion === targetVersion) return existing
+  if (existing && existing.appVersion === targetVersion && !isDeclarativeVerifierStale(existing)) return existing
   const { skill } = transferDeclarativeSkillToApp(source, targetApp, now)
   if (!skill) return undefined
   if (existing) skills[skills.indexOf(existing)] = skill
@@ -1244,7 +1244,9 @@ export function registerDeclarativeSkillFromLesson(
     const versionChanged = typeof skill.appVersion === 'number'
       && typeof previous.appVersion === 'number'
       && skill.appVersion !== previous.appVersion
-    saved = versionChanged
+    // 验证器版本过期后重新登记：验证语义已变化，不得继承旧版本的可信度统计（方案 §2.1）。
+    const invalidated = versionChanged || isDeclarativeVerifierStale(previous)
+    saved = invalidated
       ? { ...skill, version: previous.version, createdAt: previous.createdAt }
       : {
           ...skill,
@@ -1375,7 +1377,9 @@ export function registerDeclarativeCompositionFromSteps(
     const versionChanged = typeof skill.appVersion === 'number'
       && typeof previous.appVersion === 'number'
       && skill.appVersion !== previous.appVersion
-    saved = versionChanged
+    // 与单步一致：脚本版本变化或旧契约验证器版本过期时重置生命周期与可信度统计。
+    const invalidated = versionChanged || isDeclarativeVerifierStale(previous)
+    saved = invalidated
       ? { ...skill, version: previous.version, createdAt: previous.createdAt }
       : {
           ...skill,
