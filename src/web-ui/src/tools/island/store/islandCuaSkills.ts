@@ -457,7 +457,7 @@ function matchesChromeNewTab(instruction: string): boolean {
 
 const NOTEPAD_CLEAR_RE = /清空|清除|清掉|删掉|擦掉|擦除|抹掉|抹除/
 const NOTEPAD_CLEAR_NEGATION_RE = /(?:不要|别|不用|禁止|勿)[^，。；,;.\n]*(?:清空|清除|清掉|删掉|擦掉|擦除|抹掉|抹除)/
-const NOTEPAD_CLEAR_EXCLUDE_RE = /记录|历史|最近文件|设置|菜单|快捷键|字体|恢复|撤销|找回/
+const NOTEPAD_CLEAR_EXCLUDE_RE = /记录|历史|最近文件|设置|菜单|快捷键|字体|恢复|撤销|找回|追加|末尾|最后|添加|加上|补上/
 
 function matchesNotepadRead(instruction: string): boolean {
   const text = (instruction ?? '').trim()

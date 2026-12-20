@@ -757,6 +757,7 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '清空记事本最近文件记录',
       '清除记事本历史记录',
       '记事本清空后还能恢复吗',
+      '在记事本末尾追加「x」然后清空',
     ]) {
       expect(predictSkillBinding({ instruction, appId: noteApp }).skillId, instruction).not.toBe(NOTEPAD_CLEAR_SKILL.id)
     }
