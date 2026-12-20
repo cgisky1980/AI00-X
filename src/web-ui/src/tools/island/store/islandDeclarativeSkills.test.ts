@@ -1,0 +1,99 @@
+import { describe, expect, it } from 'vitest'
+import {
+  compileDeclarativeSkillFromLesson,
+  extractDeclarativeKeywords,
+  matchesDeclarativeSkill,
+  predictDeclarativeSkill,
+  verifyDeclarativeSkillReceipt,
+  type DeclarativeLessonSource,
+  type DeclarativeSkill,
+} from './islandDeclarativeSkills'
+
+const app = {
+  id: 'inspect-settings',
+  commands: [
+    { name: 'inspect', risk: 'read' as const, usage: 'inspect (query)', description: '读取设置项' },
+    { name: 'toggle', risk: 'write' as const, usage: 'toggle <name>', description: '切换开关' },
+    { name: 'chat-inspect', risk: 'read' as const, usage: 'chat-inspect (chat)', description: '带会话名读取' },
+  ],
+}
+
+const lesson: DeclarativeLessonSource = {
+  id: 'inspect-settings|inspect|项目',
+  appId: 'inspect-settings',
+  command: 'inspect',
+  risk: 'read',
+  instruction: '设置窗口里都有哪些项目',
+  args: { query: '项目' },
+}
+
+describe('声明式技能契约：从教师卡自动编译', () => {
+  it('只读教师卡编译为声明式契约，风险由命令目录解析', () => {
+    const { skill, rejected } = compileDeclarativeSkillFromLesson(lesson, app, 1000)
+    expect(rejected).toBeUndefined()
+    expect(skill).toMatchObject({
+      appId: 'inspect-settings',
+      command: 'inspect',
+      risk: 'read',
+      args: { query: '项目' },
+      verifier: { id: 'teacher-read-contract' },
+      sourceLessonId: lesson.id,
+      createdAt: 1000,
+    })
+    expect(skill?.id).toMatch(/^declarative:inspect-settings:inspect:[0-9a-f]{8}$/)
+    expect(skill?.keywords.length).toBeGreaterThan(0)
+  })
+
+  it('写/控制命令暂无登记验证器时拒绝编译，不采信教师卡自述风险', () => {
+    expect(compileDeclarativeSkillFromLesson(
+      { ...lesson, command: 'toggle', risk: 'read', args: { name: '飞行模式' } },
+      app,
+    ).rejected).toBe('verifier-not-registered:write')
+  })
+
+  it('拒绝未知命令、占位符参数、空指令、应用错配及缺规范会话名', () => {
+    expect(compileDeclarativeSkillFromLesson({ ...lesson, command: 'missing' }, app).rejected).toBe('unknown-command')
+    expect(compileDeclarativeSkillFromLesson({ ...lesson, instruction: '' }, app).rejected).toBe('empty-instruction')
+    expect(compileDeclarativeSkillFromLesson({ ...lesson, appId: 'other' }, app).rejected).toBe('app-mismatch')
+    expect(compileDeclarativeSkillFromLesson({ ...lesson, args: { query: '<文本>' } }, app).rejected).toBe('invalid-args')
+    expect(compileDeclarativeSkillFromLesson(
+      { ...lesson, command: 'chat-inspect', args: { chat: '工作群' } },
+      app,
+    ).rejected).toBe('missing-canonical-chat')
+    const withChat = compileDeclarativeSkillFromLesson(
+      { ...lesson, command: 'chat-inspect', args: { chat: '工作群' }, canonicalChat: '工作群' },
+      app,
+    )
+    expect(withChat.skill?.verifier).toEqual({ id: 'teacher-read-contract', canonicalChat: '工作群' })
+  })
+})
+
+describe('声明式技能验证器与匹配', () => {
+  const skill = compileDeclarativeSkillFromLesson(lesson, app).skill as DeclarativeSkill
+
+  it('只读取登记验证器：首行错误判 fail，空回执 unknown，正常回执 pass', () => {
+    expect(verifyDeclarativeSkillReceipt(skill, '')).toMatchObject({ status: 'unknown', reason: 'empty-receipt' })
+    expect(verifyDeclarativeSkillReceipt(skill, '未找到设置项')).toMatchObject({ status: 'fail', reason: 'error-or-empty-header' })
+    expect(verifyDeclarativeSkillReceipt(skill, '设置项：显示、声音')).toMatchObject({ status: 'pass' })
+    expect(verifyDeclarativeSkillReceipt(
+      { ...skill, verifier: { id: 'teacher-read-contract', canonicalChat: '设置' } },
+      '微信「聊天」\n消息列表',
+    )).toMatchObject({ status: 'fail', reason: 'canonical-chat-mismatch' })
+  })
+
+  it('同义指令命中、跨应用与加工/写指令不命中；多候选时预测弃权', () => {
+    expect(matchesDeclarativeSkill('设置窗口里目前有哪些项目', skill)).toBe(true)
+    expect(matchesDeclarativeSkill('记事本里写了什么', skill)).toBe(false)
+    expect(matchesDeclarativeSkill('把设置窗口的项目翻译成英文', skill)).toBe(false)
+    expect(predictDeclarativeSkill('设置窗口里目前有哪些项目', 'settings', [skill])?.id).toBe(skill.id)
+    expect(predictDeclarativeSkill('设置窗口里目前有哪些项目', 'notepad', [skill])).toBeUndefined()
+    expect(predictDeclarativeSkill('设置窗口里目前有哪些项目', 'settings', [skill, skill])).toBeUndefined()
+  })
+
+  it('关键词提取去除口语停用词并保留稳定二字/英文特征', () => {
+    const grams = extractDeclarativeKeywords('看看 Chrome 当前打开了哪些标签页')
+    expect(grams).toContain('chrome')
+    expect(grams).toEqual(expect.arrayContaining(['打开', '标签']))
+    expect(grams).not.toContain('看看')
+  })
+})

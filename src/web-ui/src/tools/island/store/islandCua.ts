@@ -55,6 +55,7 @@ import {
   recordSkillAdapterFailure, shouldEmitSupervisorTelemetry, skillKey, supervisorTelemetryPayload, writeSupervisorState,
   type SupervisorRunInput,
 } from './islandCuaSupervisor'
+import { registerDeclarativeSkillFromLesson } from './islandDeclarativeSkills'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
 export { calculateWorkflowTimeout, isCuaStopCommand } from './islandCuaPolicy'
@@ -1788,6 +1789,8 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
   const sameApp = lessons.filter(item => item.appId === app.id).sort((a, b) => b.updatedAt - a.updatedAt)
   const kept = new Set(sameApp.slice(0, TEACHER_LESSON_MAX_PER_APP).map(item => item.id))
   writeTeacherLessons(lessons.filter(item => item.appId !== app.id || kept.has(item.id)))
+  // 教学成功即自动提取声明式技能契约（目前仅只读教师卡可通过目录风险与验证器登记校验）。
+  registerDeclarativeSkillFromLesson(next, app)
 }
 
 /** 快速验收命中后回写课程效果；本地小模型成功命中权重更高。 */
@@ -5802,6 +5805,8 @@ async function tryDirectLessonRead(
     }
     const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
     if (!current || current.phase === 'stopped') return 'handled'
+    // 既有教师卡首次直连成功时同样补录声明式技能契约（兼容升级前已存的课程）。
+    registerDeclarativeSkillFromLesson(lesson, cliApp)
     // 若该任务已存在匹配的确定性技能预测（只是尚未达到 supervisor ready 门槛），
     // 依然冻结预测并用本次教师脚本回执做影子评估，保证直达不绕过影子样本累积。
     const deterministicPrediction = predictSkillBinding({
