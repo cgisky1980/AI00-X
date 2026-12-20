@@ -123,11 +123,13 @@ export interface SupervisorUpdate {
   urgentGaps: string[]
 }
 
-/** 影子晋级阈值：样本足够、零误绑定、零证据缺口、独立验证通过率达标才进入 ready。 */
+/** 影子晋级阈值：样本足够、零误绑定、零证据缺口、零决策弃权/分歧、独立验证通过率达标才进入 ready。 */
 export const SKILL_PROMOTION_GATE = {
   minWouldBind: 5,
   maxMismatch: 0,
   maxEvidenceGap: 0,
+  maxDecisionAbstain: 0,
+  maxDecisionDisagree: 0,
   minPassRate: 0.9,
 } as const
 
@@ -185,6 +187,9 @@ function evaluatePromotion(skill: SkillSupervisorState): boolean {
   if (skill.wouldBind < SKILL_PROMOTION_GATE.minWouldBind) return false
   if (skill.bindingMismatch > SKILL_PROMOTION_GATE.maxMismatch) return false
   if (skill.evidenceGap > SKILL_PROMOTION_GATE.maxEvidenceGap) return false
+  // 影子决策若曾弃权（缺参/冲突）或与规则基线分歧，说明直达前还需要先澄清/修规则，不得进入 ready。
+  if ((skill.decisionAbstain ?? 0) > SKILL_PROMOTION_GATE.maxDecisionAbstain) return false
+  if ((skill.decisionDisagree ?? 0) > SKILL_PROMOTION_GATE.maxDecisionDisagree) return false
   const passRate = skill.wouldBind > 0 ? skill.independentPass / skill.wouldBind : 0
   return passRate >= SKILL_PROMOTION_GATE.minPassRate
 }

@@ -102,6 +102,42 @@ describe('产品内自我优化监督器', () => {
     expect(state!.skills[key]).toMatchObject({ stage: 'shadow', evidenceGap: 1 })
   })
 
+  it('影子决策弃权或与规则分歧阻止晋级 ready', () => {
+    const withDecision = (index: number, decision: { abstain: boolean; agreed: boolean }): SupervisorRunInput => {
+      const input = shadowPass(index)
+      input.shadow = {
+        ...input.shadow!,
+        decision: {
+          choice: decision.agreed ? 'calculator.read-current-value' : 'other',
+          reason: 'test',
+          confidence: 0.9,
+          ...decision,
+        },
+      }
+      return input
+    }
+    const key = skillKey('calculator.read-current-value', 1)
+    const abstainRun = applyMany(SKILL_PROMOTION_GATE.minWouldBind, index =>
+      withDecision(index + 1, index === 1 ? { abstain: true, agreed: false } : { abstain: false, agreed: true }))
+    expect(abstainRun.promoted).toEqual([])
+    expect(abstainRun.state.skills[key]).toMatchObject({
+      stage: 'shadow',
+      decisionAbstain: 1,
+      decisionAgree: SKILL_PROMOTION_GATE.minWouldBind - 1,
+    })
+    const disagreeRun = applyMany(SKILL_PROMOTION_GATE.minWouldBind, index =>
+      withDecision(index + 1, index === 2 ? { abstain: false, agreed: false } : { abstain: false, agreed: true }))
+    expect(disagreeRun.promoted).toEqual([])
+    expect(disagreeRun.state.skills[key]).toMatchObject({
+      stage: 'shadow',
+      decisionDisagree: 1,
+      decisionAgree: SKILL_PROMOTION_GATE.minWouldBind - 1,
+    })
+    const agreedRun = applyMany(SKILL_PROMOTION_GATE.minWouldBind, index =>
+      withDecision(index + 1, { abstain: false, agreed: true }))
+    expect(agreedRun.promoted).toEqual([key])
+  })
+
   it('任何误绑定立即暂停技能版本，已 ready 后再次误绑定也会暂停', () => {
     const promotedRun = applyMany(SKILL_PROMOTION_GATE.minWouldBind, index => shadowPass(index + 1))
     const key = skillKey('calculator.read-current-value', 1)
