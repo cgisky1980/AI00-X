@@ -942,6 +942,19 @@ interface JevStatus {
     candidate?: { task_acc90?: number | null; route_mean?: number | null } | null;
     production?: { task_acc90?: number | null; route_mean?: number | null } | null;
   } | null;
+  real_eval?: {
+    holdout_n?: number | null;
+    chosen?: string | null;
+    chosen_version?: string | null;
+    candidates?: Record<string, {
+      tag?: string | null;
+      real?: { task_acc90?: number | null; route_fpr90?: number | null } | null;
+    }> | null;
+    production?: {
+      version?: string | null;
+      real?: { task_acc90?: number | null; route_fpr90?: number | null } | null;
+    } | null;
+  } | null;
   error?: string | null;
 }
 
@@ -1332,6 +1345,26 @@ export const IslandDiagnosticsPage: React.FC = () => {
               </span>
             </ConfigPageRow>
           )}
+          {jev?.real_eval?.chosen_version && (() => {
+            const evalDetail = jev.real_eval.candidates?.[jev.real_eval.chosen_version]
+            const chosenReal = evalDetail?.real
+            const productionReal = jev.real_eval.production?.real
+            return (
+              <ConfigPageRow label={t('islandDiagnostics.jev.realEval')} align="center">
+                <span className="ai00-x-island-assistant-config__mono">
+                  {t('islandDiagnostics.jev.realEvalStats', {
+                    holdout: jev.real_eval.holdout_n ?? 0,
+                    chosen: jev.real_eval.chosen_version,
+                    candidateTask: formatRatioPercent(chosenReal?.task_acc90),
+                    candidateFpr: formatRatioPercent(chosenReal?.route_fpr90),
+                    productionVersion: jev.real_eval.production?.version ?? '—',
+                    productionTask: formatRatioPercent(productionReal?.task_acc90),
+                    productionFpr: formatRatioPercent(productionReal?.route_fpr90),
+                  })}
+                </span>
+              </ConfigPageRow>
+            )
+          })()}
           {jev?.error && <Alert type="error" message={jev.error} />}
           {rollbackResult && <Alert type={rollbackResult.type} message={rollbackResult.text} />}
         </ConfigPageSection>

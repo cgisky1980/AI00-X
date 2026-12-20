@@ -266,6 +266,8 @@
       "rollbackCancel": "取消",
       "rollbackDone": "已回滚并热重载：{{from}} → {{to}}",
       "rollbackFailed": "回滚失败：{{error}}",
+      "realEval": "真实留出评估",
+      "realEvalStats": "留出 {{holdout}} 条 · 选中 {{chosen}}（task@90 {{candidateTask}} · FPR90 {{candidateFpr}}）· 生产 {{productionVersion}}（task@90 {{productionTask}} · FPR90 {{productionFpr}}）",
       "appIsolation": "应用隔离探针",
       "appIsolationStats": "留出应用 {{app}} · 训练 {{train}} / 留出 {{eval}} · 候选 task@90 {{candidateTask}} / route {{candidateRoute}} · 生产 task@90 {{productionTask}} / route {{productionRoute}}",
       "model": "骨干模型",

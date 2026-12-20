@@ -97,6 +97,9 @@ pub struct JevStatus {
     /// 最近一次自动进化的留一应用隔离探针结果（只读展示；无记录时省略字段）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_isolation: Option<serde_json::Value>,
+    /// 最近一次自动进化的真实留出评估摘要（只读展示；无记录时省略字段）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub real_eval: Option<serde_json::Value>,
     pub error: Option<String>,
 }
 
@@ -154,19 +157,21 @@ pub fn configured() -> bool {
             || release::installed().version.is_some())
 }
 
-/// 从训练器状态文件文本中提取最近一次留一应用隔离探针结果（缺失/损坏/空值返回 None）。
-fn app_isolation_from_state_json(raw: &str) -> Option<serde_json::Value> {
+/// 从训练器状态文件文本中提取指定最近记录字段（缺失/损坏/空值返回 None）。
+fn evolve_state_field_from_json(raw: &str, key: &str) -> Option<serde_json::Value> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    value
-        .get("last_app_isolation")
-        .cloned()
-        .filter(|v| !v.is_null())
+    value.get(key).cloned().filter(|field| !field.is_null())
 }
 
-fn app_isolation_probe() -> Option<serde_json::Value> {
+fn evolve_state_field(key: &str) -> Option<serde_json::Value> {
     let path = crate::runtime::get_models_dir().join("jev/candidates/cua-evolve/state.json");
     let raw = std::fs::read_to_string(path).ok()?;
-    app_isolation_from_state_json(&raw)
+    evolve_state_field_from_json(&raw, key)
+}
+
+#[cfg(test)]
+fn app_isolation_from_state_json(raw: &str) -> Option<serde_json::Value> {
+    evolve_state_field_from_json(raw, "last_app_isolation")
 }
 
 pub fn status() -> JevStatus {
@@ -191,7 +196,8 @@ pub fn status() -> JevStatus {
         governance_validator: package.governance_validator.clone(),
         governance_combined_sha256: package.governance_combined_sha256.clone(),
         governance_files: (package.governance_files > 0).then_some(package.governance_files),
-        app_isolation: app_isolation_probe(),
+        app_isolation: evolve_state_field("last_app_isolation"),
+        real_eval: evolve_state_field("last_real_eval"),
         error: (!package.errors.is_empty()).then(|| package.errors.join(", ")),
     }
 }
@@ -567,5 +573,13 @@ mod tests {
         assert!(app_isolation_from_state_json("{}").is_none());
         assert!(app_isolation_from_state_json(r#"{"last_app_isolation":null}"#).is_none());
         assert!(app_isolation_from_state_json("not-json").is_none());
+        let real = evolve_state_field_from_json(
+            r#"{"last_real_eval":{"holdout_n":12,"chosen":"real-only"}}"#,
+            "last_real_eval",
+        )
+        .unwrap();
+        assert_eq!(real["holdout_n"], 12);
+        assert_eq!(real["chosen"], "real-only");
+        assert!(evolve_state_field_from_json("{}", "last_real_eval").is_none());
     }
 }
