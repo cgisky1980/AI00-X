@@ -63,7 +63,7 @@ import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
 import { readSupervisorState, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
-import { readDeclarativeSkills, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
+import { readDeclarativeSkills, summarizeDeclarativeCapability, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
 import type { SpeakerInfo } from '../../../tools/vrm/types';
 import './IslandAssistantConfig.scss';
 
@@ -1087,6 +1087,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
         .sort((a, b) => b[1] - a[1])
         .slice(0, 6)
     : [];
+  const declarativeCapability = summarizeDeclarativeCapability(declarativeSkills);
   return (
     <ConfigPageLayout className="ai00-x-island-assistant-config ai00-x-island-assistant-config--diagnostics">
       <ConfigPageHeader
@@ -1254,6 +1255,21 @@ export const IslandDiagnosticsPage: React.FC = () => {
           title={t('islandDiagnostics.declarative.title')}
           description={t('islandDiagnostics.declarative.description')}
         >
+          {declarativeSkills.length > 0 && (
+            <ConfigPageRow label={t('islandDiagnostics.declarative.capability')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">
+                {t('islandDiagnostics.declarative.capabilityStats', {
+                  total: declarativeCapability.total,
+                  ready: declarativeCapability.byStage.ready,
+                  shadow: declarativeCapability.byStage.shadow,
+                  paused: declarativeCapability.byStage.paused,
+                  transfer: declarativeCapability.transfer,
+                  composite: declarativeCapability.composite,
+                  rate: Math.round(declarativeCapability.passRate * 100),
+                })}
+              </span>
+            </ConfigPageRow>
+          )}
           {declarativeSkills.length === 0 ? (
             <div className="ai00-x-island-assistant-config__empty">{t('islandDiagnostics.declarative.empty')}</div>
           ) : declarativeSkills.slice().reverse().slice(0, 8).map(skill => (

@@ -375,6 +375,74 @@ export function predictDeclarativeComposition(
   return matched.length === 1 ? matched[0] : undefined
 }
 
+/**
+ * 命中已暂停多步骤组合的指令：用于跳过单步直达（确定性/声明式/教师只读），交回会话重新教学，
+ * 避免多步指令在组合暂停后只执行其中第一步造成半任务。
+ */
+export function blockedDeclarativeComposition(
+  instruction: string,
+  appId: string,
+  skills: readonly DeclarativeSkill[],
+): DeclarativeSkill | undefined {
+  if (!appId) return undefined
+  const blocked = skills.filter(skill =>
+    isCompositeDeclarativeSkill(skill)
+    && skill.stage === 'paused'
+    && skillAppMatches(skill, appId)
+    && matchesDeclarativeSkill(instruction, skill))
+  return blocked.length
+    ? blocked.sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))[0]
+    : undefined
+}
+
+export interface DeclarativeCapabilitySummary {
+  total: number
+  byStage: Record<DeclarativeStage, number>
+  byRisk: Record<DeclarativeSkillRisk, number>
+  lesson: number
+  transfer: number
+  composite: number
+  runs: number
+  independentPass: number
+  independentFail: number
+  /** 独立验收通过率（0..1，无运行记录时为 0）。 */
+  passRate: number
+}
+
+/** 声明式技能能力构成摘要（纯函数）：按阶段/风险/来源/组合与独立通过率盘点当前自创技能能力。 */
+export function summarizeDeclarativeCapability(skills: readonly DeclarativeSkill[]): DeclarativeCapabilitySummary {
+  const byStage: Record<DeclarativeStage, number> = { shadow: 0, ready: 0, paused: 0 }
+  const byRisk: Record<DeclarativeSkillRisk, number> = { read: 0, control: 0, write: 0 }
+  let lesson = 0
+  let transfer = 0
+  let composite = 0
+  let runs = 0
+  let independentPass = 0
+  let independentFail = 0
+  for (const skill of skills) {
+    byStage[skill.stage] += 1
+    byRisk[skill.risk] += 1
+    if (skill.origin === 'transfer') transfer += 1
+    else lesson += 1
+    if (isCompositeDeclarativeSkill(skill)) composite += 1
+    runs += skill.runs
+    independentPass += skill.independentPass
+    independentFail += skill.independentFail
+  }
+  return {
+    total: skills.length,
+    byStage,
+    byRisk,
+    lesson,
+    transfer,
+    composite,
+    runs,
+    independentPass,
+    independentFail,
+    passRate: runs > 0 ? independentPass / runs : 0,
+  }
+}
+
 /** 跨应用迁移时禁止复制的应用专属命令/参数：聊天、会话、联系人语义因应用而异。 */
 const APP_SPECIFIC_COMMAND_RE = /(?:^|[-_])(?:chat|message|msg|conversation|contact|friend|group)(?:$|[-_])|会话|聊天|消息/i
 const APP_SPECIFIC_ARG_KEYS = new Set(['chat', 'conversation', 'contact', 'friend', 'username'])

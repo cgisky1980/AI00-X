@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyDeclarativeOutcome,
+  blockedDeclarativeComposition,
   compileDeclarativeCompositionFromSteps,
   compileDeclarativeSkillFromLesson,
   extractDeclarativeKeywords,
@@ -15,6 +16,7 @@ import {
   readDeclarativeSkills,
   registerDeclarativeCompositionFromSteps,
   registerTransferredDeclarativeSkill,
+  summarizeDeclarativeCapability,
   transferDeclarativeSkillToApp,
   verifyDeclarativeSkillReceipt,
   writeDeclarativeSkills,
@@ -400,6 +402,11 @@ describe('声明式技能多步骤组合', () => {
     const paused = applyDeclarativeOutcome(ready, false, 300)
     expect(paused.stage).toBe('paused')
     expect(isDeclarativeExecutable(paused, { requireReady: true })).toBe(false)
+    // 暂停组合命中时阻止单步直达（交会话重教，避免只执行组合第一步）；非暂停/非本应用/非匹配指令不阻止。
+    expect(blockedDeclarativeComposition('新开一个标签页并刷新一下', 'chrome', [paused])?.id).toBe(paused.id)
+    expect(blockedDeclarativeComposition('新开一个标签页并刷新一下', 'chrome', [ready])).toBeUndefined()
+    expect(blockedDeclarativeComposition('新开一个标签页并刷新一下', 'edge', [paused])).toBeUndefined()
+    expect(blockedDeclarativeComposition('记事本里写了什么', 'chrome', [paused])).toBeUndefined()
     expect(verifyDeclarativeSkillReceipt(composition, 'new-tab ok')).toMatchObject({ status: 'unknown', reason: 'composite-verifier-requires-executor' })
   })
 
@@ -428,5 +435,83 @@ describe('声明式技能多步骤组合', () => {
       if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
       else (globalThis as { localStorage?: unknown }).localStorage = previous
     }
+  })
+})
+
+describe('声明式技能能力构成摘要', () => {
+  it('按阶段/风险/来源/组合与独立通过率汇总并兼容空列表', () => {
+    expect(summarizeDeclarativeCapability([])).toMatchObject({
+      total: 0,
+      byStage: { shadow: 0, ready: 0, paused: 0 },
+      byRisk: { read: 0, control: 0, write: 0 },
+      lesson: 0,
+      transfer: 0,
+      composite: 0,
+      runs: 0,
+      independentPass: 0,
+      independentFail: 0,
+      passRate: 0,
+    })
+    const base: DeclarativeSkill = {
+      id: 'declarative:demo:inspect:00000001',
+      version: 1,
+      appId: 'demo',
+      command: 'inspect',
+      args: {},
+      risk: 'read',
+      verifier: { id: 'teacher-read-contract' },
+      keywords: ['打开'],
+      sourceLessonId: 'lesson-1',
+      createdAt: 1,
+      stage: 'ready',
+      runs: 4,
+      independentPass: 3,
+      independentFail: 1,
+      consecutivePass: 1,
+      origin: 'lesson',
+    }
+    const composite: DeclarativeSkill = {
+      ...base,
+      id: 'declarative:composite:demo:00000002',
+      command: 'new-tab+reload',
+      risk: 'control',
+      verifier: { id: 'composite-steps' },
+      steps: [
+        { command: 'new-tab', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed' } },
+        { command: 'reload', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed' } },
+      ],
+      stage: 'shadow',
+      runs: 2,
+      independentPass: 2,
+      independentFail: 0,
+      consecutivePass: 2,
+    }
+    const transferred: DeclarativeSkill = {
+      ...base,
+      id: 'declarative:transfer:demo:inspect:00000003',
+      risk: 'write',
+      verifier: { id: 'pre-post-state-changed' },
+      stage: 'paused',
+      origin: 'transfer',
+      transferredFrom: base.id,
+      transferredFromAppId: 'other',
+      runs: 1,
+      independentPass: 0,
+      independentFail: 1,
+      consecutivePass: 0,
+    }
+    const summary = summarizeDeclarativeCapability([base, composite, transferred])
+    expect(summary).toMatchObject({
+      total: 3,
+      byStage: { shadow: 1, ready: 1, paused: 1 },
+      byRisk: { read: 1, control: 1, write: 1 },
+      lesson: 2,
+      transfer: 1,
+      composite: 1,
+      runs: 7,
+      independentPass: 5,
+      independentFail: 2,
+    })
+    expect(summary.passRate).toBeCloseTo(5 / 7)
   })
 })

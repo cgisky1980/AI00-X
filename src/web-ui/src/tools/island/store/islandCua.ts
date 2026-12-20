@@ -56,10 +56,10 @@ import {
   type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
-  findTransferSource, isDeclarativeExecutable, matchesDeclarativeSkill, predictDeclarativeComposition,
-  predictDeclarativeSkill, readDeclarativeSkills, recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome,
-  registerDeclarativeCompositionFromSteps, registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill,
-  verifyDeclarativeSkillReceipt,
+  blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable, matchesDeclarativeSkill,
+  predictDeclarativeComposition, predictDeclarativeSkill, readDeclarativeSkills, recordDeclarativeOutcomeForSourceLesson,
+  recordDeclarativeSkillOutcome, registerDeclarativeCompositionFromSteps, registerDeclarativeSkillFromLesson,
+  registerTransferredDeclarativeSkill, verifyDeclarativeSkillReceipt,
   type DeclarativeSkill,
 } from './islandDeclarativeSkills'
 import { decide } from './islandDecision'
@@ -6363,16 +6363,24 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     // 已自动提取的多步骤组合技能（审批 + 逐步独立状态核验）优先于单步确定性/声明式技能，避免多步指令被单步技能截胡。
     if (await tryDeclarativeCompositionSkill(ticketId, ticket, entry, context)) return
     if (stopped(ticketId)) return
-    if (await tryDirectSkill(ticketId, ticket, entry, context)) return
-    // 直达失败/回退路径期间用户已停止：不得继续拉起会话链路复活任务。
-    if (stopped(ticketId)) return
-    // 已自动提取并晋级 ready 的写/控制声明式契约：审批 + 目标复核 + 前后界面状态独立核验后零生成执行。
-    if (await tryDeclarativeControlSkill(ticketId, ticket, entry, context)) return
-    if (stopped(ticketId)) return
-    // 已教学且本地复用成功过的只读教师卡：直接由独立 Node 运行器执行已保存 window_cli 只读命令。
-    const directLesson = await tryDirectLessonRead(ticketId, ticket, entry, context)
-    if (directLesson === 'handled' || stopped(ticketId)) return
-    if (directLesson === 'try-remote') forceRemote = true
+    // 命中的多步骤组合处于暂停（上次执行失败）：跳过所有单步直达，交会话重新教学，避免只执行组合第一步造成半任务。
+    const blockedComposition = blockedDeclarativeComposition(
+      entry.instruction,
+      resolveTeacherCliApp(context.processName, context.className, context.title)?.id ?? '',
+      readDeclarativeSkills(),
+    )
+    if (!blockedComposition) {
+      if (await tryDirectSkill(ticketId, ticket, entry, context)) return
+      // 直达失败/回退路径期间用户已停止：不得继续拉起会话链路复活任务。
+      if (stopped(ticketId)) return
+      // 已自动提取并晋级 ready 的写/控制声明式契约：审批 + 目标复核 + 前后界面状态独立核验后零生成执行。
+      if (await tryDeclarativeControlSkill(ticketId, ticket, entry, context)) return
+      if (stopped(ticketId)) return
+      // 已教学且本地复用成功过的只读教师卡：直接由独立 Node 运行器执行已保存 window_cli 只读命令。
+      const directLesson = await tryDirectLessonRead(ticketId, ticket, entry, context)
+      if (directLesson === 'handled' || stopped(ticketId)) return
+      if (directLesson === 'try-remote') forceRemote = true
+    }
   }
   const windowProfile = readAppProfile(context.processName, profileWindowScope(context.processName, context.className, context.title))
   const matchedCases = findSimilarCuaCases(windowProfile, text)
