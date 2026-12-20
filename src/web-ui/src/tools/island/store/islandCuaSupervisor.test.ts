@@ -14,6 +14,7 @@ import {
   noteTeachingAttempt,
   markSkillAdapterFailure,
   recordRepairOutcome,
+  isSafetyGap,
   shouldEmitSupervisorTelemetry,
   skillKey,
   summarizeAcceptanceAudit,
@@ -1552,6 +1553,39 @@ describe('产品内自我优化监督器', () => {
     expect(rates.remoteIntervention).toEqual({ numerator: 1, denominator: 2, rate: 0.5 })
     // 目标级账本不进入遥测摘要（不泄露 taskId）。
     expect(JSON.stringify(summarizeSupervisor(state!))).not.toContain('goal-1')
+  })
+
+  it('方案 §4.1 安全缺口隔离：误写/错目标/内容不符不进入自动教学队列与提示', () => {
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      state = applySupervisorRun(state, input).state
+    }
+    const base: SupervisorRunInput = {
+      outcome: 'turn-error',
+      failureStage: 'verify-rejected',
+      appId: 'notepad',
+      action: 'write',
+      at: 1,
+    }
+    // 安全类缺口：内容不符（英文）与误写（中文）各重复 2 个任务
+    run({ ...base, reason: 'content mismatch', taskId: 's1', at: 1 })
+    run({ ...base, reason: 'content mismatch', taskId: 's2', at: 2 })
+    run({ ...base, reason: '误写导致覆盖原文', taskId: 's3', at: 3 })
+    run({ ...base, reason: '误写导致覆盖原文', taskId: 's4', at: 4 })
+    // 普通缺口：超时重复 2 个任务，应仍可进入自动教学
+    run({ ...base, failureStage: 'tool-timeout', reason: 'timeout', taskId: 'n1', at: 5 })
+    run({ ...base, failureStage: 'tool-timeout', reason: 'timeout', taskId: 'n2', at: 6 })
+    expect(state!.teaching['notepad|write|verify-rejected|safety-violation']).toBeDefined()
+    expect(isSafetyGap(state!.teaching['notepad|write|verify-rejected|safety-violation'])).toBe(true)
+    const actionable = actionableTeachingGaps(state, undefined, 5, 10)
+    expect(actionable.map(gap => gap.reason)).toEqual(['timeout'])
+    expect(actionable.some(gap => gap.reason === 'safety-violation')).toBe(false)
+    const hint = buildTeachingBriefHint(state, 'notepad', 10)
+    expect(hint).toBeDefined()
+    expect(hint!.text).not.toContain('safety-violation')
+    expect(hint!.text).not.toContain('content-mismatch')
+    // 教学队列摘要仍保留安全缺口供人工审计（只是不自动教学）。
+    expect(summarizeSupervisor(state!).teachingQueue.some(gap => gap.reason === 'safety-violation')).toBe(true)
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

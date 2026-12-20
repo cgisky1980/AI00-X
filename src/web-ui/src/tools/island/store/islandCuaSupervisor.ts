@@ -338,6 +338,10 @@ export function normalizeGapReason(reason: string | undefined): string {
   const text = String(reason ?? '').trim()
   if (!text) return 'unknown'
   if (/the user rejected tool|user rejected|rejected by user|approval.*reject/i.test(text)) return 'approval-rejected'
+  // 安全问题（方案 §4.1：先隔离误写、错目标等安全问题，避免混入普通自动教学队列）。
+  if (/binding[-_ ]?mismatch|content[-_ ]?mismatch|wrong[-_ ]?target|target[-_ ]?mismatch|miswrite|safety[-_ ]?violation|误写|错目标/i.test(text)) {
+    return 'safety-violation'
+  }
   if (/timeout|timed out|超时/i.test(text)) return 'timeout'
   if (/未找到|没有找到|找不到|not found/i.test(text)) return 'not-found'
   if (/未识别|无法唯一识别|ambiguous/i.test(text)) return 'ambiguous-target'
@@ -1253,9 +1257,30 @@ export function supervisorTelemetryPayload(update: SupervisorUpdate): Record<str
   }
 }
 
+const SAFETY_GAP_REASONS = new Set([
+  'binding-mismatch',
+  'content-mismatch',
+  'wrong-target',
+  'target-mismatch',
+  'miswrite',
+  'safety-violation',
+])
+
+/**
+ * 安全问题缺口判定（方案 §4.1「先隔离误写、错目标等安全问题」）：
+ * 影子绑定误判（action=skill / shadow-binding）与误写/错目标/内容不符类原因视为安全缺口，
+ * 不混入普通自动教学提示与脚本自优化排序，交由技能版本治理与人工纠错处理。
+ */
+export function isSafetyGap(gap: Pick<TeachingGap, 'action' | 'failureStage' | 'reason'>): boolean {
+  if (gap.action === 'skill' || gap.failureStage === 'shadow-binding') return true
+  const reason = String(gap.reason ?? '').trim().toLowerCase()
+  if (SAFETY_GAP_REASONS.has(reason)) return true
+  return /binding[-_ ]?mismatch|content[-_ ]?mismatch|wrong[-_ ]?target|target[-_ ]?mismatch|miswrite|safety[-_ ]?violation/.test(reason)
+}
+
 /**
  * 教学队列里可交给脚本自优化/局部教学处理的缺口（按重复次数降序，受调用方日预算/冷却约束）。
- * 排除用户拒批（尊重用户拒绝，不应转为教学重试）与技能绑定类缺口（由技能版本治理处理）。
+ * 排除用户拒批（尊重用户拒绝，不应转为教学重试）与安全类缺口（误写/错目标/绑定误判，单独治理）。
  */
 export function actionableTeachingGaps(
   state: SupervisorState | undefined,
@@ -1265,7 +1290,7 @@ export function actionableTeachingGaps(
 ): TeachingGap[] {
   if (!state) return []
   return Object.values(state.teaching ?? {})
-    .filter(gap => gap.action !== 'skill' && gap.reason !== 'approval-rejected')
+    .filter(gap => !isSafetyGap(gap) && gap.reason !== 'approval-rejected')
     .filter(gap => now - gap.lastAt <= TEACHING_WINDOW_MS)
     .filter(gap => !gap.pausedUntil || gap.pausedUntil <= now)
     .filter(gap => !appId || gap.appId === appId)
