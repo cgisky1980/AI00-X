@@ -1706,7 +1706,21 @@ fn install_and_verify(
 ) -> R<String> {
     let installed = install_release(candidate, version, models_root, allow_regression, client)?;
     match verify_active_release(models_root) {
-        Ok(_) => Ok(installed),
+        Ok(summary) => {
+            let at = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false);
+            if let Err(error) = append_history(
+                &models_root.join("jev"),
+                &json!({
+                    "at": &at,
+                    "event": "install-verified",
+                    "to_version": &installed,
+                    "files": summary["files"],
+                }),
+            ) {
+                println!("warning: evolve history not recorded: {error}");
+            }
+            Ok(installed)
+        }
         Err(error) => {
             let rollback = rollback_previous_manifest_locked(models_root);
             let note = match &rollback {
@@ -3136,6 +3150,9 @@ fn auto_evolve(args: &Args) -> R<()> {
         if let Some(installed_version) = &installed {
             obj.insert("installed_version".into(), json!(installed_version));
             obj.insert("installed_at".into(), json!(now));
+            // install_and_verify 只在安装后全包冒烟通过才返回 Ok，因此 verified_version 与 installed_version 同步。
+            obj.insert("verified_version".into(), json!(installed_version));
+            obj.insert("verified_at".into(), json!(now));
             obj.remove("last_install_blocked");
         } else if let Some(reason) = &blocked {
             obj.insert("last_install_blocked".into(), json!(reason));
@@ -3586,6 +3603,7 @@ mod tests {
         assert_eq!(active["model_version"], "test-r2");
         let history = fs::read_to_string(jev.join("evolve-history.ndjson")).unwrap();
         assert!(history.contains("\"event\":\"installed\""));
+        assert!(history.contains("\"event\":\"install-verified\""));
         // 新版本清单保留发布治理字段：训练器版本 + 验证器版本 + 规则/技能/脚本契约摘要。
         let installed_manifest: Value =
             serde_json::from_slice(&fs::read(jev.join("releases/test-r2/manifest.json")).unwrap())
