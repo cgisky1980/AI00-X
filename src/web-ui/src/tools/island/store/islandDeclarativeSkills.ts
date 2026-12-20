@@ -630,9 +630,24 @@ function isStoredSkill(value: unknown): value is DeclarativeSkill {
     && Array.isArray(item.keywords)
 }
 
+function normalizeSteps(raw: unknown): DeclarativeStep[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const steps = raw.filter((step): step is DeclarativeStep => {
+    const item = step as Partial<DeclarativeStep> | null | undefined
+    return Boolean(item && typeof item === 'object'
+      && typeof item.command === 'string' && item.command.trim()
+      && item.args && typeof item.args === 'object'
+      && (item.risk === 'read' || item.risk === 'control' || item.risk === 'write')
+      && item.verifier && typeof item.verifier.id === 'string')
+  })
+  return steps.length ? steps : undefined
+}
+
 function normalizeStoredSkill(skill: DeclarativeSkill): DeclarativeSkill {
+  const steps = normalizeSteps(skill.steps)
   return {
     ...skill,
+    ...(skill.steps !== undefined ? { steps } : {}),
     stage: skill.stage === 'ready' || skill.stage === 'paused' ? skill.stage : 'shadow',
     runs: Number.isFinite(skill.runs) ? Math.max(0, skill.runs) : 0,
     independentPass: Number.isFinite(skill.independentPass) ? Math.max(0, skill.independentPass) : 0,
@@ -648,7 +663,10 @@ export function readDeclarativeSkills(): DeclarativeSkill[] {
     if (!raw) return []
     const parsed = JSON.parse(raw) as DeclarativeSkillStoreFile
     if (!Array.isArray(parsed?.skills)) return []
-    return parsed.skills.filter(isStoredSkill).map(normalizeStoredSkill).slice(-DECLARATIVE_SKILL_MAX)
+    return parsed.skills.filter(isStoredSkill).map(normalizeStoredSkill)
+      // 组合技能要求至少两步有效步骤；损坏/缺步骤的组合契约直接丢弃，避免被误当单步技能预测。
+      .filter(skill => skill.verifier.id !== 'composite-steps' || isCompositeDeclarativeSkill(skill))
+      .slice(-DECLARATIVE_SKILL_MAX)
   } catch {
     return []
   }

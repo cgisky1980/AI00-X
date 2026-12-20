@@ -572,6 +572,37 @@ describe('声明式技能多步骤组合', () => {
       else (globalThis as { localStorage?: unknown }).localStorage = previous
     }
   })
+
+  it('读取存储时丢弃损坏/缺步骤的组合契约，保留正常单步与组合', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const single = compileDeclarativeSkillFromLesson(lesson, app, 100).skill as DeclarativeSkill
+      const good = compileDeclarativeCompositionFromSteps(compositionSource, browser, 100).skill as DeclarativeSkill
+      const broken = {
+        ...good,
+        id: 'declarative:composite:broken',
+        steps: [
+          { command: 'new-tab', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed' } },
+          { command: '', args: {}, risk: 'control' },
+        ],
+      }
+      store.set('ai00-x:cua-declarative-skills', JSON.stringify({ version: 1, skills: [single, good, broken] }))
+      const loaded = readDeclarativeSkills()
+      expect(loaded.map(item => item.id)).toEqual([single.id, good.id])
+      expect(loaded.find(item => item.id === single.id)?.steps).toBeUndefined()
+      expect(loaded.find(item => item.id === good.id)?.steps).toHaveLength(2)
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
 })
 
 describe('声明式技能能力构成摘要', () => {

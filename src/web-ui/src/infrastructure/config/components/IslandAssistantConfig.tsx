@@ -64,6 +64,7 @@ import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../too
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
 import { readSupervisorState, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
 import { readDeclarativeSkills, summarizeDeclarativeCapability, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
+import { syncWindowCliOverrides, type WindowCliAppInfo } from '../../../tools/island/store/windowCliCatalog';
 import type { SpeakerInfo } from '../../../tools/vrm/types';
 import './IslandAssistantConfig.scss';
 
@@ -971,6 +972,21 @@ export const IslandDiagnosticsPage: React.FC = () => {
     setIntents(readIslandDiagnostics());
     setContextLog(readContextLog());
     setSupervisor(readSupervisorState() ?? null);
+    // 诊断刷新时同步窗口 CLI 目录与教师卡 → 声明式契约，存量教师卡无需等待下一次直连即可在诊断可见。
+    if (isTauri()) {
+      try {
+        const apps = await invoke<WindowCliAppInfo[]>('window_cli_list_apps');
+        if (Array.isArray(apps)) syncWindowCliOverrides(apps);
+      } catch {
+        // 目录不可用时仍按本地登记表展示。
+      }
+      try {
+        const { syncDeclarativeSkillsFromTeacherLessons } = await import('../../../tools/island/store/islandCua');
+        syncDeclarativeSkillsFromTeacherLessons();
+      } catch {
+        // 同步失败不阻断诊断刷新。
+      }
+    }
     setDeclarativeSkills(readDeclarativeSkills());
     try {
       const result = isTauri()
