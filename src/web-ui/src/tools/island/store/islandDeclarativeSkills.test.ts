@@ -1182,6 +1182,14 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
       { command: 'recent-items', args: { limit: 5 }, risk: 'read', verifier: { id: 'teacher-read-contract' } },
     ])
     expect(bindDeclarativeCompositionSlots(ready, '打开开关并抓取最近条条目')).toBeUndefined()
+    // 组合迁移保留只读槽位与模板：目标应用换参数指令按新值绑定，写步骤仍保持静态。
+    const targetApp = { ...compApp, id: 'slotcomp2' }
+    const transferred = transferDeclarativeSkillToApp(ready, targetApp, 200).skill as DeclarativeSkill
+    expect(transferred.slots).toEqual({ s1_limit: 'number' })
+    expect(transferred.slotTemplate).toBe('打开开关并抓取最近{s1_limit}条条目')
+    const transferBinding = bindDeclarativeCompositionSlots(transferred, '打开开关并抓取最近9条条目')
+    expect(transferBinding?.steps[0].args).toEqual({ name: '飞行模式' })
+    expect(transferBinding?.steps[1].args).toEqual({ limit: 9 })
   })
 
   it('写命令与 chat 参数不参数化；会话命令仅数字槽位可参数化且规范会话名校验保持不变', () => {
@@ -1326,16 +1334,20 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
         expect(item.slotTemplate, id).toBeUndefined()
       }
       expect(summarizeDeclarativeCapability(loaded).parameterized).toBe(1)
-      // 迁移副本不复制槽位（静态参数保守语义），目标应用行为不因源模板改变。
+      // 迁移副本保留应用无关的参数槽位与模板（避免把源静态参数带给目标应用），可继续按新指令绑定。
       const ready = { ...good, stage: 'ready' as const, runs: 2, independentPass: 2, independentFail: 0, consecutivePass: 2 }
       const target = {
         id: 'otherapp',
         commands: [{ name: 'recent-items', risk: 'read' as const, usage: 'recent-items [limit=3]', description: '列出最近条目' }],
       }
       const transferred = transferDeclarativeSkillToApp(ready, target, 100).skill as DeclarativeSkill
-      expect(transferred.slots).toBeUndefined()
-      expect(transferred.slotTemplate).toBeUndefined()
+      expect(transferred.slots).toEqual({ limit: 'number' })
+      expect(transferred.slotTemplate).toBe('看看最近{limit}条条目')
       expect(transferred.args).toEqual({ limit: 3 })
+      expect(bindDeclarativeSlots(transferred, '看看最近5条条目')).toEqual({
+        args: { limit: 5 },
+        values: { limit: 5 },
+      })
       // 组合只读槽位：合法 s{i}_{key}（指向只读步骤）保留；指向写步骤参数的槽位在读取时丢弃。
       const compApp = {
         id: 'slotcomp',

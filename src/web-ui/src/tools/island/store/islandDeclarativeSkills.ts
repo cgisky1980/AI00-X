@@ -894,6 +894,11 @@ export function transferDeclarativeSkillToApp(
     ...(source.sourceTaskId ? { sourceTaskId: source.sourceTaskId } : {}),
     ...(typeof targetApp.version === 'number' ? { appVersion: targetApp.version } : {}),
   }
+  // 参数槽位属于应用无关契约（方案 §6）：迁移副本保留槽位与模板，避免把源应用示范的静态参数
+  // 带进目标应用后在换参数指令上执行旧参数；同族命令参数名一致由迁移资格（同命令/同风险）保证。
+  const slotLayer = source.slots && source.slotTemplate && isParameterizedDeclarativeSkill(source)
+    ? { slots: { ...source.slots }, slotTemplate: source.slotTemplate }
+    : {}
   if (isCompositeDeclarativeSkill(source)) {
     const steps: DeclarativeStep[] = (source.steps ?? []).map(step => ({
       command: step.command,
@@ -908,6 +913,7 @@ export function transferDeclarativeSkillToApp(
         risk: aggregateDeclarativeRisk(steps.map(step => step.risk)),
         verifier: { id: 'composite-steps' },
         steps,
+        ...slotLayer,
       },
     }
   }
@@ -917,6 +923,7 @@ export function transferDeclarativeSkillToApp(
       args: { ...source.args },
       risk: source.risk,
       verifier: { ...source.verifier },
+      ...slotLayer,
     },
   }
 }
