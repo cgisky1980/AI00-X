@@ -1,17 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import {
   applyDeclarativeOutcome,
+  compileDeclarativeCompositionFromSteps,
   compileDeclarativeSkillFromLesson,
   extractDeclarativeKeywords,
   findTransferSource,
+  isCompositeDeclarativeSkill,
   isDeclarativeExecutable,
   isTransferableDeclarativeSkill,
   matchesDeclarativeSkill,
+  predictDeclarativeComposition,
   predictDeclarativeSkill,
   readDeclarativeSkills,
+  registerDeclarativeCompositionFromSteps,
   registerTransferredDeclarativeSkill,
   transferDeclarativeSkillToApp,
   verifyDeclarativeSkillReceipt,
+  writeDeclarativeSkills,
   type DeclarativeLessonSource,
   type DeclarativeSkill,
 } from './islandDeclarativeSkills'
@@ -293,5 +298,122 @@ describe('声明式技能跨应用迁移', () => {
     expect(isTransferableDeclarativeSkill({ ...ready, verifier: { id: 'teacher-read-contract', canonicalChat: '工作群' } })).toBe(false)
     expect(isTransferableDeclarativeSkill({ ...ready, args: { Chat: '工作群' } })).toBe(false)
     expect(isTransferableDeclarativeSkill({ ...ready, command: 'send-chat' })).toBe(false)
+    expect(transferDeclarativeSkillToApp({
+      ...ready,
+      steps: [
+        { command: 'new-tab', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed' } },
+        { command: 'reload', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed' } },
+      ],
+    }, edge).rejected).toBe('composite-unsupported')
+  })
+})
+
+describe('声明式技能多步骤组合', () => {
+  const browser = {
+    id: 'chrome',
+    commands: [
+      { name: 'inspect', risk: 'read' as const, usage: 'inspect (query|pane)', description: '读取窗口' },
+      { name: 'list-tabs', risk: 'read' as const, usage: 'list-tabs', description: '列出标签页' },
+      { name: 'new-tab', risk: 'navigate' as const, usage: 'new-tab', description: '新建标签页' },
+      { name: 'reload', risk: 'navigate' as const, usage: 'reload', description: '刷新标签页' },
+      { name: 'send-chat', risk: 'write' as const, usage: 'send-chat <chat> <text>', description: '发送' },
+    ],
+  }
+  const compositionSource = {
+    appId: 'chrome',
+    instruction: '新开一个标签页并刷新一下',
+    sourceLessonId: 'chrome|new-tab|chrome|reload',
+    steps: [{ command: 'new-tab', args: {} }, { command: 'reload', args: {} }],
+  }
+
+  it('连续多步成功调用编译为组合技能，风险与验证器来自目录', () => {
+    const { skill, rejected } = compileDeclarativeCompositionFromSteps(compositionSource, browser, 1000)
+    expect(rejected).toBeUndefined()
+    expect(skill).toMatchObject({
+      appId: 'chrome',
+      command: 'new-tab+reload',
+      risk: 'control',
+      verifier: { id: 'composite-steps' },
+      stage: 'shadow',
+      origin: 'lesson',
+      createdAt: 1000,
+    })
+    expect(skill?.steps).toEqual([
+      { command: 'new-tab', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed' } },
+      { command: 'reload', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed' } },
+    ])
+    expect(skill?.id).toMatch(/^declarative:composite:chrome:[0-9a-f]{8}$/)
+    expect(isCompositeDeclarativeSkill(skill!)).toBe(true)
+  })
+
+  it('拒绝过少/过多步骤、重复命令、未知命令、占位符/chat 参数及纯只读组合', () => {
+    expect(compileDeclarativeCompositionFromSteps({ ...compositionSource, steps: [{ command: 'new-tab' }] }, browser).rejected).toBe('too-few-steps')
+    expect(compileDeclarativeCompositionFromSteps({
+      ...compositionSource,
+      steps: [{ command: 'new-tab' }, { command: 'reload' }, { command: 'inspect' }, { command: 'list-tabs' }, { command: 'new-tab' }],
+    }, browser).rejected).toBe('too-many-steps')
+    expect(compileDeclarativeCompositionFromSteps({ ...compositionSource, steps: [{ command: 'new-tab' }, { command: 'new-tab' }] }, browser).rejected).toBe('duplicate-step-command')
+    expect(compileDeclarativeCompositionFromSteps({ ...compositionSource, steps: [{ command: 'new-tab' }, { command: 'missing' }] }, browser).rejected).toBe('unknown-command')
+    expect(compileDeclarativeCompositionFromSteps({
+      ...compositionSource,
+      steps: [{ command: 'new-tab' }, { command: 'send-chat', args: { chat: '工作群' } }],
+    }, browser).rejected).toBe('chat-step-unsupported')
+    expect(compileDeclarativeCompositionFromSteps({
+      ...compositionSource,
+      steps: [{ command: 'new-tab', args: { url: '<地址>' } }, { command: 'reload' }],
+    }, browser).rejected).toBe('invalid-args')
+    expect(compileDeclarativeCompositionFromSteps({
+      ...compositionSource,
+      steps: [{ command: 'inspect', args: { query: '标签' } }, { command: 'list-tabs' }],
+    }, browser).rejected).toBe('read-only-composition-unsupported')
+    expect(compileDeclarativeCompositionFromSteps({ ...compositionSource, instruction: '' }, browser).rejected).toBe('empty-instruction')
+  })
+
+  it('组合预测与单命令预测互不串用；组合 shadow 可试探执行，两次通过晋级、失败暂停', () => {
+    const { skill } = compileDeclarativeCompositionFromSteps(compositionSource, browser, 1000)
+    const composition = skill as DeclarativeSkill
+    expect(isDeclarativeExecutable(composition, { requireReady: true })).toBe(true)
+    expect(predictDeclarativeComposition('新开一个标签页并刷新一下', 'chrome', [composition], { requireReady: true })?.id).toBe(composition.id)
+    expect(predictDeclarativeComposition('新开一个标签页并刷新一下', 'edge', [composition], { requireReady: true })).toBeUndefined()
+    expect(predictDeclarativeSkill('新开一个标签页并刷新一下', 'chrome', [composition], { requireReady: true })).toBeUndefined()
+    expect(predictDeclarativeComposition('新开一个标签页并刷新一下', 'chrome', [
+      composition,
+      { ...composition, id: 'declarative:composite:chrome:other' },
+    ], { requireReady: true })).toBeUndefined()
+    const passed = applyDeclarativeOutcome(composition, true, 100)
+    expect(passed).toMatchObject({ stage: 'shadow', consecutivePass: 1 })
+    const ready = applyDeclarativeOutcome(passed, true, 200)
+    expect(ready).toMatchObject({ stage: 'ready', consecutivePass: 2 })
+    const paused = applyDeclarativeOutcome(ready, false, 300)
+    expect(paused.stage).toBe('paused')
+    expect(isDeclarativeExecutable(paused, { requireReady: true })).toBe(false)
+    expect(verifyDeclarativeSkillReceipt(composition, 'new-tab ok')).toMatchObject({ status: 'unknown', reason: 'composite-verifier-requires-executor' })
+  })
+
+  it('register 组合幂等并保留既有生命周期', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const first = registerDeclarativeCompositionFromSteps(compositionSource, browser, 9000)
+      expect(first?.origin).toBe('lesson')
+      const passed = applyDeclarativeOutcome(first!, true, 9100)
+      const updated = readDeclarativeSkills()
+      updated[0] = passed
+      writeDeclarativeSkills(updated)
+      const again = registerDeclarativeCompositionFromSteps(compositionSource, browser, 10000)
+      expect(again?.id).toBe(first?.id)
+      expect(again?.createdAt).toBe(9000)
+      expect(again?.consecutivePass).toBe(1)
+      expect(readDeclarativeSkills()).toHaveLength(1)
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
   })
 })

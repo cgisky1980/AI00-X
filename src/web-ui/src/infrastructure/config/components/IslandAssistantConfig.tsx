@@ -1249,7 +1249,9 @@ export const IslandDiagnosticsPage: React.FC = () => {
           ) : declarativeSkills.slice().reverse().slice(0, 8).map(skill => (
             <ConfigPageRow
               key={skill.id}
-              label={`${skill.appId} · ${skill.command}${skill.transferredFromAppId
+              label={`${skill.appId} · ${skill.command}${skill.steps?.length
+                ? `（${t('islandDiagnostics.declarative.composition', { count: skill.steps.length })}）`
+                : ''}${skill.transferredFromAppId
                 ? ` · ${t('islandDiagnostics.declarative.transferredFrom', { app: skill.transferredFromAppId })}`
                 : ''}`}
             >

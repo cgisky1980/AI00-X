@@ -56,9 +56,10 @@ import {
   type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
-  findTransferSource, isDeclarativeExecutable, matchesDeclarativeSkill, predictDeclarativeSkill, readDeclarativeSkills,
-  recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome, registerDeclarativeSkillFromLesson,
-  registerTransferredDeclarativeSkill, verifyDeclarativeSkillReceipt,
+  findTransferSource, isDeclarativeExecutable, matchesDeclarativeSkill, predictDeclarativeComposition,
+  predictDeclarativeSkill, readDeclarativeSkills, recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome,
+  registerDeclarativeCompositionFromSteps, registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill,
+  verifyDeclarativeSkillReceipt,
   type DeclarativeSkill,
 } from './islandDeclarativeSkills'
 import { decide } from './islandDecision'
@@ -3759,6 +3760,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
           // （实测刷新标签页任务把一次 query=TabItem 的探索 inspect 登记成带控制指令的 inspect-chrome 课程）。
           const taskNonRead = taskWrite || isWindowCliControlInstruction(instruction)
           const recordedApps = new Set<string>()
+          const recordedSteps = new Map<string, Array<{ command: string; args: Record<string, unknown> }>>()
           let recorded = 0
           // 通用 inspect 同轮多次成功查询：优先登记最终答复/验收证据真正引用的那条，
           // 而不是盲取最后一次（实测设置页第一次查询有正文、最后一次「页面」只有标题/菜单）。
@@ -3803,8 +3805,27 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
             recordTeacherLesson(sample, recordApp, instruction)
             recorded += 1
             recordedApps.add(recordApp.id)
+            const stepsForApp = recordedSteps.get(recordApp.id) ?? []
+            stepsForApp.push({ command: sample.windowCliCommand!, args: callArgs })
+            recordedSteps.set(recordApp.id, stepsForApp)
           }
           if (recorded) log.info(`cua teacher lessons recorded: apps=${[...recordedApps].join(',')} count=${recorded}`)
+          // 多步骤技能组合：同一次已验收教学中同一专用应用的连续多步成功调用自动提取为组合技能（shadow，逐步核验后晋级）。
+          if (baseApp && !isGenericInspectApp(baseApp)) {
+            const steps = recordedSteps.get(baseApp.id) ?? []
+            if (steps.length >= 2) {
+              const composition = registerDeclarativeCompositionFromSteps({
+                appId: baseApp.id,
+                instruction,
+                sourceLessonId: steps.map(step => `${baseApp.id}|${step.command}`).join('+'),
+                steps,
+              }, baseApp)
+              if (composition) {
+                recordDeclarativeSkillOutcome(composition.id, true)
+                log.info(`cua declarative composition recorded: app=${baseApp.id} steps=${composition.command}`)
+              }
+            }
+          }
         }
         scheduleRemoteExperienceSummary(trace, processName, windowClass, instruction, evidenceText)
         if (trace.fallbackFromLocal && trace.takeover && !(trace.savesOk ?? 0) && trace.windowCliAppId) {
@@ -5801,6 +5822,178 @@ async function tryDeclarativeControlSkill(
   return false
 }
 
+/**
+ * 多步骤组合技能零生成直达：从已验收教学自动提取的连续多步写/控制命令，
+ * 走审批 + 目标复核/停止链路后按顺序逐步执行：每步按目录风险分别走只读直连或写/控制直连，
+ * 写/控制步骤以前后通用 inspect 状态变化核验，全部步骤通过才验收成功并回写组合生命周期。
+ */
+async function tryDeclarativeCompositionSkill(
+  ticketId: string,
+  ticket: Ticket,
+  entry: PreparedCua,
+  context: WindowContext,
+): Promise<boolean> {
+  try {
+    await syncWindowCliCatalogFromDisk()
+  } catch {
+    return false
+  }
+  syncDeclarativeSkillsFromTeacherLessons()
+  const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
+  if (!cliApp) return false
+  const declarative = predictDeclarativeComposition(
+    entry.instruction,
+    cliApp.id,
+    readDeclarativeSkills(),
+    { requireReady: true },
+  )
+  if (!declarative || !Array.isArray(declarative.steps) || declarative.steps.length < 2) return false
+  const steps = declarative.steps
+  // 逐步复核目录：所有步骤命令仍在当前目录且风险一致，任一步不满足则不执行（交回会话/教师链路）。
+  for (const step of steps) {
+    const spec = cliApp.commands.find(command => command.name === step.command)
+    const catalogRiskValue = spec?.risk === 'write' ? 'write' : spec?.risk === 'navigate' ? 'control' : 'read'
+    if (!spec || catalogRiskValue !== step.risk) return false
+  }
+  let compositeVerified = false
+  const dynamicSkill: DeterministicSkill = {
+    id: declarative.id,
+    version: declarative.version,
+    appId: cliApp.id,
+    adapter: 'declarative-composite-v1',
+    command: declarative.command,
+    risk: declarative.risk,
+    requires: ['window-cli-command', 'composite-steps'],
+    expected: 'composite-steps-verified',
+    matches: instruction => matchesDeclarativeSkill(instruction, declarative),
+    verify: () => compositeVerified
+      ? { status: 'pass', value: 'composite-steps-verified' }
+      : { status: 'fail', reason: 'composite-step-failed' },
+  }
+  const prediction: SkillPrediction = {
+    skillId: declarative.id,
+    skillVersion: declarative.version,
+    command: declarative.command,
+    reason: 'declarative-composite-match',
+    confidence: 0.8,
+    abstain: false,
+    candidateIds: [declarative.id],
+    decision: decide({
+      instruction: entry.instruction,
+      ...(entry.jev?.action ? { actionHint: entry.jev.action } : {}),
+      ...(entry.jev?.args ? { argsHint: entry.jev.args } : {}),
+    }, []),
+  }
+  const pid = context.processId
+  const windowId = Number(context.windowId)
+  const inspectState = () => invoke<string>('island_direct_window_cli_read', {
+    request: {
+      app: cliApp.id,
+      command: 'inspect',
+      args: { full_output: true },
+      pid,
+      windowId,
+    },
+  })
+  const handled = await runDirectControlSkill(ticketId, ticket, entry, context, {
+    appId: cliApp.id,
+    prediction,
+    skill: dynamicSkill,
+  }, {
+    approvalReason: `将按已学习的多步骤组合执行：${cliApp.name || cliApp.id} · ${steps.map(step => step.command).join(' → ')}`,
+    label: '声明式组合技能',
+    failureLabel: '所有步骤均已通过界面状态核验',
+    execute: async () => {
+      const lines: string[] = []
+      let executed = false
+      for (let index = 0; index < steps.length; index += 1) {
+        const step = steps[index]
+        const stepSkill: DeclarativeSkill = {
+          ...declarative,
+          command: step.command,
+          args: step.args,
+          risk: step.risk,
+          verifier: step.verifier,
+        }
+        if (step.risk === 'read') {
+          try {
+            const receipt = await invoke<string>('island_direct_window_cli_read', {
+              request: { app: cliApp.id, command: step.command, args: step.args, pid, windowId },
+            })
+            const verdict = verifyDeclarativeSkillReceipt(stepSkill, receipt)
+            if (verdict.status !== 'pass') {
+              return {
+                acted: executed,
+                ok: false,
+                receipt: lines.join('\n'),
+                reason: `步骤 ${index + 1} ${step.command} 核验未通过（${verdict.reason ?? verdict.status}）`,
+              }
+            }
+            lines.push(`步骤 ${index + 1} ${step.command}：${verdict.value ?? '完成'}`)
+          } catch (error) {
+            return {
+              acted: executed,
+              ok: false,
+              receipt: lines.join('\n'),
+              reason: `步骤 ${index + 1} ${step.command} 执行失败：${clipTraceText(String(error), 80)}`,
+            }
+          }
+          continue
+        }
+        // 写/控制步骤：先读前态，执行后读后态，要求前后独立观测确有变化。
+        let preState: string
+        try {
+          preState = await inspectState()
+        } catch (error) {
+          return {
+            acted: executed,
+            ok: false,
+            receipt: lines.join('\n'),
+            reason: `步骤 ${index + 1} 前置状态读取失败：${clipTraceText(String(error), 80)}`,
+          }
+        }
+        executed = true
+        let receipt: string
+        try {
+          receipt = await invoke<string>('island_direct_window_cli_execute', {
+            request: { app: cliApp.id, command: step.command, args: step.args, pid, windowId },
+          })
+        } catch (error) {
+          const postState = await inspectState().catch(() => undefined)
+          return {
+            acted: true,
+            ok: false,
+            receipt: lines.join('\n'),
+            reason: `步骤 ${index + 1} ${step.command} 执行失败：${clipTraceText(String(error), 80)}`,
+            verifyContext: { preState, ...(postState ? { postState } : {}) },
+          }
+        }
+        const postState = await inspectState().catch(() => undefined)
+        const verdict = verifyDeclarativeSkillReceipt(stepSkill, receipt, {
+          preState,
+          ...(postState ? { postState } : {}),
+        })
+        if (verdict.status !== 'pass') {
+          return {
+            acted: true,
+            ok: false,
+            receipt: lines.join('\n'),
+            reason: `步骤 ${index + 1} ${step.command} 状态核验未通过（${verdict.reason ?? verdict.status}）`,
+            verifyContext: { preState, ...(postState ? { postState } : {}) },
+          }
+        }
+        lines.push(`步骤 ${index + 1} ${step.command}：${receipt.split(/\r?\n/).find(Boolean)?.slice(0, 120) ?? '已完成'}`)
+      }
+      compositeVerified = true
+      return { acted: true, ok: true, receipt: lines.join('\n'), reason: '' }
+    },
+    answer: receipt => `${receipt.split(/\r?\n/).filter(Boolean).map(line => `- ${line}`).join('\n')}\n（已通过逐步界面状态核验）`,
+    onExecuted: verified => recordDeclarativeSkillOutcome(declarative.id, verified),
+  })
+  if (handled) return true
+  return false
+}
+
 const INSPECT_STRUCTURAL_ROLES = new Set([
   'Pane', 'List', 'ScrollBar', 'Thumb', 'Header', 'Window', 'Group', 'Custom', 'Separator', 'ToolBar', 'MenuBar', 'StatusBar',
 ])
@@ -6132,6 +6325,9 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   if (!options.fallbackFromLocal && !options.takeover && !ticket.handoff) {
     if (await tryDirectSkill(ticketId, ticket, entry, context)) return
     // 直达失败/回退路径期间用户已停止：不得继续拉起会话链路复活任务。
+    if (stopped(ticketId)) return
+    // 已自动提取的多步骤组合技能（审批 + 逐步独立状态核验）优先于单步声明式契约，避免只执行组合的第一步。
+    if (await tryDeclarativeCompositionSkill(ticketId, ticket, entry, context)) return
     if (stopped(ticketId)) return
     // 已自动提取并晋级 ready 的写/控制声明式契约：审批 + 目标复核 + 前后界面状态独立核验后零生成执行。
     if (await tryDeclarativeControlSkill(ticketId, ticket, entry, context)) return

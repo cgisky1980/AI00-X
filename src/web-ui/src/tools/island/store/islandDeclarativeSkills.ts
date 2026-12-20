@@ -25,7 +25,9 @@ export interface DeclarativeLessonSource {
   canonicalChat?: string
 }
 
-export type DeclarativeVerifierId = 'teacher-read-contract' | 'pre-post-state-changed'
+export type DeclarativeVerifierId = 'teacher-read-contract' | 'pre-post-state-changed' | 'composite-steps'
+
+export const DECLARATIVE_COMPOSITION_MAX_STEPS = 4
 
 export interface DeclarativeVerifierSpec {
   id: DeclarativeVerifierId
@@ -47,6 +49,21 @@ export const DECLARATIVE_PROMOTION = {
   minPassRate: 0.9,
 } as const
 
+/** 多步骤组合技能中的单个窗口 CLI 步骤（风险与验证器均在编译时从命令目录解析）。 */
+export interface DeclarativeStep {
+  command: string
+  args: Record<string, string | number | boolean>
+  risk: DeclarativeSkillRisk
+  verifier: DeclarativeVerifierSpec
+}
+
+export interface DeclarativeCompositionSource {
+  appId: string
+  instruction: string
+  sourceLessonId: string
+  steps: Array<{ command: string; args?: Record<string, unknown> }>
+}
+
 export interface DeclarativeSkill {
   id: string
   version: number
@@ -55,6 +72,8 @@ export interface DeclarativeSkill {
   args: Record<string, string | number | boolean>
   risk: DeclarativeSkillRisk
   verifier: DeclarativeVerifierSpec
+  /** 多步骤组合技能：按顺序执行的窗口 CLI 步骤（存在即组合技能，不参与单命令预测）。 */
+  steps?: DeclarativeStep[]
   /** 从示范指令自动提取的检索特征（去除常见口语停用词后的连续二字/英文词）。 */
   keywords: string[]
   sourceLessonId: string
@@ -89,6 +108,7 @@ export interface DeclarativeCompileResult {
 export const DECLARATIVE_VERIFIER_IDS: readonly DeclarativeVerifierId[] = [
   'teacher-read-contract',
   'pre-post-state-changed',
+  'composite-steps',
 ]
 
 export interface DeclarativeVerifyContext {
@@ -135,7 +155,7 @@ export function extractDeclarativeKeywords(instruction: string): string[] {
 }
 
 function sanitizeArgs(
-  raw: DeclarativeLessonSource['args'],
+  raw: Record<string, unknown> | undefined,
 ): Record<string, string | number | boolean> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const out: Record<string, string | number | boolean> = {}
@@ -232,6 +252,10 @@ export function verifyDeclarativeSkillReceipt(
   if (!DECLARATIVE_VERIFIER_IDS.includes(skill.verifier.id)) {
     return { status: 'unknown', reason: 'verifier-not-registered' }
   }
+  if (skill.verifier.id === 'composite-steps') {
+    // 组合技能由执行器逐步核验（只读回执契约 + 写/控制前后状态变化），单回执不能代表整体结果。
+    return { status: 'unknown', reason: 'composite-verifier-requires-executor' }
+  }
   const text = String(receipt ?? '').trim()
   if (!text) return { status: 'unknown', reason: 'empty-receipt' }
   const header = (text.split(/\r?\n/).find(line => line.trim()) ?? '').trim().slice(0, 160)
@@ -275,21 +299,27 @@ export function matchesDeclarativeSkill(instruction: string, skill: DeclarativeS
   return hits / Math.min(grams.length, skill.keywords.length) >= 0.6
 }
 
+/** 是否为多步骤组合技能（带 2 个以上步骤）。 */
+export function isCompositeDeclarativeSkill(skill: Pick<DeclarativeSkill, 'steps'>): boolean {
+  return Array.isArray(skill.steps) && skill.steps.length >= 2
+}
+
 /**
  * 是否允许在 requireReady 门禁下独立执行：ready 始终允许；
- * 迁移副本没有本地教师卡，允许 shadow 阶段在目标应用试探执行（仍走审批与独立前后观测验证），
- * 连续通过后晋级 ready；失败进入 paused 后不再放行。
+ * 迁移副本没有本地教师卡，允许 shadow 阶段在目标应用试探执行（仍走审批与独立前后观测验证）；
+ * 组合技能来自已验收的多步示范，也允许 shadow 阶段逐步核验执行；连续通过后晋级 ready，失败进入 paused 后不再放行。
  */
 export function isDeclarativeExecutable(
-  skill: Pick<DeclarativeSkill, 'stage' | 'origin'>,
+  skill: Pick<DeclarativeSkill, 'stage' | 'origin' | 'steps'>,
   options: { requireReady?: boolean } = {},
 ): boolean {
   if (!options.requireReady) return true
   if (skill.stage === 'ready') return true
-  return skill.stage === 'shadow' && skill.origin === 'transfer'
+  if (skill.stage !== 'shadow') return false
+  return skill.origin === 'transfer' || isCompositeDeclarativeSkill(skill)
 }
 
-/** 执行前独立预测：应用作用域内唯一命中的声明式技能；多候选或无命中返回 undefined（不猜）。 */
+/** 执行前独立预测：应用作用域内唯一命中的声明式技能（不含组合）；多候选或无命中返回 undefined（不猜）。 */
 export function predictDeclarativeSkill(
   instruction: string,
   appId: string,
@@ -297,13 +327,29 @@ export function predictDeclarativeSkill(
   options: { requireReady?: boolean } = {},
 ): DeclarativeSkill | undefined {
   const matched = skills.filter(skill =>
-    isDeclarativeExecutable(skill, options)
+    !isCompositeDeclarativeSkill(skill)
+    && isDeclarativeExecutable(skill, options)
     && skillAppMatches(skill, appId)
     && matchesDeclarativeSkill(instruction, skill))
   if (matched.length === 1) return matched[0]
   // 本地教师卡提取的契约优先于迁移副本（目标应用本地教学后可能同时存在两条同义契约）。
   const local = matched.filter(skill => skill.origin !== 'transfer')
   return local.length === 1 ? local[0] : undefined
+}
+
+/** 执行前独立预测：应用作用域内唯一命中的多步骤组合技能；多候选或无命中返回 undefined（不猜）。 */
+export function predictDeclarativeComposition(
+  instruction: string,
+  appId: string,
+  skills: readonly DeclarativeSkill[],
+  options: { requireReady?: boolean } = {},
+): DeclarativeSkill | undefined {
+  const matched = skills.filter(skill =>
+    isCompositeDeclarativeSkill(skill)
+    && isDeclarativeExecutable(skill, options)
+    && skillAppMatches(skill, appId)
+    && matchesDeclarativeSkill(instruction, skill))
+  return matched.length === 1 ? matched[0] : undefined
 }
 
 /** 跨应用迁移时禁止复制的应用专属命令/参数：聊天、会话、联系人语义因应用而异。 */
@@ -315,6 +361,7 @@ export interface DeclarativeTransferResult {
   rejected?:
     | 'same-app'
     | 'source-not-ready'
+    | 'composite-unsupported'
     | 'app-specific-command'
     | 'target-command-missing'
     | 'target-risk-mismatch'
@@ -334,6 +381,7 @@ function transferRejection(
   targetApp: Pick<WindowCliAppInfo, 'id' | 'commands'>,
 ): DeclarativeTransferResult['rejected'] | undefined {
   if (!targetApp.id) return 'target-command-missing'
+  if (isCompositeDeclarativeSkill(source)) return 'composite-unsupported'
   if (skillAppMatches(source, targetApp.id)) return 'same-app'
   if (source.stage !== 'ready') return 'source-not-ready'
   if (!isTransferableDeclarativeSkill(source)) return 'app-specific-command'
@@ -559,4 +607,111 @@ export function registerDeclarativeSkillFromLesson(
   }
   writeDeclarativeSkills(skills)
   return skill
+}
+
+function aggregateDeclarativeRisk(risks: DeclarativeSkillRisk[]): DeclarativeSkillRisk {
+  if (risks.includes('write')) return 'write'
+  if (risks.includes('control')) return 'control'
+  return 'read'
+}
+
+/**
+ * 多步骤组合自动提取：把一次成功教学里的连续窗口 CLI 调用编译为组合技能。
+ * 要求 2–4 个不同命令、全部在命令目录登记且参数为静态值（无占位符/无 chat 会话参数）、至少含一个写/控制步骤；
+ * 每步风险与验证器分别从目录解析，组合整体使用 `composite-steps` 验证器由执行器逐步核验。
+ */
+export function compileDeclarativeCompositionFromSteps(
+  source: DeclarativeCompositionSource,
+  app: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  now = Date.now(),
+): DeclarativeCompileResult {
+  const instruction = String(source.instruction ?? '').trim()
+  if (!instruction) return { rejected: 'empty-instruction' }
+  if (source.appId !== app.id) return { rejected: 'app-mismatch' }
+  const rawSteps = Array.isArray(source.steps) ? source.steps : []
+  if (rawSteps.length < 2) return { rejected: 'too-few-steps' }
+  if (rawSteps.length > DECLARATIVE_COMPOSITION_MAX_STEPS) return { rejected: 'too-many-steps' }
+  const steps: DeclarativeStep[] = []
+  const names = new Set<string>()
+  for (const raw of rawSteps) {
+    const command = String(raw?.command ?? '').trim()
+    if (!command) return { rejected: 'unknown-command' }
+    if (names.has(command)) return { rejected: 'duplicate-step-command' }
+    names.add(command)
+    const spec = app.commands.find(item => item.name === command)
+    if (!spec) return { rejected: 'unknown-command' }
+    if (/\bchat\b/i.test(spec.usage)) return { rejected: 'chat-step-unsupported' }
+    const args = sanitizeArgs(raw.args ?? {})
+    if (!args) return { rejected: 'invalid-args' }
+    if (typeof args.chat === 'string' && args.chat.trim()) return { rejected: 'chat-step-unsupported' }
+    const stepRisk = catalogRisk(spec.risk)
+    steps.push({
+      command,
+      args,
+      risk: stepRisk,
+      verifier: { id: stepRisk === 'read' ? 'teacher-read-contract' : 'pre-post-state-changed' },
+    })
+  }
+  const risk = aggregateDeclarativeRisk(steps.map(step => step.risk))
+  if (risk === 'read') return { rejected: 'read-only-composition-unsupported' }
+  const keywords = extractDeclarativeKeywords(instruction)
+  if (!keywords.length) return { rejected: 'no-keywords' }
+  const id = `declarative:composite:${app.id}:${stableHash(`${instruction}\n${JSON.stringify(steps.map(step => [step.command, step.args]))}`)}`
+  return {
+    skill: {
+      id,
+      version: 1,
+      appId: app.id,
+      command: steps.map(step => step.command).join('+'),
+      args: {},
+      risk,
+      verifier: { id: 'composite-steps' },
+      steps,
+      keywords,
+      sourceLessonId: source.sourceLessonId,
+      createdAt: now,
+      stage: 'shadow',
+      runs: 0,
+      independentPass: 0,
+      independentFail: 0,
+      consecutivePass: 0,
+      origin: 'lesson',
+    },
+  }
+}
+
+/** 登记多步骤组合技能（同 id 合并保留既有生命周期；按应用上限裁剪）。 */
+export function registerDeclarativeCompositionFromSteps(
+  source: DeclarativeCompositionSource,
+  app: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  now = Date.now(),
+): DeclarativeSkill | undefined {
+  const { skill } = compileDeclarativeCompositionFromSteps(source, app, now)
+  if (!skill) return undefined
+  const skills = readDeclarativeSkills()
+  const existing = skills.findIndex(item => item.id === skill.id)
+  let saved = skill
+  if (existing >= 0) {
+    saved = {
+      ...skill,
+      version: skills[existing].version,
+      createdAt: skills[existing].createdAt,
+      stage: skills[existing].stage,
+      runs: skills[existing].runs,
+      independentPass: skills[existing].independentPass,
+      independentFail: skills[existing].independentFail,
+      consecutivePass: skills[existing].consecutivePass,
+      ...(skills[existing].lastUsedAt ? { lastUsedAt: skills[existing].lastUsedAt } : {}),
+    }
+    skills[existing] = saved
+  } else {
+    skills.push(skill)
+  }
+  const sameApp = skills.filter(item => item.appId === skill.appId)
+  const kept = sameApp.length > DECLARATIVE_SKILL_MAX_PER_APP
+    ? skills.filter(item => item.appId !== skill.appId
+      || new Set(sameApp.slice(-DECLARATIVE_SKILL_MAX_PER_APP).map(item => item.id)).has(item.id))
+    : skills
+  writeDeclarativeSkills(kept)
+  return saved
 }

@@ -293,7 +293,8 @@
       "description": "Contracts auto-extracted from teacher lessons (risk from the command catalog, verifier from the registry), with cross-app transfer for promoted skills, without hand-written adapters.",
       "empty": "No auto-extracted declarative skills yet",
       "stats": "{{stage}} · {{risk}} · {{verifier}} · pass {{passes}}/{{runs}}",
-      "transferredFrom": "transferred from {{app}}"
+      "transferredFrom": "transferred from {{app}}",
+      "composition": "{{count}}-step composition"
     },
     "samples": {
       "title": "Revocable learning samples",
