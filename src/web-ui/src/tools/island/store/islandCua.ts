@@ -2386,9 +2386,15 @@ function maybeTriggerCuaEvolve() {
     const last = Number(localStorage.getItem(EVOLVE_TRIGGER_KEY) ?? '0')
     if (Number.isFinite(last) && last > 0 && now - last < EVOLVE_TRIGGER_INTERVAL_MS) return
     localStorage.setItem(EVOLVE_TRIGGER_KEY, String(now))
-    void invoke('island_cua_evolve', { minNew: 8, remoteGenerate: 24, install: true })
-      .then(result => log.info(`cua in-product evolve finished: ${JSON.stringify(result)}`))
-      .catch(error => log.info(`cua in-product evolve skipped/failed: ${String(error)}`))
+    void invoke<Record<string, unknown>>('island_cua_evolve', { minNew: 8, remoteGenerate: 24, install: true })
+      .then(result => {
+        log.info(`cua in-product evolve finished: ${JSON.stringify(result)}`)
+        emitTelemetry({ kind: 'evolve', at: new Date().toISOString(), outcome: 'ok', ...result })
+      })
+      .catch(error => {
+        log.info(`cua in-product evolve skipped/failed: ${String(error)}`)
+        emitTelemetry({ kind: 'evolve', at: new Date().toISOString(), outcome: 'failed', reason: clipTraceText(String(error), 160) })
+      })
   } catch {
     // 自动进化触发失败不影响本轮任务。
   }
