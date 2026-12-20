@@ -278,6 +278,8 @@
       "runStats": "运行 {{runs}} · 验证通过 {{verified}} · 零生成 {{zeroGeneration}} · 本地独立 {{localIndependent}} · 远端介入 {{remoteInterventions}}",
       "metrics": "指标口径",
       "metricsStats": "端到端成功 {{success}} · 零生成 {{zero}} · 本地独立 {{local}} · 远端介入 {{remote}}",
+      "teachingCost": "平均教学成本",
+      "teachingCostStats": "教学轮次 {{runs}}（远端 {{remoteRuns}}）· 平均调用 {{avgCalls}} 次 · 平均耗时 {{avgMs}} · 每获准技能（{{approved}}）调用 {{perSkillCalls}} / 耗时 {{perSkillMs}}",
       "remotePhases": "远端介入阶段",
       "remotePhasesStats": "探索 {{explore}} · 修补 {{repair}} · 验收 {{verify}}",
       "latency": "耗时分位",

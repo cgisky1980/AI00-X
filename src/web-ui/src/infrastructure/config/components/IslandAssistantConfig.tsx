@@ -62,7 +62,7 @@ import {
 import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
-import { formatSupervisorDuration, formatSupervisorRate, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorLatency, summarizeSupervisorRates, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
+import { formatSupervisorAverage, formatSupervisorDuration, formatSupervisorRate, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorLatency, summarizeSupervisorRates, summarizeTeachingCost, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
 import { readDeclarativeSkills, summarizeDeclarativeCapability, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
 import type { TeacherLesson } from '../../../tools/island/store/islandCua';
 import { syncWindowCliOverrides, type WindowCliAppInfo } from '../../../tools/island/store/windowCliCatalog';
@@ -1132,6 +1132,12 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const supervisorRates = supervisor ? summarizeSupervisorRates(supervisor) : null;
   const supervisorAudit = supervisor ? summarizeAcceptanceAudit(supervisor) : null;
   const supervisorLatency = supervisor ? summarizeSupervisorLatency(supervisor) : null;
+  const supervisorReadySkills = supervisor
+    ? Object.values(supervisor.skills).filter(skill => skill.stage === 'ready').length
+    : 0;
+  const supervisorTeachingCost = supervisor
+    ? summarizeTeachingCost(supervisor, supervisorReadySkills + declarativeCapability.byStage.ready)
+    : null;
   const supervisorBreakdowns = supervisor ? summarizeSupervisorBreakdowns(supervisor) : null;
   return (
     <ConfigPageLayout className="ai00-x-island-assistant-config ai00-x-island-assistant-config--diagnostics">
@@ -1271,6 +1277,21 @@ export const IslandDiagnosticsPage: React.FC = () => {
                       explore: formatSupervisorRate(supervisorRates.remoteExplore),
                       repair: formatSupervisorRate(supervisorRates.remoteRepair),
                       verify: formatSupervisorRate(supervisorRates.remoteVerify),
+                    })}
+                  </span>
+                </ConfigPageRow>
+              )}
+              {supervisorTeachingCost && supervisorTeachingCost.runs > 0 && (
+                <ConfigPageRow label={t('islandDiagnostics.supervisor.teachingCost')} align="center">
+                  <span className="ai00-x-island-assistant-config__mono">
+                    {t('islandDiagnostics.supervisor.teachingCostStats', {
+                      runs: supervisorTeachingCost.runs,
+                      remoteRuns: supervisorTeachingCost.remoteRuns,
+                      avgCalls: formatSupervisorAverage(supervisorTeachingCost.avgToolCalls),
+                      avgMs: formatSupervisorDuration(supervisorTeachingCost.avgDurationMs),
+                      approved: supervisorTeachingCost.approvedSkills,
+                      perSkillCalls: formatSupervisorAverage(supervisorTeachingCost.toolCallsPerApprovedSkill),
+                      perSkillMs: formatSupervisorDuration(supervisorTeachingCost.durationMsPerApprovedSkill),
                     })}
                   </span>
                 </ConfigPageRow>

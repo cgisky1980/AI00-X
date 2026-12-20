@@ -78,7 +78,20 @@ export interface EvidenceSupervisorTotals {
   acceptanceAudit: AcceptanceAuditTotals
   /** 端到端耗时样本（方案 §7 P50/P95）：最近有界样本，含审批/扣除审批/人工等待三种口径。 */
   latency: SupervisorLatencySamples
+  /** 平均教学成本（方案 §7，无价格口径）：教学/修补轮次的调用量、时长与其中含远端的轮次数。 */
+  teachingCost: TeachingCostTotals
   lastRunAt: number
+}
+
+export interface TeachingCostTotals {
+  /** 教学/修补轮次数：保存脚本、本地失败后远端接管、或带主动教学提示的运行（含失败尝试）。 */
+  runs: number
+  /** 累计工具调用量（trace.callLog 条数）。 */
+  toolCalls: number
+  /** 累计扣除人工等待的耗时（毫秒）。 */
+  totalMs: number
+  /** 其中调用了远端模型的轮次数。 */
+  remoteRuns: number
 }
 
 export interface SupervisorLatencySamples {
@@ -179,6 +192,8 @@ export interface SupervisorRunInput {
   teachingHint?: { gapKeys: string[]; scriptSaved: boolean }
   /** 本轮耗时口径（毫秒）：wallMs 含审批等待，activeMs 扣除审批等待，approvalWaitMs 人工审批等待。 */
   latency?: { wallMs?: number; activeMs?: number; approvalWaitMs?: number }
+  /** 本轮作为教学/修补轮次的成本（调用量、时长、是否远端），用于方案 §7 平均教学成本。 */
+  teachingCost?: { toolCalls?: number; durationMs?: number; remote?: boolean }
   at: number
   shadow?: {
     skillId: string
@@ -251,6 +266,7 @@ export function createSupervisorState(): SupervisorState {
       teachingHints: { runs: 0, saved: 0 },
       acceptanceAudit: { audited: 0, wrong: 0, byRisk: {} },
       latency: { wallMs: [], activeMs: [], approvalWaitMs: [] },
+      teachingCost: { runs: 0, toolCalls: 0, totalMs: 0, remoteRuns: 0 },
       lastRunAt: 0,
     },
     teaching: {},
@@ -365,6 +381,12 @@ export function applySupervisorRun(
         activeMs: [...(base.totals.latency?.activeMs ?? [])],
         approvalWaitMs: [...(base.totals.latency?.approvalWaitMs ?? [])],
       },
+      teachingCost: {
+        runs: base.totals.teachingCost?.runs ?? 0,
+        toolCalls: base.totals.teachingCost?.toolCalls ?? 0,
+        totalMs: base.totals.teachingCost?.totalMs ?? 0,
+        remoteRuns: base.totals.teachingCost?.remoteRuns ?? 0,
+      },
     },
     teaching: { ...(base.teaching ?? {}) },
     repairs: [...(base.repairs ?? [])],
@@ -435,6 +457,19 @@ export function applySupervisorRun(
     pushSample(state.totals.latency.wallMs, input.latency.wallMs)
     pushSample(state.totals.latency.activeMs, input.latency.activeMs)
     pushSample(state.totals.latency.approvalWaitMs, input.latency.approvalWaitMs)
+  }
+  if (input.teachingCost) {
+    const cost = input.teachingCost
+    const toolCalls = typeof cost.toolCalls === 'number' && Number.isFinite(cost.toolCalls) && cost.toolCalls > 0
+      ? Math.round(cost.toolCalls)
+      : 0
+    const durationMs = typeof cost.durationMs === 'number' && Number.isFinite(cost.durationMs) && cost.durationMs > 0
+      ? Math.round(cost.durationMs)
+      : 0
+    state.totals.teachingCost.runs += 1
+    state.totals.teachingCost.toolCalls += toolCalls
+    state.totals.teachingCost.totalMs += durationMs
+    if (cost.remote) state.totals.teachingCost.remoteRuns += 1
   }
   state.totals.lastRunAt = input.at
 
@@ -891,6 +926,53 @@ export function formatSupervisorDuration(ms: number | null): string {
   return `${Math.round(ms)}ms`
 }
 
+/** 平均值格式化（保留 1 位小数）：无样本显示 —。 */
+export function formatSupervisorAverage(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—'
+  return value.toFixed(1)
+}
+
+export interface TeachingCostSummary {
+  runs: number
+  toolCalls: number
+  totalMs: number
+  remoteRuns: number
+  /** 平均每教学轮次工具调用量 / 扣除人工等待耗时（无轮次为 null）。 */
+  avgToolCalls: number | null
+  avgDurationMs: number | null
+  /** 获准（ready）技能总数（由调用方合并监督器与声明式就绪技能数）。 */
+  approvedSkills: number
+  /** 每个获准技能分摊的教学成本（无获准技能为 null）：调用量 / 时长。 */
+  toolCallsPerApprovedSkill: number | null
+  durationMsPerApprovedSkill: number | null
+}
+
+/**
+ * 方案 §7 平均教学成本（无价格口径）：教学总调用量与总时长 / 教学任务数（含失败与重试），
+ * 另按获准技能数分摊每个获准技能成本；无样本不虚构 0。
+ */
+export function summarizeTeachingCost(
+  state: SupervisorState | undefined,
+  approvedSkills = 0,
+): TeachingCostSummary {
+  const cost = state?.totals?.teachingCost
+  const runs = cost?.runs ?? 0
+  const toolCalls = cost?.toolCalls ?? 0
+  const totalMs = cost?.totalMs ?? 0
+  const approved = Number.isFinite(approvedSkills) ? Math.max(0, Math.round(approvedSkills)) : 0
+  return {
+    runs,
+    toolCalls,
+    totalMs,
+    remoteRuns: cost?.remoteRuns ?? 0,
+    avgToolCalls: runs > 0 ? toolCalls / runs : null,
+    avgDurationMs: runs > 0 ? totalMs / runs : null,
+    approvedSkills: approved,
+    toolCallsPerApprovedSkill: runs > 0 && approved > 0 ? toolCalls / approved : null,
+    durationMsPerApprovedSkill: runs > 0 && approved > 0 ? totalMs / approved : null,
+  }
+}
+
 /** 生成可落遥测的紧凑摘要（不包含用户文本/参数，只含计数与阶段）。 */
 export function summarizeSupervisor(state: SupervisorState): SupervisorTelemetrySummary {
   const skills: SupervisorTelemetrySummary['skills'] = {}
@@ -948,6 +1030,7 @@ export function supervisorTelemetryPayload(update: SupervisorUpdate): Record<str
     rates: summarizeSupervisorRates(update.state),
     acceptanceAudit: summarizeAcceptanceAudit(update.state),
     latency: summarizeSupervisorLatency(update.state),
+    teachingCost: summarizeTeachingCost(update.state),
   }
 }
 
@@ -1173,6 +1256,13 @@ export function readSupervisorState(): SupervisorState | undefined {
       wallMs: latencyList(latency?.wallMs),
       activeMs: latencyList(latency?.activeMs),
       approvalWaitMs: latencyList(latency?.approvalWaitMs),
+    }
+    const teachingCost = parsed.totals.teachingCost
+    parsed.totals.teachingCost = {
+      runs: teachingCost?.runs ?? 0,
+      toolCalls: teachingCost?.toolCalls ?? 0,
+      totalMs: teachingCost?.totalMs ?? 0,
+      remoteRuns: teachingCost?.remoteRuns ?? 0,
     }
     return parsed
   } catch {

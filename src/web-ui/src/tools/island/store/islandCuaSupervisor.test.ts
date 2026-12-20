@@ -7,6 +7,7 @@ import {
   applySupervisorRun,
   buildTeachingBriefHint,
   createSupervisorState,
+  formatSupervisorAverage,
   formatSupervisorDuration,
   formatSupervisorRate,
   noteTeachingAttempt,
@@ -19,6 +20,7 @@ import {
   summarizeSupervisorLatency,
   summarizeSupervisorBreakdowns,
   summarizeSupervisorRates,
+  summarizeTeachingCost,
   supervisorTelemetryPayload,
   type SupervisorRunInput,
   type SupervisorState,
@@ -1307,6 +1309,73 @@ describe('产品内自我优化监督器', () => {
     }
     expect(state!.totals.latency.wallMs).toHaveLength(SUPERVISOR_LATENCY_SAMPLES)
     expect(state!.totals.latency.wallMs.at(-1)).toBe(SUPERVISOR_LATENCY_SAMPLES + 4)
+  })
+
+  it('方案 §7 平均教学成本：教学轮次含失败与远端轮次，按获准技能分摊，无样本不虚构', () => {
+    expect(summarizeTeachingCost(undefined)).toEqual({
+      runs: 0,
+      toolCalls: 0,
+      totalMs: 0,
+      remoteRuns: 0,
+      avgToolCalls: null,
+      avgDurationMs: null,
+      approvedSkills: 0,
+      toolCallsPerApprovedSkill: null,
+      durationMsPerApprovedSkill: null,
+    })
+    expect(formatSupervisorAverage(null)).toBe('—')
+    expect(formatSupervisorAverage(3.5)).toBe('3.5')
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      const update = applySupervisorRun(state, input)
+      state = update.state
+      return update
+    }
+    const base: SupervisorRunInput = { outcome: 'verified', failureStage: 'none', at: 1 }
+    // 1：远端首次教学保存脚本
+    run({ ...base, at: 1, teachingCost: { toolCalls: 3, durationMs: 1000, remote: true } })
+    // 2：本地失败远端接管修补（未保存脚本的失败尝试也计入教学成本）
+    run({
+      ...base,
+      outcome: 'unverified',
+      failureStage: 'verify-unverified',
+      at: 2,
+      teachingCost: { toolCalls: 10, durationMs: 2500, remote: true },
+    })
+    // 3：主动教学提示轮次（本地模型，不计远端轮次）
+    run({ ...base, at: 3, teachingCost: { toolCalls: 1, durationMs: 500, remote: false } })
+    // 4：普通运行不计入教学成本
+    run({ ...base, at: 4 })
+    // 5：非法负值/NaN 不计入调用量与时长，但轮次仍计
+    const last = run({
+      ...base,
+      at: 5,
+      teachingCost: { toolCalls: -2, durationMs: Number.NaN, remote: false },
+    })
+    const cost = summarizeTeachingCost(state, 2)
+    expect(cost).toEqual({
+      runs: 4,
+      toolCalls: 14,
+      totalMs: 4000,
+      remoteRuns: 2,
+      avgToolCalls: 3.5,
+      avgDurationMs: 1000,
+      approvedSkills: 2,
+      toolCallsPerApprovedSkill: 7,
+      durationMsPerApprovedSkill: 2000,
+    })
+    expect(formatSupervisorAverage(cost.avgToolCalls)).toBe('3.5')
+    expect(formatSupervisorAverage(cost.toolCallsPerApprovedSkill)).toBe('7.0')
+    expect(formatSupervisorDuration(cost.avgDurationMs)).toBe('1000ms')
+    expect(supervisorTelemetryPayload(last)).toMatchObject({
+      teachingCost: { runs: 4, toolCalls: 14, totalMs: 4000, remoteRuns: 2 },
+    })
+    // 无获准技能时每技能成本为 null（不除零）。
+    expect(summarizeTeachingCost(state, 0)).toMatchObject({
+      approvedSkills: 0,
+      toolCallsPerApprovedSkill: null,
+      durationMsPerApprovedSkill: null,
+    })
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

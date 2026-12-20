@@ -278,6 +278,8 @@
       "runStats": "Runs {{runs}} · Verified {{verified}} · Zero-gen {{zeroGeneration}} · Local-independent {{localIndependent}} · Remote {{remoteInterventions}}",
       "metrics": "Metric ratios",
       "metricsStats": "End-to-end success {{success}} · zero-gen {{zero}} · local-independent {{local}} · remote {{remote}}",
+      "teachingCost": "Average teaching cost",
+      "teachingCostStats": "Teaching runs {{runs}} (remote {{remoteRuns}}) · avg tool calls {{avgCalls}} · avg duration {{avgMs}} · per approved skill ({{approved}}) calls {{perSkillCalls}} / duration {{perSkillMs}}",
       "remotePhases": "Remote intervention phases",
       "remotePhasesStats": "Explore {{explore}} · Repair {{repair}} · Verify {{verify}}",
       "latency": "Latency percentiles",
