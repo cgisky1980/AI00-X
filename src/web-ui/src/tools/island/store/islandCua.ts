@@ -42,10 +42,13 @@ import {
   isGenericInspectApp, isGroundedInspectOnly, isKnownWindowCliCommand, isSharedWindowHost, isWindowCliControlInstruction, listWindowCliApps, profileWindowScope, syncWindowCliOverrides,
   type WindowCliAppInfo,
 } from './windowCliCatalog'
-import { evaluateSkillShadow, predictSkillBinding, type SkillPrediction, type SkillShadowRecord } from './islandCuaSkills'
+import {
+  CALCULATOR_READ_SKILL, DETERMINISTIC_SKILLS, evaluateSkillShadow, predictSkillBinding,
+  type SkillPrediction, type SkillShadowRecord,
+} from './islandCuaSkills'
 import {
   actionableTeachingGaps, applySupervisorRun, markRepairOutcome, markTeachingAttempt, readSupervisorState,
-  shouldEmitSupervisorTelemetry, supervisorTelemetryPayload, writeSupervisorState, type SupervisorRunInput,
+  shouldEmitSupervisorTelemetry, skillKey, supervisorTelemetryPayload, writeSupervisorState, type SupervisorRunInput,
 } from './islandCuaSupervisor'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -618,6 +621,8 @@ interface ExecutionTrace {
   shadowPrediction?: SkillPrediction
   /** P1 影子：确定性技能绑定与独立校验（只记录，不改变执行路径）。 */
   shadowSkill?: SkillShadowRecord
+  /** P1 确定性技能零生成直达记录（本机只读技能直连，无生成会话/无模型调用）。 */
+  directSkill?: { skillId: string; skillVersion: number; elapsedMs: number }
 }
 
 /**
@@ -2194,6 +2199,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     },
     ...(trace.shadowPrediction ? { shadowPrediction: trace.shadowPrediction } : {}),
     ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
+    ...(trace.directSkill ? { directSkill: trace.directSkill } : {}),
     model: trace.model ?? null,
     jevVersion: trace.jevVersion ?? null,
     localTextOnly: trace.localTextOnly ?? false,
@@ -4680,6 +4686,129 @@ export async function aimIslandCuaWindow(ticketId: string): Promise<WindowContex
   return context
 }
 
+/**
+ * 确定性只读技能零生成直达（用户优先级 #3）：
+ * 执行前独立预测命中、监督器已晋级 ready，且本轮不是接管/回退/工作台交付任务时，
+ * 直接调用宿主原生 UIA 命令取回执，再交给技能验证器独立核验——全程不建生成会话、不调用任何模型。
+ * 任何条件不满足或核验失败都返回 false，由调用方按原会话链路执行（不改变既有失败兜底）。
+ */
+async function tryDirectReadSkill(
+  ticketId: string,
+  ticket: Ticket,
+  entry: PreparedCua,
+  context: WindowContext,
+): Promise<boolean> {
+  try {
+    await syncWindowCliCatalogFromDisk()
+    const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
+    const appId = cliApp?.id ?? genericInspectApp(context.processName, context.className, context.title)?.id
+    const prediction: SkillPrediction = predictSkillBinding({
+      instruction: entry.instruction,
+      ...(appId ? { appId } : {}),
+      ...(entry.jev?.action ? { actionHint: entry.jev.action } : {}),
+      ...(entry.jev?.args ? { argsHint: entry.jev.args } : {}),
+    })
+    if (!prediction.skillId || prediction.abstain) return false
+    const skill = DETERMINISTIC_SKILLS.find(item =>
+      item.id === prediction.skillId && item.version === prediction.skillVersion)
+    if (!skill || skill.id !== CALCULATOR_READ_SKILL.id || skill.risk !== 'read') return false
+    const stage = readSupervisorState()?.skills[skillKey(skill.id, skill.version)]?.stage
+    if (stage !== 'ready') {
+      log.info(`cua direct skill ${ticketId}: predicted ${skill.id}@${skill.version} but supervisor stage=${stage ?? 'none'}`)
+      return false
+    }
+    const startedAt = Date.now()
+    const receipt = await invoke<string>('island_direct_calculator_read', {
+      windowId: context.windowId,
+      windowTitle: context.title,
+    })
+    const elapsedMs = Math.max(0, Date.now() - startedAt)
+    const verdict = skill.verify(receipt)
+    if (verdict.status !== 'pass' || !verdict.value) {
+      log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
+      return false
+    }
+    const value = verdict.value
+    const trace: ExecutionTrace = {
+      calls: new Map(),
+      observations: [{
+        id: `direct-${ticketId}`,
+        tool: 'window_cli',
+        index: 0,
+        revision: 0,
+        text: receipt,
+        sample: { tool: 'window_cli', ok: true, windowCliCommand: skill.command, ms: elapsedMs },
+      }],
+      revision: 0,
+      timeoutMs: 15_000,
+      startedAt: ticket.cua?.startedAt ?? startedAt,
+      tools: [{ tool: 'window_cli', durationMs: elapsedMs }],
+      timeouts: [],
+      parallelOverlaps: 0,
+      actionRepeats: new Map(),
+      ticketId,
+      requestText: entry.instruction,
+      processName: context.processName,
+      windowClass: context.className,
+      windowTitle: context.title,
+      localTextOnly: false,
+      ...(entry.jev?.modelVersion ? { jevVersion: entry.jev.modelVersion } : {}),
+      cuaEntry: entry,
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: skill.command, ms: elapsedMs }],
+      snapshotRows: new Map(),
+      deliverySteers: new Set(),
+      profileLessons: new Set(),
+      firstResponseSeen: true,
+      envelopeHits: 0,
+      envelopeFallbacks: 0,
+      ...(appId ? { windowCliAppId: appId, learningAppId: appId } : {}),
+      directSkill: { skillId: skill.id, skillVersion: skill.version, elapsedMs },
+      shadowPrediction: prediction,
+      spans: {
+        intent_ms: takeDecisionLatency(),
+        capture_ms: entry.spans?.capture_ms,
+        scope_ms: entry.spans?.scope_ms,
+        session_create_ms: 0,
+        mux_wait_ms: 0,
+        tool_ms: [elapsedMs],
+        gap_ms: [],
+        ui_feedback_delay_ms: [],
+        verify_ms: 0,
+      },
+    }
+    trace.shadowSkill = evaluateSkillShadow({
+      instruction: entry.instruction,
+      ...(appId ? { appId } : {}),
+      callLog: trace.callLog,
+      observations: trace.observations,
+      verified: true,
+      prediction,
+    })
+    trace.audit = {
+      verificationAttempted: true,
+      verifyResult: 'verified',
+      evidenceKind: 'deterministic-skill-receipt',
+      evidenceRef: receipt.slice(0, 120),
+      hardFailure: false,
+    }
+    reportTelemetry(trace, 'verified')
+    const answer = `计算器显示为 ${value}。`
+    updateTicket(ticketId, t => transition({
+      ...t,
+      waiting: undefined,
+      notes: [...t.notes, `确定性技能直达：${skill.id}@${skill.version}（${elapsedMs}ms，零生成调用）`].slice(-20),
+      result: answer,
+    }, 'done'))
+    publish(ticket, answer, 'chat', elapsedSince(ticket))
+    narrate(`搞定，计算器显示为 ${value}。`, { interrupt: true })
+    log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} ok elapsed=${elapsedMs}ms`)
+    return true
+  } catch (error) {
+    log.warn(`cua direct skill ${ticketId} fallback to session: ${String(error)}`)
+    return false
+  }
+}
+
 /** 门禁已通过：建会话、发任务书，进度只写回岛上票据。 */
 async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fallbackFromLocal?: boolean; takeover?: LocalTakeoverContext } = {}): Promise<void> {
   const context = entry.context
@@ -4694,6 +4823,10 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   if (!ticket) return
   const text = entry.instruction
+  // 用户优先级 #3：确定性只读技能零生成直达（预测命中 + 监督器 ready 时直接原生读取并独立核验）。
+  if (!options.fallbackFromLocal && !options.takeover && !ticket.handoff) {
+    if (await tryDirectReadSkill(ticketId, ticket, entry, context)) return
+  }
   const windowProfile = readAppProfile(context.processName, profileWindowScope(context.processName, context.className, context.title))
   const matchedCases = findSimilarCuaCases(windowProfile, text)
   const matchedSkills = findSimilarCuaSkills(windowProfile, text)

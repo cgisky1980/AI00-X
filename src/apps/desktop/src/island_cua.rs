@@ -151,6 +151,74 @@ pub fn capture_at_cursor() -> Result<WindowContext, CaptureError> {
     }
 }
 
+/// 确定性只读技能直连：用原生 UIA 读取计算器结果控件，不创建生成会话、不调用模型，
+/// 返回与 `window_cli inspect` 兼容的紧凑回执供确定性技能验证器独立核验。
+#[cfg(windows)]
+pub fn direct_calculator_read(window_id: &str, window_title: &str) -> Result<String, String> {
+    use uiautomation::types::{Handle, TreeScope};
+    use uiautomation::UIAutomation;
+    use windows::Win32::Foundation::HWND;
+
+    let trimmed = window_id
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X");
+    let raw = usize::from_str_radix(trimmed, 16).map_err(|_| "窗口 ID 格式不正确".to_string())?;
+    if raw == 0 {
+        return Err("窗口 ID 为空".to_string());
+    }
+    let hwnd = HWND(raw as *mut std::ffi::c_void);
+    let automation =
+        UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
+    let root = automation
+        .element_from_handle(Handle::from(hwnd))
+        .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
+    let condition = automation
+        .create_true_condition()
+        .map_err(|error| format!("创建 UIA 条件失败：{error}"))?;
+    let elements = root
+        .find_all(TreeScope::Descendants, &condition)
+        .map_err(|error| format!("遍历窗口控件失败：{error}"))?;
+    let mut values: Vec<String> = Vec::new();
+    for element in elements {
+        let Ok(name) = element.get_name() else {
+            continue;
+        };
+        let text = name.trim();
+        let Some(rest) = text.strip_prefix("显示为") else {
+            continue;
+        };
+        let value = rest
+            .trim()
+            .trim_start_matches([' ', '：', ':'])
+            .trim()
+            .to_string();
+        if !value.is_empty() && !values.iter().any(|existing| existing == &value) {
+            values.push(value);
+        }
+    }
+    if values.is_empty() {
+        return Err("未找到计算器显示值控件".to_string());
+    }
+    if values.len() > 1 {
+        return Err(format!("计算器存在多个候选显示值：{}", values.join("；")));
+    }
+    let title = if window_title.trim().is_empty() {
+        "计算器"
+    } else {
+        window_title.trim()
+    };
+    Ok(format!(
+        "【只读核验】窗口「{title}」· 数量：1 个结果控件 — 显示为 {}",
+        values[0]
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn direct_calculator_read(_window_id: &str, _window_title: &str) -> Result<String, String> {
+    Err("当前平台不支持原生 UIA 直接读取".to_string())
+}
+
 fn screenshot_dir() -> PathBuf {
     if let Some(path) = std::env::var_os("AI00_X_ISLAND_CUA_DIR") {
         return PathBuf::from(path);

@@ -232,6 +232,19 @@ pub async fn island_capture_window_at_cursor() -> Result<WindowContext, CaptureE
         })?
 }
 
+/// 确定性只读技能直连：原生 UIA 读取计算器显示值（不创建生成会话/不调用模型）。
+#[tauri::command]
+pub async fn island_direct_calculator_read(
+    window_id: String,
+    window_title: String,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || {
+        island_cua::direct_calculator_read(&window_id, &window_title)
+    })
+    .await
+    .map_err(|error| format!("direct skill task failed: {error}"))?
+}
+
 /// 给没有绑定项目的岛内 CUA 会话准备一个独立工作目录。
 #[tauri::command]
 pub async fn island_cua_workspace(request_id: String) -> Result<String, String> {
