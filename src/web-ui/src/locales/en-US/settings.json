@@ -269,6 +269,7 @@
       "realEval": "Real holdout evaluation",
       "realEvalStats": "Holdout {{holdout}} · chosen {{chosen}} (task@90 {{candidateTask}} · FPR90 {{candidateFpr}}) · production {{productionVersion}} (task@90 {{productionTask}} · FPR90 {{productionFpr}})",
       "realEvalByApp": "Holdout by app",
+      "realEvalByAction": "Holdout by action",
       "realEvalByAppStats": "{{n}} rows · task@90 {{task}} · action {{action}} · route {{route}}",
       "appIsolation": "App isolation probe",
       "appIsolationStats": "Held-out app {{app}} · train {{train}} / eval {{eval}} · candidate task@90 {{candidateTask}} / route {{candidateRoute}} · production task@90 {{productionTask}} / route {{productionRoute}}",

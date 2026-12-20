@@ -1362,14 +1362,9 @@ fn evaluate_real_split(
     let mut action_ok = 0usize;
     let mut task90 = 0usize;
     let mut task95 = 0usize;
-    struct AppAgg {
-        n: usize,
-        action_total: usize,
-        action_ok: usize,
-        task90: usize,
-        route_sum: f64,
-    }
-    let mut by_app: BTreeMap<String, AppAgg> = BTreeMap::new();
+    // 方案 §5.2 分层评估：应用隔离（by_app）与按动作分层（by_action：读/写/控制）共用同一聚合口径。
+    let mut by_app: BTreeMap<String, SliceAgg> = BTreeMap::new();
+    let mut by_action: BTreeMap<String, SliceAgg> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         let truth = row.action.as_deref().unwrap_or("");
         let mut action_correct: Option<bool> = None;
@@ -1395,6 +1390,7 @@ fn evaluate_real_split(
         if confidences[index] >= 0.95 && ok {
             task95 += 1;
         }
+        let task90_ok = confidences[index] >= 0.90 && ok;
         // 方案 §5.2 应用隔离评估：按应用分层报告留出集上的路由/动作/任务正确率（仅含带 app_id 的样本）。
         if let Some(app_id) = row
             .extra
@@ -1403,24 +1399,19 @@ fn evaluate_real_split(
             .map(str::trim)
             .filter(|app| !app.is_empty())
         {
-            let agg = by_app.entry(app_id.to_string()).or_insert(AppAgg {
-                n: 0,
-                action_total: 0,
-                action_ok: 0,
-                task90: 0,
-                route_sum: 0.0,
-            });
-            agg.n += 1;
-            agg.route_sum += confidences[index];
-            if let Some(correct) = action_correct {
-                agg.action_total += 1;
-                if correct {
-                    agg.action_ok += 1;
-                }
-            }
-            if confidences[index] >= 0.90 && ok {
-                agg.task90 += 1;
-            }
+            by_app.entry(app_id.to_string()).or_default().record(
+                confidences[index],
+                action_correct,
+                task90_ok,
+            );
+        }
+        // 方案 §5.2/§5.3 按动作分层：读/写/控制各自 task_acc90/action_acc/route_mean，定位单一动作退化。
+        if !truth.is_empty() {
+            by_action.entry(truth.to_string()).or_default().record(
+                confidences[index],
+                action_correct,
+                task90_ok,
+            );
         }
     }
     let mut result = json!({
@@ -1466,27 +1457,65 @@ fn evaluate_real_split(
     if !by_app.is_empty() {
         let mut apps = Map::new();
         for (app_id, agg) in by_app {
-            apps.insert(
-                app_id,
-                json!({
-                    "n": agg.n,
-                    "task_acc90": round_to(agg.task90 as f64 / agg.n as f64, 4),
-                    "action_n": agg.action_total,
-                    "action_acc": if agg.action_total > 0 {
-                        Some(round_to(agg.action_ok as f64 / agg.action_total as f64, 4))
-                    } else {
-                        None
-                    },
-                    "route_mean": round_to(agg.route_sum / agg.n as f64, 4),
-                }),
-            );
+            apps.insert(app_id, agg.to_json());
         }
         result
             .as_object_mut()
             .unwrap()
             .insert("by_app".into(), Value::Object(apps));
     }
+    if !by_action.is_empty() {
+        let mut actions = Map::new();
+        for (action, agg) in by_action {
+            actions.insert(action, agg.to_json());
+        }
+        result
+            .as_object_mut()
+            .unwrap()
+            .insert("by_action".into(), Value::Object(actions));
+    }
     Ok(Some(result))
+}
+
+/// 留出集分层聚合：按应用或按动作统计样本数、task@90、动作正确率与 route 均值。
+#[derive(Default)]
+struct SliceAgg {
+    n: usize,
+    action_total: usize,
+    action_ok: usize,
+    task90: usize,
+    route_sum: f64,
+}
+
+impl SliceAgg {
+    fn record(&mut self, confidence: f64, action_correct: Option<bool>, task90_ok: bool) {
+        self.n += 1;
+        self.route_sum += confidence;
+        if let Some(correct) = action_correct {
+            self.action_total += 1;
+            if correct {
+                self.action_ok += 1;
+            }
+        }
+        if task90_ok {
+            self.task90 += 1;
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let n = self.n.max(1) as f64;
+        json!({
+            "n": self.n,
+            "task_acc90": round_to(self.task90 as f64 / n, 4),
+            "action_n": self.action_total,
+            "action_acc": if self.action_total > 0 {
+                Some(round_to(self.action_ok as f64 / self.action_total as f64, 4))
+            } else {
+                None
+            },
+            "route_mean": round_to(self.route_sum / n, 4),
+        })
+    }
 }
 
 fn metrics_f64(metrics: &Value, key: &str) -> Option<f64> {
@@ -4192,5 +4221,23 @@ mod tests {
         let changed = runtime_contract(&client);
         assert_ne!(changed["combined_sha256"].as_str().unwrap(), first_sha);
         fs::remove_dir_all(&client).unwrap();
+    }
+
+    #[test]
+    fn slice_agg_reports_task_action_and_route_by_slice() {
+        let mut agg = SliceAgg::default();
+        agg.record(0.95, Some(true), true);
+        agg.record(0.50, Some(false), false);
+        agg.record(0.70, None, false);
+        let value = agg.to_json();
+        assert_eq!(value["n"], 3);
+        assert_eq!(value["task_acc90"], 0.3333);
+        assert_eq!(value["action_n"], 2);
+        assert_eq!(value["action_acc"], 0.5);
+        assert_eq!(value["route_mean"], 0.7167);
+        // 无动作标签的切片 action_acc 为 null（不虚构正确率）。
+        let mut unlabeled = SliceAgg::default();
+        unlabeled.record(0.8, None, false);
+        assert!(unlabeled.to_json()["action_acc"].is_null());
     }
 }

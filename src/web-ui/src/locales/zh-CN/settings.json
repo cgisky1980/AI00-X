@@ -269,6 +269,7 @@
       "realEval": "真实留出评估",
       "realEvalStats": "留出 {{holdout}} 条 · 选中 {{chosen}}（task@90 {{candidateTask}} · FPR90 {{candidateFpr}}）· 生产 {{productionVersion}}（task@90 {{productionTask}} · FPR90 {{productionFpr}}）",
       "realEvalByApp": "留出应用分层",
+      "realEvalByAction": "留出动作分层",
       "realEvalByAppStats": "{{n}} 条 · task@90 {{task}} · 动作 {{action}} · route {{route}}",
       "appIsolation": "应用隔离探针",
       "appIsolationStats": "留出应用 {{app}} · 训练 {{train}} / 留出 {{eval}} · 候选 task@90 {{candidateTask}} / route {{candidateRoute}} · 生产 task@90 {{productionTask}} / route {{productionRoute}}",

@@ -957,6 +957,12 @@ interface JevStatus {
           action_acc?: number | null;
           route_mean?: number | null;
         }> | null;
+        by_action?: Record<string, {
+          n?: number | null;
+          task_acc90?: number | null;
+          action_acc?: number | null;
+          route_mean?: number | null;
+        }> | null;
       } | null;
     }> | null;
     production?: {
@@ -1410,6 +1416,24 @@ export const IslandDiagnosticsPage: React.FC = () => {
               .slice(0, 4)
             return appRows.map(([appId, metrics]) => (
               <ConfigPageRow key={`real-by-app:${appId}`} label={`${t('islandDiagnostics.jev.realEvalByApp')} · ${appId}`}>
+                <span className="ai00-x-island-assistant-config__mono">
+                  {t('islandDiagnostics.jev.realEvalByAppStats', {
+                    n: metrics?.n ?? 0,
+                    task: formatRatioPercent(metrics?.task_acc90),
+                    action: formatRatioPercent(metrics?.action_acc),
+                    route: formatRatioPercent(metrics?.route_mean),
+                  })}
+                </span>
+              </ConfigPageRow>
+            ))
+          })()}
+          {jev?.real_eval?.chosen_version && (() => {
+            const chosenReal = jev.real_eval?.candidates?.[jev.real_eval.chosen_version]?.real
+            const actionRows = Object.entries(chosenReal?.by_action ?? {})
+              .sort((a, b) => (b[1]?.n ?? 0) - (a[1]?.n ?? 0))
+              .slice(0, 4)
+            return actionRows.map(([action, metrics]) => (
+              <ConfigPageRow key={`real-by-action:${action}`} label={`${t('islandDiagnostics.jev.realEvalByAction')} · ${action}`}>
                 <span className="ai00-x-island-assistant-config__mono">
                   {t('islandDiagnostics.jev.realEvalByAppStats', {
                     n: metrics?.n ?? 0,
