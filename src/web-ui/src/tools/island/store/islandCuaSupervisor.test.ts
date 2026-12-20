@@ -288,6 +288,33 @@ describe('产品内自我优化监督器', () => {
     expect(summarizeSupervisor(state!).totals.versions['jev-zh-01b-r39'].runs).toBe(2)
   })
 
+  it('影子决策建议计入监督器一致/弃权/分歧统计并进入摘要', () => {
+    let state: SupervisorState | undefined
+    const run = (decision: { abstain: boolean; agreed: boolean }) => {
+      const input = shadowPass(1)
+      input.shadow = {
+        ...input.shadow!,
+        decision: {
+          choice: decision.agreed ? 'calculator.read-current-value' : 'other',
+          reason: 'test',
+          confidence: 0.9,
+          ...decision,
+        },
+      }
+      state = applySupervisorRun(state, input).state
+    }
+    run({ abstain: false, agreed: true })
+    run({ abstain: false, agreed: true })
+    run({ abstain: true, agreed: false })
+    run({ abstain: false, agreed: false })
+    const summary = summarizeSupervisor(state!)
+    expect(summary.skills[skillKey('calculator.read-current-value', 1)]).toMatchObject({
+      decisionAgree: 2,
+      decisionAbstain: 1,
+      decisionDisagree: 1,
+    })
+  })
+
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
     const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
     expect(shouldEmitSupervisorTelemetry(first)).toBe(false)

@@ -4,6 +4,7 @@ import {
   verifyCalculatorDisplayReceipt,
   verifyChromeNextTabReceipt,
   verifyChromeReloadReceipt,
+  decideSkillMatch,
   evaluateSkillShadow,
 } from './islandCuaSkills'
 
@@ -150,6 +151,42 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
       observations: [obs('已向当前激活标签页发送 Ctrl+R；刷新前：A；刷新后：A', 'reload-tab')],
       verified: true,
     })).toBeUndefined()
+  })
+
+  it('影子记录附带 P3 决策建议（与规则基线一致/缺参弃权）', () => {
+    const agreed = evaluateSkillShadow({
+      instruction: '计算器屏幕上当前的读数是什么',
+      appId: 'applicationframehost-3cc345eb',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs('【只读核验】窗口「计算器」· 数量：1 个结果控件 — 显示为 42')],
+      verified: true,
+      actionHint: 'read',
+    })
+    expect(agreed?.decision).toMatchObject({
+      choice: CALCULATOR_READ_SKILL.id,
+      reason: 'rule-match-and-action-hint',
+      abstain: false,
+      agreed: true,
+    })
+    const missing = evaluateSkillShadow({
+      instruction: '计算器屏幕上当前的读数是什么',
+      appId: 'applicationframehost-3cc345eb',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs('【只读核验】窗口「计算器」· 数量：1 个结果控件 — 显示为 42')],
+      verified: true,
+      actionHint: 'read',
+      argsHint: 'missing',
+    })
+    expect(missing?.decision).toMatchObject({
+      choice: null,
+      reason: 'missing-args',
+      abstain: true,
+      agreed: false,
+    })
+    expect(decideSkillMatch({ instruction: 'Chrome里切到下一个标签页', appId: 'chrome' })).toMatchObject({
+      choice: 'chrome.next-tab',
+      abstain: false,
+    })
   })
 
   it('未覆盖的命令或应用不产生影子记录', () => {

@@ -3461,6 +3461,8 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         callLog: trace.callLog,
         observations: trace.observations,
         verified: verifiedOk,
+        ...(trace.cuaEntry?.jev?.action ? { actionHint: trace.cuaEntry.jev.action } : {}),
+        ...(trace.cuaEntry?.jev?.args ? { argsHint: trace.cuaEntry.jev.args } : {}),
       })
       // P0 证据链：记录本轮「选了什么、执行了什么、凭什么判成功、能否入训」与失败阶段。
       trace.audit = {

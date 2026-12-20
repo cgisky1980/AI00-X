@@ -7,6 +7,7 @@
  * 不改变现有执行/审批/验收路径；先以计算器读数为试点，统计可省去生成比例与误绑定/证据缺口数。
  */
 
+import { decide, type DecisionRisk, type DecisionSuggestion } from './islandDecision'
 import { isKnowledgeQuestion } from './islandDispatchRules'
 import { inferWindowCliIntent, isWindowCliControlInstruction } from './windowCliCatalog'
 
@@ -49,6 +50,8 @@ export interface SkillShadowRecord {
   bindingMismatch: boolean
   /** 绑定会执行且现有 verified 成立，但独立验证证据不足（未知）——需要补独立观测或验证器。 */
   evidenceGap: boolean
+  /** P3 影子决策建议：decide(context, candidates) 的独立建议及与规则基线是否一致（只记录，不改变绑定）。 */
+  decision?: DecisionSuggestion & { agreed: boolean }
 }
 
 export interface ShadowObservation {
@@ -63,6 +66,9 @@ export interface ShadowSkillInput {
   callLog: Array<{ tool: string; ok: boolean; windowCliCommand?: string }>
   observations: ShadowObservation[]
   verified: boolean
+  /** JEV 动作/参数提示（只喂给影子决策接口作为参考，不改变执行路径）。 */
+  actionHint?: DecisionRisk
+  argsHint?: 'complete' | 'missing'
 }
 
 const CALCULATOR_APP_ID = 'applicationframehost-3cc345eb'
@@ -201,6 +207,24 @@ function baseWindowCliCommand(item: { tool: string; ok: boolean; windowCliComman
   return raw.split(/[\s<]/)[0] ?? ''
 }
 
+/** Skill Match 影子决策：候选先按应用作用域过滤，再由通用 decide 做规则匹配与 JEV 提示收窄/弃权。 */
+export function decideSkillMatch(context: {
+  instruction: string
+  appId?: string
+  actionHint?: DecisionRisk
+  argsHint?: 'complete' | 'missing'
+}): DecisionSuggestion {
+  const appId = (context.appId ?? '').trim()
+  const candidates = DETERMINISTIC_SKILLS
+    .filter(skill => appId === skill.appId || appId === `inspect-${skill.appId}`)
+    .map(skill => ({ id: skill.id, risk: skill.risk, matches: skill.matches }))
+  return decide({
+    instruction: context.instruction,
+    ...(context.actionHint ? { actionHint: context.actionHint } : {}),
+    ...(context.argsHint ? { argsHint: context.argsHint } : {}),
+  }, candidates)
+}
+
 /**
  * 计算一次影子技能评估：只根据应用作用域、本轮成功命令与回执观测，返回是否本可直达、
  * 独立验证结论与误绑定/证据缺口标记。命令不在任何技能覆盖范围内时返回 undefined。
@@ -223,6 +247,12 @@ export function evaluateSkillShadow(input: ShadowSkillInput): SkillShadowRecord 
   const verifyResult: SkillVerifyResult = receiptObs && receiptObs.text
     ? skill.verify(receiptObs.text)
     : { status: 'unknown', reason: 'no-receipt' }
+  const suggestion = decideSkillMatch({
+    instruction: input.instruction,
+    appId,
+    ...(input.actionHint ? { actionHint: input.actionHint } : {}),
+    ...(input.argsHint ? { argsHint: input.argsHint } : {}),
+  })
   return {
     skillId: skill.id,
     skillVersion: skill.version,
@@ -234,5 +264,6 @@ export function evaluateSkillShadow(input: ShadowSkillInput): SkillShadowRecord 
     ...(verifyResult.reason ? { reason: verifyResult.reason } : {}),
     bindingMismatch: input.verified && verifyResult.status === 'fail',
     evidenceGap: input.verified && verifyResult.status === 'unknown',
+    decision: { ...suggestion, agreed: !suggestion.abstain && suggestion.choice === skill.id },
   }
 }

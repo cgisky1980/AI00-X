@@ -24,6 +24,10 @@ export interface SkillSupervisorState {
   lastRunAt: number
   promotedAt?: number
   pausedReason?: string
+  /** P3 影子决策对比（decide(context, candidates)）：与规则基线一致 / 弃权 / 分歧次数（只记录）。 */
+  decisionAgree?: number
+  decisionAbstain?: number
+  decisionDisagree?: number
 }
 
 export interface EvidenceSupervisorTotals {
@@ -95,6 +99,13 @@ export interface SupervisorRunInput {
     independentVerify: 'pass' | 'fail' | 'unknown'
     bindingMismatch: boolean
     evidenceGap: boolean
+    decision?: {
+      choice: string | null
+      reason: string
+      confidence: number
+      abstain: boolean
+      agreed: boolean
+    }
   }
 }
 
@@ -269,6 +280,11 @@ export function applySupervisorRun(
     else skill.independentUnknown += 1
     if (shadow.bindingMismatch) skill.bindingMismatch += 1
     if (shadow.evidenceGap) skill.evidenceGap += 1
+    if (shadow.decision) {
+      if (shadow.decision.abstain) skill.decisionAbstain = (skill.decisionAbstain ?? 0) + 1
+      else if (shadow.decision.agreed) skill.decisionAgree = (skill.decisionAgree ?? 0) + 1
+      else skill.decisionDisagree = (skill.decisionDisagree ?? 0) + 1
+    }
     skill.lastRunAt = input.at
     if (shadow.bindingMismatch) {
       recordGap({
@@ -303,6 +319,9 @@ export interface SupervisorTelemetrySummary {
     independentUnknown: number
     bindingMismatch: number
     evidenceGap: number
+    decisionAgree: number
+    decisionAbstain: number
+    decisionDisagree: number
     promotedAt?: number
     pausedReason?: string
   }>
@@ -325,6 +344,9 @@ export function summarizeSupervisor(state: SupervisorState): SupervisorTelemetry
       independentUnknown: skill.independentUnknown,
       bindingMismatch: skill.bindingMismatch,
       evidenceGap: skill.evidenceGap,
+      decisionAgree: skill.decisionAgree ?? 0,
+      decisionAbstain: skill.decisionAbstain ?? 0,
+      decisionDisagree: skill.decisionDisagree ?? 0,
       ...(skill.promotedAt ? { promotedAt: skill.promotedAt } : {}),
       ...(skill.pausedReason ? { pausedReason: skill.pausedReason } : {}),
     }
