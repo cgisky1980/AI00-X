@@ -70,13 +70,19 @@ pub(super) fn installed() -> &'static Release {
             .join("jev")
             .join("manifest.json");
         if explicit.is_none() && !active.is_file() {
+            if let Some(mut fallback) = previous_usable_manifest(&active) {
+                fallback.errors.insert(
+                    0,
+                    "active JEV manifest missing; fell back to previous snapshot".into(),
+                );
+                for error in &fallback.errors {
+                    log::warn!("[jev] {error}");
+                }
+                return fallback;
+            }
             return Release::default();
         }
         let path = explicit.as_deref().unwrap_or(&active);
-        let mut release = Release {
-            path: Some(path.to_owned()),
-            ..Release::default()
-        };
         let source = if path == active {
             Source::Installed
         } else if enabled.as_deref() == Ok("1") {
@@ -84,14 +90,92 @@ pub(super) fn installed() -> &'static Release {
         } else {
             Source::External
         };
-        if let Err(error) = release.load(path, source) {
-            release.errors.push(error);
-        }
+        let release = if source == Source::Installed {
+            load_installed_manifest(path)
+        } else {
+            load_release(path, source)
+        };
         for error in &release.errors {
             log::warn!("[jev] {error}");
         }
         release
     })
+}
+
+fn load_release(path: &Path, source: Source) -> Release {
+    let mut release = Release {
+        path: Some(path.to_owned()),
+        ..Release::default()
+    };
+    if let Err(error) = release.load(path, source) {
+        release.errors.push(error);
+    }
+    release
+}
+
+fn manifest_explicitly_disabled(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|value| value.get("enabled").and_then(serde_json::Value::as_bool))
+        == Some(false)
+}
+
+fn previous_manifests(dir: &Path) -> Vec<PathBuf> {
+    let mut items: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("previous-") || !name.ends_with(".json") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        items.push((modified, entry.path()));
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    items.into_iter().map(|(_, path)| path).collect()
+}
+
+/// 回滚候选：按修改时间倒序找到第一份「能通过 SHA-256/契约校验且有可用中文头」的旧清单。
+fn previous_usable_manifest(active: &Path) -> Option<Release> {
+    let parent = active.parent()?;
+    for candidate in previous_manifests(parent) {
+        let fallback = load_release(&candidate, Source::Installed);
+        if fallback.version.is_some() && fallback.applies(Some("zh-CN")) {
+            return Some(fallback);
+        }
+    }
+    None
+}
+
+/// 重启回滚：活动清单损坏/不兼容/所有头摘要不符时，自动回退到最近可用旧快照；
+/// 显式 `enabled:false` 的清单视为主动停用，不允许被旧快照“复活”。
+fn load_installed_manifest(active: &Path) -> Release {
+    let mut release = load_release(active, Source::Installed);
+    if release.version.is_some() || manifest_explicitly_disabled(active) {
+        return release;
+    }
+    let mut errors = std::mem::take(&mut release.errors);
+    if let Some(mut fallback) = previous_usable_manifest(active) {
+        let snapshot = fallback
+            .path
+            .as_deref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        errors.push(format!("fell back to previous JEV manifest {snapshot}"));
+        errors.append(&mut fallback.errors);
+        fallback.errors = errors;
+        return fallback;
+    }
+    release.errors = errors;
+    release
 }
 
 impl Release {
@@ -382,5 +466,57 @@ mod tests {
             let result = dimension(package.semantic_for(locale), &vec![0.0; HIDDEN_DIM]);
             assert_eq!(result.as_ref().map(|r| r.label.as_str()), expected);
         }
+    }
+
+    #[test]
+    fn unusable_active_manifest_falls_back_to_previous_compatible_snapshot() {
+        let base = std::env::temp_dir().join(format!("jev-fallback-{}", uuid::Uuid::new_v4()));
+        let jev = base.join("jev");
+        let route = head(&ROUTE_LABELS);
+        for version in ["test-r1", "test-r2"] {
+            let dir = jev.join("releases").join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("island-route-head.json"), &route).unwrap();
+        }
+        let valid_manifest = |version: &str| {
+            let mut data = manifest();
+            data["model_version"] = json!(version);
+            data["files"] = json!({"island-route-head.json": hex::encode(Sha256::digest(&route))});
+            data
+        };
+        let active_path = jev.join("manifest.json");
+        // 活动 r2 清单损坏（摘要不符）：应回退到 previous r1 快照。
+        let mut broken = valid_manifest("test-r2");
+        broken["files"]["island-route-head.json"] = json!("bad hash");
+        std::fs::write(&active_path, broken.to_string()).unwrap();
+        let old = valid_manifest("test-r1");
+        std::fs::write(jev.join("previous-a.json"), old.to_string()).unwrap();
+        let release = load_installed_manifest(&active_path);
+        assert_eq!(release.version.as_deref(), Some("test-r1"));
+        assert!(release
+            .path
+            .as_deref()
+            .is_some_and(|path| path.ends_with("previous-a.json")));
+        assert!(release
+            .errors
+            .iter()
+            .any(|error| error.contains("fell back")));
+        // 活动清单有效时直接使用，不回退。
+        let valid = valid_manifest("test-r2");
+        std::fs::write(&active_path, valid.to_string()).unwrap();
+        let release = load_installed_manifest(&active_path);
+        assert_eq!(release.version.as_deref(), Some("test-r2"));
+        assert!(release.errors.is_empty());
+        // 显式停用的清单不得被旧快照“复活”。
+        let mut disabled = valid_manifest("test-r2");
+        disabled["enabled"] = json!(false);
+        std::fs::write(&active_path, disabled.to_string()).unwrap();
+        let release = load_installed_manifest(&active_path);
+        assert!(release.version.is_none());
+        // 活动清单缺失时同样可从旧快照恢复。
+        std::fs::remove_file(&active_path).unwrap();
+        let release = previous_usable_manifest(&active_path).unwrap();
+        assert_eq!(release.version.as_deref(), Some("test-r1"));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
