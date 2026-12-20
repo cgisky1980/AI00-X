@@ -159,6 +159,28 @@ export function verifyNotepadDocumentReceipt(receipt: string): SkillVerifyResult
   return { status: 'pass', value: content.length > 80 ? `${content.slice(0, 80)}…` : content }
 }
 
+/**
+ * 记事本清空文档独立验证器（写/控制影子）：解析专用脚本回执
+ * 「窗口：X」+「Document 内容：（空）」。只有明确读到空文档才算通过；
+ * 回执声明仍含文字/未作更改判 fail，缺 Document 行且带错误判 fail，其它记 unknown。
+ */
+export function verifyNotepadClearReceipt(receipt: string): SkillVerifyResult {
+  const raw = String(receipt ?? '')
+  if (!raw.trim()) return { status: 'unknown', reason: 'empty-receipt' }
+  const line = raw.split(/\r?\n/).find(item => /Document\s*内容\s*[：:]/.test(item))
+  if (!line) {
+    return ERROR_RECEIPT_RE.test(raw)
+      ? { status: 'fail', reason: 'error-receipt' }
+      : { status: 'unknown', reason: 'missing-document-content' }
+  }
+  if (/清空未能核验|仍含文字|未找到|未作更改/.test(raw)) {
+    return { status: 'fail', reason: 'clear-not-verified' }
+  }
+  const value = line.replace(/^.*Document\s*内容\s*[：:]\s*/, '').trim()
+  if (value !== '（空）' && value !== '') return { status: 'fail', reason: 'document-not-empty' }
+  return { status: 'pass', value: 'empty' }
+}
+
 const CALCULATOR_READ_INTENT_RE = /(?:显示|读数|数字|结果|当前值|现在显示|现在是多少|是多少|多少)/u
 const NOTEPAD_RE = /记事本|notepad/i
 const NOTEPAD_READ_INTENT_RE = /(?:写了什么|写的什么|写的是什么|写了哪些|有哪些内容|现在写|当前写|显示|内容|文字|文本|是什么)/u
@@ -190,6 +212,17 @@ function matchesNotepadRead(instruction: string): boolean {
   if (!text || !NOTEPAD_RE.test(text) || isKnowledgeQuestion(text)) return false
   if (isWindowCliControlInstruction(text) || inferWindowCliIntent(text) === 'write') return false
   return NOTEPAD_READ_INTENT_RE.test(text)
+}
+
+const NOTEPAD_CLEAR_RE = /清空|清除|清掉|删掉|擦掉|擦除|抹掉|抹除/
+const NOTEPAD_CLEAR_NEGATION_RE = /(?:不要|别|不用|禁止|勿)[^，。；,;.\n]*(?:清空|清除|清掉|删掉|擦掉|擦除|抹掉|抹除)/
+
+/** 记事本清空文档：与只读技能分开语义和风险（write），否定/知识问法不匹配。 */
+function matchesNotepadClear(instruction: string): boolean {
+  const text = (instruction ?? '').trim()
+  if (!text || !NOTEPAD_RE.test(text) || isKnowledgeQuestion(text)) return false
+  if (NOTEPAD_CLEAR_NEGATION_RE.test(text)) return false
+  return NOTEPAD_CLEAR_RE.test(text)
 }
 
 export const CALCULATOR_READ_SKILL: DeterministicSkill = {
@@ -244,11 +277,25 @@ export const NOTEPAD_READ_SKILL: DeterministicSkill = {
   verify: verifyNotepadDocumentReceipt,
 }
 
+export const NOTEPAD_CLEAR_SKILL: DeterministicSkill = {
+  id: 'notepad.clear-document',
+  version: 1,
+  appId: NOTEPAD_APP_ID,
+  adapter: 'notepad-document-v1',
+  command: 'clear-document',
+  risk: 'write',
+  requires: ['uniqueDocumentControl', 'editableDocumentValue', 'postClearReadback'],
+  expected: 'documentEmptiedWithReadback',
+  matches: matchesNotepadClear,
+  verify: verifyNotepadClearReceipt,
+}
+
 export const DETERMINISTIC_SKILLS: DeterministicSkill[] = [
   CALCULATOR_READ_SKILL,
   CHROME_NEXT_TAB_SKILL,
   CHROME_RELOAD_SKILL,
   NOTEPAD_READ_SKILL,
+  NOTEPAD_CLEAR_SKILL,
 ]
 
 function baseWindowCliCommand(item: { tool: string; ok: boolean; windowCliCommand?: string }): string {

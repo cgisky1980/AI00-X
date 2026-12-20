@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   CALCULATOR_READ_SKILL,
+  NOTEPAD_CLEAR_SKILL,
   NOTEPAD_READ_SKILL,
   verifyCalculatorDisplayReceipt,
   verifyChromeNextTabReceipt,
   verifyChromeReloadReceipt,
+  verifyNotepadClearReceipt,
   verifyNotepadDocumentReceipt,
   decideSkillMatch,
   evaluateSkillShadow,
@@ -101,6 +103,63 @@ describe('记事本只读文档技能验证器（影子）', () => {
       appId: 'notepad-type-last',
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
       observations: [obs(receipt('明天开会'))],
+      verified: true,
+    })).toBeUndefined()
+  })
+
+  it('清空文档验证器：空文档通过，仍含文字/未核验失败，缺回执字段未知', () => {
+    expect(verifyNotepadClearReceipt('窗口：无标题 - Notepad\nDocument 内容：（空）')).toEqual({ status: 'pass', value: 'empty' })
+    expect(verifyNotepadClearReceipt('窗口：无标题 - Notepad\nDocument 内容：（空）\n清空未能核验，文档仍含文字。'))
+      .toMatchObject({ status: 'fail', reason: 'clear-not-verified' })
+    expect(verifyNotepadClearReceipt('窗口：无标题 - Notepad\nDocument 内容：旧文字'))
+      .toMatchObject({ status: 'fail', reason: 'document-not-empty' })
+    expect(verifyNotepadClearReceipt('未找到可设置值的记事本文档编辑区；未作更改。'))
+      .toMatchObject({ status: 'fail', reason: 'error-receipt' })
+    expect(verifyNotepadClearReceipt('窗口：无标题 - Notepad')).toMatchObject({ status: 'unknown', reason: 'missing-document-content' })
+  })
+
+  it('记事本清空影子绑定与误绑定/未命中判定', () => {
+    const clearObs = (text: string) => ({
+      text,
+      sample: { tool: 'window_cli', ok: true, windowCliCommand: 'clear-document' },
+    })
+    const pass = evaluateSkillShadow({
+      instruction: '把记事本当前的内容清空掉',
+      appId: 'notepad-type-last',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-document' }],
+      observations: [clearObs('窗口：无标题 - Notepad\nDocument 内容：（空）')],
+      verified: true,
+      actionHint: 'write',
+    })
+    expect(pass).toMatchObject({
+      skillId: NOTEPAD_CLEAR_SKILL.id,
+      command: 'clear-document',
+      independentVerify: 'pass',
+      extractedValue: 'empty',
+      bindingMismatch: false,
+      evidenceGap: false,
+      decision: { choice: NOTEPAD_CLEAR_SKILL.id, abstain: false, agreed: true },
+    })
+    const mismatch = evaluateSkillShadow({
+      instruction: '把记事本当前的内容清空掉',
+      appId: 'notepad-type-last',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-document' }],
+      observations: [clearObs('窗口：无标题 - Notepad\nDocument 内容：还没清掉')],
+      verified: true,
+    })
+    expect(mismatch).toMatchObject({ independentVerify: 'fail', bindingMismatch: true, evidenceGap: false })
+    expect(evaluateSkillShadow({
+      instruction: '记事本里写了什么',
+      appId: 'notepad-type-last',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-document' }],
+      observations: [clearObs('窗口：X\nDocument 内容：（空）')],
+      verified: true,
+    })).toBeUndefined()
+    expect(evaluateSkillShadow({
+      instruction: '不要清空记事本，只看看内容',
+      appId: 'notepad-type-last',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-document' }],
+      observations: [clearObs('窗口：X\nDocument 内容：（空）')],
       verified: true,
     })).toBeUndefined()
   })
