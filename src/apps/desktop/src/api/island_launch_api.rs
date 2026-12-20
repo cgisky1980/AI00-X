@@ -296,6 +296,145 @@ pub async fn island_direct_notepad_clear(
         .map_err(|error| format!("direct notepad clear task failed: {error}"))?
 }
 
+/// 窗口 CLI 只读命令直连请求（已保存脚本命令 + 目标窗口）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectWindowCliReadRequest {
+    pub app: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: serde_json::Value,
+    pub pid: u32,
+    pub window_id: u32,
+}
+
+/// 读取窗口 CLI 命令清单里的 risk：数据目录覆盖清单优先，其次内置清单。
+fn window_cli_command_risk(
+    app_id: &str,
+    command: &str,
+    bundled_dir: &std::path::Path,
+) -> Option<String> {
+    let data_dir = crate::dsh_manager::dsh_home()
+        .join("window-cli")
+        .join("apps");
+    for (index, dir) in [data_dir, bundled_dir.join("apps")].into_iter().enumerate() {
+        let manifest = dir.join(app_id).join("manifest.json");
+        let Ok(raw) = std::fs::read_to_string(&manifest) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(commands) = value.get("commands").and_then(|item| item.as_array()) else {
+            continue;
+        };
+        for item in commands {
+            let name = item
+                .get("name")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            if name != command {
+                continue;
+            }
+            return item
+                .get("risk")
+                .and_then(|value| value.as_str())
+                .map(|risk| risk.to_string());
+        }
+        // 数据目录存在该应用清单时覆盖内置清单：命令不存在按未找到处理。
+        if index == 0 {
+            return None;
+        }
+    }
+    None
+}
+
+/// 窗口 CLI 只读命令直连：独立 Node 进程直接驱动 cua-driver MCP + window-cli 引擎执行已保存脚本，
+/// 不创建 dsh 生成会话、不调用模型；仅允许清单 risk=read 的命令。
+#[tauri::command]
+pub async fn island_direct_window_cli_read(
+    request: DirectWindowCliReadRequest,
+) -> Result<String, String> {
+    if request.app.trim().is_empty() || request.command.trim().is_empty() {
+        return Err("缺少窗口 CLI 应用或命令".to_string());
+    }
+    let (node, argv, window_cli_dir) = crate::dsh_manager::window_cli_direct_launch()
+        .ok_or_else(|| "窗口 CLI 只读直连运行器不可用".to_string())?;
+    let risk = window_cli_command_risk(&request.app, &request.command, &window_cli_dir);
+    if risk.as_deref() != Some("read") {
+        return Err(format!(
+            "只读直连仅允许 risk=read 的窗口 CLI 命令（{}:{} risk={}）",
+            request.app,
+            request.command,
+            risk.as_deref().unwrap_or("missing")
+        ));
+    }
+    let args = if request.args.is_null() {
+        serde_json::json!({})
+    } else {
+        request.args
+    };
+    let payload = serde_json::json!({
+        "app": request.app,
+        "command": request.command,
+        "args": args,
+        "pid": request.pid,
+        "window_id": request.window_id,
+    });
+    let dsh_home = crate::dsh_manager::dsh_home();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new(&node)
+            .args(&argv)
+            .env("DSH_HOME", &dsh_home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("启动窗口 CLI 直连运行器失败：{error}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(payload.to_string().as_bytes())
+                .map_err(|error| format!("写入窗口 CLI 直连请求失败：{error}"))?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|error| format!("等待窗口 CLI 直连结果失败：{error}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = stdout
+            .lines()
+            .rev()
+            .find(|item| !item.trim().is_empty())
+            .unwrap_or("");
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) else {
+            let out_preview: String = stdout.chars().take(160).collect();
+            let err_preview: String = stderr.chars().take(160).collect();
+            return Err(format!(
+                "窗口 CLI 直连无有效输出（status={}）：{out_preview} {err_preview}",
+                output.status
+            ));
+        };
+        if parsed.get("ok").and_then(|item| item.as_bool()) == Some(true) {
+            Ok(parsed
+                .get("text")
+                .and_then(|item| item.as_str())
+                .unwrap_or("")
+                .to_string())
+        } else {
+            Err(parsed
+                .get("error")
+                .and_then(|item| item.as_str())
+                .unwrap_or("窗口 CLI 直连执行失败")
+                .to_string())
+        }
+    })
+    .await
+    .map_err(|error| format!("窗口 CLI 直连任务失败：{error}"))?
+}
+
 /// 给没有绑定项目的岛内 CUA 会话准备一个独立工作目录。
 #[tauri::command]
 pub async fn island_cua_workspace(request_id: String) -> Result<String, String> {

@@ -624,6 +624,8 @@ interface ExecutionTrace {
   shadowSkill?: SkillShadowRecord
   /** P1 确定性技能零生成直达记录（本机只读技能直连，无生成会话/无模型调用）。 */
   directSkill?: { skillId: string; skillVersion: number; elapsedMs: number }
+  /** 教师卡只读脚本零生成直达记录（独立 Node 运行器执行已保存 window_cli 只读命令，无生成会话/无模型调用）。 */
+  directLesson?: { lessonId: string; appId: string; command: string; elapsedMs: number }
 }
 
 /**
@@ -2213,6 +2215,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     ...(trace.shadowPrediction ? { shadowPrediction: trace.shadowPrediction } : {}),
     ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     ...(trace.directSkill ? { directSkill: trace.directSkill } : {}),
+    ...(trace.directLesson ? { directLesson: trace.directLesson } : {}),
     model: trace.model ?? null,
     jevVersion: trace.jevVersion ?? null,
     localTextOnly: trace.localTextOnly ?? false,
@@ -4781,15 +4784,17 @@ function directSkillTrace(input: {
   ticket: Ticket
   entry: PreparedCua
   context: WindowContext
-  skill: DeterministicSkill
+  skill: Pick<DeterministicSkill, 'id' | 'version' | 'command'>
   appId?: string
-  prediction: SkillPrediction
+  /** 教师卡脚本直达时携带；存在时不写 directSkill 字段，改记 directLesson。 */
+  directLesson?: { lessonId: string; appId: string; command: string }
+  prediction?: SkillPrediction
   receipt: string
   elapsedMs: number
   startedAt: number
   executed: boolean
 }): ExecutionTrace {
-  const { ticketId, ticket, entry, context, skill, appId, prediction, receipt, elapsedMs, startedAt, executed } = input
+  const { ticketId, ticket, entry, context, skill, appId, directLesson, prediction, receipt, elapsedMs, startedAt, executed } = input
   const callLog: TraceCallSample[] = executed
     ? [{ tool: 'window_cli', ok: true, windowCliCommand: skill.command, ms: elapsedMs }]
     : []
@@ -4826,8 +4831,9 @@ function directSkillTrace(input: {
     envelopeHits: 0,
     envelopeFallbacks: 0,
     ...(appId ? { windowCliAppId: appId, learningAppId: appId } : {}),
-    ...(executed ? { directSkill: { skillId: skill.id, skillVersion: skill.version, elapsedMs } } : {}),
-    shadowPrediction: prediction,
+    ...(executed && !directLesson ? { directSkill: { skillId: skill.id, skillVersion: skill.version, elapsedMs } } : {}),
+    ...(directLesson ? { directLesson: { ...directLesson, elapsedMs } } : {}),
+    ...(prediction ? { shadowPrediction: prediction } : {}),
     spans: {
       intent_ms: takeDecisionLatency(),
       capture_ms: entry.spans?.capture_ms,
@@ -5298,6 +5304,131 @@ async function tryDirectSkill(
   return false
 }
 
+/** 教师卡只读脚本回执的独立校验：非空、首行非失败提示；带聊天参数时规范会话名必须一致。 */
+function verifyTeacherLessonReadReceipt(
+  lesson: TeacherLesson,
+  receipt: string,
+  hasChatArg: boolean,
+): { status: 'pass' | 'fail' | 'unknown'; value?: string; reason?: string } {
+  const text = String(receipt ?? '').trim()
+  if (!text) return { status: 'unknown', reason: 'empty-receipt' }
+  const parsed = parseWindowCliHeader(text)
+  if (!parsed.header
+    || /未找到|没有找到|找到多个|多个相近|不存在|失败|错误|异常|ambiguous|not found|error/i.test(parsed.header)) {
+    return { status: 'fail', reason: 'error-or-empty-header' }
+  }
+  if (hasChatArg) {
+    if (!parsed.canonicalChat || !lesson.canonicalChat
+      || canonicalEvidence(parsed.canonicalChat) !== canonicalEvidence(lesson.canonicalChat)) {
+      return { status: 'fail', reason: 'canonical-chat-mismatch' }
+    }
+  }
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const body = lines.slice(1)
+  if (lesson.command === 'inspect') {
+    const cleaned = body
+      .map(line => line
+        .replace(/^\s*-\s*\[\d+\]\s+\S+\s*/, '')
+        .replace(/\s*\[(?:id|actions)=[^\]]*\]$/, '')
+        .replace(/^"([\s\S]*)"$/, '$1')
+        .trim())
+      .filter(line => line && !/^(?:window_id|snapshot_id)=/.test(line))
+    if (!cleaned.length) {
+      return /^(?:window_id|snapshot_id)=/.test(parsed.header)
+        ? { status: 'unknown', reason: 'empty-inspect-body' }
+        : { status: 'pass', value: parsed.header.slice(0, 200) }
+    }
+    return { status: 'pass', value: cleaned.slice(0, 6).join('；').slice(0, 240) }
+  }
+  const summary = body.length
+    ? `${parsed.header} ${body.slice(0, 4).join(' ')}`.slice(0, 200)
+    : parsed.header.slice(0, 200)
+  return { status: 'pass', value: summary }
+}
+
+/**
+ * 教师卡只读脚本零生成直达（用户里程碑第三阶段）：
+ * 已完成远端教学且本地小模型成功复用过的只读教师卡（studentHits >= 1），在指令命中该教师卡时，
+ * 由独立 Node 运行器直接执行已保存 window_cli 只读命令并做回执独立校验——不建生成会话、不调用模型。
+ * 任一条件不满足或执行/核验失败返回 false，回退原路由流程（只读幂等）。
+ */
+async function tryDirectLessonRead(
+  ticketId: string,
+  ticket: Ticket,
+  entry: PreparedCua,
+  context: WindowContext,
+): Promise<boolean> {
+  try {
+    if (isKnowledgeQuestion(entry.instruction)) return false
+    await syncWindowCliCatalogFromDisk()
+    const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
+    if (!cliApp) return false
+    const teacherMode = teacherLessonModeFor(entry.instruction, entry.jev?.action)
+    if (teacherMode !== 'read') return false
+    const recentContext = buildRecentTopicContext(ticket.goal?.topicId, entry.instruction)
+    const lesson = findTeacherLessonForTask(cliApp, entry.instruction, recentContext, 'read', true)
+    if (!lesson) return false
+    const spec = cliApp.commands.find(command => command.name === lesson.command)
+    if (!spec || spec.risk !== 'read') return false
+    // 只有已完成「本地小模型复用成功」的教师卡才升级为确定性直连，避免首次教学前误绑。
+    if ((lesson.studentHits ?? 0) < 1) return false
+    const args = lesson.args && typeof lesson.args === 'object' && !Array.isArray(lesson.args)
+      ? lesson.args as Record<string, unknown>
+      : {}
+    // 含槽位占位符（如 <文本>）的模板参数不做直连，保留模型/脚本的参数提取能力。
+    if (/"[^"]*<[A-Za-z_][\w]*>[^"]*"/.test(JSON.stringify(args))) return false
+    const hasChatArg = (typeof args.chat === 'string' && Boolean(args.chat.trim())) || /\bchat\b/i.test(spec.usage)
+    if (hasChatArg && !lesson.canonicalChat) return false
+    const startedAt = Date.now()
+    const receipt = await invoke<string>('island_direct_window_cli_read', {
+      request: {
+        app: cliApp.id,
+        command: lesson.command,
+        args,
+        pid: context.processId,
+        windowId: Number(context.windowId),
+      },
+    })
+    const elapsedMs = Math.max(0, Date.now() - startedAt)
+    const verdict = verifyTeacherLessonReadReceipt(lesson, receipt, hasChatArg)
+    if (verdict.status !== 'pass') {
+      log.warn(`cua direct lesson ${ticketId}: ${lesson.id} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
+      return false
+    }
+    const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
+    if (!current || current.phase === 'stopped') return true
+    const trace = directSkillTrace({
+      ticketId, ticket, entry, context,
+      skill: { id: `teacher:${cliApp.id}:${lesson.command}`, version: 1, command: lesson.command },
+      appId: cliApp.id,
+      directLesson: { lessonId: lesson.id, appId: cliApp.id, command: lesson.command },
+      receipt, elapsedMs, startedAt, executed: true,
+    })
+    trace.audit = {
+      verificationAttempted: true,
+      verifyResult: 'verified',
+      evidenceKind: 'teacher-contract-receipt',
+      evidenceRef: receipt.slice(0, 120),
+      hardFailure: false,
+    }
+    reportTelemetry(trace, 'verified')
+    const answer = verdict.value || receipt.trim().slice(0, 200)
+    updateTicket(ticketId, t => transition({
+      ...t,
+      waiting: undefined,
+      notes: [...t.notes, `教师脚本直达：${cliApp.id}:${lesson.command}（${elapsedMs}ms，零生成调用）`].slice(-20),
+      result: answer,
+    }, 'done'))
+    publish(ticket, answer, 'chat', elapsedSince(ticket))
+    narrate(`搞定，${answer}`, { interrupt: true, maxChars: 500 })
+    log.info(`cua direct lesson ${ticketId}: ${cliApp.id}:${lesson.command} ok elapsed=${elapsedMs}ms lesson=${lesson.id}`)
+    return true
+  } catch (error) {
+    log.warn(`cua direct lesson ${ticketId} fallback to routing: ${String(error)}`)
+    return false
+  }
+}
+
 /** 门禁已通过：建会话、发任务书，进度只写回岛上票据。 */
 async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fallbackFromLocal?: boolean; takeover?: LocalTakeoverContext } = {}): Promise<void> {
   const context = entry.context
@@ -5315,6 +5446,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   // 用户优先级 #3/#4：确定性技能零生成直达（只读直读；控制类保留审批 + 独立状态核验）。
   if (!options.fallbackFromLocal && !options.takeover && !ticket.handoff) {
     if (await tryDirectSkill(ticketId, ticket, entry, context)) return
+    // 已教学且本地复用成功过的只读教师卡：直接由独立 Node 运行器执行已保存 window_cli 只读命令。
+    if (await tryDirectLessonRead(ticketId, ticket, entry, context)) return
   }
   const windowProfile = readAppProfile(context.processName, profileWindowScope(context.processName, context.className, context.title))
   const matchedCases = findSimilarCuaCases(windowProfile, text)

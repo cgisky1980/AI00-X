@@ -1864,6 +1864,34 @@ fn cua_proxy_script() -> Option<String> {
         .then(|| script.to_string_lossy().to_string())
 }
 
+/// 窗口 CLI 只读确定性直连启动参数：(node 可执行文件, 参数列表, 内置 window-cli 目录)。
+///
+/// 独立 Node 进程直接启动 cua-driver MCP + window-cli 引擎执行已保存脚本命令，
+/// 不创建 dsh 生成会话、不调用模型；供只读命令零生成直达使用。
+pub fn window_cli_direct_launch() -> Option<(String, Vec<String>, PathBuf)> {
+    let driver = resolve_cua_driver()?;
+    let dir = bundled_plugin_dir("cua-driver-proxy")?;
+    let window_cli_dir = dir.join("window-cli");
+    let runner = window_cli_dir.join("direct-runner.cjs");
+    if !runner.is_file() {
+        return None;
+    }
+    let node = if node_exe().is_file() {
+        node_exe().to_string_lossy().to_string()
+    } else {
+        resolve_command("node")?
+    };
+    Some((
+        node,
+        vec![
+            runner.to_string_lossy().to_string(),
+            driver,
+            "mcp".to_string(),
+        ],
+        window_cli_dir,
+    ))
+}
+
 async fn ensure_orchestration_patch() -> Result<(), String> {
     // 独立宿主覆盖（营销中心等）：AI00X_DSH_PATCH 指向自备 cordis.patch.yml，
     // 整文件幂等覆写 profile patch——不套用桌面端编排架构（子代理路由面向
