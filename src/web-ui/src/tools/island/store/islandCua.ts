@@ -5434,6 +5434,15 @@ async function runDirectControlSkill(
   }
   if (!result.acted) {
     // 前置检查失败、未执行动作：安全回退普通会话链路（由它处理聚焦/探索/审批）。
+    // 记事本/计算器直达的前置失败多来自控件结构或状态不符（文档缺失/多控件/只读/清除按钮缺失等）：
+    // 按方案 §6 先停用该适配器（退回 shadow，交教师/会话链路继续执行并重新累计证据）；
+    // Chrome 控制前置失败多为暂时失焦/标签页不足，不在此降级。
+    if (
+      skill.id === NOTEPAD_CLEAR_SKILL.id || skill.id === NOTEPAD_WRITE_SKILL.id
+      || skill.id === NOTEPAD_APPEND_SKILL.id || skill.id === CALCULATOR_CLEAR_SKILL.id
+    ) {
+      demoteDirectSkillAdapter(skill, `precondition:${clipTraceText(result.reason || 'not-acted', 60)}`)
+    }
     log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} not acted (${result.reason}) fallback to session`)
     return false
   }
