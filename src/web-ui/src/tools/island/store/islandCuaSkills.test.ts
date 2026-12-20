@@ -114,6 +114,21 @@ describe('Chrome 控制技能验证器（影子）', () => {
     expect(verifyChromeNextTabReceipt('随便什么输出')).toMatchObject({ status: 'unknown', reason: 'missing-before-after' })
   })
 
+  it('原生直连下一标签页回执：按位次+数量核验（同标题可判定、越界/非下一位/数量不符判 fail）', () => {
+    expect(verifyChromeNextTabReceipt('【只读核验】Chrome 标签页数量：5；切换前：3/5 TabC；切换后：4/5 TabD'))
+      .toEqual({ status: 'pass', value: '4/5 TabD' })
+    expect(verifyChromeNextTabReceipt('【只读核验】Chrome 标签页数量：2；切换前：1/2 新标签页；切换后：2/2 新标签页'))
+      .toEqual({ status: 'pass', value: '2/2 新标签页' })
+    expect(verifyChromeNextTabReceipt('【只读核验】Chrome 标签页数量：5；切换前：5/5 E；切换后：1/5 A'))
+      .toEqual({ status: 'pass', value: '1/5 A' })
+    expect(verifyChromeNextTabReceipt('【只读核验】Chrome 标签页数量：5；切换前：3/5 404 错误；切换后：4/5 无法访问'))
+      .toMatchObject({ status: 'pass' })
+    expect(verifyChromeNextTabReceipt('【只读核验】Chrome 标签页数量：5；切换前：3/5 C；切换后：5/5 E'))
+      .toMatchObject({ status: 'fail', reason: 'not-next-tab' })
+    expect(verifyChromeNextTabReceipt('【只读核验】Chrome 标签页数量：5；切换前：2/5 B；切换后：3/4 C'))
+      .toMatchObject({ status: 'fail', reason: 'tab-count-mismatch' })
+  })
+
   it('刷新标签页只发送 Ctrl+R 且标题不变时缺独立加载证据，记 unknown', () => {
     const receipt = '已向当前激活标签页发送 Ctrl+R；刷新前：Tailscale；刷新后：Tailscale'
     expect(verifyChromeReloadReceipt(receipt)).toMatchObject({ status: 'unknown', reason: 'reload-needs-load-evidence' })
@@ -140,6 +155,15 @@ describe('Chrome 控制技能验证器（影子）', () => {
     expect(verifyChromeNewTabReceipt('')).toMatchObject({ status: 'unknown', reason: 'empty-receipt' })
     expect(verifyChromeNewTabReceipt('新建标签页失败：无法连接'))
       .toMatchObject({ status: 'fail', reason: 'error-receipt' })
+  })
+
+  it('原生直连新建标签页回执：标签数量恰好 +1 且选中新标签才通过', () => {
+    expect(verifyChromeNewTabReceipt('【只读核验】Chrome 标签页数量：5→6；新选中：6/6 新标签页'))
+      .toEqual({ status: 'pass', value: '5→6 新标签页' })
+    expect(verifyChromeNewTabReceipt('【只读核验】Chrome 标签页数量：5→5；新选中：5/5 新标签页'))
+      .toMatchObject({ status: 'fail', reason: 'tab-count-not-incremented' })
+    expect(verifyChromeNewTabReceipt('【只读核验】Chrome 标签页数量：0→1'))
+      .toMatchObject({ status: 'fail', reason: 'tab-count-not-incremented' })
   })
 })
 

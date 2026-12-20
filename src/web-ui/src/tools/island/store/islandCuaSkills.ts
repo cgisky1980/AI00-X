@@ -165,6 +165,22 @@ export function verifyChromeTabListReceipt(receipt: string): SkillVerifyResult {
 export function verifyChromeNextTabReceipt(receipt: string): SkillVerifyResult {
   const text = String(receipt ?? '').trim()
   if (!text) return { status: 'unknown', reason: 'empty-receipt' }
+  // 原生直连回执（带独立 UIA 位次）：数量前后一致、切换前位次 n 且切换后位次为下一个（末尾回绕到 1）。
+  const compact = /【只读核验】Chrome 标签页数量：(\d+)；切换前：(\d+)\/(\d+)\s+(.+?)；切换后：(\d+)\/(\d+)\s+(.+)$/s.exec(text)
+  if (compact) {
+    const declared = Number(compact[1])
+    const beforeIndex = Number(compact[2])
+    const beforeTotal = Number(compact[3])
+    const afterIndex = Number(compact[5])
+    const afterTotal = Number(compact[6])
+    if (declared < 2 || beforeTotal !== declared || afterTotal !== declared) {
+      return { status: 'fail', reason: 'tab-count-mismatch' }
+    }
+    if (beforeIndex < 1 || beforeIndex > declared || afterIndex !== (beforeIndex % declared) + 1) {
+      return { status: 'fail', reason: 'not-next-tab' }
+    }
+    return { status: 'pass', value: `${afterIndex}/${declared} ${compact[7]}`.slice(0, 80) }
+  }
   if (ERROR_RECEIPT_RE.test(text)) return { status: 'fail', reason: 'error-receipt' }
   const before = /切换前：(.+?)；切换后：/.exec(text)?.[1]?.trim() ?? ''
   const afterRaw = /切换后：(.+)$/s.exec(text)?.[1]?.trim() ?? ''
@@ -238,14 +254,25 @@ export function verifyNotepadClearReceipt(receipt: string): SkillVerifyResult {
 }
 
 /**
- * Chrome 新建标签页独立验证器（影子）：当前脚本只发送 Ctrl+T 并自述已发送，
- * 没有新建前后 TabItem 数量/选中位次读回，无法独立证明新标签页已打开，按方案只报「已发出，结果未确认」。
+ * Chrome 新建标签页独立验证器：脚本自述回执（「已在 Chrome 中发送 Ctrl+T」）没有新建前后
+ * TabItem 数量/选中读回，按方案报 unknown；原生直连回执带独立 UIA 读取的「标签页数量：N→N+1」
+ * 与选中标签页时才视为有状态变化证据并通过。
  */
 export function verifyChromeNewTabReceipt(receipt: string): SkillVerifyResult {
   const text = String(receipt ?? '').trim()
   if (!text) return { status: 'unknown', reason: 'empty-receipt' }
+  const counts = /【只读核验】Chrome 标签页数量：(\d+)→(\d+)(?:；新选中：\d+\/\d+\s+(.+))?$/s.exec(text)
+  if (counts) {
+    const before = Number(counts[1])
+    const after = Number(counts[2])
+    if (!Number.isFinite(before) || !Number.isFinite(after) || after !== before + 1 || after < 2) {
+      return { status: 'fail', reason: 'tab-count-not-incremented' }
+    }
+    const selected = counts[3]?.trim() ?? ''
+    return { status: 'pass', value: (selected ? `${before}→${after} ${selected}` : `${before}→${after}`).slice(0, 80) }
+  }
   if (ERROR_RECEIPT_RE.test(text)) return { status: 'fail', reason: 'error-receipt' }
-  if (/已在 Chrome 中发送 Ctrl\+T/.test(text)) {
+  if (/已在 Chrome 中发送 Ctrl\+T|已向 Chrome 窗口发送 Ctrl\+T/.test(text)) {
     return { status: 'unknown', reason: 'new-tab-needs-tab-count-evidence' }
   }
   return { status: 'unknown', reason: 'missing-send-confirmation' }

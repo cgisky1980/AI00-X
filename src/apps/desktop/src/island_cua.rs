@@ -151,12 +151,22 @@ pub fn capture_at_cursor() -> Result<WindowContext, CaptureError> {
     }
 }
 
-/// 确定性只读技能直连：用原生 UIA 读取计算器结果控件，不创建生成会话、不调用模型，
-/// 返回与 `window_cli inspect` 兼容的紧凑回执供确定性技能验证器独立核验。
+/// Chrome 控制类确定性技能直连结果（原生 UIA 读标签页 + 前台快捷键 + 状态变化独立核验）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectChromeControlResult {
+    /// 是否已实际发送控制动作（false = 前置检查失败、界面未改变，可安全回退普通会话链路）。
+    pub acted: bool,
+    /// 动作执行后独立 UIA 状态变化核验是否通过。
+    pub ok: bool,
+    /// 与 `window_cli` 兼容的紧凑回执（含切换前后或标签页数量变化），供技能验证器再次核验。
+    pub receipt: String,
+    /// 未通过/失败原因（成功为空字符串）。
+    pub reason: String,
+}
+
 #[cfg(windows)]
-pub fn direct_calculator_read(window_id: &str, window_title: &str) -> Result<String, String> {
-    use uiautomation::types::{Handle, TreeScope};
-    use uiautomation::UIAutomation;
+fn parse_window_handle(window_id: &str) -> Result<windows::Win32::Foundation::HWND, String> {
     use windows::Win32::Foundation::HWND;
 
     let trimmed = window_id
@@ -167,7 +177,17 @@ pub fn direct_calculator_read(window_id: &str, window_title: &str) -> Result<Str
     if raw == 0 {
         return Err("窗口 ID 为空".to_string());
     }
-    let hwnd = HWND(raw as *mut std::ffi::c_void);
+    Ok(HWND(raw as *mut std::ffi::c_void))
+}
+
+/// 确定性只读技能直连：用原生 UIA 读取计算器结果控件，不创建生成会话、不调用模型，
+/// 返回与 `window_cli inspect` 兼容的紧凑回执供确定性技能验证器独立核验。
+#[cfg(windows)]
+pub fn direct_calculator_read(window_id: &str, window_title: &str) -> Result<String, String> {
+    use uiautomation::types::{Handle, TreeScope};
+    use uiautomation::UIAutomation;
+
+    let hwnd = parse_window_handle(window_id)?;
     let automation =
         UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
     let root = automation
@@ -217,6 +237,276 @@ pub fn direct_calculator_read(window_id: &str, window_title: &str) -> Result<Str
 #[cfg(not(windows))]
 pub fn direct_calculator_read(_window_id: &str, _window_title: &str) -> Result<String, String> {
     Err("当前平台不支持原生 UIA 直接读取".to_string())
+}
+
+/// 确定性控制技能直连（Chrome next-tab / new-tab）：
+/// 前置只读 UIA 读取标签页；把目标窗口切到前台并核对前台句柄后才发送快捷键；
+/// 发送后用 UIA 轮询复核标签页状态变化（选中位次 +1 / 标签数量 +1），返回紧凑回执。
+/// 前置检查失败时 `acted=false`（未发送按键，可安全回退普通会话链路）。
+#[cfg(windows)]
+pub fn direct_chrome_control(
+    action: &str,
+    window_id: &str,
+) -> Result<DirectChromeControlResult, String> {
+    use std::time::{Duration, Instant};
+
+    use uiautomation::inputs::Keyboard;
+    use uiautomation::patterns::UISelectionItemPattern;
+    use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
+    use uiautomation::variants::Variant;
+    use uiautomation::{UIAutomation, UIElement};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, IsIconic, IsWindow, SetForegroundWindow, ShowWindow,
+        SwitchToThisWindow, SW_RESTORE,
+    };
+
+    let command = action.trim().to_ascii_lowercase();
+    if command != "next-tab" && command != "new-tab" {
+        return Err(format!("不支持直接执行的 Chrome 控制动作：{action}"));
+    }
+    let hwnd = parse_window_handle(window_id)?;
+    let automation =
+        UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
+    let root = automation
+        .element_from_handle(Handle::from(hwnd))
+        .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
+    let condition = automation
+        .create_property_condition(
+            UIProperty::ControlType,
+            Variant::from(ControlType::TabItem as i32),
+            None,
+        )
+        .map_err(|error| format!("创建标签页 UIA 条件失败：{error}"))?;
+    let read_tabs = |root: &UIElement| -> Result<Vec<(String, bool)>, String> {
+        let elements = root
+            .find_all(TreeScope::Descendants, &condition)
+            .map_err(|error| format!("遍历 Chrome 标签页控件失败：{error}"))?;
+        let mut tabs = Vec::new();
+        for element in elements {
+            let selected = element
+                .get_pattern::<UISelectionItemPattern>()
+                .ok()
+                .and_then(|pattern| pattern.is_selected().ok())
+                .unwrap_or(false);
+            let title = element
+                .get_name()
+                .unwrap_or_default()
+                .trim()
+                .replace(['\r', '\n'], " ");
+            tabs.push((title, selected));
+        }
+        Ok(tabs)
+    };
+    let selected_index = |tabs: &[(String, bool)]| -> Result<usize, String> {
+        let selected: Vec<usize> = tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, is_selected))| *is_selected)
+            .map(|(index, _)| index)
+            .collect();
+        match selected.as_slice() {
+            [only] => Ok(*only),
+            [] => Err("未识别到当前选中的 Chrome 标签页".to_string()),
+            _ => Err(format!(
+                "Chrome 同时出现多个选中标签页（第 {} 个），状态无法唯一确认",
+                selected
+                    .iter()
+                    .map(|index| (index + 1).to_string())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )),
+        }
+    };
+    let title_of = |tabs: &[(String, bool)], index: usize| -> String {
+        let name = tabs.get(index).map(|(name, _)| name.trim()).unwrap_or("");
+        if name.is_empty() {
+            return "（无标题）".to_string();
+        }
+        let chars: Vec<char> = name.chars().collect();
+        if chars.len() > 80 {
+            format!("{}…", chars.into_iter().take(80).collect::<String>())
+        } else {
+            name.to_string()
+        }
+    };
+    let precheck = |reason: &str| DirectChromeControlResult {
+        acted: false,
+        ok: false,
+        receipt: String::new(),
+        reason: reason.to_string(),
+    };
+
+    // 先切前台再读 UIA：Chrome 窗口不在前台时 UIA 选中态可能不稳定；切前台只是聚焦，不发按键。
+    // SAFETY: hwnd 是刚由调用方采集的顶层窗口句柄；只在确认窗口有效时恢复/切前台，不发送输入。
+    let focused = unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return Ok(precheck("目标 Chrome 窗口已关闭"));
+        }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+        if GetForegroundWindow() != hwnd {
+            let _ = BringWindowToTop(hwnd);
+            SwitchToThisWindow(hwnd, true);
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        GetForegroundWindow() == hwnd
+    };
+    if !focused {
+        return Ok(precheck("未能将 Chrome 窗口切到前台，未发送控制按键"));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+
+    // Chrome 的 UIA 树是懒启用/异步刷新：首次读取偶发为空或选中态重复，短暂重试几次再下结论。
+    let mut before: Vec<(String, bool)> = Vec::new();
+    for attempt in 0..4 {
+        before = read_tabs(&root)?;
+        let ready = if command == "next-tab" {
+            !before.is_empty() && (before.len() < 2 || selected_index(&before).is_ok())
+        } else {
+            !before.is_empty()
+        };
+        if ready {
+            break;
+        }
+        if attempt < 3 {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+    if before.is_empty() {
+        return Ok(precheck("未读到 Chrome 标签页（UIA 尚未就绪）"));
+    }
+    let before_index = if command == "next-tab" {
+        if before.len() < 2 {
+            return Ok(precheck(&format!(
+                "Chrome 标签页不足 2 个（当前 {} 个），无法切换到下一个",
+                before.len()
+            )));
+        }
+        match selected_index(&before) {
+            Ok(index) => index,
+            Err(reason) => return Ok(precheck(&reason)),
+        }
+    } else {
+        selected_index(&before).unwrap_or(0)
+    };
+    // SAFETY: GetForegroundWindow 只读；若焦点在等待期间被抢走则中止发送，避免把按键发到别的窗口。
+    if unsafe { GetForegroundWindow() } != hwnd {
+        return Ok(precheck("发送前前台窗口已变化，未发送控制按键"));
+    }
+
+    let key = if command == "next-tab" {
+        "{Tab}"
+    } else {
+        "{T}"
+    };
+    let mut keyboard = Keyboard::new().interval(25);
+    if let Err(error) = keyboard.begin_hold_keys("{Ctrl}") {
+        return Ok(precheck(&format!("按下 Ctrl 失败：{error}")));
+    }
+    let send_result = keyboard.send_keys(key);
+    let release_result = keyboard.end_hold_keys();
+    if let Err(error) = send_result {
+        return Ok(DirectChromeControlResult {
+            acted: true,
+            ok: false,
+            receipt: String::new(),
+            reason: format!("发送 Chrome 控制快捷键失败：{error}"),
+        });
+    }
+    if let Err(error) = release_result {
+        return Ok(DirectChromeControlResult {
+            acted: true,
+            ok: false,
+            receipt: String::new(),
+            reason: format!("释放 Ctrl 失败：{error}"),
+        });
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    let mut reason: String;
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        let current = match read_tabs(&root) {
+            Ok(tabs) => tabs,
+            Err(error) => {
+                reason = error;
+                if Instant::now() >= deadline {
+                    break;
+                }
+                continue;
+            }
+        };
+        if command == "next-tab" {
+            let expected = (before_index + 1) % before.len();
+            match selected_index(&current) {
+                Ok(after_index) if current.len() == before.len() && after_index == expected => {
+                    return Ok(DirectChromeControlResult {
+                        acted: true,
+                        ok: true,
+                        receipt: format!(
+                            "【只读核验】Chrome 标签页数量：{}；切换前：{}/{} {}；切换后：{}/{} {}",
+                            before.len(),
+                            before_index + 1,
+                            before.len(),
+                            title_of(&before, before_index),
+                            after_index + 1,
+                            current.len(),
+                            title_of(&current, after_index),
+                        ),
+                        reason: String::new(),
+                    });
+                }
+                Ok(after_index) => {
+                    reason = format!(
+                        "选中标签页未切到下一个（切换前第 {} 个，当前第 {} 个）",
+                        before_index + 1,
+                        after_index + 1
+                    );
+                }
+                Err(error) => reason = error,
+            }
+        } else if current.len() == before.len() + 1 {
+            let after_index = selected_index(&current).unwrap_or(0);
+            return Ok(DirectChromeControlResult {
+                acted: true,
+                ok: true,
+                receipt: format!(
+                    "【只读核验】Chrome 标签页数量：{}→{}；新选中：{}/{} {}",
+                    before.len(),
+                    current.len(),
+                    after_index + 1,
+                    current.len(),
+                    title_of(&current, after_index),
+                ),
+                reason: String::new(),
+            });
+        } else {
+            reason = format!("标签页数量未增加（{}→{}）", before.len(), current.len());
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    Ok(DirectChromeControlResult {
+        acted: true,
+        ok: false,
+        receipt: String::new(),
+        reason: if reason.is_empty() {
+            "控制动作已发送，但未在限时内观察到 Chrome 标签页状态变化".to_string()
+        } else {
+            reason
+        },
+    })
+}
+
+#[cfg(not(windows))]
+pub fn direct_chrome_control(
+    _action: &str,
+    _window_id: &str,
+) -> Result<DirectChromeControlResult, String> {
+    Err("当前平台不支持原生 UIA Chrome 控制".to_string())
 }
 
 fn screenshot_dir() -> PathBuf {

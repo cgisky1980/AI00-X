@@ -245,6 +245,17 @@ pub async fn island_direct_calculator_read(
     .map_err(|error| format!("direct skill task failed: {error}"))?
 }
 
+/// 确定性控制技能直连：原生 UIA 读 Chrome 标签页、前台快捷键并复核状态变化。
+#[tauri::command]
+pub async fn island_direct_chrome_control(
+    action: String,
+    window_id: String,
+) -> Result<island_cua::DirectChromeControlResult, String> {
+    tokio::task::spawn_blocking(move || island_cua::direct_chrome_control(&action, &window_id))
+        .await
+        .map_err(|error| format!("direct chrome control task failed: {error}"))?
+}
+
 /// 给没有绑定项目的岛内 CUA 会话准备一个独立工作目录。
 #[tauri::command]
 pub async fn island_cua_workspace(request_id: String) -> Result<String, String> {

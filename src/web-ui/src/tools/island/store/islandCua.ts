@@ -43,8 +43,8 @@ import {
   type WindowCliAppInfo,
 } from './windowCliCatalog'
 import {
-  CALCULATOR_READ_SKILL, DETERMINISTIC_SKILLS, evaluateSkillShadow, predictSkillBinding,
-  type SkillPrediction, type SkillShadowRecord,
+  CALCULATOR_READ_SKILL, CHROME_NEW_TAB_SKILL, CHROME_NEXT_TAB_SKILL, DETERMINISTIC_SKILLS, evaluateSkillShadow, predictSkillBinding,
+  type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
   actionableTeachingGaps, applySupervisorRun, markRepairOutcome, markTeachingAttempt, readSupervisorState,
@@ -4687,36 +4687,178 @@ export async function aimIslandCuaWindow(ticketId: string): Promise<WindowContex
 }
 
 /**
- * 确定性只读技能零生成直达（用户优先级 #3）：
- * 执行前独立预测命中、监督器已晋级 ready，且本轮不是接管/回退/工作台交付任务时，
- * 直接调用宿主原生 UIA 命令取回执，再交给技能验证器独立核验——全程不建生成会话、不调用任何模型。
- * 任何条件不满足或核验失败都返回 false，由调用方按原会话链路执行（不改变既有失败兜底）。
+ * 确定性技能零生成直达（用户优先级 #3/#4）：
+ * 执行前独立预测命中、监督器已晋级 ready，且本轮不是接管/回退/工作台交付任务时：
+ * - 只读技能（计算器读数）直接调宿主原生 UIA 核验并完成；
+ * - 控制技能（Chrome next-tab / new-tab）先走票据审批（允许/拒绝/停止），获批后
+ *   由宿主原生执行并用 UIA 独立核验状态变化。
+ * 全程不建生成会话、不调用生成模型；前置条件不满足时返回 false 回退原会话链路。
  */
-async function tryDirectReadSkill(
+interface DirectSkillResolution {
+  appId?: string
+  prediction: SkillPrediction
+  skill: DeterministicSkill
+}
+
+interface DirectApprovalOutcome {
+  allow: boolean
+  cancelled?: boolean
+}
+
+interface DirectChromeControlResult {
+  acted: boolean
+  ok: boolean
+  receipt: string
+  reason: string
+}
+
+const directApprovals = new Map<string, (outcome: DirectApprovalOutcome) => void>()
+
+function resolveDirectApproval(ticketId: string, outcome: DirectApprovalOutcome): boolean {
+  const resolve = directApprovals.get(ticketId)
+  if (!resolve) return false
+  directApprovals.delete(ticketId)
+  resolve(outcome)
+  return true
+}
+
+/** 执行前独立预测 + 监督器 ready 门禁：只有预测命中且已晋级的技能才允许零生成直达。 */
+async function resolveDirectSkill(entry: PreparedCua, context: WindowContext): Promise<DirectSkillResolution | undefined> {
+  await syncWindowCliCatalogFromDisk()
+  const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
+  const appId = cliApp?.id ?? genericInspectApp(context.processName, context.className, context.title)?.id
+  const prediction = predictSkillBinding({
+    instruction: entry.instruction,
+    ...(appId ? { appId } : {}),
+    ...(entry.jev?.action ? { actionHint: entry.jev.action } : {}),
+    ...(entry.jev?.args ? { argsHint: entry.jev.args } : {}),
+  })
+  if (!prediction.skillId || prediction.abstain) return undefined
+  const skill = DETERMINISTIC_SKILLS.find(item =>
+    item.id === prediction.skillId && item.version === prediction.skillVersion)
+  if (!skill) return undefined
+  const stage = readSupervisorState()?.skills[skillKey(skill.id, skill.version)]?.stage
+  if (stage !== 'ready') {
+    log.info(`cua direct skill predicted ${skill.id}@${skill.version} but supervisor stage=${stage ?? 'none'}`)
+    return undefined
+  }
+  return { ...(appId ? { appId } : {}), prediction, skill }
+}
+
+/** 构造零生成直达轮次的最小执行轨迹（与 window_cli 影子/遥测/监督器契约一致）。 */
+function directSkillTrace(input: {
+  ticketId: string
+  ticket: Ticket
+  entry: PreparedCua
+  context: WindowContext
+  skill: DeterministicSkill
+  appId?: string
+  prediction: SkillPrediction
+  receipt: string
+  elapsedMs: number
+  startedAt: number
+  executed: boolean
+}): ExecutionTrace {
+  const { ticketId, ticket, entry, context, skill, appId, prediction, receipt, elapsedMs, startedAt, executed } = input
+  const callLog: TraceCallSample[] = executed
+    ? [{ tool: 'window_cli', ok: true, windowCliCommand: skill.command, ms: elapsedMs }]
+    : []
+  return {
+    calls: new Map(),
+    observations: receipt ? [{
+      id: `direct-${ticketId}`,
+      tool: 'window_cli',
+      index: 0,
+      revision: 0,
+      text: receipt,
+      sample: { tool: 'window_cli', ok: true, windowCliCommand: skill.command, ms: elapsedMs },
+    }] : [],
+    revision: 0,
+    timeoutMs: 15_000,
+    startedAt: ticket.cua?.startedAt ?? startedAt,
+    tools: executed ? [{ tool: 'window_cli', durationMs: elapsedMs }] : [],
+    timeouts: [],
+    parallelOverlaps: 0,
+    actionRepeats: new Map(),
+    ticketId,
+    requestText: entry.instruction,
+    processName: context.processName,
+    windowClass: context.className,
+    windowTitle: context.title,
+    localTextOnly: false,
+    ...(entry.jev?.modelVersion ? { jevVersion: entry.jev.modelVersion } : {}),
+    cuaEntry: entry,
+    callLog,
+    snapshotRows: new Map(),
+    deliverySteers: new Set(),
+    profileLessons: new Set(),
+    firstResponseSeen: true,
+    envelopeHits: 0,
+    envelopeFallbacks: 0,
+    ...(appId ? { windowCliAppId: appId, learningAppId: appId } : {}),
+    ...(executed ? { directSkill: { skillId: skill.id, skillVersion: skill.version, elapsedMs } } : {}),
+    shadowPrediction: prediction,
+    spans: {
+      intent_ms: takeDecisionLatency(),
+      capture_ms: entry.spans?.capture_ms,
+      scope_ms: entry.spans?.scope_ms,
+      session_create_ms: 0,
+      mux_wait_ms: 0,
+      tool_ms: executed ? [elapsedMs] : [],
+      gap_ms: [],
+      ui_feedback_delay_ms: [],
+      verify_ms: 0,
+    },
+  }
+}
+
+/** 记录直达技能被拒绝/被用户停止的遥测（不触发误绑定计数，不进入教学缺口与训练池）。 */
+function reportDirectStopped(
   ticketId: string,
   ticket: Ticket,
   entry: PreparedCua,
   context: WindowContext,
+  resolved: DirectSkillResolution,
+  kind: 'rejected' | 'stopped',
+  reason: string,
+) {
+  const trace = directSkillTrace({
+    ticketId, ticket, entry, context, skill: resolved.skill,
+    ...(resolved.appId ? { appId: resolved.appId } : {}),
+    prediction: resolved.prediction, receipt: '', elapsedMs: 0, startedAt: Date.now(), executed: false,
+  })
+  if (kind === 'rejected') trace.error = 'the user rejected tool'
+  trace.audit = {
+    verificationAttempted: false,
+    verifyResult: 'unavailable',
+    evidenceKind: 'none',
+    hardFailure: true,
+    reason,
+  }
+  reportTelemetry(trace, 'stopped')
+}
+
+function finishDirectSkill(ticketId: string, ticket: Ticket, skill: DeterministicSkill, elapsedMs: number, answer: string, spoken: string) {
+  updateTicket(ticketId, t => transition({
+    ...t,
+    waiting: undefined,
+    notes: [...t.notes, `确定性技能直达：${skill.id}@${skill.version}（${elapsedMs}ms，零生成调用）`].slice(-20),
+    result: answer,
+  }, 'done'))
+  publish(ticket, answer, 'chat', elapsedSince(ticket))
+  narrate(spoken, { interrupt: true })
+}
+
+async function runDirectCalculatorRead(
+  ticketId: string,
+  ticket: Ticket,
+  entry: PreparedCua,
+  context: WindowContext,
+  resolved: DirectSkillResolution,
 ): Promise<boolean> {
+  const { appId, prediction, skill } = resolved
+  if (skill.id !== CALCULATOR_READ_SKILL.id || skill.risk !== 'read') return false
   try {
-    await syncWindowCliCatalogFromDisk()
-    const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
-    const appId = cliApp?.id ?? genericInspectApp(context.processName, context.className, context.title)?.id
-    const prediction: SkillPrediction = predictSkillBinding({
-      instruction: entry.instruction,
-      ...(appId ? { appId } : {}),
-      ...(entry.jev?.action ? { actionHint: entry.jev.action } : {}),
-      ...(entry.jev?.args ? { argsHint: entry.jev.args } : {}),
-    })
-    if (!prediction.skillId || prediction.abstain) return false
-    const skill = DETERMINISTIC_SKILLS.find(item =>
-      item.id === prediction.skillId && item.version === prediction.skillVersion)
-    if (!skill || skill.id !== CALCULATOR_READ_SKILL.id || skill.risk !== 'read') return false
-    const stage = readSupervisorState()?.skills[skillKey(skill.id, skill.version)]?.stage
-    if (stage !== 'ready') {
-      log.info(`cua direct skill ${ticketId}: predicted ${skill.id}@${skill.version} but supervisor stage=${stage ?? 'none'}`)
-      return false
-    }
     const startedAt = Date.now()
     const receipt = await invoke<string>('island_direct_calculator_read', {
       windowId: context.windowId,
@@ -4728,54 +4870,16 @@ async function tryDirectReadSkill(
       log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
       return false
     }
-    const value = verdict.value
-    const trace: ExecutionTrace = {
-      calls: new Map(),
-      observations: [{
-        id: `direct-${ticketId}`,
-        tool: 'window_cli',
-        index: 0,
-        revision: 0,
-        text: receipt,
-        sample: { tool: 'window_cli', ok: true, windowCliCommand: skill.command, ms: elapsedMs },
-      }],
-      revision: 0,
-      timeoutMs: 15_000,
-      startedAt: ticket.cua?.startedAt ?? startedAt,
-      tools: [{ tool: 'window_cli', durationMs: elapsedMs }],
-      timeouts: [],
-      parallelOverlaps: 0,
-      actionRepeats: new Map(),
-      ticketId,
-      requestText: entry.instruction,
-      processName: context.processName,
-      windowClass: context.className,
-      windowTitle: context.title,
-      localTextOnly: false,
-      ...(entry.jev?.modelVersion ? { jevVersion: entry.jev.modelVersion } : {}),
-      cuaEntry: entry,
-      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: skill.command, ms: elapsedMs }],
-      snapshotRows: new Map(),
-      deliverySteers: new Set(),
-      profileLessons: new Set(),
-      firstResponseSeen: true,
-      envelopeHits: 0,
-      envelopeFallbacks: 0,
-      ...(appId ? { windowCliAppId: appId, learningAppId: appId } : {}),
-      directSkill: { skillId: skill.id, skillVersion: skill.version, elapsedMs },
-      shadowPrediction: prediction,
-      spans: {
-        intent_ms: takeDecisionLatency(),
-        capture_ms: entry.spans?.capture_ms,
-        scope_ms: entry.spans?.scope_ms,
-        session_create_ms: 0,
-        mux_wait_ms: 0,
-        tool_ms: [elapsedMs],
-        gap_ms: [],
-        ui_feedback_delay_ms: [],
-        verify_ms: 0,
-      },
+    const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
+    if (!current || current.phase === 'stopped') {
+      reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+      return true
     }
+    const value = verdict.value
+    const trace = directSkillTrace({
+      ticketId, ticket, entry, context, skill, ...(appId ? { appId } : {}),
+      prediction, receipt, elapsedMs, startedAt, executed: true,
+    })
     trace.shadowSkill = evaluateSkillShadow({
       instruction: entry.instruction,
       ...(appId ? { appId } : {}),
@@ -4793,20 +4897,215 @@ async function tryDirectReadSkill(
     }
     reportTelemetry(trace, 'verified')
     const answer = `计算器显示为 ${value}。`
-    updateTicket(ticketId, t => transition({
-      ...t,
-      waiting: undefined,
-      notes: [...t.notes, `确定性技能直达：${skill.id}@${skill.version}（${elapsedMs}ms，零生成调用）`].slice(-20),
-      result: answer,
-    }, 'done'))
-    publish(ticket, answer, 'chat', elapsedSince(ticket))
-    narrate(`搞定，计算器显示为 ${value}。`, { interrupt: true })
+    finishDirectSkill(ticketId, ticket, skill, elapsedMs, answer, `搞定，计算器显示为 ${value}。`)
     log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} ok elapsed=${elapsedMs}ms`)
     return true
   } catch (error) {
     log.warn(`cua direct skill ${ticketId} fallback to session: ${String(error)}`)
     return false
   }
+}
+
+function directChromeApprovalReason(skillId: string): string | undefined {
+  if (skillId === CHROME_NEXT_TAB_SKILL.id) return '将向 Chrome 窗口发送 Ctrl+Tab，切换到下一个标签页'
+  if (skillId === CHROME_NEW_TAB_SKILL.id) return '将向 Chrome 窗口发送 Ctrl+T，新建一个标签页'
+  return undefined
+}
+
+function directChromeAnswer(skillId: string, receipt: string): string {
+  if (skillId === CHROME_NEXT_TAB_SKILL.id) {
+    const after = /切换后：(\d+)\/(\d+)\s+(.+)$/s.exec(receipt)
+    if (after) return `已切换到下一个标签页：${after[3].trim().slice(0, 80)}（第 ${after[1]}/${after[2]} 个）。`
+    return '已切换到下一个标签页。'
+  }
+  const counts = /标签页数量：(\d+)→(\d+)/.exec(receipt)
+  const selected = /新选中：\d+\/\d+\s+(.+)$/s.exec(receipt)
+  if (counts) {
+    const title = selected ? `：${selected[1].trim().slice(0, 80)}` : ''
+    return `已新建标签页${title}（现有 ${counts[2]} 个标签页）。`
+  }
+  return '已新建标签页。'
+}
+
+async function runDirectChromeControl(
+  ticketId: string,
+  ticket: Ticket,
+  entry: PreparedCua,
+  context: WindowContext,
+  resolved: DirectSkillResolution,
+): Promise<boolean> {
+  const { appId, prediction, skill } = resolved
+  const approvalReason = directChromeApprovalReason(skill.id)
+  if (!approvalReason || skill.risk !== 'control') return false
+  // 控制直达保留与既有界面代理写操作一致的审批门：票据 approval + 允许/拒绝按钮/语音口令 + 停止。
+  updateTicket(ticketId, t => transition({
+    ...t,
+    waiting: `请确认：${approvalReason}`,
+    cua: t.cua ? {
+      ...t.cua,
+      approval: {
+        rpcId: 'direct-skill',
+        approvalId: `${skill.id}@${skill.version}`,
+        toolName: `直接执行 ${skill.command}`,
+        reason: approvalReason,
+        direct: true,
+      },
+    } : t.cua,
+  }, 'question'))
+  narrate(`这一步需要你点个头确认一下：${approvalReason}。说“允许”或者“拒绝”都行`, { interrupt: true })
+  const outcome = await new Promise<DirectApprovalOutcome>(resolve => {
+    directApprovals.set(ticketId, resolve)
+  })
+  const latest = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
+  if (outcome.cancelled || !latest || latest.phase === 'stopped') {
+    reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+    return true
+  }
+  if (!outcome.allow) {
+    reportDirectStopped(ticketId, ticket, entry, context, resolved, 'rejected', '用户拒绝执行确定性控制技能')
+    const message = '已拒绝该操作。'
+    updateTicket(ticketId, t => transition({
+      ...t,
+      waiting: undefined,
+      notes: [...t.notes, message].slice(-20),
+      cua: t.cua ? { ...t.cua, approval: undefined } : t.cua,
+    }, 'failed'))
+    publish(ticket, message, 'chat', elapsedSince(ticket))
+    narrate('好，那这一步我就不做了', { interrupt: true })
+    return true
+  }
+  updateTicket(ticketId, t => ({
+    ...t,
+    waiting: `正在执行：${approvalReason}`,
+    cua: t.cua ? { ...t.cua, approval: undefined } : t.cua,
+  }))
+  const startedAt = Date.now()
+  let result: DirectChromeControlResult
+  try {
+    result = await invoke<DirectChromeControlResult>('island_direct_chrome_control', {
+      action: skill.command,
+      windowId: context.windowId,
+    })
+  } catch (error) {
+    // 已批准并已调用宿主动作：无法确认按键是否已发出，不自动回退生成会话（避免重复操作）。
+    const elapsedMs = Math.max(0, Date.now() - startedAt)
+    const reason = clipTraceText(String(error), 120)
+    const trace = directSkillTrace({
+      ticketId, ticket, entry, context, skill, ...(appId ? { appId } : {}),
+      prediction, receipt: '', elapsedMs, startedAt, executed: false,
+    })
+    trace.error = reason
+    trace.audit = { verificationAttempted: true, verifyResult: 'rejected', evidenceKind: 'none', hardFailure: true, reason }
+    reportTelemetry(trace, 'turn-error')
+    const message = `Chrome 控制执行异常：${reason}`
+    updateTicket(ticketId, t => transition({ ...t, waiting: undefined, notes: [...t.notes, message].slice(-20) }, 'failed'))
+    publish(ticket, message, 'chat', elapsedSince(ticket))
+    narrate(`这次没做成：${reason}`, { interrupt: true })
+    return true
+  }
+  const elapsedMs = Math.max(0, Date.now() - startedAt)
+  const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
+  if (!current || current.phase === 'stopped') {
+    if (result.acted) {
+      const trace = directSkillTrace({
+        ticketId, ticket, entry, context, skill, ...(appId ? { appId } : {}),
+        prediction, receipt: result.receipt, elapsedMs, startedAt, executed: true,
+      })
+      trace.shadowSkill = evaluateSkillShadow({
+        instruction: entry.instruction,
+        ...(appId ? { appId } : {}),
+        callLog: trace.callLog,
+        observations: trace.observations,
+        verified: result.ok,
+        prediction,
+      })
+      trace.audit = {
+        verificationAttempted: true,
+        verifyResult: result.ok ? 'verified' : 'rejected',
+        ...(result.receipt ? { evidenceKind: 'deterministic-skill-receipt', evidenceRef: result.receipt.slice(0, 120) } : { evidenceKind: 'none' }),
+        hardFailure: !result.ok,
+        ...(result.reason ? { reason: clipTraceText(result.reason, 120) } : {}),
+      }
+      reportTelemetry(trace, result.ok ? 'verified' : 'unverified')
+    } else {
+      reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作')
+    }
+    return true
+  }
+  if (!result.acted) {
+    // 前置检查失败、未发送任何按键：安全回退普通会话链路（由它处理聚焦/探索）。
+    log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} not acted (${result.reason}) fallback to session`)
+    return false
+  }
+  const verdict = result.ok ? skill.verify(result.receipt) : { status: 'unknown' as const, reason: result.reason }
+  const verified = result.ok && verdict.status === 'pass'
+  const trace = directSkillTrace({
+    ticketId, ticket, entry, context, skill, ...(appId ? { appId } : {}),
+    prediction, receipt: result.receipt || result.reason, elapsedMs, startedAt, executed: true,
+  })
+  trace.shadowSkill = evaluateSkillShadow({
+    instruction: entry.instruction,
+    ...(appId ? { appId } : {}),
+    callLog: trace.callLog,
+    observations: trace.observations,
+    verified,
+    prediction,
+  })
+  if (verified) {
+    trace.audit = {
+      verificationAttempted: true,
+      verifyResult: 'verified',
+      evidenceKind: 'deterministic-skill-receipt',
+      evidenceRef: result.receipt.slice(0, 120),
+      hardFailure: false,
+    }
+    reportTelemetry(trace, 'verified')
+    const answer = directChromeAnswer(skill.id, result.receipt)
+    finishDirectSkill(ticketId, ticket, skill, elapsedMs, answer, `搞定，${answer}`)
+    log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} ok elapsed=${elapsedMs}ms`)
+    return true
+  }
+  const reason = result.reason || `状态变化核验未通过（${verdict.reason ?? 'unknown'}）`
+  trace.audit = {
+    verificationAttempted: true,
+    verifyResult: 'rejected',
+    evidenceKind: 'none',
+    hardFailure: true,
+    reason: clipTraceText(reason, 120),
+  }
+  reportTelemetry(trace, 'unverified')
+  const message = `未能确认 Chrome 状态已变化：${reason}`
+  updateTicket(ticketId, t => transition({
+    ...t,
+    waiting: undefined,
+    notes: [...t.notes, message].slice(-20),
+  }, 'failed'))
+  publish(ticket, message, 'chat', elapsedSince(ticket))
+  narrate(`这次没做成：${reason}`, { interrupt: true })
+  return true
+}
+
+async function tryDirectSkill(
+  ticketId: string,
+  ticket: Ticket,
+  entry: PreparedCua,
+  context: WindowContext,
+): Promise<boolean> {
+  let resolved: DirectSkillResolution | undefined
+  try {
+    resolved = await resolveDirectSkill(entry, context)
+  } catch (error) {
+    log.warn(`cua direct skill ${ticketId} resolve failed: ${String(error)}`)
+    return false
+  }
+  if (!resolved) return false
+  if (resolved.skill.id === CALCULATOR_READ_SKILL.id && resolved.skill.risk === 'read') {
+    return runDirectCalculatorRead(ticketId, ticket, entry, context, resolved)
+  }
+  if (directChromeApprovalReason(resolved.skill.id) && resolved.skill.risk === 'control') {
+    return runDirectChromeControl(ticketId, ticket, entry, context, resolved)
+  }
+  return false
 }
 
 /** 门禁已通过：建会话、发任务书，进度只写回岛上票据。 */
@@ -4823,9 +5122,9 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   if (!ticket) return
   const text = entry.instruction
-  // 用户优先级 #3：确定性只读技能零生成直达（预测命中 + 监督器 ready 时直接原生读取并独立核验）。
+  // 用户优先级 #3/#4：确定性技能零生成直达（只读直读；控制类保留审批 + 独立状态核验）。
   if (!options.fallbackFromLocal && !options.takeover && !ticket.handoff) {
-    if (await tryDirectReadSkill(ticketId, ticket, entry, context)) return
+    if (await tryDirectSkill(ticketId, ticket, entry, context)) return
   }
   const windowProfile = readAppProfile(context.processName, profileWindowScope(context.processName, context.className, context.title))
   const matchedCases = findSimilarCuaCases(windowProfile, text)
@@ -5274,11 +5573,22 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   }
 }
 
-/** 岛内确认/拒绝需要人点头的操作（改系统命令、危险点击、敏感字段输入）。 */
+/** 岛内确认/拒绝需要人点头的操作（改系统命令、危险点击、敏感字段输入，以及确定性控制技能直达）。 */
 export async function respondCuaApproval(ticketId: string, allow: boolean): Promise<void> {
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   const approval = ticket?.cua?.approval
-  if (!ticket?.agentSessionId || !approval) return
+  if (!ticket || !approval) return
+  if (approval.direct) {
+    updateTicket(ticketId, t => ({
+      ...t,
+      waiting: allow ? '已允许，界面操作继续…' : '已拒绝该操作。',
+      cua: t.cua ? { ...t.cua, approval: undefined } : t.cua,
+    }))
+    narrate(allow ? '好，允许了，我继续' : '好，那这一步我就不做了', { interrupt: true })
+    resolveDirectApproval(ticketId, { allow })
+    return
+  }
+  if (!ticket.agentSessionId) return
   await dshApproval.respond(
     approval.rpcId,
     ticket.agentSessionId,
@@ -5298,6 +5608,8 @@ export async function stopIslandCua(ticketId: string): Promise<void> {
   const ticket = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
   if (!ticket) return
   prepared.delete(ticketId)
+  // 确定性控制技能正在等审批 / 等待执行收尾：通知等待中的直达流程取消，不再执行控制动作。
+  resolveDirectApproval(ticketId, { allow: false, cancelled: true })
   if (ticket.agentSessionId) forgetSession(ticket.agentSessionId)
   updateTicket(ticketId, t => transition({ ...t, waiting: undefined }, 'stopped'))
   narrate(ticket.agentSessionId ? '好，界面操作已经停下来了' : '好，界面操作已经取消了', { interrupt: true })
