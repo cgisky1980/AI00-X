@@ -169,17 +169,22 @@ fn read_jsonl_value(path: &Path) -> R<Vec<Value>> {
     Ok(rows)
 }
 
-fn load_base(dir: &Path) -> R<BaseData> {
-    let dataset_path = dir.join("dataset.jsonl");
-    let features_path = dir.join("features.bin");
-    if !dataset_path.is_file() || !features_path.is_file() {
+fn load_base(dir: &Path, repo_dataset: &Path, client: &Path, cache_root: &Path) -> R<BaseData> {
+    let local_dataset = dir.join("dataset.jsonl");
+    let dataset_path = if local_dataset.is_file() {
+        local_dataset
+    } else if repo_dataset.is_file() {
+        repo_dataset.to_path_buf()
+    } else {
         return Err(format!(
-            "base dataset missing under {} (expected dataset.jsonl + features.bin)",
-            dir.display()
+            "base dataset missing under {} (and repo fallback {})",
+            dir.display(),
+            repo_dataset.display()
         )
         .into());
-    }
+    };
     let mut rows = Vec::new();
+    let mut texts = Vec::new();
     for line in fs::read_to_string(&dataset_path)?.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -193,6 +198,7 @@ fn load_base(dir: &Path) -> R<BaseData> {
         let route_y = value["route_y"].as_u64().map(|v| v as u8);
         let action_y = value["action_y"].as_str().map(|s| s.to_string());
         let args_y = value["args_y"].as_str().map(|s| s.to_string());
+        texts.push(value["text"].as_str().unwrap_or("").to_string());
         rows.push(BaseRow {
             group,
             split,
@@ -203,14 +209,37 @@ fn load_base(dir: &Path) -> R<BaseData> {
             args_y,
         });
     }
-    let raw = fs::read(&features_path)?;
-    if raw.len() % (HIDDEN_DIM * 4) != 0 {
-        return Err(format!("features.bin size mismatch: {}", raw.len()).into());
-    }
-    let mut features = Vec::with_capacity(raw.len() / 4);
-    for chunk in raw.chunks_exact(4) {
-        features.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-    }
+    let features_path = dir.join("features.bin");
+    let features: Vec<f32> = if features_path.is_file() {
+        let raw = fs::read(&features_path)?;
+        if raw.len() % (HIDDEN_DIM * 4) != 0 {
+            return Err(format!("features.bin size mismatch: {}", raw.len()).into());
+        }
+        let mut out = Vec::with_capacity(raw.len() / 4);
+        for chunk in raw.chunks_exact(4) {
+            out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        }
+        out
+    } else {
+        // Fresh checkout / missing local cache: extract base rows with the existing Rust extractor
+        // (one-time ~6min; cached to features.bin afterward). No Python runtime required.
+        println!(
+            "base features missing; extracting {} base rows via Rust extractor (one-time)...",
+            texts.len()
+        );
+        let started = Instant::now();
+        let extracted = extract_features(&texts, client, cache_root)?;
+        println!("base features extracted in {:.1}s", started.elapsed().as_secs_f32());
+        fs::create_dir_all(dir)?;
+        let mut raw = Vec::with_capacity(extracted.len() * 4);
+        for value in &extracted {
+            raw.extend_from_slice(&value.to_le_bytes());
+        }
+        if let Err(error) = fs::write(&features_path, &raw) {
+            println!("warn: failed to cache base features: {error}");
+        }
+        extracted
+    };
     if features.len() != rows.len() * HIDDEN_DIM {
         return Err(format!(
             "base feature rows mismatch: features={} rows={}",
@@ -1927,7 +1956,12 @@ fn auto_evolve(args: &Args) -> R<()> {
     let state_file = evo_dir.join("state.json");
     let cache_root = evo_dir.join("feature-cache");
     let candidates_root = models_root.join("jev/candidates");
-    let base = load_base(&evo_dir.join("base"))?;
+    let base = load_base(
+        &evo_dir.join("base"),
+        &client.join("scripts/jev/data/cua-evolve-base.jsonl"),
+        &client,
+        &cache_root,
+    )?;
     println!("base dataset loaded rows={} dim={}", base.rows.len(), base.dim);
     let telemetry = args
         .telemetry
@@ -2367,5 +2401,55 @@ pub fn cli_main() {
     if let Err(error) = result {
         eprintln!("jev-cua-evolve failed: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_and_softmax_basics() {
+        assert_eq!(round_to(0.12345, 4), 0.1235);
+        let probs = softmax(&[1.0, 1.0]);
+        assert!((probs[0] - 0.5).abs() < 1e-9);
+        assert!((probs[1] - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn decode_chunked_parses_chunks() {
+        let data = b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n";
+        assert_eq!(decode_chunked(data), b"Wikipedia");
+    }
+
+    #[test]
+    fn fit_linear_separates_two_classes_and_calibrates() {
+        let x = vec![2.0f32, 0.0, 1.5, 0.1, -2.0, 0.0, -1.5, -0.1];
+        let data = FitData {
+            x: &x,
+            dim: 2,
+            indices: vec![0, 1, 2, 3],
+            labels: vec![0, 0, 1, 1],
+            groups: vec!["g0".into(), "g0".into(), "g1".into(), "g1".into()],
+            train: vec![true; 4],
+            cal: vec![true; 4],
+        };
+        let mut head = fit_linear(&data, &["neg", "pos"]);
+        let probs = head_probabilities(&head, &x, &[0, 1, 2, 3], 2, 1.0);
+        assert!(probs[0][0] > probs[0][1]);
+        assert!(probs[2][1] > probs[2][0]);
+        let report = calibrate(&mut head, &data);
+        assert_eq!(report.correct, 4);
+        assert_eq!(report.n, 4);
+        assert_eq!(report.by_label.get("neg"), Some(&[2, 2]));
+        assert_eq!(report.by_label.get("pos"), Some(&[2, 2]));
+    }
+
+    #[test]
+    fn combined_action_prefers_write_and_marks_control() {
+        assert_eq!(combined_action(&["inspect".into()]).as_deref(), Some("read"));
+        assert_eq!(combined_action(&["inspect".into(), "input-text".into()]).as_deref(), Some("write"));
+        assert_eq!(combined_action(&["new-tab".into()]).as_deref(), Some("control"));
+        assert_eq!(combined_action(&["reload-tab".into()]).as_deref(), Some("control"));
     }
 }
