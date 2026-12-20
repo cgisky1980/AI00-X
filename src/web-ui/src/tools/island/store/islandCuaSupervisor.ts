@@ -1531,6 +1531,10 @@ export function supervisorTelemetryPayload(update: SupervisorUpdate): Record<str
     teachingCost: summarizeTeachingCost(update.state),
     warm: summarizeWarmSessions(update.state),
     temperature: summarizeSupervisorTemperature(update.state),
+    // 方案 §5.3 发布治理可观测：漂移守护判定、最近自动回退记录与自动晋级冻结状态（只含版本/计数，不含用户文本）。
+    driftGuard: summarizeVersionRollbackGuard(update.state),
+    rollbackGuard: update.state.rollbackGuard ?? null,
+    autoInstallFrozen: isAutoInstallFrozen(update.state),
   }
 }
 

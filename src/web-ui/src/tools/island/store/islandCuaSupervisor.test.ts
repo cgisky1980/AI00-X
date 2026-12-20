@@ -1881,6 +1881,52 @@ describe('产品内自我优化监督器', () => {
     expect(resumed.teaching[gapKey].pausedUntil).toBeUndefined()
   })
 
+  it('supervisor 遥测包含漂移守护判定、自动回退记录与冻结状态（不含任务 ID）', () => {
+    const runVersion = (state: SupervisorState | undefined, version: string, at: number, verified: boolean, taskId: string) =>
+      applySupervisorRun(state, {
+        outcome: verified ? 'verified' : 'unverified',
+        evidenceKind: verified ? 'grounded-inspect' : 'none',
+        failureStage: verified ? 'none' : 'verify-unverified',
+        jevVersion: version,
+        taskId,
+        latency: { wallMs: 1000, activeMs: 1000 },
+        at,
+      }).state
+    let state: SupervisorState | undefined
+    let at = 1
+    for (let i = 0; i < 50; i += 1) state = runVersion(state, 'r1', at++, true, `base-${i}`)
+    for (let i = 0; i < 100; i += 1) state = runVersion(state, 'r2', at++, i % 50 < 35, `active-${i}`)
+    const recommended = supervisorTelemetryPayload({
+      state: state!,
+      promoted: [],
+      paused: [],
+      demoted: [],
+      urgentGaps: [],
+      clearedGaps: [],
+    })
+    expect(recommended).toMatchObject({
+      driftGuard: { status: 'rollback-recommended', activeVersion: 'r2', previousVersion: 'r1', triggers: ['success-drop'] },
+      rollbackGuard: null,
+      autoInstallFrozen: false,
+    })
+    expect(JSON.stringify(recommended.driftGuard)).not.toContain('active-0')
+    // 自动回退成功后冻结状态进入遥测摘要。
+    const pending = markRollbackGuardPending(state!, 'r2', 1000)
+    const rolled = recordRollbackGuardResult(pending, { version: 'r2', status: 'rolled-back', toVersion: 'r1', at: 1100 })
+    const afterRollback = supervisorTelemetryPayload({
+      state: rolled,
+      promoted: [],
+      paused: [],
+      demoted: [],
+      urgentGaps: [],
+      clearedGaps: [],
+    })
+    expect(afterRollback).toMatchObject({
+      rollbackGuard: { version: 'r2', status: 'rolled-back', toVersion: 'r1', at: 1100 },
+      autoInstallFrozen: true,
+    })
+  })
+
   it('方案 §7 执行前主动取消单列计数：不进入运行分母、版本/应用/动作分布、账本与漂移窗口', () => {
     let state = applySupervisorRun(undefined, {
       outcome: 'verified',
