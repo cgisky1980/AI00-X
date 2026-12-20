@@ -1733,6 +1733,24 @@ function writeTeacherLessons(lessons: TeacherLesson[]) {
   }
 }
 
+/** 把既有只读教师卡同步编译进声明式技能登记表（升级后无需等待下一次直连才登记）。 */
+export function syncDeclarativeSkillsFromTeacherLessons(): number {
+  try {
+    const apps = listWindowCliApps()
+    let registered = 0
+    for (const lesson of readTeacherLessons()) {
+      if (lesson.risk !== 'read') continue
+      const dedicated = apps.find(app => app.id === lesson.appId)
+      const app = dedicated ? withGenericInspect(dedicated) : syntheticInspectAppById(lesson.appId)
+      if (!app) continue
+      if (registerDeclarativeSkillFromLesson(lesson, app)) registered += 1
+    }
+    return registered
+  } catch {
+    return 0
+  }
+}
+
 /** 解析 window_cli 回执首行：取「」里的实际会话标题作为规范名（各脚本返回约定首行带标题）。 */
 function parseWindowCliHeader(text: string): { header: string; canonicalChat?: string } {
   const header = (String(text ?? '').split(/\r?\n/).find(line => line.trim()) ?? '').trim().slice(0, 160)
@@ -5762,6 +5780,8 @@ async function tryDirectLessonRead(
     if (!isDirectLessonReadInstruction(entry.instruction)) return 'skip'
     if (stopped(ticketId)) return 'handled'
     await syncWindowCliCatalogFromDisk()
+    // 先同步既有只读教师卡为声明式技能契约，保证升级前已存课程也立即进入登记表。
+    syncDeclarativeSkillsFromTeacherLessons()
     const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
     if (!cliApp) return 'skip'
     const teacherMode = teacherLessonModeFor(entry.instruction, entry.jev?.action)

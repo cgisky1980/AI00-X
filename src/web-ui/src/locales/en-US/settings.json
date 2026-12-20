@@ -288,6 +288,11 @@
         "paused": "Paused"
       }
     },
+    "declarative": {
+      "title": "Declarative skill contracts",
+      "description": "Contracts auto-extracted from read-only teacher lessons (risk from the command catalog, verifier from the registry) without hand-written adapters.",
+      "empty": "No auto-extracted declarative skills yet"
+    },
     "samples": {
       "title": "Revocable learning samples",
       "description": "Recent independently verified CUA samples still eligible for JEV training. Revoking a task excludes it from future evolution and triggers retraining.",

@@ -63,6 +63,7 @@ import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
 import { readSupervisorState, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
+import { readDeclarativeSkills, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
 import type { SpeakerInfo } from '../../../tools/vrm/types';
 import './IslandAssistantConfig.scss';
 
@@ -960,6 +961,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const [rollingBack, setRollingBack] = useState(false);
   const [rollbackResult, setRollbackResult] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [samples, setSamples] = useState<CuaLearningSample[]>([]);
+  const [declarativeSkills, setDeclarativeSkills] = useState<DeclarativeSkill[]>([]);
   const [revokeConfirmTaskId, setRevokeConfirmTaskId] = useState<string>();
   const [revokeBusyTaskId, setRevokeBusyTaskId] = useState<string>();
   const [sampleNote, setSampleNote] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -969,6 +971,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
     setIntents(readIslandDiagnostics());
     setContextLog(readContextLog());
     setSupervisor(readSupervisorState() ?? null);
+    setDeclarativeSkills(readDeclarativeSkills());
     try {
       const result = isTauri()
         ? await invoke<{ samples?: CuaLearningSample[] }>('island_cua_recent_samples', { limit: 8 })
@@ -1235,6 +1238,21 @@ export const IslandDiagnosticsPage: React.FC = () => {
               ))}
             </>
           )}
+        </ConfigPageSection>
+
+        <ConfigPageSection
+          title={t('islandDiagnostics.declarative.title')}
+          description={t('islandDiagnostics.declarative.description')}
+        >
+          {declarativeSkills.length === 0 ? (
+            <div className="ai00-x-island-assistant-config__empty">{t('islandDiagnostics.declarative.empty')}</div>
+          ) : declarativeSkills.slice().reverse().slice(0, 8).map(skill => (
+            <ConfigPageRow key={skill.id} label={`${skill.appId} · ${skill.command}`}>
+              <span className="ai00-x-island-assistant-config__mono">
+                {`${skill.risk} · ${skill.verifier.id} · ${skill.keywords.slice(0, 5).join(' / ')}`}
+              </span>
+            </ConfigPageRow>
+          ))}
         </ConfigPageSection>
 
         <ConfigPageSection
