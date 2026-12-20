@@ -67,6 +67,8 @@ export interface EvidenceSupervisorTotals {
     predictedNotDirect: number
     abstainReasons: Record<string, number>
     unsupportedReasons: Record<string, number>
+    /** 零生成直达的来源构成：确定性技能/教师脚本/声明式本地/迁移/组合各计数。 */
+    directSources: Record<string, number>
   }
   lastRunAt: number
 }
@@ -199,7 +201,7 @@ export function createSupervisorState(): SupervisorState {
       apps: {},
       actions: {},
       predictions: { predicted: 0, abstained: 0, unsupported: 0, missed: 0 },
-      coverage: { predictedDirect: 0, predictedNotDirect: 0, abstainReasons: {}, unsupportedReasons: {} },
+      coverage: { predictedDirect: 0, predictedNotDirect: 0, abstainReasons: {}, unsupportedReasons: {}, directSources: {} },
       lastRunAt: 0,
     },
     teaching: {},
@@ -291,6 +293,7 @@ export function applySupervisorRun(
         predictedNotDirect: base.totals.coverage?.predictedNotDirect ?? 0,
         abstainReasons: { ...(base.totals.coverage?.abstainReasons ?? {}) },
         unsupportedReasons: { ...(base.totals.coverage?.unsupportedReasons ?? {}) },
+        directSources: { ...(base.totals.coverage?.directSources ?? {}) },
       },
     },
     teaching: { ...(base.teaching ?? {}) },
@@ -328,8 +331,10 @@ export function applySupervisorRun(
     if (input.prediction.outcome === 'predicted') {
       stats.predicted += 1
       // 能力覆盖率漏斗：预测命中且走了零生成直达 vs 预测命中但未走直达（本可直达却没直达）。
-      if (input.zeroGeneration) state.totals.coverage.predictedDirect += 1
-      else state.totals.coverage.predictedNotDirect += 1
+      if (input.zeroGeneration) {
+        state.totals.coverage.predictedDirect += 1
+        bump(state.totals.coverage.directSources, reason)
+      } else state.totals.coverage.predictedNotDirect += 1
     } else if (input.prediction.outcome === 'abstained') {
       stats.abstained += 1
       bump(state.totals.coverage.abstainReasons, reason)
@@ -737,6 +742,7 @@ export function readSupervisorState(): SupervisorState | undefined {
       predictedNotDirect: coverage?.predictedNotDirect ?? 0,
       abstainReasons: { ...(coverage?.abstainReasons ?? {}) },
       unsupportedReasons: { ...(coverage?.unsupportedReasons ?? {}) },
+      directSources: { ...(coverage?.directSources ?? {}) },
     }
     return parsed
   } catch {

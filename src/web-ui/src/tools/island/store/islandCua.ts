@@ -641,7 +641,7 @@ interface ExecutionTrace {
   /** P1 确定性技能零生成直达记录（本机只读技能直连，无生成会话/无模型调用）。 */
   directSkill?: { skillId: string; skillVersion: number; elapsedMs: number }
   /** 教师卡只读脚本零生成直达记录（独立 Node 运行器执行已保存 window_cli 只读命令，无生成会话/无模型调用）。 */
-  directLesson?: { lessonId: string; appId: string; command: string; elapsedMs: number }
+  directLesson?: { lessonId: string; appId: string; command: string; elapsedMs: number; origin?: 'teacher' | 'declarative' | 'transfer' }
 }
 
 /**
@@ -2180,6 +2180,20 @@ function learningActionFor(commands: string[]): 'read' | 'write' | 'control' {
   return control ? 'control' : 'read'
 }
 
+/** 零生成直达来源码：区分确定性技能、教师脚本、本地声明式、跨应用迁移与多步骤组合，供覆盖率来源构成统计。 */
+function zeroGenerationDirectReason(trace: ExecutionTrace): string {
+  if (trace.directLesson) {
+    if (trace.directLesson.origin === 'transfer') return 'declarative-transfer-direct'
+    if (trace.directLesson.origin === 'declarative') return 'declarative-skill-direct'
+    return 'declarative-teacher-direct'
+  }
+  const skillId = trace.directSkill?.skillId ?? ''
+  if (skillId.startsWith('declarative:composite:')) return 'declarative-composite-direct'
+  if (skillId.startsWith('declarative:transfer:')) return 'declarative-transfer-direct'
+  if (skillId.startsWith('declarative:')) return 'declarative-skill-direct'
+  return 'deterministic-direct'
+}
+
 /** 写入一次运行到产品内监督器，并在阶段变化/达到周期时落一条 supervisor 遥测摘要。 */
 function recordSupervisorRun(input: SupervisorRunInput) {
   const update = applySupervisorRun(readSupervisorState(), input)
@@ -2343,7 +2357,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
           ? { outcome: 'unsupported' as const, reason: shadowPrediction.reason }
           : { outcome: 'abstained' as const, reason: shadowPrediction.reason }
       : zeroGeneration
-        ? { outcome: 'predicted' as const, reason: trace.directLesson ? 'declarative-teacher-direct' : 'deterministic-direct' }
+        ? { outcome: 'predicted' as const, reason: zeroGenerationDirectReason(trace) }
         : { outcome: 'unsupported' as const, reason: 'not-predicted' }
     recordSupervisorRun({
       outcome,
@@ -4861,6 +4875,8 @@ interface DirectControlExecution {
   reason: string
   /** 声明式写/控制契约的前后独立观测，供验证器核验状态确有变化。 */
   verifyContext?: { preState?: string; postState?: string }
+  /** 组合技能实际逐步执行的命令序列（供回溯/学习样本与来源统计使用）。 */
+  executedCommands?: string[]
 }
 
 interface DirectControlOptions {
@@ -4921,19 +4937,23 @@ function directSkillTrace(input: {
   skill: Pick<DeterministicSkill, 'id' | 'version' | 'command'>
   appId?: string
   /** 教师卡脚本直达时携带；存在时不写 directSkill 字段，改记 directLesson。 */
-  directLesson?: { lessonId: string; appId: string; command: string }
+  directLesson?: { lessonId: string; appId: string; command: string; origin?: 'teacher' | 'declarative' | 'transfer' }
   prediction?: SkillPrediction
   receipt: string
   elapsedMs: number
   startedAt: number
   executed: boolean
+  /** 实际执行的命令序列（组合技能逐步执行时传入；缺省按 skill.command 单条记录）。 */
+  commands?: string[]
   /** 直达技能票据审批等待（毫秒）：从总时长中扣除，另行写入审批等待口径。 */
   approvalWaitMs?: number
 }): ExecutionTrace {
   const { ticketId, ticket, entry, context, skill, appId, directLesson, prediction, receipt, elapsedMs, startedAt, executed } = input
   const approvalWaitMs = Math.max(0, input.approvalWaitMs ?? 0)
+  const traceCommands = input.commands?.length ? input.commands : [skill.command]
+  const lastCommand = traceCommands[traceCommands.length - 1]
   const callLog: TraceCallSample[] = executed
-    ? [{ tool: 'window_cli', ok: true, windowCliCommand: skill.command, ms: elapsedMs }]
+    ? traceCommands.map(command => ({ tool: 'window_cli', ok: true, windowCliCommand: command, ms: elapsedMs }))
     : []
   return {
     calls: new Map(),
@@ -4943,7 +4963,7 @@ function directSkillTrace(input: {
       index: 0,
       revision: 0,
       text: receipt,
-      sample: { tool: 'window_cli', ok: true, windowCliCommand: skill.command, ms: elapsedMs },
+      sample: { tool: 'window_cli', ok: true, windowCliCommand: lastCommand, ms: elapsedMs },
     }] : [],
     revision: 0,
     timeoutMs: 15_000,
@@ -5469,6 +5489,7 @@ async function runDirectControlSkill(
       const trace = directSkillTrace({
         ticketId, ticket, entry, context, skill, ...(appId ? { appId } : {}),
         prediction, receipt: result.receipt, elapsedMs, startedAt, executed: true, approvalWaitMs,
+        ...(result.executedCommands?.length ? { commands: result.executedCommands } : {}),
       })
       trace.shadowSkill = evaluateSkillShadow({
         instruction: entry.instruction,
@@ -5512,6 +5533,7 @@ async function runDirectControlSkill(
   const trace = directSkillTrace({
     ticketId, ticket, entry, context, skill, ...(appId ? { appId } : {}),
     prediction, receipt: result.receipt || result.reason, elapsedMs, startedAt, executed: true, approvalWaitMs,
+    ...(result.executedCommands?.length ? { commands: result.executedCommands } : {}),
   })
   trace.shadowSkill = evaluateSkillShadow({
     instruction: entry.instruction,
@@ -5907,6 +5929,7 @@ async function tryDeclarativeCompositionSkill(
     failureLabel: '所有步骤均已通过界面状态核验',
     execute: async () => {
       const lines: string[] = []
+      const executedCommands: string[] = []
       let executed = false
       for (let index = 0; index < steps.length; index += 1) {
         const step = steps[index]
@@ -5929,8 +5952,10 @@ async function tryDeclarativeCompositionSkill(
                 ok: false,
                 receipt: lines.join('\n'),
                 reason: `步骤 ${index + 1} ${step.command} 核验未通过（${verdict.reason ?? verdict.status}）`,
+                executedCommands: [...executedCommands],
               }
             }
+            executedCommands.push(step.command)
             lines.push(`步骤 ${index + 1} ${step.command}：${verdict.value ?? '完成'}`)
           } catch (error) {
             return {
@@ -5938,6 +5963,7 @@ async function tryDeclarativeCompositionSkill(
               ok: false,
               receipt: lines.join('\n'),
               reason: `步骤 ${index + 1} ${step.command} 执行失败：${clipTraceText(String(error), 80)}`,
+              executedCommands: [...executedCommands],
             }
           }
           continue
@@ -5952,9 +5978,11 @@ async function tryDeclarativeCompositionSkill(
             ok: false,
             receipt: lines.join('\n'),
             reason: `步骤 ${index + 1} 前置状态读取失败：${clipTraceText(String(error), 80)}`,
+            executedCommands: [...executedCommands],
           }
         }
         executed = true
+        executedCommands.push(step.command)
         let receipt: string
         try {
           receipt = await invoke<string>('island_direct_window_cli_execute', {
@@ -5968,6 +5996,7 @@ async function tryDeclarativeCompositionSkill(
             receipt: lines.join('\n'),
             reason: `步骤 ${index + 1} ${step.command} 执行失败：${clipTraceText(String(error), 80)}`,
             verifyContext: { preState, ...(postState ? { postState } : {}) },
+            executedCommands: [...executedCommands],
           }
         }
         const postState = await inspectState().catch(() => undefined)
@@ -5982,12 +6011,13 @@ async function tryDeclarativeCompositionSkill(
             receipt: lines.join('\n'),
             reason: `步骤 ${index + 1} ${step.command} 状态核验未通过（${verdict.reason ?? verdict.status}）`,
             verifyContext: { preState, ...(postState ? { postState } : {}) },
+            executedCommands: [...executedCommands],
           }
         }
         lines.push(`步骤 ${index + 1} ${step.command}：${receipt.split(/\r?\n/).find(Boolean)?.slice(0, 120) ?? '已完成'}`)
       }
       compositeVerified = true
-      return { acted: true, ok: true, receipt: lines.join('\n'), reason: '' }
+      return { acted: true, ok: true, receipt: lines.join('\n'), reason: '', executedCommands: [...executedCommands] }
     },
     answer: receipt => `${receipt.split(/\r?\n/).filter(Boolean).map(line => `- ${line}`).join('\n')}\n（已通过逐步界面状态核验）`,
     onExecuted: verified => recordDeclarativeSkillOutcome(declarative.id, verified),
@@ -6253,7 +6283,12 @@ async function tryDirectLessonRead(
         command: commandName,
       },
       appId: cliApp.id,
-      directLesson: { lessonId, appId: cliApp.id, command: commandName },
+      directLesson: {
+        lessonId,
+        appId: cliApp.id,
+        command: commandName,
+        origin: lesson ? 'teacher' : declarativeSkill?.origin === 'transfer' ? 'transfer' : 'declarative',
+      },
       ...(deterministicSkill ? { prediction: deterministicPrediction } : {}),
       receipt, elapsedMs, startedAt, executed: true,
     })

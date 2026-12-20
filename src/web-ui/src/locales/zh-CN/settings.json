@@ -280,6 +280,7 @@
       "coverageStats": "预测直达 {{direct}} · 预测未直达 {{notDirect}} · 弃权 {{abstain}} · 无适配/未识别 {{unsupported}}",
       "abstain": "弃权",
       "unsupported": "无适配/未识别",
+      "directSource": "直达来源",
       "skillStats": "{{stage}} · 绑定 {{wouldBind}} · 独立通过 {{passes}}/{{runs}}",
       "teachingGap": "教学缺口 {{stage}}/{{reason}} · {{count}} 个任务",
       "stages": {

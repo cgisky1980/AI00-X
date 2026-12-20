@@ -280,6 +280,7 @@
       "coverageStats": "Predicted direct {{direct}} · Predicted not direct {{notDirect}} · Abstained {{abstain}} · No adapter/unresolved {{unsupported}}",
       "abstain": "Abstain",
       "unsupported": "No adapter/unresolved",
+      "directSource": "Direct source",
       "skillStats": "{{stage}} · bound {{wouldBind}} · independent pass {{passes}}/{{runs}}",
       "teachingGap": "Teaching gap {{stage}}/{{reason}} · {{count}} tasks",
       "stages": {

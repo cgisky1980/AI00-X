@@ -1082,6 +1082,11 @@ export const IslandDiagnosticsPage: React.FC = () => {
         })),
       ].sort((a, b) => b.count - a.count).slice(0, 6)
     : [];
+  const directSources = supervisor
+    ? Object.entries(supervisor.totals.coverage?.directSources ?? {})
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6)
+    : [];
   return (
     <ConfigPageLayout className="ai00-x-island-assistant-config ai00-x-island-assistant-config--diagnostics">
       <ConfigPageHeader
@@ -1199,6 +1204,11 @@ export const IslandDiagnosticsPage: React.FC = () => {
                   })}
                 </span>
               </ConfigPageRow>
+              {directSources.map(([reason, count]) => (
+                <ConfigPageRow key={`direct:${reason}`} label={`${t('islandDiagnostics.supervisor.directSource')} · ${reason}`}>
+                  <span className="ai00-x-island-assistant-config__mono">{count}</span>
+                </ConfigPageRow>
+              ))}
               {coverageReasons.map(item => (
                 <ConfigPageRow
                   key={`${item.kind}:${item.reason}`}

@@ -619,6 +619,7 @@ describe('产品内自我优化监督器', () => {
     })
     expect(direct.state.totals.coverage.predictedDirect).toBe(1)
     expect(direct.state.totals.coverage.predictedNotDirect).toBe(0)
+    expect(direct.state.totals.coverage.directSources).toEqual({ 'unique-rule-match': 1 })
     const notDirect = applySupervisorRun(direct.state, {
       outcome: 'verified',
       evidenceKind: 'local-model-verify',
@@ -642,6 +643,20 @@ describe('产品内自我优化监督器', () => {
     })
     expect(unsupported.state.totals.coverage.unsupportedReasons['no-app-skills']).toBe(1)
     expect(unsupported.state.totals.predictions).toMatchObject({ predicted: 2, abstained: 1, unsupported: 1 })
+    const composite = applySupervisorRun(unsupported.state, {
+      outcome: 'verified',
+      evidenceKind: 'teacher-contract-receipt',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      zeroGeneration: true,
+      prediction: { outcome: 'predicted', reason: 'declarative-composite-direct' },
+      at: 5,
+    })
+    expect(composite.state.totals.coverage.predictedDirect).toBe(2)
+    expect(composite.state.totals.coverage.directSources).toEqual({
+      'unique-rule-match': 1,
+      'declarative-composite-direct': 1,
+    })
   })
 
   it('能力覆盖缺口进入主动学习队列：成功但未零生成直达的任务按应用/动作/原因聚合', () => {
