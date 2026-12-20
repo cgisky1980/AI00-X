@@ -2113,8 +2113,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 已经给出 desktop（reason=cua-route），直接进入桌面操作，不再花 4~8s 让决策模型二次确认
       //（实测「计算器现在显示的数值是多少」cua 0.967/read 0.999，facets 误判 clockQuestion /
       // 决策模型判回 qa 走普通聊天）。
-      if (!decision && !answering && !pending && hint === 'desktop' && result.reason === 'cua-route'
-        && (guess?.cua_route?.confidence ?? 0) >= 0.95) {
+      // 语义头已判 desktop（reason=semantic-action）且 CUA 路由头同样 ≥0.95 时，JEV 两路证据一致，
+      // 同样直接进桌面操作，不再花 ~1.7s 让决策模型二次确认（实测「Chrome当前打开的标签页名称都有哪些」
+      // semantic desktop / cua_route=0.9939，此前白等决策模型 1651ms）。
+      const strongCuaRoute = guess?.cua_route?.label === 'cua' && (guess?.cua_route?.confidence ?? 0) >= 0.95
+      if (!decision && !answering && !pending && hint === 'desktop'
+        && (result.reason === 'cua-route' || result.reason === 'semantic-action') && strongCuaRoute) {
         decision = { kind: 'desktop', steps: [] }
         noteDecisionLatency(1)
         recordIslandIntent({

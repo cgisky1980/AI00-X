@@ -2073,7 +2073,9 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     fallbackFromLocal: trace.fallbackFromLocal ?? false,
     // 本地学习样本（JEV CUA 决策头自动进化用）：只存用户指令、应用与失败后的成功命令名，
     // 不存消息正文/截图/参数，且只取成功调用，避免失败尝试污染动作标签。
-    ...(trace.requestText && learningAppId && cliCommands.length > 0 ? {
+    // 知识/教程问法（怎么/如何/为什么…）即使偶然进入 CUA 并被验收通过，也不沉淀成 CUA 路由正例，
+    // 否则下次进化会把「怎么清空记事本」这类问答教成桌面任务（实测一次误路由即污染样本）。
+    ...(trace.requestText && learningAppId && cliCommands.length > 0 && !isKnowledgeQuestion(trace.requestText) ? {
       learning: {
         text: trace.requestText,
         appId: learningAppId,
