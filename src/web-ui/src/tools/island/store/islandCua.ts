@@ -1609,6 +1609,9 @@ interface TeacherLesson {
   /** 本地小模型复用失败次数（最近一次失败时间晚于成功时暂停自动接手，等远端重新教/加固）。 */
   studentFails?: number
   lastStudentFailAt?: number
+  /** 只读教师脚本零生成直达失败次数：失败课程暂停自动复用，待远端重新教（同名课程更新）后清零。 */
+  directFails?: number
+  lastDirectFailAt?: number
   createdAt: number
   updatedAt: number
 }
@@ -1780,6 +1783,19 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
 }
 
 /** 快速验收命中后回写课程效果；本地小模型成功命中权重更高。 */
+/** 只读教师脚本直达失败：暂停该课程自动复用，等远端重新教（recordTeacherLesson 更新课程时清零）后自动恢复。 */
+function markDirectLessonFail(lessonId: string, reason: string) {
+  const lessons = readTeacherLessons()
+  const index = lessons.findIndex(item => item.id === lessonId)
+  if (index < 0) return
+  const current = lessons[index]
+  const fails = (current.directFails ?? 0) + 1
+  lessons[index] = { ...current, directFails: fails, lastDirectFailAt: Date.now() }
+  writeTeacherLessons(lessons)
+  log.info(`cua direct lesson fail: app=${current.appId} command=${current.command} directFails=${fails} reason=${reason}`)
+}
+
+/** 快速验收命中后回写课程效果；本地小模型成功命中权重更高。 */
 function markTeacherLessonHit(lessonId: string, student: boolean) {
   const lessons = readTeacherLessons()
   const index = lessons.findIndex(item => item.id === lessonId)
@@ -1835,7 +1851,9 @@ function hasPausedTeacherLesson(app: WindowCliAppInfo, mode: 'read' | 'write' | 
     if (!appOwnsLesson(app, item.appId)) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec || !riskAllowed(spec.risk)) return false
-    return (item.lastStudentFailAt ?? 0) > (item.lastStudentAt ?? 0) || isFlakyTeacherLesson(item)
+    return (item.lastStudentFailAt ?? 0) > (item.lastStudentAt ?? 0)
+      || isFlakyTeacherLesson(item)
+      || (item.directFails ?? 0) >= 1
   })
 }
 
@@ -4042,6 +4060,9 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     if ((lesson.lastStudentFailAt ?? 0) > (lesson.lastStudentAt ?? 0)) continue
     // 累计失败 ≥3 且成功率 <1/3 的课程不再自动切本地（脚本加固保存会把 studentFails 清零重新给机会）。
     if (isFlakyTeacherLesson(lesson)) continue
+    // 只读直达已失败的课程暂停自动复用/直连，避免旧 query 高历史命中分继续抢占检索导致每轮重复远端；
+    // 远端重新教后 recordTeacherLesson 更新同名课程会清零 directFails 自动恢复。
+    if ((lesson.directFails ?? 0) >= 1) continue
     const freeText = hasFreeTextArg(spec)
     const currentText = teacherMatchText(instruction, freeText)
     const lessonText = teacherMatchText(lesson.instruction, freeText)
@@ -5462,14 +5483,17 @@ async function tryDirectLessonRead(
         },
       })
     } catch (error) {
-      // 脚本执行失败：本轮强制改走远端（重教/加固），但不永久暂停课程，避免远端未保存脚本时陷入永久远端循环。
+      // 脚本执行失败：暂停该课程自动复用/直连并本轮强制改走远端重教；远端重新教更新课程后自动恢复，
+      // 避免旧课程凭历史高分每轮抢占检索、反复直达失败。
       log.warn(`cua direct lesson ${ticketId}: ${lesson.id} runner failed, try remote: ${String(error)}`)
+      markDirectLessonFail(lesson.id, 'runner-error')
       return 'try-remote'
     }
     const elapsedMs = Math.max(0, Date.now() - startedAt)
     const verdict = verifyTeacherLessonReadReceipt(lesson, receipt, hasChatArg)
     if (verdict.status !== 'pass') {
       log.warn(`cua direct lesson ${ticketId}: ${lesson.id} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
+      markDirectLessonFail(lesson.id, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
       return 'try-remote'
     }
     const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
