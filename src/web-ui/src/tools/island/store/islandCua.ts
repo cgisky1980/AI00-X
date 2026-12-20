@@ -5908,6 +5908,7 @@ async function tryDeclarativeCompositionSkill(
   // 逐步复核目录：所有步骤命令仍在当前目录且风险一致，任一步不满足则不执行（交回会话/教师链路）。
   for (const step of steps) {
     const spec = cliApp.commands.find(command => command.name === step.command)
+      ?? (step.command === 'inspect' ? GENERIC_INSPECT_COMMAND : undefined)
     const catalogRiskValue = spec?.risk === 'write' ? 'write' : spec?.risk === 'navigate' ? 'control' : 'read'
     if (!spec || catalogRiskValue !== step.risk) return false
   }
@@ -6235,6 +6236,7 @@ async function tryDirectLessonRead(
       lessonId = declarativeSkill.sourceLessonId
     }
     const spec = cliApp.commands.find(command => command.name === commandName)
+      ?? (commandName === 'inspect' ? GENERIC_INSPECT_COMMAND : undefined)
     if (!spec || spec.risk !== 'read') return 'skip'
     // 教师卡只在远端验收成功后登记（只读命令 + 独立回执核验），无需先等本地小模型复用成功一次：
     // 首次教学后的下一次同类请求即可零生成复用，回执核验失败仍由本轮 forceRemote 交远端加固。

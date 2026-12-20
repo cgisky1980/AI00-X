@@ -256,6 +256,20 @@ describe('声明式技能跨应用迁移', () => {
     }, edge).rejected).toBe('app-specific-command')
     expect(transferDeclarativeSkillToApp({ ...ready, command: 'list-tabs' }, edge).rejected).toBe('target-risk-mismatch')
     expect(transferDeclarativeSkillToApp({ ...ready, command: 'missing' }, edge).rejected).toBe('target-command-missing')
+    // 内置只读 inspect 对任意窗口可用：目标专用应用即使清单未声明 inspect 也可迁移只读 inspect；其他命令仍需目标登记。
+    const noInspect = {
+      id: 'edge-ni',
+      commands: [{ name: 'new-tab', risk: 'navigate' as const, usage: 'new-tab', description: '新建标签页' }],
+    }
+    const genericMigrated = transferDeclarativeSkillToApp(ready, noInspect, 6000).skill as DeclarativeSkill
+    expect(genericMigrated).toMatchObject({
+      appId: 'edge-ni',
+      command: 'inspect',
+      risk: 'read',
+      origin: 'transfer',
+      stage: 'shadow',
+    })
+    expect(transferDeclarativeSkillToApp({ ...ready, command: 'list-tabs' }, noInspect).rejected).toBe('target-command-missing')
   })
 
   it('迁移副本从 shadow 与零独立记录起步，目标应用可试探执行，连续通过后晋级、失败暂停', () => {

@@ -8,7 +8,7 @@
 
 import { isDirectLessonReadInstruction, type SkillVerifyResult } from './islandCuaSkills'
 import { isKnowledgeQuestion } from './islandDispatchRules'
-import type { WindowCliAppInfo } from './windowCliCatalog'
+import { GENERIC_INSPECT_COMMAND, type WindowCliAppInfo } from './windowCliCatalog'
 
 export const DECLARATIVE_SKILLS_KEY = 'ai00-x:cua-declarative-skills'
 export const DECLARATIVE_STORE_VERSION = 1
@@ -483,6 +483,12 @@ export function isDeclarativeVersionStale(
   return typeof skill.appVersion === 'number' && typeof appVersion === 'number' && skill.appVersion !== appVersion
 }
 
+/** 目标命令解析：内置只读 inspect 对任意窗口可用（即使专用应用清单未声明），其余命令须在目标应用目录登记。 */
+function targetCommandSpec(command: string, targetApp: DeclarativeCatalogApp) {
+  return targetApp.commands.find(item => item.name === command)
+    ?? (command === 'inspect' ? GENERIC_INSPECT_COMMAND : undefined)
+}
+
 function stepTransferRejection(
   step: DeclarativeStep,
   targetApp: DeclarativeCatalogApp,
@@ -490,7 +496,7 @@ function stepTransferRejection(
   if (!isTransferableDeclarativeSkill({ command: step.command, args: step.args, verifier: step.verifier })) {
     return 'app-specific-command'
   }
-  const spec = targetApp.commands.find(command => command.name === step.command)
+  const spec = targetCommandSpec(step.command, targetApp)
   if (!spec) return 'target-command-missing'
   if (catalogRisk(spec.risk) !== step.risk) return 'target-risk-mismatch'
   return undefined
@@ -512,7 +518,7 @@ function transferRejection(
     return undefined
   }
   if (!isTransferableDeclarativeSkill(source)) return 'app-specific-command'
-  const spec = targetApp.commands.find(command => command.name === source.command)
+  const spec = targetCommandSpec(source.command, targetApp)
   if (!spec) return 'target-command-missing'
   if (catalogRisk(spec.risk) !== source.risk) return 'target-risk-mismatch'
   return undefined
