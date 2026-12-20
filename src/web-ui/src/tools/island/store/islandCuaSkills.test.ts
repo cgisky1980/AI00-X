@@ -719,6 +719,8 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '计算器版本号是多少',
       '计算器时间日期显示在哪',
       '计算器上显示的是哪个主题',
+      '计算器窗口标题是多少',
+      '计算器窗口大小是多少',
     ]) {
       expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBeNull()
     }
@@ -907,6 +909,8 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '记事本快捷键是什么',
       '记事本编码格式是什么',
       '记事本怎么清空内容啊',
+      '记事本窗口标题是什么',
+      '记事本窗口大小是多少',
     ]) {
       expect(predictSkillBinding({ instruction, appId }).skillId, instruction).toBeNull()
     }

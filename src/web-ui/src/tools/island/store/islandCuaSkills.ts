@@ -393,13 +393,13 @@ export function verifyChromeNewTabReceipt(receipt: string): SkillVerifyResult {
 
 // 计算器读数：只匹配显示/读数语义；排除历史/记录/按钮数量/内存等非显示值问题（避免零生成误答）。
 const CALCULATOR_READ_INTENT_RE = /(?:显示|读数|数值|数字|结果|当前值|现在(?:是)?多少|是多少|多少(?:了)?[？?。!！]*$)/u
-const CALCULATOR_READ_EXCLUDE_RE = /历史|记录|条目|内存|存储|按钮|按键|功能|模式|主题|语言|版本|时间|日期|汇率|单位|字体|字号|窗口(?:大小)?|菜单|快捷键|设置/
+const CALCULATOR_READ_EXCLUDE_RE = /历史|记录|条目|内存|存储|按钮|按键|功能|模式|主题|语言|版本|时间|日期|汇率|单位|字体|字号|窗口(?:是否|有没有)?(?:标题|大小|位置|坐标|尺寸|分辨率|句柄|进程|置顶|最大化|最小化|激活|前台)|标题栏|菜单|快捷键|设置/
 const CALCULATOR_CLEAR_RE = /清空|清除|清掉|擦掉|擦除|抹掉|抹除|删掉|删除|重置|清零/
 const CALCULATOR_CLEAR_NEGATION_RE = /(?:不要|别|不用|禁止|勿)[^，。；,;.\n]*(?:清空|清除|清掉|擦掉|擦除|抹掉|抹除|删掉|删除|重置|清零)/
 const CALCULATOR_CLEAR_EXCLUDE_RE = /记录|历史|条目|记忆|最近文件|设置|快捷键|恢复|撤销|找回/
 const NOTEPAD_RE = /记事本|notepad/i
 const NOTEPAD_READ_INTENT_RE = /(?:写了什么|写的什么|写的是什么|写了哪些|有哪些内容|现在写|当前写|显示|内容|文字|文本|是什么)/u
-const NOTEPAD_READ_EXCLUDE_RE = /字体|字号|颜色|主题|背景|保存|路径|文件名|行号|缩放|状态栏|菜单|快捷键|版本|日期|时间|编码|换行|设置|大小|位置|搜索|替换/
+const NOTEPAD_READ_EXCLUDE_RE = /字体|字号|颜色|主题|背景|保存|路径|文件名|行号|缩放|状态栏|菜单|快捷键|版本|日期|时间|编码|换行|设置|搜索|替换|窗口(?:是否|有没有)?(?:标题|大小|位置|坐标|尺寸|分辨率|句柄|进程|置顶|最大化|最小化|激活|前台)|标题栏/
 const CHROME_TAB_STRICT_RE = /标签页|标签|tab/i
 const CHROME_NEXT_TAB_RE = /(?:下一个|下个|后一个|切换到下一|切到下一|next)/i
 const CHROME_RELOAD_RE = /(?:刷新|重新加载|重新载入|reload)/i
