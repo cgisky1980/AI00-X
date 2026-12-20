@@ -35,9 +35,13 @@ export type DeclarativeCatalogApp = Pick<WindowCliAppInfo, 'id' | 'commands'> & 
 export type DeclarativeVerifierId = 'teacher-read-contract' | 'pre-post-state-changed' | 'composite-steps'
 
 export const DECLARATIVE_COMPOSITION_MAX_STEPS = 4
+/** 验证器语义版本（方案 §2.1）：安装/登记时绑定到契约与步骤；验证器谓词语义升级后旧版本契约不再直接执行。 */
+export const DECLARATIVE_VERIFIER_VERSION = 'verifier-v1' as const
 
 export interface DeclarativeVerifierSpec {
   id: DeclarativeVerifierId
+  /** 绑定时的验证器版本；旧数据缺省保持兼容，存在且与当前版本不一致视为过期。 */
+  version?: string
   /** 需要匹配首行「」会话名的规范聊天名（带 chat 参数的命令）。 */
   canonicalChat?: string
 }
@@ -556,6 +560,7 @@ export function compileDeclarativeSkillFromLesson(
       risk,
       verifier: {
         id: verifierId,
+        version: DECLARATIVE_VERIFIER_VERSION,
         ...(verifierId === 'teacher-read-contract' && hasChatArg && canonicalChat ? { canonicalChat } : {}),
       },
       ...(slotInference ? { slots: slotInference.slots, slotTemplate: slotInference.slotTemplate } : {}),
@@ -649,15 +654,28 @@ export function isCompositeDeclarativeSkill(skill: Pick<DeclarativeSkill, 'steps
   return Array.isArray(skill.steps) && skill.steps.length >= 2
 }
 
+/** 契约绑定的验证器版本是否过期（方案 §2.1）：存在版本号且与当前验证器版本不一致视为过期；旧数据缺版本保持兼容。 */
+export function isDeclarativeVerifierStale(
+  skill: Pick<DeclarativeSkill, 'verifier' | 'steps'>,
+): boolean {
+  const verifiers = [skill.verifier, ...(skill.steps ?? []).map(step => step.verifier)]
+  return verifiers.some(verifier =>
+    typeof verifier?.version === 'string'
+    && Boolean(verifier.version.trim())
+    && verifier.version !== DECLARATIVE_VERIFIER_VERSION)
+}
+
 /**
  * 是否允许在 requireReady 门禁下独立执行：ready 始终允许；
  * 迁移副本没有本地教师卡，允许 shadow 阶段在目标应用试探执行（仍走审批与独立前后观测验证）；
  * 组合技能来自已验收的多步示范，也允许 shadow 阶段逐步核验执行；连续通过后晋级 ready，失败进入 paused 后不再放行。
+ * 验证器版本过期的契约（含任一步骤）不再放行，交回重新教学/同步重建。
  */
 export function isDeclarativeExecutable(
-  skill: Pick<DeclarativeSkill, 'stage' | 'origin' | 'steps'>,
+  skill: Pick<DeclarativeSkill, 'stage' | 'origin' | 'steps' | 'verifier'>,
   options: { requireReady?: boolean } = {},
 ): boolean {
+  if (isDeclarativeVerifierStale(skill)) return false
   if (!options.requireReady) return true
   if (skill.stage === 'ready') return true
   if (skill.stage !== 'shadow') return false
@@ -907,14 +925,15 @@ export function transferDeclarativeSkillToApp(
       command: step.command,
       args: { ...step.args },
       risk: step.risk,
-      verifier: { ...step.verifier },
+      // 迁移副本在目标应用重新绑定当前验证器版本（不沿用源契约可能残留的旧版本号）。
+      verifier: { ...step.verifier, version: DECLARATIVE_VERIFIER_VERSION },
     }))
     return {
       skill: {
         ...base,
         args: {},
         risk: aggregateDeclarativeRisk(steps.map(step => step.risk)),
-        verifier: { id: 'composite-steps' },
+        verifier: { id: 'composite-steps', version: DECLARATIVE_VERIFIER_VERSION },
         steps,
         ...slotLayer,
       },
@@ -925,7 +944,7 @@ export function transferDeclarativeSkillToApp(
       ...base,
       args: { ...source.args },
       risk: source.risk,
-      verifier: { ...source.verifier },
+      verifier: { ...source.verifier, version: DECLARATIVE_VERIFIER_VERSION },
       ...slotLayer,
     },
   }
@@ -938,7 +957,9 @@ export function findTransferSource(
   skills: readonly DeclarativeSkill[],
 ): DeclarativeSkill | undefined {
   const matched = skills.filter(skill =>
-    !transferRejection(skill, targetApp) && matchesDeclarativeSkill(instruction, skill))
+    !isDeclarativeVerifierStale(skill)
+    && !transferRejection(skill, targetApp)
+    && matchesDeclarativeSkill(instruction, skill))
   return matched.length === 1 ? matched[0] : undefined
 }
 
@@ -951,6 +972,7 @@ export function registerTransferredDeclarativeSkill(
   targetApp: DeclarativeCatalogApp,
   now = Date.now(),
 ): DeclarativeSkill | undefined {
+  if (isDeclarativeVerifierStale(source)) return undefined
   const skills = readDeclarativeSkills()
   const targetVersion = typeof targetApp.version === 'number' ? targetApp.version : undefined
   const existing = skills.find(skill =>
@@ -1298,7 +1320,10 @@ export function compileDeclarativeCompositionFromSteps(
       command,
       args,
       risk: stepRisk,
-      verifier: { id: stepRisk === 'read' ? 'teacher-read-contract' : 'pre-post-state-changed' },
+      verifier: {
+        id: stepRisk === 'read' ? 'teacher-read-contract' : 'pre-post-state-changed',
+        version: DECLARATIVE_VERIFIER_VERSION,
+      },
     })
   }
   const risk = aggregateDeclarativeRisk(steps.map(step => step.risk))
@@ -1316,7 +1341,7 @@ export function compileDeclarativeCompositionFromSteps(
       command: steps.map(step => step.command).join('+'),
       args: {},
       risk,
-      verifier: { id: 'composite-steps' },
+      verifier: { id: 'composite-steps', version: DECLARATIVE_VERIFIER_VERSION },
       steps,
       ...(slotInference ? { slots: slotInference.slots, slotTemplate: slotInference.slotTemplate } : {}),
       keywords,

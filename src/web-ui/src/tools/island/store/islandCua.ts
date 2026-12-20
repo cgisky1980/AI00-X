@@ -59,7 +59,7 @@ import {
 } from './islandCuaSupervisor'
 import {
   bindDeclarativeCompositionSlots, bindDeclarativeSlots, blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable,
-  isDeclarativeVersionStale, isParameterizedDeclarativeSkill, matchesDeclarativeSkill,
+  isDeclarativeVerifierStale, isDeclarativeVersionStale, isParameterizedDeclarativeSkill, matchesDeclarativeSkill,
   predictDeclarativeComposition, predictDeclarativeSkill, readDeclarativeSkills,
   recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome, registerDeclarativeCompositionFromSteps,
   registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill, removeDeclarativeSkillsForSourceLessons,
@@ -1783,7 +1783,9 @@ export function syncDeclarativeSkillsFromTeacherLessons(): number {
 /** 过滤与当前窗口 CLI 目录脚本版本不一致（已过期）的声明式契约：过期技能不直接执行，交回会话重新教学。 */
 function filterFreshDeclarativeSkills(skills: DeclarativeSkill[]): DeclarativeSkill[] {
   const versions = new Map(listWindowCliApps().map(app => [app.id, app.version]))
-  return skills.filter(skill => !isDeclarativeVersionStale(skill, versions.get(skill.appId)))
+  return skills.filter(skill =>
+    !isDeclarativeVersionStale(skill, versions.get(skill.appId))
+    && !isDeclarativeVerifierStale(skill))
 }
 
 /** 诊断页读取：只展示与当前窗口 CLI 脚本版本一致（未过期）的声明式契约，避免过期条目虚增能力统计。 */

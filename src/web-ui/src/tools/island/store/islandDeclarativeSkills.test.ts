@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DECLARATIVE_VERIFIER_VERSION,
   applyDeclarativeOutcome,
   bindDeclarativeCompositionSlots,
   bindDeclarativeSlots,
@@ -10,6 +11,7 @@ import {
   findTransferSource,
   isCompositeDeclarativeSkill,
   isDeclarativeExecutable,
+  isDeclarativeVerifierStale,
   isDeclarativeVersionStale,
   isParameterizedDeclarativeSkill,
   isTransferableDeclarativeSkill,
@@ -246,7 +248,11 @@ describe('声明式技能契约：从教师卡自动编译', () => {
       { ...lesson, command: 'chat-inspect', args: { chat: '工作群' }, canonicalChat: '工作群' },
       app,
     )
-    expect(withChat.skill?.verifier).toEqual({ id: 'teacher-read-contract', canonicalChat: '工作群' })
+    expect(withChat.skill?.verifier).toEqual({
+      id: 'teacher-read-contract',
+      version: DECLARATIVE_VERIFIER_VERSION,
+      canonicalChat: '工作群',
+    })
   })
 })
 
@@ -577,8 +583,8 @@ describe('声明式技能多步骤组合', () => {
       createdAt: 1000,
     })
     expect(skill?.steps).toEqual([
-      { command: 'new-tab', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed' } },
-      { command: 'reload', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed' } },
+      { command: 'new-tab', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed', version: DECLARATIVE_VERIFIER_VERSION } },
+      { command: 'reload', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed', version: DECLARATIVE_VERIFIER_VERSION } },
     ])
     expect(skill?.id).toMatch(/^declarative:composite:chrome:[0-9a-f]{8}$/)
     expect(isCompositeDeclarativeSkill(skill!)).toBe(true)
@@ -1216,8 +1222,8 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
     // 绑定后只读步骤参数按本轮指令替换，写步骤参数保持示范静态值。
     const binding = bindDeclarativeCompositionSlots(ready, '请帮我打开开关并抓取最近5条条目！')
     expect(binding?.steps).toEqual([
-      { command: 'toggle', args: { name: '飞行模式' }, risk: 'write', verifier: { id: 'pre-post-state-changed' } },
-      { command: 'recent-items', args: { limit: 5 }, risk: 'read', verifier: { id: 'teacher-read-contract' } },
+      { command: 'toggle', args: { name: '飞行模式' }, risk: 'write', verifier: { id: 'pre-post-state-changed', version: DECLARATIVE_VERIFIER_VERSION } },
+      { command: 'recent-items', args: { limit: 5 }, risk: 'read', verifier: { id: 'teacher-read-contract', version: DECLARATIVE_VERIFIER_VERSION } },
     ])
     expect(bindDeclarativeCompositionSlots(ready, '打开开关并抓取最近条条目')).toBeUndefined()
     // 组合迁移保留只读槽位与模板：目标应用换参数指令按新值绑定，写步骤仍保持静态。
@@ -1272,7 +1278,11 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
       args: { chat: '工作群', limit: 8 },
       values: { limit: 8 },
     })
-    expect(chat.verifier).toEqual({ id: 'teacher-read-contract', canonicalChat: '工作群' })
+    expect(chat.verifier).toEqual({
+      id: 'teacher-read-contract',
+      version: DECLARATIVE_VERIFIER_VERSION,
+      canonicalChat: '工作群',
+    })
   })
 
   it('产出任务归因：单步/组合/迁移继承 sourceTaskId，撤销样本可按任务与来源课程移除派生契约', () => {
@@ -1530,5 +1540,54 @@ describe('声明式技能同步合并保留观测字段', () => {
       if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
       else (globalThis as { localStorage?: unknown }).localStorage = previous
     }
+  })
+
+  it('验证器版本绑定：编译写入当前版本，过期验证器契约不可执行且不能作为迁移源', () => {
+    const compiled = compileDeclarativeSkillFromLesson(lesson, app, 1000).skill as DeclarativeSkill
+    expect(compiled.verifier).toMatchObject({ id: 'teacher-read-contract', version: DECLARATIVE_VERIFIER_VERSION })
+    expect(isDeclarativeVerifierStale(compiled)).toBe(false)
+    // 未达门槛的 shadow 单步仍不可执行
+    expect(isDeclarativeExecutable(compiled, { requireReady: true })).toBe(false)
+    const ready = { ...compiled, stage: 'ready' as const, runs: 2, independentPass: 2, independentFail: 0, consecutivePass: 2 }
+    expect(isDeclarativeExecutable(ready, { requireReady: true })).toBe(true)
+    // 顶层验证器版本过期 → 即使 ready 也不可执行
+    const staleTop = { ...ready, verifier: { ...ready.verifier, version: 'verifier-v0' } }
+    expect(isDeclarativeVerifierStale(staleTop)).toBe(true)
+    expect(isDeclarativeExecutable(staleTop, { requireReady: true })).toBe(false)
+    expect(isDeclarativeExecutable(staleTop)).toBe(false)
+    // 组合任一步骤验证器版本过期 → 整体过期不可执行
+    const compApp = {
+      id: 'combo-app',
+      commands: [
+        { name: 'read-a', risk: 'read' as const, usage: 'read-a', description: '读' },
+        { name: 'write-b', risk: 'write' as const, usage: 'write-b', description: '写' },
+      ],
+    }
+    const comp = compileDeclarativeCompositionFromSteps({
+      appId: 'combo-app',
+      instruction: '先读取再写入',
+      sourceLessonId: 'c1',
+      steps: [{ command: 'read-a' }, { command: 'write-b' }],
+    }, compApp, 100).skill as DeclarativeSkill
+    expect(comp.verifier).toMatchObject({ id: 'composite-steps', version: DECLARATIVE_VERIFIER_VERSION })
+    expect(comp.steps?.every(step => step.verifier.version === DECLARATIVE_VERIFIER_VERSION)).toBe(true)
+    expect(isDeclarativeVerifierStale(comp)).toBe(false)
+    const staleStep = {
+      ...comp,
+      steps: (comp.steps ?? []).map((step, index) =>
+        index === 1 ? { ...step, verifier: { ...step.verifier, version: 'verifier-v0' } } : step),
+    }
+    expect(isDeclarativeVerifierStale(staleStep)).toBe(true)
+    expect(isDeclarativeExecutable(staleStep, { requireReady: true })).toBe(false)
+    // 缺版本旧数据保持兼容（不静默作废存量契约）
+    const legacy = { ...ready, verifier: { id: 'teacher-read-contract' as const } }
+    expect(isDeclarativeVerifierStale(legacy)).toBe(false)
+    expect(isDeclarativeExecutable(legacy, { requireReady: true })).toBe(true)
+    // 过期验证器源不参与跨应用迁移
+    const targetApp = {
+      id: 'other-app',
+      commands: [{ name: 'inspect', risk: 'read' as const, usage: 'inspect (query)', description: '读' }],
+    }
+    expect(findTransferSource('设置窗口里都有哪些项目', targetApp, [staleTop])).toBeUndefined()
   })
 })
