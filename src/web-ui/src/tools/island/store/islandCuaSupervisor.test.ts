@@ -219,11 +219,11 @@ describe('产品内自我优化监督器', () => {
         evidenceGap: false,
       },
     }).state
-    const chrome = actionableTeachingGaps(state, 'chrome')
+    const chrome = actionableTeachingGaps(state, 'chrome', 3, 100)
     expect(chrome).toHaveLength(1)
     expect(chrome[0]).toMatchObject({ action: 'read', failureStage: 'tool-error', reason: 'timeout', count: 2 })
-    expect(actionableTeachingGaps(state, 'notepad')[0].reason).toBe('not-found')
-    expect(actionableTeachingGaps(state).some(gap => gap.reason === 'approval-rejected' || gap.action === 'skill')).toBe(false)
+    expect(actionableTeachingGaps(state, 'notepad', 3, 100)[0].reason).toBe('not-found')
+    expect(actionableTeachingGaps(state, undefined, 3, 100).some(gap => gap.reason === 'approval-rejected' || gap.action === 'skill')).toBe(false)
   })
 
   it('同一缺口两次修补尝试后暂停自动教学 24h，到期恢复', () => {
@@ -373,6 +373,32 @@ describe('产品内自我优化监督器', () => {
     })
     expect(Object.keys(state.teaching)).toEqual([])
     expect(actionableTeachingGaps(state)).toEqual([])
+  })
+
+  it('教学缺口按近 30 天窗口聚合：过期不排队，同缺口再失败重新计数', () => {
+    const DAY = 24 * 60 * 60_000
+    let state: SupervisorState | undefined
+    const fail = (at: number) => {
+      state = applySupervisorRun(state, {
+        outcome: 'turn-error',
+        failureStage: 'tool-error',
+        reason: 'timeout',
+        appId: 'chrome',
+        action: 'read',
+        at,
+      }).state
+    }
+    fail(1)
+    fail(2)
+    const gapKey = actionableTeachingGaps(state, 'chrome', 3, 10)[0].key
+    state = noteTeachingAttempt(state!, gapKey, 20)
+    // 超过 30 天后旧缺口不再进入教学队列。
+    expect(actionableTeachingGaps(state, 'chrome', 3, 2 + 30 * DAY + 1)).toEqual([])
+    // 同缺口在新窗口再次失败：计数与修补预算按新窗口从 1 重新开始。
+    fail(2 + 30 * DAY + 5)
+    expect(state.teaching[gapKey]).toMatchObject({ count: 1 })
+    expect(state.teaching[gapKey].attempts).toBeUndefined()
+    expect(actionableTeachingGaps(state, 'chrome', 3, 2 + 30 * DAY + 6)).toHaveLength(1)
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

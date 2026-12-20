@@ -160,6 +160,8 @@ export function createSupervisorState(): SupervisorState {
 const MAX_TEACHING_GAPS = 40
 const URGENT_GAP_COUNT = 3
 const MAX_REPAIR_RECORDS = 20
+/** 教学缺口按近 30 天窗口聚合（方案 §4.1）：超出窗口的旧事件不累计、不排队。 */
+const TEACHING_WINDOW_MS = 30 * 24 * 60 * 60_000
 
 /** 把错误文案归一为稳定原因码（便于跨轮聚合教学缺口，不保存原文）。 */
 export function normalizeGapReason(reason: string | undefined): string {
@@ -242,10 +244,13 @@ export function applySupervisorRun(
   const recordGap = (gap: Omit<TeachingGap, 'key' | 'count' | 'lastAt'>) => {
     const key = `${gap.appId}|${gap.action}|${gap.failureStage}|${gap.reason}`
     const previousGap = state.teaching[key]
-    const count = (previousGap?.count ?? 0) + 1
+    // 超出近 30 天窗口的旧缺口按新窗口重新计数（旧的修补预算/暂停状态不继承）。
+    const stale = Boolean(previousGap && input.at - previousGap.lastAt > TEACHING_WINDOW_MS)
+    const baseGap = stale ? undefined : previousGap
+    const count = (baseGap?.count ?? 0) + 1
     // 保留既有的修补预算/暂停状态/修补记录：后续失败不能把暂停或尝试次数冲掉。
     state.teaching[key] = {
-      ...previousGap,
+      ...baseGap,
       ...gap,
       key,
       count,
@@ -395,6 +400,7 @@ export function actionableTeachingGaps(
   if (!state) return []
   return Object.values(state.teaching ?? {})
     .filter(gap => gap.action !== 'skill' && gap.reason !== 'approval-rejected')
+    .filter(gap => now - gap.lastAt <= TEACHING_WINDOW_MS)
     .filter(gap => !gap.pausedUntil || gap.pausedUntil <= now)
     .filter(gap => !appId || gap.appId === appId)
     .sort((a, b) => b.count - a.count || b.lastAt - a.lastAt)
