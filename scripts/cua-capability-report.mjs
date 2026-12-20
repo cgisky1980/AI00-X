@@ -292,6 +292,94 @@ function summarizeSkills(rows, snapshot) {
   return { telemetryShadow, supervisorSkills }
 }
 
+function summarizeDriftGuard(supervisor, windowSize = 50) {
+  const entries = (supervisor?.recentRuns ?? []).filter(entry => entry
+    && typeof entry.version === 'string'
+    && entry.version.trim()
+    && entry.version !== 'unknown')
+  if (entries.length < windowSize * 2) {
+    const activeVersion = entries.length ? entries[entries.length - 1].version : null
+    let activeStart = entries.length
+    while (activeStart > 0 && entries[activeStart - 1].version === activeVersion) activeStart -= 1
+    return {
+      status: 'insufficient',
+      activeVersion,
+      previousVersion: null,
+      activeRuns: entries.length - activeStart,
+      triggers: [],
+    }
+  }
+  const activeVersion = entries[entries.length - 1].version
+  let activeStart = entries.length
+  while (activeStart > 0 && entries[activeStart - 1].version === activeVersion) activeStart -= 1
+  const activeEntries = entries.slice(activeStart)
+  const previousVersion = activeStart > 0 ? entries[activeStart - 1].version : null
+  let previousStart = activeStart
+  while (previousStart > 0 && entries[previousStart - 1].version === previousVersion) previousStart -= 1
+  const previousEntries = previousVersion ? entries.slice(previousStart, activeStart) : []
+  if (!previousVersion || activeEntries.length < windowSize * 2 || previousEntries.length < windowSize) {
+    return {
+      status: 'insufficient',
+      activeVersion,
+      previousVersion,
+      activeRuns: activeEntries.length,
+      previousRuns: previousEntries.length,
+      triggers: [],
+    }
+  }
+  const latencySamples = list => list
+    .map(entry => entry.activeMs ?? entry.wallMs)
+    .filter(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)
+  const baselineEntries = previousEntries.slice(-windowSize)
+  const baselineRate = baselineEntries.filter(entry => entry.verified).length / windowSize
+  const baselineP95 = nearestRankPercentile(latencySamples(baselineEntries), 0.95)
+  const buildWindow = list => {
+    const rate = list.filter(entry => entry.verified).length / windowSize
+    const p95 = nearestRankPercentile(latencySamples(list), 0.95)
+    const successDrop = baselineRate - rate
+    const p95Growth = p95 !== null && baselineP95 !== null && baselineP95 > 0 ? (p95 - baselineP95) / baselineP95 : null
+    return { successDrop, p95Growth, degraded: successDrop > 0.02 + 1e-9 || (p95Growth !== null && p95Growth > 0.1 + 1e-9) }
+  }
+  const windows = [buildWindow(activeEntries.slice(-windowSize * 2, -windowSize)), buildWindow(activeEntries.slice(-windowSize))]
+  const triggers = []
+  if (windows.some(window => window.successDrop > 0.02 + 1e-9)) triggers.push('success-drop')
+  if (windows.some(window => window.p95Growth !== null && window.p95Growth > 0.1 + 1e-9)) triggers.push('p95-growth')
+  return {
+    status: windows.every(window => window.degraded) ? 'rollback-recommended' : 'ok',
+    activeVersion,
+    previousVersion,
+    activeRuns: activeEntries.length,
+    previousRuns: previousEntries.length,
+    triggers,
+  }
+}
+
+function summarizeSkillLifecycle(snapshot, supervisor) {
+  const declarative = Array.isArray(snapshot?.declarative?.skills) ? snapshot.declarative.skills : []
+  const declStages = { shadow: 0, ready: 0, paused: 0 }
+  let transfer = 0
+  let verifierStale = 0
+  for (const skill of declarative) {
+    if (declStages[skill.stage] !== undefined) declStages[skill.stage] += 1
+    if (skill.origin === 'transfer') transfer += 1
+    const versions = [skill.verifier, ...(skill.steps ?? []).map(step => step.verifier)]
+    if (versions.some(verifier => typeof verifier?.version === 'string' && verifier.version !== 'verifier-v1')) verifierStale += 1
+  }
+  const deterministic = supervisor?.skills ?? {}
+  const detStages = { shadow: 0, ready: 0, paused: 0 }
+  const readyIds = []
+  for (const skill of Object.values(deterministic)) {
+    if (detStages[skill.stage] !== undefined) detStages[skill.stage] += 1
+    if (skill.stage === 'ready') readyIds.push(`${skill.skillId}@${skill.skillVersion}`)
+  }
+  const lessons = Array.isArray(snapshot?.teacherLessons?.lessons) ? snapshot.teacherLessons.lessons : []
+  return {
+    declarative: { total: declarative.length, stages: declStages, transfer, verifierStale },
+    deterministic: { total: Object.keys(deterministic).length, stages: detStages, readyIds },
+    teacherLessons: { total: lessons.length },
+  }
+}
+
 function formatSupervisorWindow(supervisor, snapshot) {
   if (!supervisor?.totals) return ['- 产品内监督器状态不可用（未连接客户端且未提供 --snapshot-dir）。']
   const totals = supervisor.totals
@@ -391,7 +479,24 @@ lines.push('## 二、产品内监督器当前窗口（与全量遥测口径分�
 lines.push('')
 lines.push(...formatSupervisorWindow(supervisor, snapshot))
 lines.push('')
-lines.push('## 三、训练与发布状态')
+lines.push('## 三、技能生命周期与版本回退观察（冻结观察期重点信号）')
+lines.push('')
+const lifecycle = summarizeSkillLifecycle(snapshot, supervisor)
+const driftGuard = summarizeDriftGuard(supervisor)
+const rollbackGuard = supervisor?.rollbackGuard ?? null
+const autoInstallFrozen = Boolean(supervisor?.autoInstallFrozen?.version)
+lines.push(`- 声明式契约：共 ${lifecycle.declarative.total} 条（ready ${lifecycle.declarative.stages.ready} / shadow ${lifecycle.declarative.stages.shadow} / paused ${lifecycle.declarative.stages.paused}）；迁移副本 ${lifecycle.declarative.transfer}；验证器版本过期 ${lifecycle.declarative.verifierStale}`)
+lines.push(`- 确定性影子技能：共 ${lifecycle.deterministic.total} 个（ready ${lifecycle.deterministic.stages.ready} / shadow ${lifecycle.deterministic.stages.shadow} / paused ${lifecycle.deterministic.stages.paused}）${lifecycle.deterministic.readyIds.length ? `；已就绪：${lifecycle.deterministic.readyIds.join(', ')}` : ''}`)
+lines.push(`- 教师示范卡：共 ${lifecycle.teacherLessons.total} 条（遥测首次后续复用 ${reuse.teacher.success}/${reuse.teacher.observed}，无后续观测 ${reuse.teacher.noFollowup}）`)
+lines.push(`- 版本漂移守护：${driftGuard.status}${driftGuard.activeVersion ? `（活动 ${driftGuard.activeVersion} / 基线 ${driftGuard.previousVersion ?? '—'}；活动 ${driftGuard.activeRuns} 条）` : ''}${driftGuard.triggers?.length ? `；触发 ${driftGuard.triggers.join('/')}` : ''}`)
+lines.push(`- 最近自动回退：${rollbackGuard ? `${rollbackGuard.version} → ${rollbackGuard.toVersion ?? '—'}（${rollbackGuard.status}，${rollbackGuard.at}）` : '无记录'}；自动晋级冻结：${autoInstallFrozen ? `是（起因 ${supervisor.autoInstallFrozen.version}）` : '否'}`)
+const versionRows = Object.entries(supervisor?.totals?.versions ?? {})
+  .sort((a, b) => (b[1]?.runs ?? 0) - (a[1]?.runs ?? 0))
+  .slice(0, 4)
+  .map(([version, counts]) => `${version} ${counts.verified ?? 0}/${counts.runs ?? 0}`)
+if (versionRows.length) lines.push(`- 监督器窗口按版本（通过/运行）：${versionRows.join('；')}`)
+lines.push('')
+lines.push('## 四、训练与发布状态')
 lines.push('')
 lines.push('- 训练池/发布状态请结合诊断页 JEV 区块（生效版本、真实留出评估、动作分层、应用隔离探针、最近安装阻断原因、训练池样本数与上次跳过原因）。')
 lines.push('- 本报表只读遥测与产品状态，不修改任何技能、版本或审批策略。')
