@@ -84,8 +84,23 @@ export interface EvidenceSupervisorTotals {
   warm: WarmSessionTotals
   /** 按冷暖会话拆分（方案 §7「按应用、动作、版本及冷暖拆分」）：预热会话采用 vs 冷启动。 */
   temperature: { warm: TemperatureBucket; cold: TemperatureBucket }
+  /** 同任务重试次数（方案 §7「同任务重试不扩充分母」：重试不计入 runs，只在此单列）。 */
+  retries: number
   lastRunAt: number
 }
+
+/** 目标级去重账本条目：同一 taskId 的重试不扩充分母，只补齐首次未达成的标志。 */
+export interface SupervisorTaskLedgerEntry {
+  verified: boolean
+  remote: boolean
+  zeroGeneration: boolean
+  localIndependent: boolean
+  phases: Array<'explore' | 'repair' | 'verify'>
+  at: number
+}
+
+/** 任务去重账本上界（仅保留最近 500 个目标，避免监督器存储无界增长）。 */
+export const SUPERVISOR_TASK_LEDGER_MAX = 500
 
 export interface TemperatureBucket {
   runs: number
@@ -145,6 +160,8 @@ export interface SupervisorState {
   version: 1
   skills: Record<string, SkillSupervisorState>
   totals: EvidenceSupervisorTotals
+  /** 目标级去重账本（不进入遥测摘要，避免泄露任务 ID）；旧状态缺省为空。 */
+  tasks?: Record<string, SupervisorTaskLedgerEntry>
   /** P2 失败驱动教学队列：按 应用|动作|失败阶段|原因码 聚合（不存用户文本）。 */
   teaching: Record<string, TeachingGap>
   /** 修补结果审计：按时间保留最近若干次脚本自优化结果（跨版本，只含计数/版本/结果码）。 */
@@ -274,6 +291,7 @@ export function createSupervisorState(): SupervisorState {
   return {
     version: SUPERVISOR_VERSION,
     skills: {},
+    tasks: {},
     totals: {
       runs: 0,
       verified: 0,
@@ -300,6 +318,7 @@ export function createSupervisorState(): SupervisorState {
         warm: { runs: 0, verified: 0, zeroGeneration: 0, localIndependent: 0, remoteInterventions: 0 },
         cold: { runs: 0, verified: 0, zeroGeneration: 0, localIndependent: 0, remoteInterventions: 0 },
       },
+      retries: 0,
       lastRunAt: 0,
     },
     teaching: {},
@@ -362,6 +381,7 @@ export function applySupervisorRun(
   const state: SupervisorState = {
     version: SUPERVISOR_VERSION,
     skills: { ...base.skills },
+    tasks: { ...(base.tasks ?? {}) },
     totals: {
       ...base.totals,
       evidenceKinds: { ...base.totals.evidenceKinds },
@@ -432,43 +452,72 @@ export function applySupervisorRun(
         warm: { ...(base.totals.temperature?.warm ?? { runs: 0, verified: 0, zeroGeneration: 0, localIndependent: 0, remoteInterventions: 0 }) },
         cold: { ...(base.totals.temperature?.cold ?? { runs: 0, verified: 0, zeroGeneration: 0, localIndependent: 0, remoteInterventions: 0 }) },
       },
+      retries: base.totals.retries ?? 0,
     },
     teaching: { ...(base.teaching ?? {}) },
     repairs: [...(base.repairs ?? [])],
     updatedAt: input.at,
   }
-  state.totals.runs += 1
-  if (input.outcome === 'verified') state.totals.verified += 1
-  if (input.eligibleForTraining) state.totals.eligibleForTraining += 1
-  if (input.zeroGeneration && input.outcome === 'verified') state.totals.zeroGeneration += 1
-  if (input.localIndependent && input.outcome === 'verified') state.totals.localIndependent += 1
-  if (input.remoteInvoked) state.totals.remoteInterventions += 1
-  {
-    const phases = input.remotePhases?.length
-      ? input.remotePhases
-      : input.remoteInvoked ? ['explore' as const] : []
-    for (const phase of new Set(phases)) {
-      if (phase === 'explore' || phase === 'repair' || phase === 'verify') state.totals.remotePhases[phase] += 1
+  // 方案 §7「同任务重试不扩充分母」：同一 taskId 的重试只记 retries，不增加 runs；
+  // 首次未达成的成功/零生成/本地独立/远端/阶段标志在后续尝试补齐时各只计一次。
+  const ledgerTaskId = input.taskId?.trim()
+  const priorTask = ledgerTaskId ? state.tasks?.[ledgerTaskId] : undefined
+  const isRetry = Boolean(priorTask)
+  const newlyVerified = input.outcome === 'verified' && !priorTask?.verified
+  const newZeroGeneration = Boolean(input.zeroGeneration && input.outcome === 'verified' && !priorTask?.zeroGeneration)
+  const newLocalIndependent = Boolean(input.localIndependent && input.outcome === 'verified' && !priorTask?.localIndependent)
+  const newRemoteInvoked = Boolean(input.remoteInvoked && !priorTask?.remote)
+  const phases: Array<'explore' | 'repair' | 'verify'> = input.remotePhases?.length
+    ? [...new Set(input.remotePhases)]
+    : input.remoteInvoked ? ['explore'] : []
+  const priorPhases = priorTask?.phases ?? []
+  const newPhases = phases.filter(phase => !priorPhases.includes(phase))
+  if (ledgerTaskId) {
+    if (!state.tasks) state.tasks = {}
+    state.tasks[ledgerTaskId] = {
+      verified: Boolean(priorTask?.verified || input.outcome === 'verified'),
+      remote: Boolean(priorTask?.remote || input.remoteInvoked),
+      zeroGeneration: Boolean(priorTask?.zeroGeneration || (input.zeroGeneration && input.outcome === 'verified')),
+      localIndependent: Boolean(priorTask?.localIndependent || (input.localIndependent && input.outcome === 'verified')),
+      phases: [...new Set([...priorPhases, ...newPhases])],
+      at: input.at,
     }
+    const entries = Object.entries(state.tasks)
+    if (entries.length > SUPERVISOR_TASK_LEDGER_MAX) {
+      const drop = entries
+        .sort((a, b) => a[1].at - b[1].at)
+        .slice(0, entries.length - SUPERVISOR_TASK_LEDGER_MAX)
+      for (const [key] of drop) delete state.tasks[key]
+    }
+  }
+  if (isRetry) state.totals.retries += 1
+  else state.totals.runs += 1
+  if (newlyVerified) state.totals.verified += 1
+  if (!isRetry && input.eligibleForTraining) state.totals.eligibleForTraining += 1
+  if (newZeroGeneration) state.totals.zeroGeneration += 1
+  if (newLocalIndependent) state.totals.localIndependent += 1
+  if (newRemoteInvoked) state.totals.remoteInterventions += 1
+  for (const phase of newPhases) {
+    if (phase === 'explore' || phase === 'repair' || phase === 'verify') state.totals.remotePhases[phase] += 1
   }
   bump(state.totals.outcomes, input.outcome?.trim() || 'unknown')
   if (input.infraFailure) state.totals.infraFailures += 1
   const versionKey = input.jevVersion?.trim() || 'unknown'
   const versionTotals = state.totals.versions[versionKey] ?? { runs: 0, verified: 0, eligibleForTraining: 0 }
-  versionTotals.runs += 1
-  if (input.outcome === 'verified') versionTotals.verified += 1
-  if (input.eligibleForTraining) versionTotals.eligibleForTraining += 1
+  if (!isRetry) versionTotals.runs += 1
+  if (newlyVerified) versionTotals.verified += 1
+  if (!isRetry && input.eligibleForTraining) versionTotals.eligibleForTraining += 1
   state.totals.versions[versionKey] = versionTotals
   const appKey = input.appId?.trim() || 'unknown'
   const appTotals = state.totals.apps[appKey] ?? { runs: 0, verified: 0, eligibleForTraining: 0 }
-  appTotals.runs += 1
-  if (input.outcome === 'verified') appTotals.verified += 1
-  if (input.eligibleForTraining) appTotals.eligibleForTraining += 1
+  if (!isRetry) appTotals.runs += 1
+  if (newlyVerified) appTotals.verified += 1
+  if (!isRetry && input.eligibleForTraining) appTotals.eligibleForTraining += 1
   state.totals.apps[appKey] = appTotals
   const actionKey = input.action?.trim() || 'unknown'
   const actionTotals = state.totals.actions[actionKey] ?? { runs: 0, verified: 0 }
-  actionTotals.runs += 1
-  if (input.outcome === 'verified') actionTotals.verified += 1
+  if (!isRetry) actionTotals.runs += 1
+  if (newlyVerified) actionTotals.verified += 1
   state.totals.actions[actionKey] = actionTotals
   if (input.prediction) {
     const stats = state.totals.predictions
@@ -505,11 +554,11 @@ export function applySupervisorRun(
   }
   {
     const bucket = input.warmSession ? state.totals.temperature.warm : state.totals.temperature.cold
-    bucket.runs += 1
-    if (input.outcome === 'verified') bucket.verified += 1
-    if (input.zeroGeneration && input.outcome === 'verified') bucket.zeroGeneration += 1
-    if (input.localIndependent && input.outcome === 'verified') bucket.localIndependent += 1
-    if (input.remoteInvoked) bucket.remoteInterventions += 1
+    if (!isRetry) bucket.runs += 1
+    if (newlyVerified) bucket.verified += 1
+    if (newZeroGeneration) bucket.zeroGeneration += 1
+    if (newLocalIndependent) bucket.localIndependent += 1
+    if (newRemoteInvoked) bucket.remoteInterventions += 1
   }
   if (input.teachingCost) {
     const cost = input.teachingCost
@@ -1392,6 +1441,30 @@ export function readSupervisorState(): SupervisorState | undefined {
       repair: remotePhases?.repair ?? 0,
       verify: remotePhases?.verify ?? 0,
     }
+    if (typeof parsed.totals.retries !== 'number' || !Number.isFinite(parsed.totals.retries)) parsed.totals.retries = 0
+    const rawTasks = parsed.tasks
+    const tasks: Record<string, SupervisorTaskLedgerEntry> = {}
+    if (rawTasks && typeof rawTasks === 'object' && !Array.isArray(rawTasks)) {
+      const entries = Object.entries(rawTasks as Record<string, Partial<SupervisorTaskLedgerEntry>>)
+        .filter(([key, value]) => Boolean(key) && Boolean(value) && typeof value === 'object')
+        .sort((a, b) => (a[1].at ?? 0) - (b[1].at ?? 0))
+        .slice(-SUPERVISOR_TASK_LEDGER_MAX)
+      for (const [key, value] of entries) {
+        const phases = Array.isArray(value.phases)
+          ? value.phases.filter((phase): phase is 'explore' | 'repair' | 'verify' =>
+              phase === 'explore' || phase === 'repair' || phase === 'verify')
+          : []
+        tasks[key] = {
+          verified: Boolean(value.verified),
+          remote: Boolean(value.remote),
+          zeroGeneration: Boolean(value.zeroGeneration),
+          localIndependent: Boolean(value.localIndependent),
+          phases: [...new Set(phases)],
+          at: typeof value.at === 'number' && Number.isFinite(value.at) ? value.at : 0,
+        }
+      }
+    }
+    parsed.tasks = tasks
     const predictions = parsed.totals.predictions
     parsed.totals.predictions = {
       predicted: predictions?.predicted ?? 0,

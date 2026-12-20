@@ -1477,6 +1477,83 @@ describe('产品内自我优化监督器', () => {
     expect(supervisorTelemetryPayload(last).temperature).toMatchObject({ cold: { runs: 3 }, warm: { runs: 2 } })
   })
 
+  it('同任务重试不扩充分母：同一 taskId 只计一次运行，重试补齐成功/远端/阶段标志且不重复计', () => {
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      state = applySupervisorRun(state, input).state
+    }
+    // 目标 1：本地首次失败（计入分母一次）。
+    run({
+      outcome: 'turn-error',
+      failureStage: 'tool-error',
+      appId: 'chrome',
+      action: 'control',
+      taskId: 'goal-1',
+      prediction: { outcome: 'unsupported', reason: 'not-predicted' },
+      at: 1,
+    })
+    // 同目标重试：远端接管成功 → 只记 retries，补齐成功/远端/修补+验收阶段。
+    run({
+      outcome: 'verified',
+      evidenceKind: 'remote-model-verify',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      appId: 'chrome',
+      action: 'control',
+      taskId: 'goal-1',
+      remoteInvoked: true,
+      remotePhases: ['repair', 'verify'],
+      at: 2,
+    })
+    // 同目标再次重试（已成功后）：不重复计成功与远端介入，仅补新阶段 explore。
+    run({
+      outcome: 'verified',
+      evidenceKind: 'remote-model-verify',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      appId: 'chrome',
+      action: 'control',
+      taskId: 'goal-1',
+      remoteInvoked: true,
+      remotePhases: ['explore', 'verify'],
+      at: 3,
+    })
+    // 目标 2：正常零生成直达成功。
+    run({
+      outcome: 'verified',
+      evidenceKind: 'teacher-contract-receipt',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      appId: 'chrome',
+      action: 'control',
+      taskId: 'goal-2',
+      zeroGeneration: true,
+      localIndependent: true,
+      at: 4,
+    })
+    expect(state!.totals.runs).toBe(2)
+    expect(state!.totals.retries).toBe(2)
+    expect(state!.totals.verified).toBe(2)
+    expect(state!.totals.remoteInterventions).toBe(1)
+    expect(state!.totals.zeroGeneration).toBe(1)
+    expect(state!.totals.localIndependent).toBe(1)
+    expect(state!.totals.remotePhases).toEqual({ explore: 1, repair: 1, verify: 1 })
+    expect(state!.totals.apps.chrome).toMatchObject({ runs: 2, verified: 2 })
+    expect(state!.totals.actions.control).toMatchObject({ runs: 2, verified: 2 })
+    expect(state!.totals.temperature.cold).toMatchObject({
+      runs: 2,
+      verified: 2,
+      zeroGeneration: 1,
+      localIndependent: 1,
+      remoteInterventions: 1,
+    })
+    const rates = summarizeSupervisorRates(state)
+    expect(rates.endToEndSuccess).toEqual({ numerator: 2, denominator: 2, rate: 1 })
+    expect(rates.remoteIntervention).toEqual({ numerator: 1, denominator: 2, rate: 0.5 })
+    // 目标级账本不进入遥测摘要（不泄露 taskId）。
+    expect(JSON.stringify(summarizeSupervisor(state!))).not.toContain('goal-1')
+  })
+
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
     const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
     expect(shouldEmitSupervisorTelemetry(first)).toBe(false)

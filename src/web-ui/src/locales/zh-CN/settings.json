@@ -275,7 +275,7 @@
       "description": "产品内监督器累计的证据、零生成直达与技能晋级状态（只读）。",
       "empty": "还没有界面操作监督记录",
       "runs": "运行与验证",
-      "runStats": "运行 {{runs}} · 验证通过 {{verified}} · 零生成 {{zeroGeneration}} · 本地独立 {{localIndependent}} · 远端介入 {{remoteInterventions}}",
+      "runStats": "运行 {{runs}} · 验证通过 {{verified}} · 零生成 {{zeroGeneration}} · 本地独立 {{localIndependent}} · 远端介入 {{remoteInterventions}} · 重试 {{retries}}",
       "metrics": "指标口径",
       "metricsStats": "端到端成功 {{success}} · 零生成 {{zero}} · 本地独立 {{local}} · 远端介入 {{remote}}",
       "temperature": "冷暖拆分",

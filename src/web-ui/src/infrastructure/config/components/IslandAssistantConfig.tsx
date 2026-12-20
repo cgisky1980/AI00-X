@@ -1320,6 +1320,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
                     zeroGeneration: supervisor.totals.zeroGeneration ?? 0,
                     localIndependent: supervisor.totals.localIndependent ?? 0,
                     remoteInterventions: supervisor.totals.remoteInterventions ?? 0,
+                    retries: supervisor.totals.retries ?? 0,
                   })}
                 </span>
               </ConfigPageRow>
