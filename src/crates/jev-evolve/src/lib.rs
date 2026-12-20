@@ -1360,6 +1360,14 @@ fn evaluate_real_split(
     let mut action_ok = 0usize;
     let mut task90 = 0usize;
     let mut task95 = 0usize;
+    struct AppAgg {
+        n: usize,
+        action_total: usize,
+        action_ok: usize,
+        task90: usize,
+        route_sum: f64,
+    }
+    let mut by_app: BTreeMap<String, AppAgg> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         let truth = row.action.as_deref().unwrap_or("");
         let mut action_correct: Option<bool> = None;
@@ -1384,6 +1392,33 @@ fn evaluate_real_split(
         }
         if confidences[index] >= 0.95 && ok {
             task95 += 1;
+        }
+        // 方案 §5.2 应用隔离评估：按应用分层报告留出集上的路由/动作/任务正确率（仅含带 app_id 的样本）。
+        if let Some(app_id) = row
+            .extra
+            .get("app_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|app| !app.is_empty())
+        {
+            let agg = by_app.entry(app_id.to_string()).or_insert(AppAgg {
+                n: 0,
+                action_total: 0,
+                action_ok: 0,
+                task90: 0,
+                route_sum: 0.0,
+            });
+            agg.n += 1;
+            agg.route_sum += confidences[index];
+            if let Some(correct) = action_correct {
+                agg.action_total += 1;
+                if correct {
+                    agg.action_ok += 1;
+                }
+            }
+            if confidences[index] >= 0.90 && ok {
+                agg.task90 += 1;
+            }
         }
     }
     let mut result = json!({
@@ -1425,6 +1460,29 @@ fn evaluate_real_split(
                 Value::Null
             },
         );
+    }
+    if !by_app.is_empty() {
+        let mut apps = Map::new();
+        for (app_id, agg) in by_app {
+            apps.insert(
+                app_id,
+                json!({
+                    "n": agg.n,
+                    "task_acc90": round_to(agg.task90 as f64 / agg.n as f64, 4),
+                    "action_n": agg.action_total,
+                    "action_acc": if agg.action_total > 0 {
+                        Some(round_to(agg.action_ok as f64 / agg.action_total as f64, 4))
+                    } else {
+                        None
+                    },
+                    "route_mean": round_to(agg.route_sum / agg.n as f64, 4),
+                }),
+            );
+        }
+        result
+            .as_object_mut()
+            .unwrap()
+            .insert("by_app".into(), Value::Object(apps));
     }
     Ok(Some(result))
 }
@@ -2140,6 +2198,16 @@ fn telemetry_examples(path: &Path) -> Vec<SampleRow> {
         } else {
             format!("telemetry-{}", rows.len() / 4)
         };
+        // 方案 §5.2 应用隔离/按应用评估：保留应用 id 供留出评估按应用分层（不存用户原文）。
+        let app_id = learn
+            .get("appId")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|app| !app.is_empty());
+        let mut extra = BTreeMap::new();
+        if let Some(app_id) = app_id {
+            extra.insert("app_id".into(), json!(app_id));
+        }
         rows.push(SampleRow {
             text: sample_text,
             route: Some("cua".into()),
@@ -2148,7 +2216,7 @@ fn telemetry_examples(path: &Path) -> Vec<SampleRow> {
             split: Some("train".into()),
             group: Some(group),
             source: Some("telemetry".into()),
-            extra: BTreeMap::new(),
+            extra,
         });
     }
     println!(
@@ -3707,6 +3775,9 @@ mod tests {
         let texts: Vec<String> = rows.iter().map(|row| row.text.clone()).collect();
         assert_eq!(texts, vec!["打开计算器并读当前值", "历史旧记录无审计字段"]);
         assert!(rows.iter().all(|row| row.route.as_deref() == Some("cua")));
+        // 方案 §5.2：遥测样本保留 app_id 供按应用分层评估。
+        assert_eq!(rows[0].extra.get("app_id"), Some(&json!("calc")));
+        assert_eq!(rows[1].extra.get("app_id"), Some(&json!("chrome")));
         fs::remove_file(&path).unwrap();
     }
 
