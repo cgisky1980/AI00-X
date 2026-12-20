@@ -882,6 +882,10 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '记事本里有多少字',
       '记事本一共几行',
       'Chrome窗口是否置顶',
+      'Chrome当前页面的网址是什么',
+      'Chrome地址栏里是什么',
+      'Chrome当前页面内容是什么',
+      'Chrome网页标题是什么',
     ]) {
       expect(isDirectLessonReadInstruction(instruction), instruction).toBe(false)
     }
