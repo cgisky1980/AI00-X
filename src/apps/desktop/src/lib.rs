@@ -585,6 +585,7 @@ pub async fn run() {
             window_cli_list_apps,
             island_telemetry::island_cua_telemetry,
             island_telemetry::island_cua_evolve,
+            island_telemetry::island_cua_rollback,
             browser_state::island_browser_state_bind,
             browser_state::island_browser_state_save,
             browser_state::island_browser_state_restore,

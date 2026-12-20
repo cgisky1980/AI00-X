@@ -153,3 +153,33 @@ pub async fn island_cua_evolve(
     .await
     .map_err(|error| format!("jev evolve task failed: {error}"))?
 }
+
+/// 产品内回滚：切回上一份摘要/契约校验通过的兼容 JEV 版本包，并立即热重载（无需重启进程）。
+#[tauri::command]
+pub async fn island_cua_rollback() -> Result<serde_json::Value, String> {
+    let models_root = crate::runtime::get_models_dir();
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let from_version = crate::jev::status().model_version;
+        match jev_evolve::rollback_previous(&models_root) {
+            Ok(rolled_back_to) => {
+                let (active_version, reload_errors) = crate::jev::reload_release();
+                log::info!(
+                    "[jev] rollback {:?} -> rolled_back_to={rolled_back_to:?} active={active_version:?}",
+                    from_version
+                );
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "elapsed_ms": started.elapsed().as_millis() as u64,
+                    "from_version": from_version,
+                    "rolled_back_to": rolled_back_to,
+                    "active_version": active_version,
+                    "reload_errors": reload_errors,
+                }))
+            }
+            Err(error) => Err(format!("jev rollback failed: {error}")),
+        }
+    })
+    .await
+    .map_err(|error| format!("jev rollback task failed: {error}"))?
+}
