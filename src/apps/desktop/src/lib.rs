@@ -576,6 +576,7 @@ pub async fn run() {
             island_direct_notepad_write,
             island_direct_notepad_append,
             island_direct_window_cli_read,
+            island_direct_window_cli_execute,
             island_summon::island_capture_region,
             island_summon::island_read_attachments,
             island_summon::island_read_image,

@@ -466,6 +466,92 @@ pub async fn island_direct_window_cli_read(
     .map_err(|error| format!("窗口 CLI 直连任务失败：{error}"))?
 }
 
+/// 窗口 CLI 写/控制命令直连：仅允许清单 risk=write/navigate 的已登记命令，
+/// 必须由前端先完成用户审批与目标窗口复核后调用；与只读直连共用独立 Node 运行器。
+#[tauri::command]
+pub async fn island_direct_window_cli_execute(
+    request: DirectWindowCliReadRequest,
+) -> Result<String, String> {
+    if request.app.trim().is_empty() || request.command.trim().is_empty() {
+        return Err("缺少窗口 CLI 应用或命令".to_string());
+    }
+    let (node, argv, window_cli_dir) = crate::dsh_manager::window_cli_direct_launch()
+        .ok_or_else(|| "窗口 CLI 写/控制直连运行器不可用".to_string())?;
+    let risk = window_cli_command_risk(&request.app, &request.command, &window_cli_dir);
+    if !matches!(risk.as_deref(), Some("write") | Some("navigate")) {
+        return Err(format!(
+            "写/控制直连仅允许 risk=write/navigate 的窗口 CLI 命令（{}:{} risk={}）",
+            request.app,
+            request.command,
+            risk.as_deref().unwrap_or("missing")
+        ));
+    }
+    let args = if request.args.is_null() {
+        serde_json::json!({})
+    } else {
+        request.args
+    };
+    let payload = serde_json::json!({
+        "app": request.app,
+        "command": request.command,
+        "args": args,
+        "pid": request.pid,
+        "window_id": request.window_id,
+    });
+    let dsh_home = crate::dsh_manager::dsh_home();
+    tokio::task::spawn_blocking(move || -> Result<String, String> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new(&node)
+            .args(&argv)
+            .env("DSH_HOME", &dsh_home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("启动窗口 CLI 直连运行器失败：{error}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(payload.to_string().as_bytes())
+                .map_err(|error| format!("写入窗口 CLI 直连请求失败：{error}"))?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|error| format!("等待窗口 CLI 直连结果失败：{error}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = stdout
+            .lines()
+            .rev()
+            .find(|item| !item.trim().is_empty())
+            .unwrap_or("");
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) else {
+            let out_preview: String = stdout.chars().take(160).collect();
+            let err_preview: String = stderr.chars().take(160).collect();
+            return Err(format!(
+                "窗口 CLI 直连无有效输出（status={}）：{out_preview} {err_preview}",
+                output.status
+            ));
+        };
+        if parsed.get("ok").and_then(|item| item.as_bool()) == Some(true) {
+            Ok(parsed
+                .get("text")
+                .and_then(|item| item.as_str())
+                .unwrap_or("")
+                .to_string())
+        } else {
+            Err(parsed
+                .get("error")
+                .and_then(|item| item.as_str())
+                .unwrap_or("窗口 CLI 直连执行失败")
+                .to_string())
+        }
+    })
+    .await
+    .map_err(|error| format!("窗口 CLI 直连任务失败：{error}"))?
+}
+
 /// 给没有绑定项目的岛内 CUA 会话准备一个独立工作目录。
 #[tauri::command]
 pub async fn island_cua_workspace(request_id: String) -> Result<String, String> {

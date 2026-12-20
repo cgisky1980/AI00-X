@@ -144,6 +144,7 @@ describe('声明式技能验证器与匹配', () => {
     })).toMatchObject({ status: 'unknown', reason: 'state-read-error' })
     expect(matchesDeclarativeSkill('把设置里的飞行模式打开', writeSkill)).toBe(true)
     expect(matchesDeclarativeSkill('记事本里写了什么', writeSkill)).toBe(false)
+    expect(matchesDeclarativeSkill('设置里的飞行模式打开了吗', writeSkill)).toBe(false)
   })
 
   it('关键词提取去除口语停用词并保留稳定二字/英文特征', () => {

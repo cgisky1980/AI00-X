@@ -89,6 +89,8 @@ export interface DeclarativeVerifyContext {
 
 const ERROR_HEADER_RE = /未找到|没有找到|找到多个|多个相近|不存在|失败|错误|异常|ambiguous|not found|error/i
 const PLACEHOLDER_RE = /<[^<>\r\n]{1,32}>/
+/** 明显只读问法：写/控制契约不得命中，防止只读提问触发写审批。 */
+const READ_QUESTION_RE = /[?？]|吗|呢|什么|哪些|哪里|哪个|是否|有没有|查看|看看|读取|显示|列出|为什么|怎么/
 
 const KEYWORD_STOP_PHRASES = /请帮我|帮我|麻烦|看一下|看看|查看|读取|告诉我|当前|现在|里面|里的|里都|有哪些|有什么|都有哪些|是什么|一下子|一下|内容|文字|文本/g
 
@@ -249,7 +251,8 @@ export function matchesDeclarativeSkill(instruction: string, skill: DeclarativeS
   if (!text) return false
   if (skill.risk === 'read') {
     if (!isDirectLessonReadInstruction(text)) return false
-  } else if (isKnowledgeQuestion(text)) {
+  } else if (isKnowledgeQuestion(text) || READ_QUESTION_RE.test(text)) {
+    // 写/控制契约只接受变更/控制指令，避免只读问句被写契约误匹配而弹出审批。
     return false
   }
   const grams = extractDeclarativeKeywords(text)

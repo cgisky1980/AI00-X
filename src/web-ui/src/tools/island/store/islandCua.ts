@@ -56,10 +56,11 @@ import {
   type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
-  predictDeclarativeSkill, readDeclarativeSkills, recordDeclarativeSkillOutcome, registerDeclarativeSkillFromLesson,
-  verifyDeclarativeSkillReceipt,
+  matchesDeclarativeSkill, predictDeclarativeSkill, readDeclarativeSkills, recordDeclarativeSkillOutcome,
+  registerDeclarativeSkillFromLesson, verifyDeclarativeSkillReceipt,
   type DeclarativeSkill,
 } from './islandDeclarativeSkills'
+import { decide } from './islandDecision'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
 export { calculateWorkflowTimeout, isCuaStopCommand } from './islandCuaPolicy'
@@ -4835,6 +4836,8 @@ interface DirectControlExecution {
   ok: boolean
   receipt: string
   reason: string
+  /** 声明式写/控制契约的前后独立观测，供验证器核验状态确有变化。 */
+  verifyContext?: { preState?: string; postState?: string }
 }
 
 interface DirectControlOptions {
@@ -4849,6 +4852,8 @@ interface DirectControlOptions {
   snapshot?: () => Promise<string>
   /** 状态变化时的差异描述（如「记事本当前文档内容」「计算器显示值」）。 */
   snapshotLabel?: string
+  /** 动作已执行且完成独立验收/未通过时的回调（声明式技能据此更新生命周期）。 */
+  onExecuted?: (verified: boolean) => void
 }
 
 const directApprovals = new Map<string, (outcome: DirectApprovalOutcome) => void>()
@@ -5478,7 +5483,7 @@ async function runDirectControlSkill(
     return false
   }
   const verdict = result.ok
-    ? skill.verify(result.receipt, { instruction: entry.instruction })
+    ? skill.verify(result.receipt, { instruction: entry.instruction, ...(result.verifyContext ?? {}) })
     : { status: 'unknown' as const, reason: result.reason }
   const verified = result.ok && verdict.status === 'pass'
   const trace = directSkillTrace({
@@ -5502,11 +5507,13 @@ async function runDirectControlSkill(
       hardFailure: false,
     }
     reportTelemetry(trace, 'verified')
+    options.onExecuted?.(true)
     const answer = options.answer(result.receipt)
     finishDirectSkill(ticketId, ticket, skill, elapsedMs, answer, `搞定，${answer}`)
     log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} ok elapsed=${elapsedMs}ms`)
     return true
   }
+  options.onExecuted?.(false)
   const reason = result.reason || `状态核验未通过（${verdict.reason ?? 'unknown'}）`
   trace.audit = {
     verificationAttempted: true,
@@ -5646,6 +5653,139 @@ async function tryDirectSkill(
       snapshotLabel: '记事本当前文档内容',
     })
   }
+  return false
+}
+
+/**
+ * 写/控制类声明式技能零生成直达：契约必须已晋级 ready，且命令风险由当前目录再次确认为 write/navigate。
+ * 仍走既有审批/目标复核/停止链路；执行前后用通用 inspect 原始树做独立状态观测，状态确有变化才验收通过；
+ * 失败时回写声明式生命周期（paused 待重教）并交回会话链路，不自动重复已执行的写操作。
+ */
+async function tryDeclarativeControlSkill(
+  ticketId: string,
+  ticket: Ticket,
+  entry: PreparedCua,
+  context: WindowContext,
+): Promise<boolean> {
+  try {
+    await syncWindowCliCatalogFromDisk()
+  } catch {
+    return false
+  }
+  const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
+  if (!cliApp) return false
+  const declarative = predictDeclarativeSkill(
+    entry.instruction,
+    cliApp.id,
+    readDeclarativeSkills().filter(skill => skill.risk !== 'read'),
+    { requireReady: true },
+  )
+  if (!declarative) return false
+  const spec = cliApp.commands.find(command => command.name === declarative.command)
+  if (!spec || spec.risk === 'read') return false
+  const dynamicSkill: DeterministicSkill = {
+    id: declarative.id,
+    version: declarative.version,
+    appId: cliApp.id,
+    adapter: 'declarative-window-cli-v1',
+    command: declarative.command,
+    risk: declarative.risk,
+    requires: ['window-cli-command', 'pre-post-state-observation'],
+    expected: 'pre-post-state-changed',
+    matches: instruction => matchesDeclarativeSkill(instruction, declarative),
+    verify: (receipt, verifyContext) => verifyDeclarativeSkillReceipt(declarative, receipt, {
+      preState: verifyContext?.preState,
+      postState: verifyContext?.postState,
+    }),
+  }
+  const prediction: SkillPrediction = {
+    skillId: declarative.id,
+    skillVersion: declarative.version,
+    command: declarative.command,
+    reason: 'declarative-ready-match',
+    confidence: 0.8,
+    abstain: false,
+    candidateIds: [declarative.id],
+    decision: decide({
+      instruction: entry.instruction,
+      ...(entry.jev?.action ? { actionHint: entry.jev.action } : {}),
+      ...(entry.jev?.args ? { argsHint: entry.jev.args } : {}),
+    }, []),
+  }
+  const pid = context.processId
+  const windowId = Number(context.windowId)
+  const inspectState = () => invoke<string>('island_direct_window_cli_read', {
+    request: {
+      app: cliApp.id,
+      command: 'inspect',
+      args: { full_output: true },
+      pid,
+      windowId,
+    },
+  })
+  const argSummary = Object.keys(declarative.args).length
+    ? clipTraceText(JSON.stringify(declarative.args), 160)
+    : '无参数'
+  const preview = `${cliApp.name || cliApp.id} · ${declarative.command}(${argSummary})`
+  const handled = await runDirectControlSkill(ticketId, ticket, entry, context, {
+    appId: cliApp.id,
+    prediction,
+    skill: dynamicSkill,
+  }, {
+    approvalReason: `将执行已学习的声明式操作：${preview}`,
+    label: '声明式技能',
+    failureLabel: '操作后界面状态已变化',
+    snapshot: inspectState,
+    snapshotLabel: '目标窗口界面状态',
+    execute: async () => {
+      let preState: string
+      try {
+        preState = await inspectState()
+      } catch (error) {
+        return {
+          acted: false,
+          ok: false,
+          receipt: '',
+          reason: clipTraceText(`前置状态读取失败：${String(error)}`, 120),
+        }
+      }
+      let receipt: string
+      try {
+        receipt = await invoke<string>('island_direct_window_cli_execute', {
+          request: {
+            app: cliApp.id,
+            command: declarative.command,
+            args: declarative.args,
+            pid,
+            windowId,
+          },
+        })
+      } catch (error) {
+        const postState = await inspectState().catch(() => undefined)
+        return {
+          acted: true,
+          ok: false,
+          receipt: '',
+          reason: clipTraceText(String(error), 120),
+          verifyContext: { preState, ...(postState ? { postState } : {}) },
+        }
+      }
+      const postState = await inspectState().catch(() => undefined)
+      return {
+        acted: true,
+        ok: true,
+        receipt,
+        reason: '',
+        verifyContext: { preState, ...(postState ? { postState } : {}) },
+      }
+    },
+    answer: receipt => {
+      const line = receipt.split(/\r?\n/).map(item => item.trim()).find(Boolean) ?? '操作已完成'
+      return `${line.slice(0, 200)}（已通过前后界面状态核验）`
+    },
+    onExecuted: verified => recordDeclarativeSkillOutcome(declarative.id, verified),
+  })
+  if (handled) return true
   return false
 }
 
@@ -5969,6 +6109,9 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
   if (!options.fallbackFromLocal && !options.takeover && !ticket.handoff) {
     if (await tryDirectSkill(ticketId, ticket, entry, context)) return
     // 直达失败/回退路径期间用户已停止：不得继续拉起会话链路复活任务。
+    if (stopped(ticketId)) return
+    // 已自动提取并晋级 ready 的写/控制声明式契约：审批 + 目标复核 + 前后界面状态独立核验后零生成执行。
+    if (await tryDeclarativeControlSkill(ticketId, ticket, entry, context)) return
     if (stopped(ticketId)) return
     // 已教学且本地复用成功过的只读教师卡：直接由独立 Node 运行器执行已保存 window_cli 只读命令。
     const directLesson = await tryDirectLessonRead(ticketId, ticket, entry, context)

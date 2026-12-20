@@ -24,6 +24,9 @@ export interface SkillVerifyContext {
   instruction: string
   /** 此前成功的 window_cli 观测回执（如写前 inspect），供追加等需要前后比对的验证器取证。 */
   observations?: string[]
+  /** 写/控制声明式契约的前后独立观测（通用 inspect 原始树）；缺省时对应验证器报 unknown。 */
+  preState?: string
+  postState?: string
 }
 
 export interface DeterministicSkill {
