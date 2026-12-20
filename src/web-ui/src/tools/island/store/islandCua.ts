@@ -5384,9 +5384,41 @@ function verifyTeacherLessonReadReceipt(
 }
 
 /**
+ * 教师脚本只读直达的用户答复：若回执同时通过对应确定性技能独立验证，按该技能的结构化口径作答
+ * （与原生命令直达/通用 inspect 摘要一致），否则沿用教师回执校验给出的摘要。
+ */
+function directLessonAnswer(
+  deterministicSkill: DeterministicSkill | undefined,
+  shadow: SkillShadowRecord | undefined,
+  receipt: string,
+  fallback: string,
+): string {
+  if (!deterministicSkill || shadow?.independentVerify !== 'pass') return fallback
+  if (deterministicSkill.id === CALCULATOR_READ_SKILL.id && shadow.extractedValue) {
+    return `计算器显示为 ${shadow.extractedValue}。`
+  }
+  if (deterministicSkill.id === CHROME_INSPECT_SKILL.id) {
+    const titles = [...receipt.matchAll(/^\s*-\s+(?:\[\d+\]\s+)?TabItem\s+"((?:[^"\\]|\\.)*)"/gm)]
+      .map(match => match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim())
+      .filter(Boolean)
+    if (titles.length) {
+      const listing = titles.slice(0, 8).map((title, index) => `${index + 1}. ${title}`).join('\n')
+      return `Chrome 当前打开了 ${titles.length} 个标签页：\n${listing}${titles.length > 8 ? `\n…还有 ${titles.length - 8} 个` : ''}`
+    }
+    const compact = /^(\d+) tabs: (.+)$/.exec(shadow.extractedValue ?? '')
+    if (compact) return `Chrome 当前打开了 ${compact[1]} 个标签页：${compact[2]}`
+  }
+  if (deterministicSkill.id === NOTEPAD_READ_SKILL.id) {
+    const content = (shadow.extractedValue ?? '').trim()
+    return content ? `记事本当前写的是：${content}` : '记事本当前是空的。'
+  }
+  return fallback
+}
+
+/**
  * 教师卡只读脚本零生成直达（用户里程碑第三阶段）：
- * 已完成远端教学且本地小模型成功复用过的只读教师卡（studentHits >= 1），在指令命中该教师卡时，
- * 由独立 Node 运行器直接执行已保存 window_cli 只读命令并做回执独立校验——不建生成会话、不调用模型。
+ * 已完成远端验收登记的只读教师卡在指令命中时，由独立 Node 运行器直接执行已保存 window_cli 只读命令
+ * 并做回执独立校验——不建生成会话、不调用模型（新教学课程下一次同类请求即可复用，无需先经本地模型）。
  * 返回 'handled' 已完成；'try-remote' 脚本执行/核验失败，本轮强制交远端重教（避免无示范盲试本地且不永久暂停课程）；
  * 'skip' 条件不满足或前置异常，走原路由流程（只读幂等）。
  */
@@ -5469,23 +5501,29 @@ async function tryDirectLessonRead(
       evidenceRef: receipt.slice(0, 120),
       hardFailure: false,
     }
-    if (deterministicSkill) {
-      trace.shadowSkill = evaluateSkillShadow({
-        instruction: entry.instruction,
-        appId: cliApp.id,
-        callLog: trace.callLog,
-        observations: trace.observations,
-        verified: true,
-        prediction: deterministicPrediction,
-      })
-    }
+    const shadow = deterministicSkill
+      ? evaluateSkillShadow({
+          instruction: entry.instruction,
+          appId: cliApp.id,
+          callLog: trace.callLog,
+          observations: trace.observations,
+          verified: true,
+          prediction: deterministicPrediction,
+        })
+      : undefined
+    if (shadow) trace.shadowSkill = shadow
     // 教师脚本直达同样计入教师卡命中观测（fastHits/teacher.hit），用于「一次教学复用率」统计。
     trace.teacherLessonId = lesson.id
     trace.teacherCommand = lesson.command
     trace.teacherHitMarked = true
     markTeacherLessonHit(lesson.id, false)
     reportTelemetry(trace, 'verified')
-    const answer = verdict.value || receipt.trim().slice(0, 200)
+    const answer = directLessonAnswer(
+      deterministicSkill,
+      shadow,
+      receipt,
+      verdict.value || receipt.trim().slice(0, 200),
+    )
     updateTicket(ticketId, t => transition({
       ...t,
       waiting: undefined,
