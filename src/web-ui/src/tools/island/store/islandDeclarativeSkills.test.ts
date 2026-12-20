@@ -1009,6 +1009,42 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
     }, slotApp, '把「飞行模式」打开')).toBeUndefined()
   })
 
+  it('槽位模板归一：忽略开头礼貌用语与结尾句读，示范带口语前缀也能匹配简洁后续指令', () => {
+    const polite = compileDeclarativeSkillFromLesson({
+      id: 'slotapp|recent-items|口语前缀',
+      appId: 'slotapp',
+      command: 'recent-items',
+      risk: 'read',
+      instruction: '请帮我看看最近3条条目。',
+      args: { limit: 3 },
+    }, slotApp, 100).skill as DeclarativeSkill
+    expect(polite.slots).toEqual({ limit: 'number' })
+    expect(polite.slotTemplate).toBe('看看最近{limit}条条目')
+    expect(bindDeclarativeSlots(polite, '看看最近7条条目')).toEqual({ args: { limit: 7 }, values: { limit: 7 } })
+    expect(bindDeclarativeSlots(polite, '请帮我看看最近9条条目？')).toEqual({ args: { limit: 9 }, values: { limit: 9 } })
+    expect(matchesDeclarativeSkill('帮我看看最近8条条目', polite)).toBe(true)
+    expect(bindDeclarativeSlots(polite, '看看最近八条条目')).toBeUndefined()
+    // 引号槽位同样享受口语前缀/句读归一，但引号内文本保持精确。
+    const politeQuoted = compileDeclarativeSkillFromLesson({
+      id: 'slotapp|search-item|口语前缀引号',
+      appId: 'slotapp',
+      command: 'search-item',
+      risk: 'read',
+      instruction: '麻烦帮我看看条目里「会议」相关信息。',
+      args: { query: '会议' },
+    }, slotApp, 100).skill as DeclarativeSkill
+    expect(politeQuoted.slots).toEqual({ query: 'quoted' })
+    expect(politeQuoted.slotTemplate).toBe('看看条目里「{query}」相关信息')
+    expect(bindDeclarativeSlots(politeQuoted, '看看条目里「预算」相关信息')).toEqual({
+      args: { query: '预算' },
+      values: { query: '预算' },
+    })
+    expect(bindDeclarativeSlots(politeQuoted, '麻烦看看条目里「预算」相关信息！')).toEqual({
+      args: { query: '预算' },
+      values: { query: '预算' },
+    })
+  })
+
   it('写命令与 chat 参数不参数化；会话命令仅数字槽位可参数化且规范会话名校验保持不变', () => {
     const write = compileDeclarativeSkillFromLesson({
       id: 'slotapp|toggle|飞行模式',

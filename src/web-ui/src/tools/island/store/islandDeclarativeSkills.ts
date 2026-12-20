@@ -243,6 +243,16 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+/** 槽位模板指令归一：去掉开头礼貌用语与结尾句读/空白，让示范与后续口语指令更易落到同一模板。 */
+function normalizeSlotInstruction(text: string): string {
+  return String(text ?? '')
+    .trim()
+    .replace(/^(?:(?:请|麻烦)(?:帮我|帮忙)?|帮我|帮忙)+/, '')
+    .trim()
+    .replace(/[。！？!?.;；，,、\s]+$/u, '')
+    .trim()
+}
+
 const SLOT_QUOTE_DELIMITERS: ReadonlyArray<readonly [string, string]> = [
   ['「', '」'],
   ['『', '』'],
@@ -261,7 +271,7 @@ function inferDeclarativeSlots(
   instruction: string,
   args: Record<string, string | number | boolean>,
 ): { slots: Record<string, DeclarativeSlotType>; slotTemplate: string } | undefined {
-  const text = instruction.trim()
+  const text = normalizeSlotInstruction(instruction)
   if (!text || text.length > SLOT_MAX_LENGTH) return undefined
   let template = text
   const slots: Record<string, DeclarativeSlotType> = {}
@@ -331,8 +341,8 @@ export function bindDeclarativeSlots(
   instruction: string,
 ): DeclarativeSlotBinding | undefined {
   if (!isParameterizedDeclarativeSkill(skill)) return undefined
-  const template = String(skill.slotTemplate ?? '').trim()
-  const text = String(instruction ?? '').trim()
+  const template = normalizeSlotInstruction(String(skill.slotTemplate ?? ''))
+  const text = normalizeSlotInstruction(String(instruction ?? ''))
   if (!template || !text) return undefined
   const keys: Array<{ key: string; type: DeclarativeSlotType }> = []
   const pattern = template.split(/(\{[A-Za-z_][\w]*\})/g).map(part => {
