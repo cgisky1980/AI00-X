@@ -2031,11 +2031,12 @@ function learningActionFor(commands: string[]): 'read' | 'write' | 'control' {
       if (/(?:send|type|reply|input|write)/.test(name)) risk = 'write'
       else if (/(?:inspect|read|list|view|show|get|summary|items|readout)/.test(name)) risk = 'read'
     }
-    // 清空/重置/标签页控制类无参命令（clear-calculator、clear-document、new-tab 等）：即使脚本内部用
+    // 清空/重置/标签页/刷新控制类无参命令（clear-calculator、clear-document、new-tab、reload 等）：即使脚本内部用
     // set_value/hotkey/press_key 被推断为 write，语义仍是窗口控制，统一按 control 标注，
-    // 避免同类「清空/新建标签页」指令标签与动作头语义互相矛盾（实测 new-tab 标成 write 让 action 头误判）。
+    // 避免同类「清空/新建/刷新」指令标签与动作头语义互相矛盾（实测 new-tab 标成 write 让 action 头误判）。
     if (risk === 'write' && (/^(?:clear|reset|wipe|erase)(?:[-_]|$)/.test(name)
-      || /^(?:new|open|switch|close|next|prev)[-_](?:tab|tabs|window)$/.test(name))
+      || /^(?:new|open|switch|close|next|prev)[-_](?:tab|tabs|window)$/.test(name)
+      || /^(?:reload|refresh)(?:[-_]|$)/.test(name))
       && !/<[A-Za-z_][\w]*>/.test(spec?.usage ?? '')) {
       risk = 'navigate'
     }
@@ -3426,6 +3427,9 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         const genericApp = genericInspectApp(processName, windowClass, trace.windowTitle)
         if (baseApp || genericApp) {
           const taskWrite = trace.cuaEntry?.jev?.action === 'write' || inferWindowCliIntent(instruction) === 'write'
+          // 控制任务（新建/切换/刷新标签页等）里的 inspect 也只是探索观察，不登记成只读教师课程
+          // （实测刷新标签页任务把一次 query=TabItem 的探索 inspect 登记成带控制指令的 inspect-chrome 课程）。
+          const taskNonRead = taskWrite || isWindowCliControlInstruction(instruction)
           const recordedApps = new Set<string>()
           let recorded = 0
           // 通用 inspect 同轮多次成功查询：优先登记最终答复/验收证据真正引用的那条，
@@ -3457,8 +3461,8 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
             if (!recordApp) continue
             const spec = recordApp.commands.find(command => command.name === sample.windowCliCommand)
             if (!spec) continue
-            // 写任务里的 inspect 只是探索观察，不是任务完成动作，不能登记成写任务的教师契约。
-            if (sample.windowCliCommand === 'inspect' && isGenericInspectApp(recordApp) && taskWrite) continue
+            // 写/控制任务里的 inspect 只是探索观察，不是任务完成动作，不能登记成教师契约。
+            if (sample.windowCliCommand === 'inspect' && isGenericInspectApp(recordApp) && taskNonRead) continue
             if (isGenericInspectApp(recordApp) && sample.windowCliCommand !== 'inspect') continue
             const callArgs = sample.windowCliArgs ?? {}
             const chatArg = typeof callArgs.chat === 'string' ? callArgs.chat.trim() : ''
@@ -4803,7 +4807,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
           ? '该命令没有必填参数，args 传 {}（不要臆造参数）；'
           : 'args 必填参数按用户指令原样提取填好（禁止空 {}），参数只能来自本轮「用户指令」：冒号/引号后的正文就是要写入或发送的内容，禁止照抄最近对话上下文里的旧文字，也不要往 args 里塞命令不认识的字段；'
       })()}pid/window_id 用上面的值；已保存命令内部会自动处理会话是否已打开、复用快照。拿到返回立即结束：先用 1~2 句（总字数不超过 60 字）概括 2~3 个关键结论（这是给用户看的正文，必须写在最前面）；严禁复述整行或整段回执、逐条抄写、贴代码块；再另起一行写「已核验：」并用反引号引用 6~16 字的返回原文（不要引用 window_id=/snapshot_id= 等元数据行）。返回缺参就修正重试一次，仍失败或没有合适命令就停止并说明卡点，交给远端模型接管。若命令报未找到/多个相近并列出候选，可用语言理解选最像的候选原名重试一次（chat 按指令原样填）；不确定（尤其写操作）先停下问用户。若调用多次，最终只引用最后一次返回。`
-    : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具和 window_vision 视觉回退，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。写脚本（尤其用 hotkey/type_text 的写命令）返回必须是 ≤200 字紧凑摘要（例如「已发送 Ctrl+W」或操作前后 TabItem 数量/标题变化），禁止把 get_window_state 原始文本、String(before/after)、UIA 节点树或 [object Object] 拼进返回值，否则运行时输出校验会直接拒绝整次调用，需要重写脚本后再跑。脚本内读取界面只用 ctx.readTree({query,max_elements:1600}) 或 ctx.callTool(\'get_window_state\',{query,max_elements:1600,include_screenshot:false})，禁止 ctx.callTool(\'inspect\',...)（inspect 是 window_cli 命令不是脚本工具，会报「脚本不允许调用工具 inspect」）；找 TabItem 等深层行时 max_elements 要用 1600，小上限会截断读不到。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击且与后续 paneMessages 共用同一次窗口快照，会话名忽略空格匹配；它返回对象，不要拼接/字符串化，直接 await 后用 ctx.paneMessages/ctx.sendChatMessage 取文本）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。已有命令能完成就直接用，不要重复保存同功能命令；保存自测必须用真实参数并返回真实紧凑内容（空结果或含 [object Object] 会被拒绝）。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。用户指令来自语音识别（ASR），群名/联系人名可能有同音错字、漏字、多空格或口头语：需要定位会话时，用你的语言理解把指令里的名称与界面真实标题（可 inspect({pane:"会话列表"}) 查看）对应起来；拿不准时列候选或向用户确认，写操作绝不在歧义时硬猜。脚本不要把会话名写死，把 args.chat 传给 ctx.openConversation/ctx.sendChatMessage；不要自己写同音字表或相似度规则去猜名称，名称无法匹配时让脚本抛出列出候选标题的中文错误，由模型判断选择。若任务书含「接管说明」，本轮预算放宽到 ≤5 步：完成用户任务并核验后，必须再调用 1 次 window_cli_save_script 按接管说明加固脚本（只读/导航带 run 自测，仅写命令不传 run，保存后不要再执行写命令）。窗口类型与 Pane 检查：默认会话 Pane「会话列表/消息列表」只适用于 QQ；其他应用写脚本前先 inspect 实际 Pane，发送/读取时给 ctx.openConversation/ctx.sendChatMessage 显式传 {listPane, messagePane}（例如微信实际 Pane 名）并验证存在；若当前窗口没有会话列表/聊天输入区（例如公众号文章、内置浏览器窗口），不要保存或运行聊天脚本，直接说明目标窗口不是聊天主窗口。视觉回退：仅当 UIA 为空/不可用（inspect 返回 elements=0 或只有空 Pane，典型是微信 4.x 这类 Qt 自定义绘制窗口）时，改用 mcp__cua_driver__window_vision：先 action:"screenshot" 看截图和像素尺寸，按截图像素坐标 click/type_text/press_key/hotkey/scroll/drag，每步后重新 screenshot 核验（不受上面 ≤3 步脚本预算限制，但禁止无脑重复点击）；如果 driver 报 background_unavailable 或确认没生效，改传 delivery_mode:"foreground" 重试一次。UIA 可用时必须继续走 window_cli 脚本，不要用视觉坐标替代脚本；视觉回退完成后不要调用 window_cli_save_script 保存视觉脚本。'
+    : '远端脚本模式（严格最少步骤，目标 ≤3 步）：本会话只暴露窗口 CLI 工具和 window_vision 视觉回退，原始 cua-driver 工具（get_window_state/click 等）不可直接调用。① 有已保存命令匹配任务就直接调用（写命令也可直接调用，会请用户确认），不要先 inspect 试探；② 无命令匹配时最多允许 2 次 inspect（必带 query 或 pane；会话列表只返回标题），禁止反复换关键词试探，禁止把 ctx helper 名（paneMessages/parseTree/clickText/openConversation/sendChatMessage 等）当 window_cli 命令调用；③ 随后必须一次 window_cli_save_script 写完整最终脚本：只读/导航命令传 run:{command,args} 自测（失败不落盘并保留上一版，最多允许一次修正重写）；写命令不传 run（传了也会被忽略并保存为未自测，调用时审批请用户确认）；保存成功后直接调用该命令或结束。写脚本（尤其用 hotkey/type_text 的写命令）返回必须是 ≤200 字紧凑摘要（例如「已发送 Ctrl+W」或操作前后 TabItem 数量/标题变化），禁止把 get_window_state 原始文本、String(before/after)、UIA 节点树或 [object Object] 拼进返回值，否则运行时输出校验会直接拒绝整次调用，需要重写脚本后再跑。脚本内读取界面只用 ctx.readTree({query,max_elements:1600}) 或 ctx.callTool(\'get_window_state\',{query,max_elements:1600,include_screenshot:false})，禁止 ctx.callTool(\'inspect\',...)（inspect 是 window_cli 命令不是脚本工具，会报「脚本不允许调用工具 inspect」）；找 TabItem 等深层行时 max_elements 要用 1600，小上限会截断读不到。热键类写脚本（hotkey，例如 Ctrl+T/Ctrl+Tab/Ctrl+R）在 Chrome 等 Chromium 窗口直接传 delivery_mode:\'foreground\'，hotkey 只接受 keys/delivery_mode 等参数、不要传 include_screenshot。编写脚本只用高层 helper、保持几行：ctx.openConversation(会话名) 安全打开（已打开跳过点击且与后续 paneMessages 共用同一次窗口快照，会话名忽略空格匹配；它返回对象，不要拼接/字符串化，直接 await 后用 ctx.paneMessages/ctx.sendChatMessage 取文本）；ctx.paneMessages("消息列表",{limit}) 取最新消息正文（带发送者、排除徽章）；ctx.paneLines(pane,{limit,skip}) 取列表；ctx.sendChatMessage(chat,text) 一步打开会话→输入→发送→复读确认（发送消息必须用它，不要保存诊断/预览脚本，不要手写输入框探测）。新脚本未重定义的旧命令会自动保留。已有命令能完成就直接用，不要重复保存同功能命令；保存自测必须用真实参数并返回真实紧凑内容（空结果或含 [object Object] 会被拒绝）。只返回紧凑文本（<800 字）；原始 UIA 树会被运行时拒绝，整树/无关预览触发内容检查 400。禁止坐标与截图，会话名/输入通过 args 传入，只读任务只生成只读命令。用户指令来自语音识别（ASR），群名/联系人名可能有同音错字、漏字、多空格或口头语：需要定位会话时，用你的语言理解把指令里的名称与界面真实标题（可 inspect({pane:"会话列表"}) 查看）对应起来；拿不准时列候选或向用户确认，写操作绝不在歧义时硬猜。脚本不要把会话名写死，把 args.chat 传给 ctx.openConversation/ctx.sendChatMessage；不要自己写同音字表或相似度规则去猜名称，名称无法匹配时让脚本抛出列出候选标题的中文错误，由模型判断选择。若任务书含「接管说明」，本轮预算放宽到 ≤5 步：完成用户任务并核验后，必须再调用 1 次 window_cli_save_script 按接管说明加固脚本（只读/导航带 run 自测，仅写命令不传 run，保存后不要再执行写命令）。窗口类型与 Pane 检查：默认会话 Pane「会话列表/消息列表」只适用于 QQ；其他应用写脚本前先 inspect 实际 Pane，发送/读取时给 ctx.openConversation/ctx.sendChatMessage 显式传 {listPane, messagePane}（例如微信实际 Pane 名）并验证存在；若当前窗口没有会话列表/聊天输入区（例如公众号文章、内置浏览器窗口），不要保存或运行聊天脚本，直接说明目标窗口不是聊天主窗口。视觉回退：仅当 UIA 为空/不可用（inspect 返回 elements=0 或只有空 Pane，典型是微信 4.x 这类 Qt 自定义绘制窗口）时，改用 mcp__cua_driver__window_vision：先 action:"screenshot" 看截图和像素尺寸，按截图像素坐标 click/type_text/press_key/hotkey/scroll/drag，每步后重新 screenshot 核验（不受上面 ≤3 步脚本预算限制，但禁止无脑重复点击）；如果 driver 报 background_unavailable 或确认没生效，改传 delivery_mode:"foreground" 重试一次。UIA 可用时必须继续走 window_cli 脚本，不要用视觉坐标替代脚本；视觉回退完成后不要调用 window_cli_save_script 保存视觉脚本。'
   const jevActionNote = jevAction === 'read'
     ? 'JEV 动作预判：只读（read）。除非用户明确要求发送/输入/修改，禁止任何写操作与发送消息。'
     : jevAction === 'write'

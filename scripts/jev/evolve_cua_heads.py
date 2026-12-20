@@ -53,10 +53,10 @@ READ_COMMANDS = {"readgroup", "group-mentions", "read", "list", "inspect"}
 # 清空/重置类无参命令（clear-calculator、clear-document）：语义是窗口控制，
 # 即使脚本内部用 set_value 被推断成 write，也要与「清空」类指令的 control 标签保持一致。
 CLEAR_CONTROL_RE = re.compile(r"^(?:clear|reset|wipe|erase)(?:[-_]|$)", re.I)
-# 标签页/窗口控制类无参命令（new-tab 等）：脚本内部用 hotkey 被记为 write，语义仍是 control；
-# 与清空类命令同样按控制动作标注，避免 action 头把「新建标签页」学成写文本。
+# 标签页/窗口控制类无参命令（new-tab、reload 等）：脚本内部用 hotkey 被记为 write，语义仍是 control；
+# 与清空类命令同样按控制动作标注，避免 action 头把「新建/刷新标签页」学成写文本。
 CONTROL_COMMAND_RE = re.compile(
-    r"^(?:clear|reset|wipe|erase)(?:[-_]|$)|^(?:new|open|switch|close|next|prev)[-_](?:tab|tabs|window)$",
+    r"^(?:clear|reset|wipe|erase)(?:[-_]|$)|^(?:new|open|switch|close|next|prev)[-_](?:tab|tabs|window)$|^(?:reload|refresh)(?:[-_]|$)",
     re.I,
 )
 

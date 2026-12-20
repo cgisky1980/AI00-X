@@ -34,7 +34,7 @@ export type WindowCliIntent = 'write' | 'read' | 'unknown'
 const WRITE_INTENT_RE = /发送|发出|发条|发个|发给|发一句|回复|输入|填入|打字|提交|发布|留言|评论|上传|删除|撤回|写下|写上|写入|记下|改成|改为|替换为|覆盖/
 const READ_INTENT_RE = /查看|读取|看看|看一下|看下|找一下|找到|消息|聊天记录|未读|内容|列表|最近|最新|说了什么|聊了/
 /** 点击/滚动/切换等导航控制动作（非写文本，也不该被通用只读 inspect 课程抢走）。 */
-const CONTROL_INTENT_RE = /(?:点一下|点击|按一下|按下|单击|双击|滚动|清除|清空|清掉|擦掉|擦除|抹掉|抹除|重置|选中|展开|收起|切换|最大化|最小化|拖动|拖到|关闭|关掉|(?:再|新|多|额外)?开(?:一个|个)?(?:新的?)?标签页|(?:新建|创建|增加|添加|加)(?:一个|个)?(?:新的?)?标签页|打开(?:一个|个)?(?:新的?)?标签页|[Cc][Tt][Rr][Ll]\s*\+\s*[Tt])/
+const CONTROL_INTENT_RE = /(?:点一下|点击|按一下|按下|单击|双击|滚动|清除|清空|清掉|擦掉|擦除|抹掉|抹除|重置|选中|展开|收起|切换|最大化|最小化|拖动|拖到|关闭|关掉|刷新|重新加载|重新载入|(?:再|新|多|额外)?开(?:一个|个)?(?:新的?)?标签页|(?:新建|创建|增加|添加|加)(?:一个|个)?(?:新的?)?标签页|打开(?:一个|个)?(?:新的?)?标签页|[Cc][Tt][Rr][Ll]\s*\+\s*[Tt])/
 
 /** 指令是否为窗口控制/导航动作（点击按钮、清空、滚动等）。 */
 export function isWindowCliControlInstruction(instruction: string): boolean {
@@ -42,7 +42,7 @@ export function isWindowCliControlInstruction(instruction: string): boolean {
   if (!text) return false
   const cleaned = text
     .replace(/只读/g, ' ')
-    .replace(/(?:不要|别|不用|禁止|勿)\s*(?:发送|发出|发消息|回复|输入|填入|提交|发布|上传|删除|撤回|清空|清除|清掉|擦掉|擦除|抹掉|抹除|重置|点击|点一下|按下|滚动|新建|新开|再开|多开|打开|创建|添加|增加|关闭|关掉|切换)[^，。；,;.\n]*/g, ' ')
+    .replace(/(?:不要|别|不用|禁止|勿)\s*(?:发送|发出|发消息|回复|输入|填入|提交|发布|上传|删除|撤回|清空|清除|清掉|擦掉|擦除|抹掉|抹除|重置|点击|点一下|按下|滚动|新建|新开|再开|多开|打开|创建|添加|增加|关闭|关掉|切换|刷新|重新加载|重新载入)[^，。；,;.\n]*/g, ' ')
   return CONTROL_INTENT_RE.test(cleaned)
 }
 
@@ -90,6 +90,9 @@ export function controlActionCompatible(command: string, instruction: string): b
   }
   if (/^close[-_]?(?:tab|tabs|window)$/.test(name)) {
     return /关闭|关掉|关标签/.test(text)
+  }
+  if (/^(?:reload|refresh)(?:[-_]|$)/.test(name)) {
+    return /刷新|重新加载|重新载入|ctrl\s*\+\s*r/i.test(text)
   }
   if (/^(?:switch|next|prev)[-_]?(?:tab|tabs|window)?$/.test(name)) {
     return /切换|下一个|上一个/.test(text)

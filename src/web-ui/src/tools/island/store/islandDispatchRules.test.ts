@@ -511,6 +511,9 @@ describe('通用 inspect 教师应用', () => {
     expect(isWindowCliControlInstruction('Chrome现在开着几个标签页')).toBe(false)
     expect(isWindowCliControlInstruction('不要新建标签页，只读查看')).toBe(false)
     expect(isWindowCliControlInstruction('在记事本里新建一个文档')).toBe(false)
+    expect(isWindowCliControlInstruction('在Chrome里刷新当前标签页')).toBe(true)
+    expect(isWindowCliControlInstruction('Chrome窗口里按Ctrl+R重新加载页面')).toBe(true)
+    expect(isWindowCliControlInstruction('不要刷新页面，只读查看')).toBe(false)
   })
 })
 
@@ -546,6 +549,9 @@ describe('无参控制课程的语义相容守卫', () => {
     expect(controlActionCompatible('new-tab', '在Chrome里按一下Ctrl+T打开新标签页')).toBe(true)
     expect(controlActionCompatible('new-tab', '在Chrome里关闭当前标签页')).toBe(false)
     expect(controlActionCompatible('close-tab', '在Chrome里关闭当前标签页')).toBe(true)
+    expect(controlActionCompatible('reload-tab', '在Chrome里刷新当前标签页')).toBe(true)
+    expect(controlActionCompatible('reload-tab', '在Chrome里新建一个标签页')).toBe(false)
+    expect(controlActionCompatible('new-tab', '在Chrome里刷新当前标签页')).toBe(false)
   })
 })
 
