@@ -1211,6 +1211,16 @@ export const IslandDiagnosticsPage: React.FC = () => {
                   })}
                 </span>
               </ConfigPageRow>
+              {(supervisor.totals.teachingHints?.runs ?? 0) > 0 && (
+                <ConfigPageRow label={t('islandDiagnostics.supervisor.teachingHints')} align="center">
+                  <span className="ai00-x-island-assistant-config__mono">
+                    {t('islandDiagnostics.supervisor.hintStats', {
+                      runs: supervisor.totals.teachingHints.runs,
+                      saved: supervisor.totals.teachingHints.saved,
+                    })}
+                  </span>
+                </ConfigPageRow>
+              )}
               <ConfigPageRow label={t('islandDiagnostics.supervisor.coverage')} align="center">
                 <span className="ai00-x-island-assistant-config__mono">
                   {t('islandDiagnostics.supervisor.coverageStats', {

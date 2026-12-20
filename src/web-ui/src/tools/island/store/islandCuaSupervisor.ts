@@ -70,6 +70,8 @@ export interface EvidenceSupervisorTotals {
     /** 零生成直达的来源构成：确定性技能/教师脚本/声明式本地/迁移/组合各计数。 */
     directSources: Record<string, number>
   }
+  /** 主动教学提示效果：注入任务书提示的运行数 / 其中保存了新窗口脚本的运行数。 */
+  teachingHints: { runs: number; saved: number }
   lastRunAt: number
 }
 
@@ -104,6 +106,10 @@ export interface TeachingGap {
   distinctTasks?: number
   /** 近窗口内见过的任务 ID（有界，仅用于去重计数；不进入 supervisor 遥测摘要）。 */
   taskIds?: string[]
+  /** 该缺口被注入任务书主动教学提示的次数 / 最近一次提示时间 / 最近一次提示后成功保存脚本时间。 */
+  hintRuns?: number
+  lastHintAt?: number
+  lastHintSavedAt?: number
 }
 
 export interface RepairAttempt {
@@ -138,6 +144,8 @@ export interface SupervisorRunInput {
   taskId?: string
   /** 执行前确定性技能预测结果（只含结果码/原因，用于覆盖率与未命中统计）。 */
   prediction?: { outcome: 'predicted' | 'abstained' | 'unsupported'; reason?: string; missed?: boolean }
+  /** 本轮任务书注入了系统主动教学提示（gapKeys 为命中的教学缺口 key；scriptSaved 表示本轮保存了窗口脚本）。 */
+  teachingHint?: { gapKeys: string[]; scriptSaved: boolean }
   at: number
   shadow?: {
     skillId: string
@@ -204,6 +212,7 @@ export function createSupervisorState(): SupervisorState {
       actions: {},
       predictions: { predicted: 0, abstained: 0, unsupported: 0, missed: 0 },
       coverage: { predictedDirect: 0, predictedNotDirect: 0, abstainReasons: {}, unsupportedReasons: {}, directSources: {} },
+      teachingHints: { runs: 0, saved: 0 },
       lastRunAt: 0,
     },
     teaching: {},
@@ -296,6 +305,10 @@ export function applySupervisorRun(
         abstainReasons: { ...(base.totals.coverage?.abstainReasons ?? {}) },
         unsupportedReasons: { ...(base.totals.coverage?.unsupportedReasons ?? {}) },
         directSources: { ...(base.totals.coverage?.directSources ?? {}) },
+      },
+      teachingHints: {
+        runs: base.totals.teachingHints?.runs ?? 0,
+        saved: base.totals.teachingHints?.saved ?? 0,
       },
     },
     teaching: { ...(base.teaching ?? {}) },
@@ -412,6 +425,24 @@ export function applySupervisorRun(
       failureStage: 'coverage-gap',
       reason: input.prediction.reason?.trim() || input.prediction.outcome,
     }, input.taskId)
+  }
+
+  // 主动教学提示效果计量：记录注入提示的运行是否保存了新脚本，并按缺口累计提示次数，
+  // 供诊断与后续评估「提示是否真的带来能力补齐」（只存计数/时间，不含用户文本）。
+  if (input.teachingHint) {
+    const hint = input.teachingHint
+    state.totals.teachingHints.runs += 1
+    if (hint.scriptSaved) state.totals.teachingHints.saved += 1
+    for (const key of hint.gapKeys ?? []) {
+      const gap = state.teaching[key]
+      if (!gap) continue
+      state.teaching[key] = {
+        ...gap,
+        hintRuns: (gap.hintRuns ?? 0) + 1,
+        lastHintAt: input.at,
+        ...(hint.scriptSaved ? { lastHintSavedAt: input.at } : {}),
+      }
+    }
   }
 
   // 教学缺口收敛：零生成直达成功说明该应用/动作已具备直达能力，移除对应覆盖缺口，
@@ -817,6 +848,10 @@ export function readSupervisorState(): SupervisorState | undefined {
       abstainReasons: { ...(coverage?.abstainReasons ?? {}) },
       unsupportedReasons: { ...(coverage?.unsupportedReasons ?? {}) },
       directSources: { ...(coverage?.directSources ?? {}) },
+    }
+    parsed.totals.teachingHints = {
+      runs: parsed.totals.teachingHints?.runs ?? 0,
+      saved: parsed.totals.teachingHints?.saved ?? 0,
     }
     return parsed
   } catch {

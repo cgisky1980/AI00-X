@@ -2393,6 +2393,10 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       localTextOnly: trace.localTextOnly ?? false,
       ...(trace.jevVersion ? { jevVersion: trace.jevVersion } : {}),
       prediction: predictionSummary,
+      // 主动教学提示效果计量：本轮注入了任务书提示，且本轮是否保存了窗口脚本（由监督器按缺口累计）。
+      ...(trace.teachingHintKeys?.length
+        ? { teachingHint: { gapKeys: trace.teachingHintKeys, scriptSaved: (trace.savesOk ?? 0) > 0 } }
+        : {}),
       at: Date.now(),
       ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     })

@@ -276,6 +276,8 @@
       "empty": "No CUA supervision records yet",
       "runs": "Runs and verification",
       "runStats": "Runs {{runs}} · Verified {{verified}} · Zero-gen {{zeroGeneration}} · Local-independent {{localIndependent}} · Remote {{remoteInterventions}}",
+      "teachingHints": "Proactive teaching hints",
+      "hintStats": "Hinted runs {{runs}} · Scripts saved after hint {{saved}}",
       "coverage": "Capability coverage funnel",
       "coverageStats": "Predicted direct {{direct}} · Predicted not direct {{notDirect}} · Abstained {{abstain}} · No adapter/unresolved {{unsupported}}",
       "abstain": "Abstain",

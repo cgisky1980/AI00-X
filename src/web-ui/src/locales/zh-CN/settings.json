@@ -276,6 +276,8 @@
       "empty": "还没有界面操作监督记录",
       "runs": "运行与验证",
       "runStats": "运行 {{runs}} · 验证通过 {{verified}} · 零生成 {{zeroGeneration}} · 本地独立 {{localIndependent}} · 远端介入 {{remoteInterventions}}",
+      "teachingHints": "主动教学提示",
+      "hintStats": "提示运行 {{runs}} · 提示后保存脚本 {{saved}}",
       "coverage": "能力覆盖率漏斗",
       "coverageStats": "预测直达 {{direct}} · 预测未直达 {{notDirect}} · 弃权 {{abstain}} · 无适配/未识别 {{unsupported}}",
       "abstain": "弃权",

@@ -880,6 +880,65 @@ describe('产品内自我优化监督器', () => {
     expect(Object.keys(state!.teaching)).toEqual(['notepad|read|verify-rejected|mismatch'])
   })
 
+  it('主动教学提示效果计量：按缺口累计提示运行与保存脚本次数，并进入摘要', () => {
+    expect(createSupervisorState().totals.teachingHints).toEqual({ runs: 0, saved: 0 })
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      const update = applySupervisorRun(state, input)
+      state = update.state
+      return update
+    }
+    for (const taskId of ['task-a', 'task-b']) {
+      run({
+        outcome: 'verified',
+        evidenceKind: 'local-model-verify',
+        eligibleForTraining: true,
+        failureStage: 'none',
+        appId: 'chrome',
+        action: 'control',
+        prediction: { outcome: 'unsupported', reason: 'not-predicted' },
+        taskId,
+        at: 1,
+      })
+    }
+    const gapKey = 'chrome|control|coverage-gap|not-predicted'
+    expect(state!.teaching[gapKey].hintRuns).toBeUndefined()
+    // 注入提示但未保存脚本：提示运行 +1，缺口提示次数 +1、无补脚本时间。
+    run({
+      outcome: 'verified',
+      evidenceKind: 'local-model-verify',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      appId: 'chrome',
+      action: 'control',
+      teachingHint: { gapKeys: [gapKey, 'unknown|gap'], scriptSaved: false },
+      taskId: 'task-c',
+      at: 10,
+    })
+    expect(state!.totals.teachingHints).toEqual({ runs: 1, saved: 0 })
+    expect(state!.teaching[gapKey]).toMatchObject({ hintRuns: 1, lastHintAt: 10 })
+    expect(state!.teaching[gapKey].lastHintSavedAt).toBeUndefined()
+    expect(state!.teaching['unknown|gap']).toBeUndefined()
+    // 注入提示且保存了新脚本：保存次数 +1，缺口记录最近提示补脚本时间。
+    run({
+      outcome: 'verified',
+      evidenceKind: 'teacher-contract-receipt',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      appId: 'chrome',
+      action: 'control',
+      teachingHint: { gapKeys: [gapKey], scriptSaved: true },
+      taskId: 'task-d',
+      at: 20,
+    })
+    expect(state!.totals.teachingHints).toEqual({ runs: 2, saved: 1 })
+    expect(state!.teaching[gapKey]).toMatchObject({ hintRuns: 2, lastHintAt: 20, lastHintSavedAt: 20 })
+    const summary = summarizeSupervisor(state!)
+    expect(summary.totals.teachingHints).toEqual({ runs: 2, saved: 1 })
+    expect(summary.teachingQueue[0]).toMatchObject({ key: gapKey, hintRuns: 2, lastHintSavedAt: 20 })
+    expect(JSON.stringify(summary)).not.toContain('task-a')
+  })
+
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
     const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
     expect(shouldEmitSupervisorTelemetry(first)).toBe(false)
