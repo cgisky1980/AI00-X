@@ -1249,7 +1249,13 @@ export const IslandDiagnosticsPage: React.FC = () => {
           ) : declarativeSkills.slice().reverse().slice(0, 8).map(skill => (
             <ConfigPageRow key={skill.id} label={`${skill.appId} · ${skill.command}`}>
               <span className="ai00-x-island-assistant-config__mono">
-                {`${skill.risk} · ${skill.verifier.id} · ${skill.keywords.slice(0, 5).join(' / ')}`}
+                {t('islandDiagnostics.declarative.stats', {
+                  stage: t(`islandDiagnostics.supervisor.stages.${skill.stage}`),
+                  risk: skill.risk,
+                  verifier: skill.verifier.id,
+                  passes: skill.independentPass,
+                  runs: skill.runs,
+                })}
               </span>
             </ConfigPageRow>
           ))}

@@ -56,7 +56,8 @@ import {
   type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
-  predictDeclarativeSkill, readDeclarativeSkills, registerDeclarativeSkillFromLesson, verifyDeclarativeSkillReceipt,
+  predictDeclarativeSkill, readDeclarativeSkills, recordDeclarativeSkillOutcome, registerDeclarativeSkillFromLesson,
+  verifyDeclarativeSkillReceipt,
   type DeclarativeSkill,
 } from './islandDeclarativeSkills'
 
@@ -5801,8 +5802,8 @@ async function tryDirectLessonRead(
       canonicalChat = lesson.canonicalChat
       lessonId = lesson.id
     } else {
-      // 教师卡缺失时由声明式技能契约接管执行：同应用 + 只读护栏 + 关键词唯一命中才执行。
-      declarativeSkill = predictDeclarativeSkill(entry.instruction, cliApp.id, readDeclarativeSkills())
+      // 教师卡缺失时由声明式技能契约接管执行：同应用 + 只读护栏 + 关键词唯一命中 + 已晋级 ready 才执行。
+      declarativeSkill = predictDeclarativeSkill(entry.instruction, cliApp.id, readDeclarativeSkills(), { requireReady: true })
       if (!declarativeSkill) return 'skip'
       commandName = declarativeSkill.command
       rawArgs = declarativeSkill.args
@@ -5837,8 +5838,11 @@ async function tryDirectLessonRead(
       if (lesson) {
         log.warn(`cua direct lesson ${ticketId}: ${lesson.id} runner failed, try remote: ${String(error)}`)
         markDirectLessonFail(lesson.id, 'runner-error')
+        const failedSkill = registerDeclarativeSkillFromLesson(lesson, cliApp)
+        if (failedSkill) recordDeclarativeSkillOutcome(failedSkill.id, false)
       } else {
         log.warn(`cua declarative skill ${ticketId}: ${declarativeSkill?.id} runner failed, try remote: ${String(error)}`)
+        if (declarativeSkill) recordDeclarativeSkillOutcome(declarativeSkill.id, false)
       }
       return 'try-remote'
     }
@@ -5849,13 +5853,24 @@ async function tryDirectLessonRead(
     if (verdict.status !== 'pass') {
       if (stopped(ticketId)) return 'handled'
       log.warn(`cua direct lesson ${ticketId}: ${lesson?.id ?? declarativeSkill?.id} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
-      if (lesson) markDirectLessonFail(lesson.id, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
+      if (lesson) {
+        markDirectLessonFail(lesson.id, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
+        const failedSkill = registerDeclarativeSkillFromLesson(lesson, cliApp)
+        if (failedSkill) recordDeclarativeSkillOutcome(failedSkill.id, false)
+      } else if (declarativeSkill) {
+        recordDeclarativeSkillOutcome(declarativeSkill.id, false)
+      }
       return 'try-remote'
     }
     const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
     if (!current || current.phase === 'stopped') return 'handled'
-    // 既有教师卡首次直连成功时同样补录声明式技能契约（兼容升级前已存的课程）。
-    if (lesson) registerDeclarativeSkillFromLesson(lesson, cliApp)
+    // 既有教师卡首次直连成功时同样补录声明式技能契约（兼容升级前已存的课程），并记录独立验收通过推动晋级。
+    if (lesson) {
+      const compiled = registerDeclarativeSkillFromLesson(lesson, cliApp)
+      if (compiled) recordDeclarativeSkillOutcome(compiled.id, true)
+    } else if (declarativeSkill) {
+      recordDeclarativeSkillOutcome(declarativeSkill.id, true)
+    }
     // 若该任务已存在匹配的确定性技能预测（只是尚未达到 supervisor ready 门槛），
     // 依然冻结预测并用本次教师脚本回执做影子评估，保证直达不绕过影子样本累积。
     const deterministicPrediction = predictSkillBinding({

@@ -34,6 +34,15 @@ export interface DeclarativeVerifierSpec {
 
 export type DeclarativeSkillRisk = 'read' | 'control' | 'write'
 
+export type DeclarativeStage = 'shadow' | 'ready' | 'paused'
+
+export const DECLARATIVE_PROMOTION = {
+  /** 至少独立验收通过次数才允许晋级 ready。 */
+  minRuns: 2,
+  maxFail: 0,
+  minPassRate: 0.9,
+} as const
+
 export interface DeclarativeSkill {
   id: string
   version: number
@@ -46,6 +55,12 @@ export interface DeclarativeSkill {
   keywords: string[]
   sourceLessonId: string
   createdAt: number
+  /** 生命周期：shadow 观察 → ready 允许独立执行 → paused 出现失败待重教。 */
+  stage: DeclarativeStage
+  runs: number
+  independentPass: number
+  independentFail: number
+  lastUsedAt?: number
 }
 
 interface DeclarativeSkillStoreFile {
@@ -166,6 +181,10 @@ export function compileDeclarativeSkillFromLesson(
       keywords,
       sourceLessonId: lesson.id,
       createdAt: now,
+      stage: 'shadow',
+      runs: 0,
+      independentPass: 0,
+      independentFail: 0,
     },
   }
 }
@@ -209,8 +228,12 @@ export function predictDeclarativeSkill(
   instruction: string,
   appId: string,
   skills: readonly DeclarativeSkill[],
+  options: { requireReady?: boolean } = {},
 ): DeclarativeSkill | undefined {
-  const matched = skills.filter(skill => skillAppMatches(skill, appId) && matchesDeclarativeSkill(instruction, skill))
+  const matched = skills.filter(skill =>
+    (!options.requireReady || skill.stage === 'ready')
+    && skillAppMatches(skill, appId)
+    && matchesDeclarativeSkill(instruction, skill))
   return matched.length === 1 ? matched[0] : undefined
 }
 
@@ -223,6 +246,16 @@ function isStoredSkill(value: unknown): value is DeclarativeSkill {
     && Array.isArray(item.keywords)
 }
 
+function normalizeStoredSkill(skill: DeclarativeSkill): DeclarativeSkill {
+  return {
+    ...skill,
+    stage: skill.stage === 'ready' || skill.stage === 'paused' ? skill.stage : 'shadow',
+    runs: Number.isFinite(skill.runs) ? Math.max(0, skill.runs) : 0,
+    independentPass: Number.isFinite(skill.independentPass) ? Math.max(0, skill.independentPass) : 0,
+    independentFail: Number.isFinite(skill.independentFail) ? Math.max(0, skill.independentFail) : 0,
+  }
+}
+
 export function readDeclarativeSkills(): DeclarativeSkill[] {
   try {
     if (typeof localStorage === 'undefined') return []
@@ -230,10 +263,47 @@ export function readDeclarativeSkills(): DeclarativeSkill[] {
     if (!raw) return []
     const parsed = JSON.parse(raw) as DeclarativeSkillStoreFile
     if (!Array.isArray(parsed?.skills)) return []
-    return parsed.skills.filter(isStoredSkill).slice(-DECLARATIVE_SKILL_MAX)
+    return parsed.skills.filter(isStoredSkill).map(normalizeStoredSkill).slice(-DECLARATIVE_SKILL_MAX)
   } catch {
     return []
   }
+}
+
+/** 独立验收结果回写声明式技能生命周期：连续达标晋级 ready，任一失败暂停待重教。 */
+export function applyDeclarativeOutcome(
+  current: DeclarativeSkill,
+  verified: boolean,
+  now = Date.now(),
+): DeclarativeSkill {
+  const runs = current.runs + 1
+  const independentPass = current.independentPass + (verified ? 1 : 0)
+  const independentFail = current.independentFail + (verified ? 0 : 1)
+  let stage = current.stage
+  if (independentFail > DECLARATIVE_PROMOTION.maxFail) stage = 'paused'
+  else if (runs >= DECLARATIVE_PROMOTION.minRuns && independentPass / runs >= DECLARATIVE_PROMOTION.minPassRate) stage = 'ready'
+  else if (stage !== 'ready') stage = 'shadow'
+  return {
+    ...current,
+    stage,
+    runs,
+    independentPass,
+    independentFail,
+    lastUsedAt: now,
+  }
+}
+
+export function recordDeclarativeSkillOutcome(
+  skillId: string,
+  verified: boolean,
+  now = Date.now(),
+): DeclarativeSkill | undefined {
+  const skills = readDeclarativeSkills()
+  const index = skills.findIndex(skill => skill.id === skillId)
+  if (index < 0) return undefined
+  const next = applyDeclarativeOutcome(skills[index], verified, now)
+  skills[index] = next
+  writeDeclarativeSkills(skills)
+  return next
 }
 
 export function writeDeclarativeSkills(skills: DeclarativeSkill[]): void {
@@ -263,6 +333,11 @@ export function registerDeclarativeSkillFromLesson(
       ...skill,
       version: skills[existing].version,
       createdAt: skills[existing].createdAt,
+      stage: skills[existing].stage,
+      runs: skills[existing].runs,
+      independentPass: skills[existing].independentPass,
+      independentFail: skills[existing].independentFail,
+      ...(skills[existing].lastUsedAt ? { lastUsedAt: skills[existing].lastUsedAt } : {}),
     }
   } else {
     skills.push(skill)

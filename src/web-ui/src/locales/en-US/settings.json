@@ -291,7 +291,8 @@
     "declarative": {
       "title": "Declarative skill contracts",
       "description": "Contracts auto-extracted from read-only teacher lessons (risk from the command catalog, verifier from the registry) without hand-written adapters.",
-      "empty": "No auto-extracted declarative skills yet"
+      "empty": "No auto-extracted declarative skills yet",
+      "stats": "{{stage}} · {{risk}} · {{verifier}} · pass {{passes}}/{{runs}}"
     },
     "samples": {
       "title": "Revocable learning samples",
