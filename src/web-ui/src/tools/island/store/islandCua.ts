@@ -28,8 +28,8 @@ import { isKnowledgeQuestion, matchWindowsByMention, mentionMatchesApp, mentione
 import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import { resolveLocalChatRef } from '@/infrastructure/config/services/modelClass'
 import {
-  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, approvalTargetDrift, bumpCuaCaseMisses,
-  bumpCuaGuideMisses, bumpCuaSkillMisses,
+  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, approvalSnapshotChanged, approvalTargetDrift,
+  bumpCuaCaseMisses, bumpCuaGuideMisses, bumpCuaSkillMisses,
   calculateToolTimeout, calculateWorkflowTimeout, compileCuaSkill, confirmCuaGuide, cuaBackendPreference,
   deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords, findSimilarCuaCases, findSimilarCuaGuide,
   findSimilarCuaSkills, formatAppProfileNote, friendlyTool, hasCuaExperience, isCuaStopCommand, isDeliveryHint, mergeCuaCase,
@@ -4815,6 +4815,10 @@ interface DirectControlOptions {
   failureLabel: string
   execute: () => Promise<DirectControlExecution>
   answer: (receipt: string) => string
+  /** 审批前目标状态快照（如文档正文/显示值）：审批返回后不同则原批准失效并重新确认。 */
+  snapshot?: () => Promise<string>
+  /** 状态变化时的差异描述（如「记事本当前文档内容」「计算器显示值」）。 */
+  snapshotLabel?: string
 }
 
 const directApprovals = new Map<string, (outcome: DirectApprovalOutcome) => void>()
@@ -5219,6 +5223,15 @@ async function runDirectControlSkill(
   let approvedTarget = freshTarget
   let approvalWaitMs = 0
   let promptReason = approvalReason
+  let baselineSnapshot: string | undefined
+  if (options.snapshot) {
+    try {
+      baselineSnapshot = await options.snapshot()
+    } catch (error) {
+      log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target snapshot failed before approval: ${String(error)} fallback to session`)
+      return false
+    }
+  }
   // 控制直达保留与既有界面代理写操作一致的审批门：票据 approval + 允许/拒绝按钮/语音口令 + 停止；
   // 审批返回后复核目标窗口（方案 §4.2）：标题变化使原批准失效并带差异重新确认，窗口/进程消失则安全回退。
   for (;;) {
@@ -5280,8 +5293,31 @@ async function runDirectControlSkill(
     if (drift.changed) {
       log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} approval invalidated (${drift.summary ?? '-'}) re-confirm`)
       approvedTarget = postApprovalTarget
+      if (options.snapshot) {
+        try {
+          baselineSnapshot = await options.snapshot()
+        } catch {
+          baselineSnapshot = undefined
+        }
+      }
       promptReason = `${approvalReason}（复核发现${drift.summary ?? '目标已变化'}，原批准已失效，请重新确认）`
       continue
+    }
+    if (options.snapshot) {
+      let postApprovalSnapshot: string
+      try {
+        postApprovalSnapshot = await options.snapshot()
+      } catch (error) {
+        log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target snapshot failed after approval: ${String(error)} fallback to session`)
+        return false
+      }
+      if (approvalSnapshotChanged(baselineSnapshot, postApprovalSnapshot)) {
+        const label = options.snapshotLabel ?? '目标状态'
+        log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} approval invalidated (${label}已变化) re-confirm`)
+        baselineSnapshot = postApprovalSnapshot
+        promptReason = `${approvalReason}（复核发现${label}已变化，原批准已失效，请重新确认）`
+        continue
+      }
     }
     break
   }
@@ -5448,6 +5484,11 @@ async function tryDirectSkill(
         windowId: context.windowId,
       }),
       answer: directCalculatorClearAnswer,
+      snapshot: () => invoke<string>('island_direct_calculator_read', {
+        windowId: context.windowId,
+        windowTitle: context.title,
+      }),
+      snapshotLabel: '计算器显示值',
     })
   }
   if (skill.id === NOTEPAD_CLEAR_SKILL.id && skill.risk === 'write') {
@@ -5460,6 +5501,11 @@ async function tryDirectSkill(
         windowTitle: context.title,
       }),
       answer: () => '已清空记事本当前文档内容。',
+      snapshot: () => invoke<string>('island_direct_notepad_read', {
+        windowId: context.windowId,
+        windowTitle: context.title,
+      }),
+      snapshotLabel: '记事本当前文档内容',
     })
   }
   if (skill.id === NOTEPAD_WRITE_SKILL.id && skill.risk === 'write') {
@@ -5476,6 +5522,11 @@ async function tryDirectSkill(
         text,
       }),
       answer: () => `已把「${preview}」写入记事本当前文档（未保存文件）。`,
+      snapshot: () => invoke<string>('island_direct_notepad_read', {
+        windowId: context.windowId,
+        windowTitle: context.title,
+      }),
+      snapshotLabel: '记事本当前文档内容',
     })
   }
   if (skill.id === NOTEPAD_APPEND_SKILL.id && skill.risk === 'write') {
@@ -5492,6 +5543,11 @@ async function tryDirectSkill(
         text,
       }),
       answer: () => `已把「${preview}」追加到记事本当前文档末尾（未保存文件）。`,
+      snapshot: () => invoke<string>('island_direct_notepad_read', {
+        windowId: context.windowId,
+        windowTitle: context.title,
+      }),
+      snapshotLabel: '记事本当前文档内容',
     })
   }
   return false

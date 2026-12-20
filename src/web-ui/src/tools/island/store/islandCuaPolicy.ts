@@ -142,6 +142,11 @@ export function approvalTargetDrift(
   return { changed: false, gone: false }
 }
 
+/** 审批后目标状态快照比对：快照缺基线或内容不同均视为状态变化，原批准失效。 */
+export function approvalSnapshotChanged(before: string | undefined, after: string): boolean {
+  return before !== undefined ? before !== after : true
+}
+
 /** 把一次工具调用翻成岛上一句话（只取关键参数，不回显长文本）。 */
 export function toolSummary(name: string, args: Record<string, unknown>): string {
   const tool = name.split('__').at(-1) ?? name

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
-  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, approvalTargetDrift, bumpCuaCaseMisses,
-  bumpCuaGuideMisses, bumpCuaSkillMisses, calculateToolTimeout, calculateWorkflowTimeout, compileCuaSkill,
-  confirmCuaGuide, cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords,
-  findSimilarCuaCases, findSimilarCuaGuide, findSimilarCuaSkills, formatAppProfileNote, friendlyTool,
-  hasCuaExperience, isCuaStopCommand, isDeliveryHint, mergeCuaCase, mergeCuaGuide, mergeCuaSkill,
+  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, approvalSnapshotChanged, approvalTargetDrift,
+  bumpCuaCaseMisses, bumpCuaGuideMisses, bumpCuaSkillMisses, calculateToolTimeout, calculateWorkflowTimeout,
+  compileCuaSkill, confirmCuaGuide, cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice,
+  extractIntentKeywords, findSimilarCuaCases, findSimilarCuaGuide, findSimilarCuaSkills, formatAppProfileNote,
+  friendlyTool, hasCuaExperience, isCuaStopCommand, isDeliveryHint, mergeCuaCase, mergeCuaGuide, mergeCuaSkill,
   mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, parsedSteps,
   requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary, updateVisionInference,
   type CuaAppProfile,
@@ -234,6 +234,12 @@ describe('审批返回后的目标复核', () => {
     expect(missing.changed).toBe(true)
     expect(missing.gone).toBe(true)
     expect(missing.summary).toContain('无法读取')
+  })
+
+  it('同一窗口标题不变但内容快照变化时原批准同样失效（缺基线也不放行）', () => {
+    expect(approvalSnapshotChanged('第一行\n第二行', '第一行\n第二行')).toBe(false)
+    expect(approvalSnapshotChanged('第一行\n第二行', '第一行\n第二行\n第三行')).toBe(true)
+    expect(approvalSnapshotChanged(undefined, '任意内容')).toBe(true)
   })
 })
 
