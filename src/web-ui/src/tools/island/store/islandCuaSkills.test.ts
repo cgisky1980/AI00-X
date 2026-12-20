@@ -320,6 +320,9 @@ describe('记事本只读文档技能验证器（影子）', () => {
       '记事本怎么写入文字',
       '把记事本内容改成',
       '把记事本内容改成<文本>',
+      '把记事本内容改成「x」然后发给微信',
+      '把记事本内容改成「x」然后打开浏览器',
+      '把记事本内容改成「x」打印出来',
     ]) {
       expect(extractNotepadWriteText(instruction), instruction).toBeUndefined()
     }
