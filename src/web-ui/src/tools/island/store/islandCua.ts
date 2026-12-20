@@ -1896,6 +1896,9 @@ function markTeacherLessonFail(trace: ExecutionTrace) {
   const fails = (current.studentFails ?? 0) + 1
   lessons[index] = { ...current, studentFails: fails, lastStudentFailAt: Date.now() }
   writeTeacherLessons(lessons)
+  // 本地复用教师卡失败同时回写派生声明式契约失败（暂停）：教师卡被暂停后，
+  // 派生声明式技能不应仍保持 ready 绕过失败继续直达（失败后需连续两次独立通过自愈）。
+  recordDeclarativeOutcomeForSourceLesson(trace.teacherLessonId, false, Date.now(), 'student-reuse-failed')
   log.info(`cua teacher lesson student fail: app=${current.appId} command=${current.command} studentFails=${fails}`)
 }
 
