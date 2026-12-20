@@ -161,7 +161,7 @@ export function compileDeclarativeSkillFromLesson(
       risk,
       verifier: {
         id: 'teacher-read-contract',
-        ...(canonicalChat ? { canonicalChat } : {}),
+        ...(hasChatArg && canonicalChat ? { canonicalChat } : {}),
       },
       keywords,
       sourceLessonId: lesson.id,

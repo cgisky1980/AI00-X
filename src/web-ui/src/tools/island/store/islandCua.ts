@@ -55,7 +55,10 @@ import {
   recordSkillAdapterFailure, shouldEmitSupervisorTelemetry, skillKey, supervisorTelemetryPayload, writeSupervisorState,
   type SupervisorRunInput,
 } from './islandCuaSupervisor'
-import { registerDeclarativeSkillFromLesson } from './islandDeclarativeSkills'
+import {
+  predictDeclarativeSkill, readDeclarativeSkills, registerDeclarativeSkillFromLesson, verifyDeclarativeSkillReceipt,
+  type DeclarativeSkill,
+} from './islandDeclarativeSkills'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
 export { calculateWorkflowTimeout, isCuaStopCommand } from './islandCuaPolicy'
@@ -5765,25 +5768,43 @@ async function tryDirectLessonRead(
     if (teacherMode !== 'read') return 'skip'
     const recentContext = buildRecentTopicContext(ticket.goal?.topicId, entry.instruction)
     const lesson = findTeacherLessonForTask(cliApp, entry.instruction, recentContext, 'read', true)
-    if (!lesson) return 'skip'
-    const spec = cliApp.commands.find(command => command.name === lesson.command)
+    let declarativeSkill: DeclarativeSkill | undefined
+    let commandName: string
+    let rawArgs: Record<string, unknown> = {}
+    let canonicalChat: string | undefined
+    let lessonId: string
+    if (lesson) {
+      commandName = lesson.command
+      rawArgs = lesson.args && typeof lesson.args === 'object' && !Array.isArray(lesson.args)
+        ? lesson.args as Record<string, unknown>
+        : {}
+      canonicalChat = lesson.canonicalChat
+      lessonId = lesson.id
+    } else {
+      // 教师卡缺失时由声明式技能契约接管执行：同应用 + 只读护栏 + 关键词唯一命中才执行。
+      declarativeSkill = predictDeclarativeSkill(entry.instruction, cliApp.id, readDeclarativeSkills())
+      if (!declarativeSkill) return 'skip'
+      commandName = declarativeSkill.command
+      rawArgs = declarativeSkill.args
+      canonicalChat = declarativeSkill.verifier.canonicalChat
+      lessonId = declarativeSkill.sourceLessonId
+    }
+    const spec = cliApp.commands.find(command => command.name === commandName)
     if (!spec || spec.risk !== 'read') return 'skip'
     // 教师卡只在远端验收成功后登记（只读命令 + 独立回执核验），无需先等本地小模型复用成功一次：
     // 首次教学后的下一次同类请求即可零生成复用，回执核验失败仍由本轮 forceRemote 交远端加固。
-    const args = lesson.args && typeof lesson.args === 'object' && !Array.isArray(lesson.args)
-      ? lesson.args as Record<string, unknown>
-      : {}
+    const args = rawArgs
     // 含槽位占位符（如 <文本>）的模板参数不做直连，保留模型/脚本的参数提取能力。
     if (/"[^"]*<[A-Za-z_][\w]*>[^"]*"/.test(JSON.stringify(args))) return 'skip'
     const hasChatArg = (typeof args.chat === 'string' && Boolean(args.chat.trim())) || /\bchat\b/i.test(spec.usage)
-    if (hasChatArg && !lesson.canonicalChat) return 'skip'
+    if (hasChatArg && !canonicalChat) return 'skip'
     const startedAt = Date.now()
     let receipt: string
     try {
       receipt = await invoke<string>('island_direct_window_cli_read', {
         request: {
           app: cliApp.id,
-          command: lesson.command,
+          command: commandName,
           args,
           pid: context.processId,
           windowId: Number(context.windowId),
@@ -5793,22 +5814,28 @@ async function tryDirectLessonRead(
       if (stopped(ticketId)) return 'handled'
       // 脚本执行失败：暂停该课程自动复用/直连并本轮强制改走远端重教；远端重新教更新课程后自动恢复，
       // 避免旧课程凭历史高分每轮抢占检索、反复直达失败。
-      log.warn(`cua direct lesson ${ticketId}: ${lesson.id} runner failed, try remote: ${String(error)}`)
-      markDirectLessonFail(lesson.id, 'runner-error')
+      if (lesson) {
+        log.warn(`cua direct lesson ${ticketId}: ${lesson.id} runner failed, try remote: ${String(error)}`)
+        markDirectLessonFail(lesson.id, 'runner-error')
+      } else {
+        log.warn(`cua declarative skill ${ticketId}: ${declarativeSkill?.id} runner failed, try remote: ${String(error)}`)
+      }
       return 'try-remote'
     }
     const elapsedMs = Math.max(0, Date.now() - startedAt)
-    const verdict = verifyTeacherLessonReadReceipt(lesson, receipt, hasChatArg)
+    const verdict = lesson
+      ? verifyTeacherLessonReadReceipt(lesson, receipt, hasChatArg)
+      : verifyDeclarativeSkillReceipt(declarativeSkill!, receipt)
     if (verdict.status !== 'pass') {
       if (stopped(ticketId)) return 'handled'
-      log.warn(`cua direct lesson ${ticketId}: ${lesson.id} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
-      markDirectLessonFail(lesson.id, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
+      log.warn(`cua direct lesson ${ticketId}: ${lesson?.id ?? declarativeSkill?.id} verify=${verdict.status} reason=${verdict.reason ?? '-'}`)
+      if (lesson) markDirectLessonFail(lesson.id, `verify-${verdict.status}-${verdict.reason ?? 'unknown'}`)
       return 'try-remote'
     }
     const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
     if (!current || current.phase === 'stopped') return 'handled'
     // 既有教师卡首次直连成功时同样补录声明式技能契约（兼容升级前已存的课程）。
-    registerDeclarativeSkillFromLesson(lesson, cliApp)
+    if (lesson) registerDeclarativeSkillFromLesson(lesson, cliApp)
     // 若该任务已存在匹配的确定性技能预测（只是尚未达到 supervisor ready 门槛），
     // 依然冻结预测并用本次教师脚本回执做影子评估，保证直达不绕过影子样本累积。
     const deterministicPrediction = predictSkillBinding({
@@ -5823,9 +5850,13 @@ async function tryDirectLessonRead(
       : undefined
     const trace = directSkillTrace({
       ticketId, ticket, entry, context,
-      skill: { id: `teacher:${cliApp.id}:${lesson.command}`, version: 1, command: lesson.command },
+      skill: {
+        id: `${lesson ? 'teacher' : 'declarative'}:${cliApp.id}:${commandName}`,
+        version: 1,
+        command: commandName,
+      },
       appId: cliApp.id,
-      directLesson: { lessonId: lesson.id, appId: cliApp.id, command: lesson.command },
+      directLesson: { lessonId, appId: cliApp.id, command: commandName },
       ...(deterministicSkill ? { prediction: deterministicPrediction } : {}),
       receipt, elapsedMs, startedAt, executed: true,
     })
@@ -5847,11 +5878,13 @@ async function tryDirectLessonRead(
         })
       : undefined
     if (shadow) trace.shadowSkill = shadow
-    // 教师脚本直达同样计入教师卡命中观测（fastHits/teacher.hit），用于「一次教学复用率」统计。
-    trace.teacherLessonId = lesson.id
-    trace.teacherCommand = lesson.command
-    trace.teacherHitMarked = true
-    markTeacherLessonHit(lesson.id, false)
+    if (lesson) {
+      // 教师脚本直达同样计入教师卡命中观测（fastHits/teacher.hit），用于「一次教学复用率」统计。
+      trace.teacherLessonId = lesson.id
+      trace.teacherCommand = commandName
+      trace.teacherHitMarked = true
+      markTeacherLessonHit(lesson.id, false)
+    }
     reportTelemetry(trace, 'verified')
     const answer = directLessonAnswer(
       deterministicSkill,
@@ -5859,15 +5892,16 @@ async function tryDirectLessonRead(
       receipt,
       verdict.value || receipt.trim().slice(0, 200),
     )
+    const routeLabel = lesson ? '教师脚本直达' : '声明式技能直达'
     updateTicket(ticketId, t => transition({
       ...t,
       waiting: undefined,
-      notes: [...t.notes, `教师脚本直达：${cliApp.id}:${lesson.command}（${elapsedMs}ms，零生成调用）`].slice(-20),
+      notes: [...t.notes, `${routeLabel}：${cliApp.id}:${commandName}（${elapsedMs}ms，零生成调用）`].slice(-20),
       result: answer,
     }, 'done'))
     publish(ticket, answer, 'chat', elapsedSince(ticket))
     narrate(`搞定，${answer}`, { interrupt: true, maxChars: 500 })
-    log.info(`cua direct lesson ${ticketId}: ${cliApp.id}:${lesson.command} ok elapsed=${elapsedMs}ms lesson=${lesson.id}`)
+    log.info(`cua direct lesson ${ticketId}: ${cliApp.id}:${commandName} ok elapsed=${elapsedMs}ms lesson=${lessonId} declarative=${declarativeSkill?.id ?? '-'}`)
     return 'handled'
   } catch (error) {
     log.warn(`cua direct lesson ${ticketId} fallback to routing: ${String(error)}`)
