@@ -136,6 +136,16 @@ export interface RollbackGuardRecord {
   error?: string
 }
 
+/**
+ * 自动晋级冻结记录（方案 §5.3「暂停扩量并恢复上一兼容组合」/ P4 出口「否则冻结自动晋级」）：
+ * 漂移守护完成自动回退后冻结后续自动安装（仍允许训练与评估），需人工在诊断页解除。
+ */
+export interface AutoInstallFreeze {
+  /** 触发冻结的回退版本。 */
+  version: string
+  at: number
+}
+
 export interface TemperatureBucket {
   runs: number
   verified: number
@@ -200,6 +210,8 @@ export interface SupervisorState {
   recentRuns?: SupervisorVersionRun[]
   /** 版本漂移守护自动回退记录（最近一次触发/结果）；旧状态缺省为空。 */
   rollbackGuard?: RollbackGuardRecord
+  /** 自动晋级冻结记录（漂移回退后存在，人工解除后移除）；旧状态缺省为空。 */
+  autoInstallFrozen?: AutoInstallFreeze
   /** P2 失败驱动教学队列：按 应用|动作|失败阶段|原因码 聚合（不存用户文本）。 */
   teaching: Record<string, TeachingGap>
   /** 修补结果审计：按时间保留最近若干次脚本自优化结果（跨版本，只含计数/版本/结果码）。 */
@@ -430,6 +442,7 @@ export function applySupervisorRun(
     tasks: { ...(base.tasks ?? {}) },
     recentRuns: [...(base.recentRuns ?? [])],
     ...(base.rollbackGuard ? { rollbackGuard: { ...base.rollbackGuard } } : {}),
+    ...(base.autoInstallFrozen ? { autoInstallFrozen: { ...base.autoInstallFrozen } } : {}),
     totals: {
       ...base.totals,
       evidenceKinds: { ...base.totals.evidenceKinds },
@@ -1285,8 +1298,22 @@ export function recordRollbackGuardResult(
       ...(input.toVersion ? { toVersion: input.toVersion } : {}),
       ...(clipped ? { error: clipped } : {}),
     },
+    // 方案 §5.3：自动回退成功后冻结后续自动晋级，直到人工在诊断页确认解除。
+    ...(input.status === 'rolled-back' ? { autoInstallFrozen: { version: input.version, at } } : {}),
     updatedAt: at,
   }
+}
+
+/** 自动晋级是否处于冻结状态（漂移回退后为 true）。 */
+export function isAutoInstallFrozen(state: SupervisorState | undefined): boolean {
+  return Boolean(state?.autoInstallFrozen?.version)
+}
+
+/** 人工解除自动晋级冻结（保留 rollbackGuard 记录，避免同一退化版本再次触发自动回退）。 */
+export function clearAutoInstallFreeze(state: SupervisorState, at = Date.now()): SupervisorState {
+  if (!state.autoInstallFrozen) return state
+  const { autoInstallFrozen: _frozen, ...rest } = state
+  return { ...rest, updatedAt: at }
 }
 
 /** 毫秒格式化：无样本（null）显示 —。 */
@@ -1760,6 +1787,17 @@ export function readSupervisorState(): SupervisorState | undefined {
       }
     } else {
       delete parsed.rollbackGuard
+    }
+    const rawFreeze: unknown = (parsed as SupervisorState).autoInstallFrozen
+    if (rawFreeze && typeof rawFreeze === 'object') {
+      const freeze = rawFreeze as Partial<AutoInstallFreeze>
+      if (typeof freeze.version === 'string' && freeze.version.trim() && typeof freeze.at === 'number' && Number.isFinite(freeze.at)) {
+        parsed.autoInstallFrozen = { version: freeze.version.trim(), at: freeze.at }
+      } else {
+        delete parsed.autoInstallFrozen
+      }
+    } else {
+      delete parsed.autoInstallFrozen
     }
     const predictions = parsed.totals.predictions
     parsed.totals.predictions = {

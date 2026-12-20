@@ -52,9 +52,10 @@ import {
   type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
-  actionableTeachingGaps, applySupervisorRun, buildTeachingBriefHint, markRepairOutcome, markRollbackGuardPending, markTeachingAttempt,
-  readSupervisorState, recordRollbackGuardResult, recordSkillAdapterFailure, recordWarmSessionEvent, rollbackGuardActionNeeded,
-  shouldEmitSupervisorTelemetry, skillKey, supervisorTelemetryPayload, writeSupervisorState, type SupervisorRunInput,
+  actionableTeachingGaps, applySupervisorRun, buildTeachingBriefHint, clearAutoInstallFreeze, isAutoInstallFrozen,
+  markRepairOutcome, markRollbackGuardPending, markTeachingAttempt, readSupervisorState, recordRollbackGuardResult,
+  recordSkillAdapterFailure, recordWarmSessionEvent, rollbackGuardActionNeeded, shouldEmitSupervisorTelemetry, skillKey,
+  supervisorTelemetryPayload, writeSupervisorState, type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
   bindDeclarativeCompositionSlots, bindDeclarativeSlots, blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable,
@@ -2628,15 +2629,17 @@ function maybeTriggerCuaEvolve() {
     const last = Number(localStorage.getItem(EVOLVE_TRIGGER_KEY) ?? '0')
     if (Number.isFinite(last) && last > 0 && now - last < EVOLVE_TRIGGER_INTERVAL_MS) return
     localStorage.setItem(EVOLVE_TRIGGER_KEY, String(now))
-    void invoke<Record<string, unknown>>('island_cua_evolve', { minNew: 8, remoteGenerate: 24, install: true })
+    // 方案 §5.3：漂移回退后自动晋级冻结中——仍训练与评估，但不自动安装，需人工解除冻结后才恢复晋级。
+    const install = !isAutoInstallFrozen(readSupervisorState())
+    void invoke<Record<string, unknown>>('island_cua_evolve', { minNew: 8, remoteGenerate: 24, install })
       .then(result => {
         log.info(`cua in-product evolve finished: ${JSON.stringify(result)}`)
-        emitTelemetry({ kind: 'evolve', at: new Date().toISOString(), outcome: 'ok', ...result })
+        emitTelemetry({ kind: 'evolve', at: new Date().toISOString(), outcome: 'ok', install, ...result })
       })
       .catch(error => {
         localStorage.setItem(EVOLVE_TRIGGER_KEY, String(Date.now() - (EVOLVE_TRIGGER_INTERVAL_MS - EVOLVE_RETRY_BACKOFF_MS)))
         log.info(`cua in-product evolve skipped/failed: ${String(error)}`)
-        emitTelemetry({ kind: 'evolve', at: new Date().toISOString(), outcome: 'failed', reason: clipTraceText(String(error), 160) })
+        emitTelemetry({ kind: 'evolve', at: new Date().toISOString(), outcome: 'failed', install, reason: clipTraceText(String(error), 160) })
       })
   } catch {
     // 自动进化触发失败不影响本轮任务。
@@ -2652,10 +2655,11 @@ export function triggerCuaEvolveForRevocation(): boolean {
   try {
     if (typeof localStorage === 'undefined') return false
     localStorage.setItem(EVOLVE_TRIGGER_KEY, String(Date.now()))
-    void invoke<Record<string, unknown>>('island_cua_evolve', { minNew: 8, remoteGenerate: 24, install: true })
+    const install = !isAutoInstallFrozen(readSupervisorState())
+    void invoke<Record<string, unknown>>('island_cua_evolve', { minNew: 8, remoteGenerate: 24, install })
       .then(result => {
         log.info(`cua revocation evolve finished: ${JSON.stringify(result)}`)
-        emitTelemetry({ kind: 'evolve', at: new Date().toISOString(), outcome: 'ok', trigger: 'revocation', ...result })
+        emitTelemetry({ kind: 'evolve', at: new Date().toISOString(), outcome: 'ok', install, trigger: 'revocation', ...result })
       })
       .catch(error => {
         localStorage.setItem(EVOLVE_TRIGGER_KEY, String(Date.now() - (EVOLVE_TRIGGER_INTERVAL_MS - EVOLVE_RETRY_BACKOFF_MS)))
@@ -2664,6 +2668,7 @@ export function triggerCuaEvolveForRevocation(): boolean {
           kind: 'evolve',
           at: new Date().toISOString(),
           outcome: 'failed',
+          install,
           trigger: 'revocation',
           reason: clipTraceText(String(error), 160),
         })
@@ -2672,6 +2677,17 @@ export function triggerCuaEvolveForRevocation(): boolean {
   } catch {
     return false
   }
+}
+
+/**
+ * 人工解除漂移回退后的自动晋级冻结（诊断页按钮）：保留 rollbackGuard 记录，
+ * 避免同一退化版本在解除后再次触发自动回退；返回是否解除了冻结。
+ */
+export function clearAutoInstallFreezeForUser(): boolean {
+  const state = readSupervisorState()
+  if (!state || !isAutoInstallFrozen(state)) return false
+  writeSupervisorState(clearAutoInstallFreeze(state))
+  return true
 }
 
 /** 落一条遥测记录；失败只吞掉，不阻断岛上回执。 */

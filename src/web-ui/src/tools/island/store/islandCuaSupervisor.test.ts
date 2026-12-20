@@ -7,7 +7,9 @@ import {
   applySupervisorRun,
   applyWarmSessionEvent,
   buildTeachingBriefHint,
+  clearAutoInstallFreeze,
   createSupervisorState,
+  isAutoInstallFrozen,
   formatSupervisorAverage,
   formatSupervisorDuration,
   formatSupervisorRate,
@@ -1773,6 +1775,31 @@ describe('产品内自我优化监督器', () => {
     // 失败原因截断有界
     const clipped = recordRollbackGuardResult(pending, { version: 'r2', status: 'failed', error: 'x'.repeat(300), at: 10 })
     expect(clipped.rollbackGuard?.error).toHaveLength(160)
+  })
+
+  it('漂移回退后冻结自动晋级：人工解除保留回退记录，运行更新保留冻结状态', () => {
+    const base = createSupervisorState()
+    const rolled = recordRollbackGuardResult(base, { version: 'r2', status: 'rolled-back', toVersion: 'r1', at: 100 })
+    expect(rolled.autoInstallFrozen).toEqual({ version: 'r2', at: 100 })
+    expect(isAutoInstallFrozen(rolled)).toBe(true)
+    // 仅实际回退成功才冻结；失败/跳过不冻结
+    expect(recordRollbackGuardResult(base, { version: 'r2', status: 'failed', error: 'locked', at: 100 }).autoInstallFrozen).toBeUndefined()
+    expect(recordRollbackGuardResult(base, { version: 'r2', status: 'skipped', error: 'changed', at: 100 }).autoInstallFrozen).toBeUndefined()
+    expect(isAutoInstallFrozen(base)).toBe(false)
+    expect(isAutoInstallFrozen(undefined)).toBe(false)
+    // 冻结期间后续运行更新保留冻结记录
+    const next = applySupervisorRun(rolled, { outcome: 'verified', jevVersion: 'r1', at: 200 }).state
+    expect(next.autoInstallFrozen).toEqual({ version: 'r2', at: 100 })
+    // 人工解除：移除冻结但保留 rollbackGuard（避免同一退化版本再次触发自动回退）
+    const cleared = clearAutoInstallFreeze(next, 300)
+    expect(cleared.autoInstallFrozen).toBeUndefined()
+    expect(cleared.rollbackGuard).toEqual(rolled.rollbackGuard)
+    expect(cleared.updatedAt).toBe(300)
+    expect(isAutoInstallFrozen(cleared)).toBe(false)
+    const after = applySupervisorRun(cleared, { outcome: 'verified', jevVersion: 'r1', at: 400 }).state
+    expect(after.autoInstallFrozen).toBeUndefined()
+    // 已解除时再次调用保持同一对象
+    expect(clearAutoInstallFreeze(cleared, 500)).toBe(cleared)
   })
 
   it('方案 §7 执行前主动取消单列计数：不进入运行分母、版本/应用/动作分布、账本与漂移窗口', () => {

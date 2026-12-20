@@ -64,7 +64,7 @@ import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../too
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
 import { formatSupervisorAverage, formatSupervisorDuration, formatSupervisorRate, isSafetyGap, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorLatency, summarizeSupervisorRates, summarizeSupervisorTemperature, summarizeTeachingCost, summarizeVersionRollbackGuard, summarizeWarmSessions, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
 import { readDeclarativeSkills, summarizeDeclarativeCapability, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
-import type { TeacherLesson } from '../../../tools/island/store/islandCua';
+import { clearAutoInstallFreezeForUser, type TeacherLesson } from '../../../tools/island/store/islandCua';
 import { syncWindowCliOverrides, type WindowCliAppInfo } from '../../../tools/island/store/windowCliCatalog';
 import type { SpeakerInfo } from '../../../tools/vrm/types';
 import './IslandAssistantConfig.scss';
@@ -1290,6 +1290,17 @@ export const IslandDiagnosticsPage: React.FC = () => {
           description={t('islandDiagnostics.jev.description')}
           extra={jev?.model_version ? (
             <>
+              {supervisor?.autoInstallFrozen && (
+                <Button
+                  variant="secondary"
+                  size="small"
+                  onClick={() => {
+                    if (clearAutoInstallFreezeForUser()) void refresh()
+                  }}
+                >
+                  {t('islandDiagnostics.jev.unfreezeAutoInstall')}
+                </Button>
+              )}
               <Button
                 variant={rollbackConfirm ? 'danger' : 'secondary'}
                 size="small"
@@ -1449,6 +1460,13 @@ export const IslandDiagnosticsPage: React.FC = () => {
                 triggers: versionDriftTriggers || '—',
               })}
             />
+          )}
+          {supervisor?.autoInstallFrozen && (
+            <ConfigPageRow label={t('islandDiagnostics.jev.autoInstall')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">
+                {t('islandDiagnostics.jev.autoInstallFrozenValue', { version: supervisor.autoInstallFrozen.version })}
+              </span>
+            </ConfigPageRow>
           )}
           {supervisor?.rollbackGuard && (
             <ConfigPageRow label={t('islandDiagnostics.jev.versionDriftAutoRollback')} align="center">

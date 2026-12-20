@@ -283,6 +283,9 @@
       "rollbackGuardDone": "已自动回退：{{version}} → {{to}}",
       "rollbackGuardSkipped": "已跳过（活动版本已切换）：{{version}}（{{error}}）",
       "rollbackGuardFailed": "自动回退失败：{{version}}（{{error}}），冷却后重试",
+      "autoInstall": "自动晋级",
+      "autoInstallFrozenValue": "已冻结：漂移回退自 {{version}}，自动进化仅训练评估不安装",
+      "unfreezeAutoInstall": "解除冻结",
       "model": "骨干模型",
       "head": "意图头",
       "workbenchHead": "工作台细分头"
