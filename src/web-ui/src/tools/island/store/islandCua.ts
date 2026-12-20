@@ -2003,13 +2003,15 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
   const lines = picked.map(item => {
     const slotResolution = slotResolutions.get(item.id)
     const args = JSON.stringify(slotResolution?.bound ? slotResolution.args : item.args)
+    // 槽位已按本轮指令绑定：示范指令同步展示本轮指令，避免「旧指令 + 新参数」的不一致示例误导模型。
+    const displayInstruction = slotResolution?.bound ? instruction.trim() : item.instruction
     const alias = item.canonicalChat
       && typeof item.args.chat === 'string'
       && item.args.chat !== '<文本>'
       && canonicalEvidence(item.args.chat) !== canonicalEvidence(item.canonicalChat)
       ? `（口令写法「${item.args.chat}」→ 界面实际标题「${item.canonicalChat}」；仅作命名差异示例，不要写死映射）`
       : ''
-    return `- 指令「${item.instruction}」→ window_cli({command:"${item.command}", args:${args}, pid, window_id}) → 返回首行「${item.header ?? ''}」${alias}`
+    return `- 指令「${displayInstruction}」→ window_cli({command:"${item.command}", args:${args}, pid, window_id}) → 返回首行「${item.header ?? ''}」${alias}`
   })
   const inspectHint = isGenericInspectApp(app)
     ? '\n（通用 inspect 课程：直接照用示范里的 args 传给 window_cli command="inspect"，这是大模型已验证有效的 UIA 查询关键词；不要再探索其他关键词。）'
