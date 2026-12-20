@@ -5853,6 +5853,27 @@ async function tryDeclarativeControlSkill(
   return false
 }
 
+/** 解析要执行的多步骤组合：优先本应用组合；缺失时从其它应用已晋级组合迁移（目标应用全部步骤同名同风险）。 */
+function resolveDeclarativeCompositionToRun(
+  instruction: string,
+  cliApp: WindowCliAppInfo,
+  freshSkills: DeclarativeSkill[],
+): { skill: DeclarativeSkill; migrated: boolean } | undefined {
+  const local = predictDeclarativeComposition(instruction, cliApp.id, freshSkills, { requireReady: true })
+  if (local) return { skill: local, migrated: false }
+  const source = findTransferSource(
+    instruction,
+    cliApp,
+    freshSkills.filter(skill => Array.isArray(skill.steps) && skill.steps.length >= 2),
+  )
+  if (!source) return undefined
+  const transferred = registerTransferredDeclarativeSkill(source, cliApp)
+  if (!transferred || !Array.isArray(transferred.steps) || !isDeclarativeExecutable(transferred, { requireReady: true })) {
+    return undefined
+  }
+  return { skill: transferred, migrated: true }
+}
+
 /**
  * 多步骤组合技能零生成直达：从已验收教学自动提取的连续多步写/控制命令，
  * 走审批 + 目标复核/停止链路后按顺序逐步执行：每步按目录风险分别走只读直连或写/控制直连，
@@ -5874,13 +5895,15 @@ async function tryDeclarativeCompositionSkill(
   syncDeclarativeSkillsFromTeacherLessons()
   const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
   if (!cliApp) return false
-  const declarative = predictDeclarativeComposition(
+  const resolved = resolveDeclarativeCompositionToRun(
     entry.instruction,
-    cliApp.id,
+    cliApp,
     filterFreshDeclarativeSkills(readDeclarativeSkills()),
-    { requireReady: true },
   )
-  if (!declarative || !Array.isArray(declarative.steps) || declarative.steps.length < 2) return false
+  if (!resolved) return false
+  const declarative = resolved.skill
+  const migrated = resolved.migrated
+  if (!Array.isArray(declarative.steps) || declarative.steps.length < 2) return false
   const steps = declarative.steps
   // 逐步复核目录：所有步骤命令仍在当前目录且风险一致，任一步不满足则不执行（交回会话/教师链路）。
   for (const step of steps) {
@@ -5933,7 +5956,7 @@ async function tryDeclarativeCompositionSkill(
     prediction,
     skill: dynamicSkill,
   }, {
-    approvalReason: `将按已学习的多步骤组合执行：${cliApp.name || cliApp.id} · ${steps.map(step => step.command).join(' → ')}`,
+    approvalReason: `${migrated ? '将按从其它应用迁移的多步骤组合执行' : '将按已学习的多步骤组合执行'}：${cliApp.name || cliApp.id} · ${steps.map(step => step.command).join(' → ')}`,
     label: '声明式组合技能',
     failureLabel: '所有步骤均已通过界面状态核验',
     execute: async () => {

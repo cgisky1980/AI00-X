@@ -461,7 +461,6 @@ export interface DeclarativeTransferResult {
   rejected?:
     | 'same-app'
     | 'source-not-ready'
-    | 'composite-unsupported'
     | 'app-specific-command'
     | 'target-command-missing'
     | 'target-risk-mismatch'
@@ -484,14 +483,34 @@ export function isDeclarativeVersionStale(
   return typeof skill.appVersion === 'number' && typeof appVersion === 'number' && skill.appVersion !== appVersion
 }
 
+function stepTransferRejection(
+  step: DeclarativeStep,
+  targetApp: DeclarativeCatalogApp,
+): DeclarativeTransferResult['rejected'] | undefined {
+  if (!isTransferableDeclarativeSkill({ command: step.command, args: step.args, verifier: step.verifier })) {
+    return 'app-specific-command'
+  }
+  const spec = targetApp.commands.find(command => command.name === step.command)
+  if (!spec) return 'target-command-missing'
+  if (catalogRisk(spec.risk) !== step.risk) return 'target-risk-mismatch'
+  return undefined
+}
+
 function transferRejection(
   source: DeclarativeSkill,
   targetApp: DeclarativeCatalogApp,
 ): DeclarativeTransferResult['rejected'] | undefined {
   if (!targetApp.id) return 'target-command-missing'
-  if (isCompositeDeclarativeSkill(source)) return 'composite-unsupported'
   if (skillAppMatches(source, targetApp.id)) return 'same-app'
   if (source.stage !== 'ready') return 'source-not-ready'
+  // 多步骤组合迁移：要求目标应用目录对每一步都存在同名且同风险的命令，且没有应用专属聊天步骤。
+  if (isCompositeDeclarativeSkill(source)) {
+    for (const step of source.steps ?? []) {
+      const rejected = stepTransferRejection(step, targetApp)
+      if (rejected) return rejected
+    }
+    return undefined
+  }
   if (!isTransferableDeclarativeSkill(source)) return 'app-specific-command'
   const spec = targetApp.commands.find(command => command.name === source.command)
   if (!spec) return 'target-command-missing'
@@ -512,27 +531,47 @@ export function transferDeclarativeSkillToApp(
   const rejected = transferRejection(source, targetApp)
   if (rejected) return { rejected }
   const id = `declarative:transfer:${targetApp.id}:${source.command}:${stableHash(`${source.id}\n${targetApp.id}`)}`
+  const base = {
+    id,
+    version: 1,
+    appId: targetApp.id,
+    command: source.command,
+    keywords: [...source.keywords],
+    sourceLessonId: source.sourceLessonId,
+    createdAt: now,
+    stage: 'shadow' as const,
+    runs: 0,
+    independentPass: 0,
+    independentFail: 0,
+    consecutivePass: 0,
+    origin: 'transfer' as const,
+    transferredFrom: source.id,
+    transferredFromAppId: source.appId,
+    ...(typeof targetApp.version === 'number' ? { appVersion: targetApp.version } : {}),
+  }
+  if (isCompositeDeclarativeSkill(source)) {
+    const steps: DeclarativeStep[] = (source.steps ?? []).map(step => ({
+      command: step.command,
+      args: { ...step.args },
+      risk: step.risk,
+      verifier: { ...step.verifier },
+    }))
+    return {
+      skill: {
+        ...base,
+        args: {},
+        risk: aggregateDeclarativeRisk(steps.map(step => step.risk)),
+        verifier: { id: 'composite-steps' },
+        steps,
+      },
+    }
+  }
   return {
     skill: {
-      id,
-      version: 1,
-      appId: targetApp.id,
-      command: source.command,
+      ...base,
       args: { ...source.args },
       risk: source.risk,
       verifier: { ...source.verifier },
-      keywords: [...source.keywords],
-      sourceLessonId: source.sourceLessonId,
-      createdAt: now,
-      stage: 'shadow',
-      runs: 0,
-      independentPass: 0,
-      independentFail: 0,
-      consecutivePass: 0,
-      origin: 'transfer',
-      transferredFrom: source.id,
-      transferredFromAppId: source.appId,
-      ...(typeof targetApp.version === 'number' ? { appVersion: targetApp.version } : {}),
     },
   }
 }

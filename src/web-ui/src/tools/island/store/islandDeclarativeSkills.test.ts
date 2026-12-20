@@ -373,13 +373,14 @@ describe('声明式技能跨应用迁移', () => {
     expect(isTransferableDeclarativeSkill({ ...ready, verifier: { id: 'teacher-read-contract', canonicalChat: '工作群' } })).toBe(false)
     expect(isTransferableDeclarativeSkill({ ...ready, args: { Chat: '工作群' } })).toBe(false)
     expect(isTransferableDeclarativeSkill({ ...ready, command: 'send-chat' })).toBe(false)
+    // 组合步骤里含目标应用不存在的命令：按缺失命令拒绝迁移。
     expect(transferDeclarativeSkillToApp({
       ...ready,
       steps: [
         { command: 'new-tab', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed' } },
         { command: 'reload', args: {}, risk: 'control', verifier: { id: 'pre-post-state-changed' } },
       ],
-    }, edge).rejected).toBe('composite-unsupported')
+    }, edge).rejected).toBe('target-command-missing')
   })
 })
 
@@ -468,6 +469,67 @@ describe('声明式技能多步骤组合', () => {
     expect(blockedDeclarativeComposition('新开一个标签页并刷新一下', 'edge', [paused])).toBeUndefined()
     expect(blockedDeclarativeComposition('记事本里写了什么', 'chrome', [paused])).toBeUndefined()
     expect(verifyDeclarativeSkillReceipt(composition, 'new-tab ok')).toMatchObject({ status: 'unknown', reason: 'composite-verifier-requires-executor' })
+  })
+
+  it('组合可跨应用迁移：目标步骤同名同风险时生成 shadow 副本，缺命令/风险不符/聊天步骤拒绝', () => {
+    const { skill } = compileDeclarativeCompositionFromSteps(compositionSource, browser, 1000)
+    const ready: DeclarativeSkill = {
+      ...(skill as DeclarativeSkill),
+      stage: 'ready',
+      runs: 2,
+      independentPass: 2,
+      independentFail: 0,
+      consecutivePass: 2,
+    }
+    const targetApp = {
+      id: 'edge',
+      version: 3,
+      commands: [
+        { name: 'inspect', risk: 'read' as const, usage: 'inspect (query|pane)', description: '读取窗口' },
+        { name: 'new-tab', risk: 'navigate' as const, usage: 'new-tab', description: '新建标签页' },
+        { name: 'reload', risk: 'navigate' as const, usage: 'reload', description: '刷新标签页' },
+      ],
+    }
+    expect(transferDeclarativeSkillToApp({ ...ready, stage: 'shadow' }, targetApp).rejected).toBe('source-not-ready')
+    const transferred = transferDeclarativeSkillToApp(ready, targetApp, 2000)
+    expect(transferred.rejected).toBeUndefined()
+    expect(transferred.skill).toMatchObject({
+      appId: 'edge',
+      command: 'new-tab+reload',
+      risk: 'control',
+      verifier: { id: 'composite-steps' },
+      stage: 'shadow',
+      origin: 'transfer',
+      transferredFrom: ready.id,
+      transferredFromAppId: 'chrome',
+      appVersion: 3,
+      createdAt: 2000,
+      runs: 0,
+    })
+    expect(transferred.skill?.steps).toEqual(ready.steps)
+    expect(findTransferSource('新开一个标签页并刷新一下', targetApp, [ready])?.id).toBe(ready.id)
+    // 目标目录缺步骤命令 / 步骤风险不一致 / 含聊天步骤 → 拒绝迁移。
+    const missing = { ...targetApp, commands: targetApp.commands.filter(command => command.name !== 'reload') }
+    expect(transferDeclarativeSkillToApp(ready, missing).rejected).toBe('target-command-missing')
+    const wrongRisk = {
+      ...targetApp,
+      commands: targetApp.commands.map(command => command.name === 'reload'
+        ? { ...command, risk: 'read' as const }
+        : command),
+    }
+    expect(transferDeclarativeSkillToApp(ready, wrongRisk).rejected).toBe('target-risk-mismatch')
+    const chatSteps: DeclarativeSkill = {
+      ...ready,
+      steps: [
+        ready.steps![0],
+        {
+          ...ready.steps![1],
+          args: { chat: '工作群' },
+          verifier: { id: 'teacher-read-contract', canonicalChat: '工作群' },
+        },
+      ],
+    }
+    expect(transferDeclarativeSkillToApp(chatSteps, targetApp).rejected).toBe('app-specific-command')
   })
 
   it('register 组合幂等并保留既有生命周期', () => {
