@@ -1115,6 +1115,20 @@ export function recordDeclarativeSkillOutcome(
   return next
 }
 
+/**
+ * 清理来源教师卡已过期（脚本版本升级后旧示范失效）的本地派生声明式契约：
+ * 只移除来源课程 id 集合命中的非迁移副本（迁移副本独立验收、不随源课程失效），无命中不写存储。
+ */
+export function removeDeclarativeSkillsForSourceLessons(sourceLessonIds: Iterable<string>): number {
+  const ids = new Set([...sourceLessonIds].map(id => String(id ?? '').trim()).filter(Boolean))
+  if (!ids.size) return 0
+  const skills = readDeclarativeSkills()
+  const kept = skills.filter(skill => skill.origin === 'transfer' || !ids.has(skill.sourceLessonId))
+  const removed = skills.length - kept.length
+  if (removed > 0) writeDeclarativeSkills(kept)
+  return removed
+}
+
 /** 教师卡命中/快速验收通过时，按来源课程回写所有派生声明式契约的独立通过（推动自动晋级）。 */
 export function recordDeclarativeOutcomeForSourceLesson(
   sourceLessonId: string,

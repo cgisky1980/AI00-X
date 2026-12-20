@@ -23,6 +23,7 @@ import {
   registerDeclarativeCompositionFromSteps,
   registerDeclarativeSkillFromLesson,
   registerTransferredDeclarativeSkill,
+  removeDeclarativeSkillsForSourceLessons,
   removeDeclarativeSkillsForTask,
   resolveTeacherSlotArgs,
   summarizeDeclarativeCapability,
@@ -155,6 +156,30 @@ describe('声明式技能契约：从教师卡自动编译', () => {
       }
       writeDeclarativeSkills([goodRead, legacyWrite, legacyComposite])
       expect(readDeclarativeSkills().map(skill => skill.id)).toEqual([goodRead.id])
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
+
+  it('来源教师卡过期清理：移除本地派生契约但保留迁移副本，空参幂等', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const local = compileDeclarativeSkillFromLesson(lesson, app, 100).skill as DeclarativeSkill
+      const transferred: DeclarativeSkill = { ...local, id: 'declarative:transfer:otherapp', appId: 'otherapp', origin: 'transfer' }
+      const other: DeclarativeSkill = { ...local, id: 'declarative:other:keep', sourceLessonId: 'other-lesson' }
+      writeDeclarativeSkills([local, transferred, other])
+      expect(removeDeclarativeSkillsForSourceLessons([])).toBe(0)
+      expect(removeDeclarativeSkillsForSourceLessons([lesson.id])).toBe(1)
+      expect(readDeclarativeSkills().map(skill => skill.id)).toEqual([transferred.id, other.id])
+      expect(removeDeclarativeSkillsForSourceLessons([lesson.id])).toBe(0)
     } finally {
       if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
       else (globalThis as { localStorage?: unknown }).localStorage = previous

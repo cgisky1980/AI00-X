@@ -61,8 +61,9 @@ import {
   isDeclarativeVersionStale, isParameterizedDeclarativeSkill, matchesDeclarativeSkill,
   predictDeclarativeComposition, predictDeclarativeSkill, readDeclarativeSkills,
   recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome, registerDeclarativeCompositionFromSteps,
-  registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill, removeDeclarativeSkillsForTask,
-  resolveTeacherSlotArgs, verifyDeclarativeSkillReceipt, type DeclarativeSkill,
+  registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill, removeDeclarativeSkillsForSourceLessons,
+  removeDeclarativeSkillsForTask, resolveTeacherSlotArgs, verifyDeclarativeSkillReceipt,
+  type DeclarativeSkill,
 } from './islandDeclarativeSkills'
 import { decide } from './islandDecision'
 
@@ -1758,12 +1759,20 @@ export function syncDeclarativeSkillsFromTeacherLessons(): number {
   try {
     const apps = listWindowCliApps()
     let registered = 0
+    const staleLessonIds: string[] = []
     for (const lesson of readTeacherLessons()) {
       const dedicated = apps.find(app => app.id === lesson.appId)
       const app = dedicated ? withGenericInspect(dedicated) : syntheticInspectAppById(lesson.appId)
       if (!app) continue
+      if (isTeacherLessonVersionStale(lesson, app.version)) {
+        staleLessonIds.push(lesson.id)
+        continue
+      }
       if (registerDeclarativeSkillFromLesson(lesson, app)) registered += 1
     }
+    // 清理存量：来源教师卡已因脚本版本升级过期的本地派生契约（迁移副本保留，独立验收）。
+    // 若编译因其它原因（如自由文本参数）拒绝，已由第 142 轮读取过滤兜底。
+    if (staleLessonIds.length) removeDeclarativeSkillsForSourceLessons(staleLessonIds)
     return registered
   } catch {
     return 0
