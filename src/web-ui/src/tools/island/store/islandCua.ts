@@ -569,6 +569,8 @@ interface ExecutionTrace {
   fallbackAttempted?: boolean
   /** 本轮是否为本地失败后的远端回退尝试。 */
   fallbackFromLocal?: boolean
+  /** 本轮是否复用了后台预热会话（方案 §7：记录预热命中，用于计算预热收益/命中率）。 */
+  warmSession?: boolean
   /** 本轮是否使用了 window_vision 视觉回退通道（空 UIA 窗口，如微信 4.x）。 */
   visionMode?: boolean
   /** 远端脚本模式已调用 inspect 次数（硬上限 2）。 */
@@ -2246,6 +2248,7 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     jevVersion: trace.jevVersion ?? null,
     localTextOnly: trace.localTextOnly ?? false,
     fallbackFromLocal: trace.fallbackFromLocal ?? false,
+    warmSession: Boolean(trace.warmSession),
     // 本地学习样本（JEV CUA 决策头自动进化用）：只存用户指令、应用与失败后的成功命令名，
     // 不存消息正文/截图/参数，且只取成功调用，避免失败尝试污染动作标签。
     // 知识/教程问法（怎么/如何/为什么…）即使偶然进入 CUA 并被验收通过，也不沉淀成 CUA 路由正例，
@@ -5851,6 +5854,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     windowTitle: context.title,
     model: cuaModel,
     localTextOnly,
+    warmSession: warmedSession,
     ...(entry.jev?.modelVersion ? { jevVersion: entry.jev.modelVersion } : {}),
     fallbackFromLocal: options.fallbackFromLocal ?? false,
     cuaEntry: entry,
