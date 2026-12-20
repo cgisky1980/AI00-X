@@ -585,6 +585,7 @@ describe('产品内自我优化监督器', () => {
     const first = applySupervisorRun(undefined, { ...shadowPass(1), zeroGeneration: true, localIndependent: true })
     expect(first.state.totals.zeroGeneration).toBe(1)
     expect(first.state.totals.localIndependent).toBe(1)
+    expect(first.state.totals.remoteInterventions).toBe(0)
     const failed = applySupervisorRun(first.state, {
       outcome: 'unverified',
       evidenceKind: 'none',
@@ -592,16 +593,20 @@ describe('产品内自我优化监督器', () => {
       failureStage: 'verify-rejected',
       zeroGeneration: true,
       localIndependent: true,
+      remoteInvoked: true,
       at: 2,
     })
     expect(failed.state.totals.zeroGeneration).toBe(1)
     expect(failed.state.totals.localIndependent).toBe(1)
+    // 远端介入率按全部运行口径计数（含失败/未验证）。
+    expect(failed.state.totals.remoteInterventions).toBe(1)
     const localModel = applySupervisorRun(failed.state, {
       ...shadowPass(3),
       localIndependent: true,
     })
     expect(localModel.state.totals.zeroGeneration).toBe(1)
     expect(localModel.state.totals.localIndependent).toBe(2)
+    expect(localModel.state.totals.remoteInterventions).toBe(1)
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

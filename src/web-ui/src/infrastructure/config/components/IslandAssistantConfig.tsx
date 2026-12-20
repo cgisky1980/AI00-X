@@ -1106,6 +1106,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
                     verified: supervisor.totals.verified,
                     zeroGeneration: supervisor.totals.zeroGeneration ?? 0,
                     localIndependent: supervisor.totals.localIndependent ?? 0,
+                    remoteInterventions: supervisor.totals.remoteInterventions ?? 0,
                   })}
                 </span>
               </ConfigPageRow>

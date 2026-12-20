@@ -273,7 +273,7 @@
       "description": "产品内监督器累计的证据、零生成直达与技能晋级状态（只读）。",
       "empty": "还没有界面操作监督记录",
       "runs": "运行与验证",
-      "runStats": "运行 {{runs}} · 验证通过 {{verified}} · 零生成 {{zeroGeneration}} · 本地独立 {{localIndependent}}",
+      "runStats": "运行 {{runs}} · 验证通过 {{verified}} · 零生成 {{zeroGeneration}} · 本地独立 {{localIndependent}} · 远端介入 {{remoteInterventions}}",
       "skillStats": "{{stage}} · 绑定 {{wouldBind}} · 独立通过 {{passes}}/{{runs}}",
       "stages": {
         "shadow": "影子",
