@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   SKILL_PROMOTION_GATE,
+  SUPERVISOR_LATENCY_SAMPLES,
   TEACHING_HINT_MIN_REPEATS,
   actionableTeachingGaps,
   applySupervisorRun,
   buildTeachingBriefHint,
   createSupervisorState,
+  formatSupervisorDuration,
   formatSupervisorRate,
   noteTeachingAttempt,
   markSkillAdapterFailure,
@@ -14,6 +16,7 @@ import {
   skillKey,
   summarizeAcceptanceAudit,
   summarizeSupervisor,
+  summarizeSupervisorLatency,
   summarizeSupervisorBreakdowns,
   summarizeSupervisorRates,
   supervisorTelemetryPayload,
@@ -1223,6 +1226,58 @@ describe('产品内自我优化监督器', () => {
     expect(all.actions[0].eligibleForTraining).toBeUndefined()
     // limit 截断。
     expect(summarizeSupervisorBreakdowns(state, 1).apps.map(row => row.key)).toEqual(['chrome'])
+  })
+
+  it('方案 §7 P50/P95 耗时分位：含审批/扣除审批/人工等待三口径，无样本不虚构 0ms', () => {
+    expect(summarizeSupervisorLatency(undefined)).toEqual({
+      wall: { samples: 0, p50: null, p95: null },
+      active: { samples: 0, p50: null, p95: null },
+      approvalWait: { samples: 0, p50: null, p95: null },
+    })
+    expect(formatSupervisorDuration(null)).toBe('—')
+    expect(formatSupervisorDuration(123.6)).toBe('124ms')
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      const update = applySupervisorRun(state, input)
+      state = update.state
+      return update
+    }
+    const base: SupervisorRunInput = { outcome: 'verified', failureStage: 'none', at: 1 }
+    const samples: Array<[number, number, number]> = [
+      [1000, 800, 200],
+      [2000, 1600, 400],
+      [3000, 2400, 600],
+      [4000, 3200, 800],
+    ]
+    let last
+    for (const [index, [wallMs, activeMs, approvalWaitMs]] of samples.entries()) {
+      last = run({
+        ...base,
+        at: index + 1,
+        latency: { wallMs, activeMs, approvalWaitMs },
+      })
+    }
+    const latency = summarizeSupervisorLatency(state)
+    expect(latency.wall).toEqual({ samples: 4, p50: 2000, p95: 4000 })
+    expect(latency.active).toEqual({ samples: 4, p50: 1600, p95: 3200 })
+    expect(latency.approvalWait).toEqual({ samples: 4, p50: 400, p95: 800 })
+    expect(supervisorTelemetryPayload(last!)).toMatchObject({ latency })
+    // 非法/负数样本忽略，不污染分位。
+    run({
+      ...base,
+      at: 10,
+      latency: { wallMs: Number.NaN, activeMs: -5, approvalWaitMs: 100 },
+    })
+    const afterInvalid = summarizeSupervisorLatency(state)
+    expect(afterInvalid.wall.samples).toBe(4)
+    expect(afterInvalid.active.samples).toBe(4)
+    expect(afterInvalid.approvalWait.samples).toBe(5)
+    // 样本上界：只保留最近 SUPERVISOR_LATENCY_SAMPLES 次。
+    for (let i = 0; i < SUPERVISOR_LATENCY_SAMPLES + 5; i += 1) {
+      run({ ...base, at: 100 + i, latency: { wallMs: i, activeMs: i, approvalWaitMs: 0 } })
+    }
+    expect(state!.totals.latency.wallMs).toHaveLength(SUPERVISOR_LATENCY_SAMPLES)
+    expect(state!.totals.latency.wallMs.at(-1)).toBe(SUPERVISOR_LATENCY_SAMPLES + 4)
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

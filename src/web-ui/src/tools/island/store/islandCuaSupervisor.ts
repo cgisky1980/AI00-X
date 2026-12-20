@@ -74,8 +74,22 @@ export interface EvidenceSupervisorTotals {
   teachingHints: { runs: number; saved: number }
   /** 错误验收抽查（方案 §7）：已报成功中被独立复核（pass/fail）的数量、判错数量与按风险分层计数。 */
   acceptanceAudit: AcceptanceAuditTotals
+  /** 端到端耗时样本（方案 §7 P50/P95）：最近有界样本，含审批/扣除审批/人工等待三种口径。 */
+  latency: SupervisorLatencySamples
   lastRunAt: number
 }
+
+export interface SupervisorLatencySamples {
+  /** 含人工审批等待的端到端耗时（毫秒）。 */
+  wallMs: number[]
+  /** 扣除人工审批等待的耗时（毫秒）。 */
+  activeMs: number[]
+  /** 人工审批等待（毫秒）。 */
+  approvalWaitMs: number[]
+}
+
+/** 耗时分位样本上界：只保留最近 200 次，避免监督器存储无界增长。 */
+export const SUPERVISOR_LATENCY_SAMPLES = 200
 
 export interface AcceptanceAuditTotals {
   /** 已报成功且有明确独立复核结论（pass/fail）的目标数：错误验收率分母。 */
@@ -159,6 +173,8 @@ export interface SupervisorRunInput {
   prediction?: { outcome: 'predicted' | 'abstained' | 'unsupported'; reason?: string; missed?: boolean }
   /** 本轮任务书注入了系统主动教学提示（gapKeys 为命中的教学缺口 key；scriptSaved 表示本轮保存了窗口脚本）。 */
   teachingHint?: { gapKeys: string[]; scriptSaved: boolean }
+  /** 本轮耗时口径（毫秒）：wallMs 含审批等待，activeMs 扣除审批等待，approvalWaitMs 人工审批等待。 */
+  latency?: { wallMs?: number; activeMs?: number; approvalWaitMs?: number }
   at: number
   shadow?: {
     skillId: string
@@ -229,6 +245,7 @@ export function createSupervisorState(): SupervisorState {
       coverage: { predictedDirect: 0, predictedNotDirect: 0, abstainReasons: {}, unsupportedReasons: {}, directSources: {} },
       teachingHints: { runs: 0, saved: 0 },
       acceptanceAudit: { audited: 0, wrong: 0, byRisk: {} },
+      latency: { wallMs: [], activeMs: [], approvalWaitMs: [] },
       lastRunAt: 0,
     },
     teaching: {},
@@ -333,6 +350,11 @@ export function applySupervisorRun(
           Object.entries(base.totals.acceptanceAudit?.byRisk ?? {}).map(([risk, counts]) => [risk, { ...counts }]),
         ),
       },
+      latency: {
+        wallMs: [...(base.totals.latency?.wallMs ?? [])],
+        activeMs: [...(base.totals.latency?.activeMs ?? [])],
+        approvalWaitMs: [...(base.totals.latency?.approvalWaitMs ?? [])],
+      },
     },
     teaching: { ...(base.teaching ?? {}) },
     repairs: [...(base.repairs ?? [])],
@@ -386,6 +408,16 @@ export function applySupervisorRun(
   const stageKey = input.failureStage?.trim() || 'unknown'
   bump(state.totals.evidenceKinds, evidenceKey)
   bump(state.totals.failureStages, stageKey)
+  if (input.latency) {
+    const pushSample = (samples: number[], value: number | undefined) => {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return
+      samples.push(Math.round(value))
+      if (samples.length > SUPERVISOR_LATENCY_SAMPLES) samples.splice(0, samples.length - SUPERVISOR_LATENCY_SAMPLES)
+    }
+    pushSample(state.totals.latency.wallMs, input.latency.wallMs)
+    pushSample(state.totals.latency.activeMs, input.latency.activeMs)
+    pushSample(state.totals.latency.approvalWaitMs, input.latency.approvalWaitMs)
+  }
   state.totals.lastRunAt = input.at
 
   const urgentGaps: string[] = []
@@ -785,6 +817,55 @@ export function formatSupervisorRate(ratio: SupervisorMetricRatio): string {
   return `${percent} (${ratio.numerator}/${ratio.denominator})`
 }
 
+export interface SupervisorPercentiles {
+  samples: number
+  /** 无样本时为 null，不虚构 0ms。 */
+  p50: number | null
+  p95: number | null
+}
+
+export interface SupervisorLatencySummary {
+  /** 含人工审批等待的端到端耗时。 */
+  wall: SupervisorPercentiles
+  /** 扣除人工审批等待的耗时。 */
+  active: SupervisorPercentiles
+  /** 人工审批等待。 */
+  approvalWait: SupervisorPercentiles
+}
+
+/** 最近秩百分位：p ∈ (0,1]，空数组返回 null。 */
+function nearestRankPercentile(samples: number[], p: number): number | null {
+  if (!samples.length) return null
+  const sorted = [...samples].sort((a, b) => a - b)
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1))
+  return sorted[index]
+}
+
+function summarizePercentiles(samples: number[] | undefined): SupervisorPercentiles {
+  const list = (samples ?? []).filter(value => typeof value === 'number' && Number.isFinite(value))
+  return {
+    samples: list.length,
+    p50: nearestRankPercentile(list, 0.5),
+    p95: nearestRankPercentile(list, 0.95),
+  }
+}
+
+/** 方案 §7 P50/P95 口径：端到端耗时分别报告含审批等待、扣除人工等待与人工等待本身。 */
+export function summarizeSupervisorLatency(state: SupervisorState | undefined): SupervisorLatencySummary {
+  const latency = state?.totals?.latency
+  return {
+    wall: summarizePercentiles(latency?.wallMs),
+    active: summarizePercentiles(latency?.activeMs),
+    approvalWait: summarizePercentiles(latency?.approvalWaitMs),
+  }
+}
+
+/** 毫秒格式化：无样本（null）显示 —。 */
+export function formatSupervisorDuration(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return '—'
+  return `${Math.round(ms)}ms`
+}
+
 /** 生成可落遥测的紧凑摘要（不包含用户文本/参数，只含计数与阶段）。 */
 export function summarizeSupervisor(state: SupervisorState): SupervisorTelemetrySummary {
   const skills: SupervisorTelemetrySummary['skills'] = {}
@@ -841,6 +922,7 @@ export function supervisorTelemetryPayload(update: SupervisorUpdate): Record<str
     clearedGaps: update.clearedGaps,
     rates: summarizeSupervisorRates(update.state),
     acceptanceAudit: summarizeAcceptanceAudit(update.state),
+    latency: summarizeSupervisorLatency(update.state),
   }
 }
 
@@ -1050,6 +1132,16 @@ export function readSupervisorState(): SupervisorState | undefined {
       audited: acceptanceAudit?.audited ?? 0,
       wrong: acceptanceAudit?.wrong ?? 0,
       byRisk: { ...(acceptanceAudit?.byRisk ?? {}) },
+    }
+    const latency = parsed.totals.latency
+    const latencyList = (value: unknown): number[] => Array.isArray(value)
+      ? value.filter((item): item is number => typeof item === 'number' && Number.isFinite(item) && item >= 0)
+        .slice(-SUPERVISOR_LATENCY_SAMPLES)
+      : []
+    parsed.totals.latency = {
+      wallMs: latencyList(latency?.wallMs),
+      activeMs: latencyList(latency?.activeMs),
+      approvalWaitMs: latencyList(latency?.approvalWaitMs),
     }
     return parsed
   } catch {

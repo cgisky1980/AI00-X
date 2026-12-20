@@ -2425,6 +2425,12 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       ...(trace.teachingHintKeys?.length
         ? { teachingHint: { gapKeys: trace.teachingHintKeys, scriptSaved: (trace.savesOk ?? 0) > 0 } }
         : {}),
+      // 方案 §7 P50/P95 耗时口径：同时记录含审批等待（wall）、扣除人工等待（active）与人工等待本身。
+      latency: {
+        wallMs: totalWithApprovalMs,
+        activeMs: spans.total_ms ?? 0,
+        approvalWaitMs,
+      },
       at: Date.now(),
       ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     })

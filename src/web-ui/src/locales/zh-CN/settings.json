@@ -278,6 +278,8 @@
       "runStats": "运行 {{runs}} · 验证通过 {{verified}} · 零生成 {{zeroGeneration}} · 本地独立 {{localIndependent}} · 远端介入 {{remoteInterventions}}",
       "metrics": "指标口径",
       "metricsStats": "端到端成功 {{success}} · 零生成 {{zero}} · 本地独立 {{local}} · 远端介入 {{remote}}",
+      "latency": "耗时分位",
+      "latencyStats": "含审批 P50 {{wallP50}} / P95 {{wallP95}} · 扣除审批 P50 {{activeP50}} / P95 {{activeP95}} · 人工等待 P50 {{waitP50}} / P95 {{waitP95}} · 样本 {{samples}}",
       "acceptanceAudit": "错误验收抽查",
       "acceptanceAuditStats": "判错 {{wrong}}/{{audited}} 已抽查 · 错误验收率 {{misaccept}} · 抽查覆盖率 {{coverage}}",
       "acceptanceRisk": "风险抽查",

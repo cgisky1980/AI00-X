@@ -278,6 +278,8 @@
       "runStats": "Runs {{runs}} · Verified {{verified}} · Zero-gen {{zeroGeneration}} · Local-independent {{localIndependent}} · Remote {{remoteInterventions}}",
       "metrics": "Metric ratios",
       "metricsStats": "End-to-end success {{success}} · zero-gen {{zero}} · local-independent {{local}} · remote {{remote}}",
+      "latency": "Latency percentiles",
+      "latencyStats": "With approval P50 {{wallP50}} / P95 {{wallP95}} · Excl. approval P50 {{activeP50}} / P95 {{activeP95}} · Approval wait P50 {{waitP50}} / P95 {{waitP95}} · Samples {{samples}}",
       "acceptanceAudit": "Acceptance audit",
       "acceptanceAuditStats": "Wrong {{wrong}}/{{audited}} audited · misacceptance {{misaccept}} · audit coverage {{coverage}}",
       "acceptanceRisk": "Audit by risk",
