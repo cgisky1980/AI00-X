@@ -4,8 +4,8 @@ import {
   bumpCuaCaseMisses, bumpCuaGuideMisses, bumpCuaSkillMisses, calculateToolTimeout, calculateWorkflowTimeout,
   compileCuaSkill, confirmCuaGuide, cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice,
   extractIntentKeywords, findSimilarCuaCases, findSimilarCuaGuide, findSimilarCuaSkills, formatAppProfileNote,
-  friendlyTool, hasCuaExperience, isCuaStopCommand, isDeliveryHint, isTeacherLessonVersionStale, mergeCuaCase,
-  mergeCuaGuide, mergeCuaSkill,
+  formatCompositionStepPreview, friendlyTool, hasCuaExperience, isCuaStopCommand, isDeliveryHint,
+  isTeacherLessonVersionStale, mergeCuaCase, mergeCuaGuide, mergeCuaSkill,
   mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, parsedSteps,
   requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary, updateVisionInference,
   type CuaAppProfile,
@@ -592,6 +592,21 @@ describe('CUA 远端先行与本地经验试用（新流程）', () => {
     expect(profile.skills?.[0].keywords).toEqual(expect.arrayContaining(['hello-two', '记事']))
     expect(profile.skills?.[0].queries).toEqual(expect.arrayContaining(['文档']))
     expect(findSimilarCuaSkills(profile, '在记事本窗口里输入 hello-three', 1, 200)).toHaveLength(1)
+  })
+})
+
+describe('组合技能审批预览', () => {
+  it('按步骤列出命令与参数摘要并按上限截断', () => {
+    expect(formatCompositionStepPreview([
+      { command: 'toggle', args: { name: '飞行模式' } },
+      { command: 'reload', args: {} },
+      { command: 'read-items', args: { limit: 5 } },
+    ])).toBe('toggle({"name":"飞行模式"}) → reload → read-items({"limit":5})')
+    const clipped = formatCompositionStepPreview([{ command: 'write', args: { text: '长'.repeat(30) } }], 20)
+    expect(clipped.startsWith('write({"text":"')).toBe(true)
+    expect(clipped.includes('…')).toBe(true)
+    expect(clipped.length).toBeLessThan(45)
+    expect(formatCompositionStepPreview([])).toBe('')
   })
 })
 

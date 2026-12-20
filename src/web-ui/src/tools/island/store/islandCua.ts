@@ -32,9 +32,9 @@ import {
   bumpCuaCaseMisses, bumpCuaGuideMisses, bumpCuaSkillMisses,
   calculateToolTimeout, calculateWorkflowTimeout, compileCuaSkill, confirmCuaGuide, cuaBackendPreference,
   deliveryEventLabel, deliveryForegroundAdvice, extractIntentKeywords, findSimilarCuaCases, findSimilarCuaGuide,
-  findSimilarCuaSkills, formatAppProfileNote, friendlyTool, hasCuaExperience, isCuaStopCommand, isDeliveryHint,
-  isTeacherLessonVersionStale, mergeCuaCase, mergeCuaGuide, mergeCuaSkill, mergeProfileLesson, mergeProfileRun,
-  mergeQueryHint, mergeRecipe, parseArgs,
+  findSimilarCuaSkills, formatAppProfileNote, formatCompositionStepPreview, friendlyTool, hasCuaExperience,
+  isCuaStopCommand, isDeliveryHint, isTeacherLessonVersionStale, mergeCuaCase, mergeCuaGuide, mergeCuaSkill,
+  mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs,
   parseDeliveryHint, parsedSteps, requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary,
   updateVisionInference,
   type CuaAppProfile, type CuaCase, type CuaGuide, type CuaLessonKind, type CuaSkill,
@@ -6087,12 +6087,14 @@ async function tryDeclarativeCompositionSkill(
       windowId,
     },
   })
+  // 审批透明化（方案 §2.3：展示目标、动作与参数）：列出每步命令与实际（含槽位绑定后）参数摘要。
+  const stepPreview = formatCompositionStepPreview(steps)
   const handled = await runDirectControlSkill(ticketId, ticket, entry, context, {
     appId: cliApp.id,
     prediction,
     skill: dynamicSkill,
   }, {
-    approvalReason: `${migrated ? '将按从其它应用迁移的多步骤组合执行' : '将按已学习的多步骤组合执行'}：${cliApp.name || cliApp.id} · ${steps.map(step => step.command).join(' → ')}`,
+    approvalReason: `${migrated ? '将按从其它应用迁移的多步骤组合执行' : '将按已学习的多步骤组合执行'}：${cliApp.name || cliApp.id} · ${stepPreview}`,
     label: '声明式组合技能',
     failureLabel: '所有步骤均已通过界面状态核验',
     execute: async () => {

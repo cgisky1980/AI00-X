@@ -1253,3 +1253,20 @@ export function isTeacherLessonVersionStale(
   if (!lesson || typeof lesson.appVersion !== 'number' || typeof appVersion !== 'number') return false
   return lesson.appVersion !== appVersion
 }
+
+/**
+ * 组合技能审批预览（方案 §2.3「展示目标、动作与参数」）：按步骤列出命令与实际参数摘要，
+ * 长参数按字符上限截断（审批框保持紧凑可读）；无参数步骤只显示命令名。
+ */
+export function formatCompositionStepPreview(
+  steps: ReadonlyArray<{ command: string; args?: Record<string, unknown> }>,
+  maxArgChars = 80,
+): string {
+  return steps.map(step => {
+    const args = step.args ?? {}
+    if (!Object.keys(args).length) return step.command
+    const summary = JSON.stringify(args)
+    const clipped = summary.length > maxArgChars ? `${summary.slice(0, maxArgChars)}…` : summary
+    return `${step.command}(${clipped})`
+  }).join(' → ')
+}
