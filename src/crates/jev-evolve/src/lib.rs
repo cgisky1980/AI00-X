@@ -39,6 +39,182 @@ const ROUTE_THRESHOLDS: [f64; 6] = [0.5, 0.7, 0.8, 0.85, 0.9, 0.95];
 const PROMPT_PREFIX: &str =
     "System: Classify the user's request for the desktop assistant. Use any supplied context.\n\nUser: ";
 const PROMPT_SUFFIX: &str = "\n\nAssistant: {\"label\": \"";
+/// 与桌面端 `jev/mod.rs` 的 `parse_head` / `release.rs` 保持一致的线性头契约（只读冒烟）。
+const HEAD_DIM: usize = 768;
+const COARSE_ROUTE_LABELS: [&str; 4] = ["chat", "tool", "action", "workbench"];
+const WORKBENCH_LABELS: [&str; 3] = ["delegate", "projects", "tasks"];
+const SEMANTIC_LABELS: [&str; 10] = [
+    "qa", "search", "desktop", "navigate", "delegate", "projects", "tasks", "followup", "clarify",
+    "cancel",
+];
+const CONTINUATION_LABELS: [&str; 2] = ["new", "followup"];
+
+fn head_labels_for(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "island-route-head.json" => Some(&COARSE_ROUTE_LABELS),
+        "island-workbench-head.json" => Some(&WORKBENCH_LABELS),
+        "island-semantic-head.json" | "island-fallback-semantic-head.json" => {
+            Some(&SEMANTIC_LABELS)
+        }
+        "island-continuation-head.json" => Some(&CONTINUATION_LABELS),
+        "island-completeness-head.json" => Some(&["complete", "missing"]),
+        "island-lookup-head.json" => Some(&["local", "search"]),
+        "island-cua-route-head.json" => Some(&ROUTE_LABELS),
+        "island-cua-action-head.json" => Some(&ACTION_LABELS),
+        "island-cua-args-head.json" => Some(&ARGS_LABELS),
+        _ => None,
+    }
+}
+
+/// 只读冒烟：按桌面端加载契约检查单个线性头（字段、维度、有限值、标签顺序），不修改任何文件。
+fn validate_head_bytes(name: &str, bytes: &[u8], labels: &[&str]) -> R<()> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|error| format!("{name}: invalid JSON: {error}"))?;
+    let kind = value
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{name}: missing kind"))?;
+    if kind != "linear" {
+        return Err(format!("{name}: unsupported kind {kind}").into());
+    }
+    let numbers = |key: &str| -> R<Vec<f64>> {
+        let items = value
+            .get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("{name}: missing {key}"))?;
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let number = item
+                .as_f64()
+                .ok_or_else(|| format!("{name}: {key} contains non-number"))?;
+            if !number.is_finite() {
+                return Err(format!("{name}: {key} contains non-finite value").into());
+            }
+            out.push(number);
+        }
+        Ok(out)
+    };
+    let mean = numbers("mean")?;
+    let scale = numbers("scale")?;
+    let bias = numbers("bias")?;
+    if mean.len() != HEAD_DIM || scale.len() != HEAD_DIM {
+        return Err(format!(
+            "{name}: mean/scale dim {}x{} != {HEAD_DIM}",
+            mean.len(),
+            scale.len()
+        )
+        .into());
+    }
+    if !scale.iter().all(|value| *value > 0.0) {
+        return Err(format!("{name}: scale must be positive").into());
+    }
+    let weight = value
+        .get("weight")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{name}: missing weight"))?;
+    let head_labels = value
+        .get("labels")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{name}: missing labels"))?;
+    let actual: Vec<&str> = head_labels
+        .iter()
+        .map(|item| item.as_str().unwrap_or(""))
+        .collect();
+    if actual != labels {
+        return Err(format!("{name}: labels {actual:?} != {labels:?}").into());
+    }
+    if weight.len() != labels.len() || bias.len() != labels.len() {
+        return Err(format!(
+            "{name}: weight/bias rows {}x{} != labels {}",
+            weight.len(),
+            bias.len(),
+            labels.len()
+        )
+        .into());
+    }
+    for row in weight {
+        let row = row
+            .as_array()
+            .ok_or_else(|| format!("{name}: weight row is not array"))?;
+        if row.len() != HEAD_DIM {
+            return Err(format!("{name}: weight row dim {} != {HEAD_DIM}", row.len()).into());
+        }
+        if row
+            .iter()
+            .any(|item| item.as_f64().map(|v| !v.is_finite()).unwrap_or(true))
+        {
+            return Err(format!("{name}: weight contains non-finite value").into());
+        }
+    }
+    Ok(())
+}
+
+/// 校验当前活动 JEV 版本包是否与桌面端加载契约一致（重启后只读冒烟；不改动文件）。
+fn verify_active_release(models_root: &Path) -> R<Value> {
+    let jev = models_root.join("jev");
+    let manifest_path = jev.join("manifest.json");
+    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path)?)?;
+    if manifest.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return Err("active manifest is not enabled".into());
+    }
+    if manifest.get("feature_version").and_then(Value::as_str) != Some(FEATURE_VERSION) {
+        return Err("feature_version mismatch".into());
+    }
+    if manifest.get("locale").and_then(Value::as_str) != Some("zh") {
+        return Err("locale mismatch".into());
+    }
+    for (key, expected) in [("model_sha256", MODEL_SHA), ("vocab_sha256", VOCAB_SHA)] {
+        let ok = manifest
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|value| value.eq_ignore_ascii_case(expected))
+            .unwrap_or(false);
+        if !ok {
+            return Err(format!("{key} mismatch").into());
+        }
+    }
+    let version = manifest
+        .get("model_version")
+        .and_then(Value::as_str)
+        .ok_or("manifest missing model_version")?;
+    if !safe_release_version(version) {
+        return Err("unsafe model_version in manifest".into());
+    }
+    let files = manifest
+        .get("files")
+        .and_then(Value::as_object)
+        .ok_or("manifest missing files")?;
+    if files.is_empty() {
+        return Err("manifest files empty".into());
+    }
+    let dir = jev.join("releases").join(version);
+    let mut checked = Vec::new();
+    for (name, expected) in files {
+        let labels =
+            head_labels_for(name).ok_or_else(|| format!("unknown head in manifest: {name}"))?;
+        let expected = expected
+            .as_str()
+            .ok_or_else(|| format!("{name}: bad digest entry"))?;
+        let bytes = fs::read(dir.join(name)).map_err(|error| format!("{name}: {error}"))?;
+        if !sha256_bytes(&bytes).eq_ignore_ascii_case(expected) {
+            return Err(format!("{name}: sha256 mismatch").into());
+        }
+        validate_head_bytes(name, &bytes, labels)?;
+        checked.push(name.clone());
+    }
+    Ok(json!({
+        "ok": true,
+        "version": version,
+        "manifest": manifest_path.display().to_string(),
+        "files": checked.len(),
+        "heads": checked,
+    }))
+}
+
+/// 发布治理入口：重启后只读冒烟（CLI `--verify` / 后续产品命令可复用）。
+pub fn verify_release(models_root: &Path) -> Result<Value, String> {
+    verify_active_release(models_root).map_err(|error| error.to_string())
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct SampleRow {
@@ -79,6 +255,7 @@ struct BaseData {
 struct Args {
     auto: bool,
     rollback: bool,
+    verify: bool,
     install: bool,
     min_new: usize,
     remote_generate: usize,
@@ -94,6 +271,7 @@ fn parse_args() -> Args {
     let mut args = Args {
         auto: false,
         rollback: false,
+        verify: false,
         install: false,
         min_new: 8,
         remote_generate: 0,
@@ -109,6 +287,7 @@ fn parse_args() -> Args {
         match arg.as_str() {
             "--auto" => args.auto = true,
             "--rollback" => args.rollback = true,
+            "--verify" => args.verify = true,
             "--install" => args.install = true,
             "--force" => args.force = true,
             "--allow-regression" => args.allow_regression = true,
@@ -1386,10 +1565,16 @@ fn install_release(
         let expected = report["heads"][name]["sha256"]
             .as_str()
             .ok_or_else(|| format!("candidate hash missing: {name}"))?;
-        if sha256_file(&candidate.join(name))? != expected {
+        let bytes = fs::read(candidate.join(name))?;
+        if !sha256_bytes(&bytes).eq_ignore_ascii_case(expected) {
             return Err(format!("candidate hash mismatch: {name}").into());
         }
-        fs::copy(candidate.join(name), new_release.join(name))?;
+        // 安装前只读冒烟：候选头必须能被桌面端按同一契约解析，避免装完重启才发现不兼容。
+        let labels =
+            head_labels_for(name).ok_or_else(|| format!("unknown candidate head: {name}"))?;
+        validate_head_bytes(name, &bytes, labels)
+            .map_err(|error| format!("candidate smoke failed: {error}"))?;
+        fs::write(new_release.join(name), &bytes)?;
         files.insert(name.to_string(), json!(expected));
     }
     let mut calibration = Map::new();
@@ -2839,6 +3024,7 @@ pub fn run_auto(request: AutoEvolveRequest) -> Result<(), String> {
     let args = Args {
         auto: true,
         rollback: false,
+        verify: false,
         install: request.install,
         min_new: if request.min_new == 0 {
             8
@@ -2856,23 +3042,31 @@ pub fn run_auto(request: AutoEvolveRequest) -> Result<(), String> {
     auto_evolve(&args).map_err(|error| error.to_string())
 }
 
-/// CLI 入口（`jev-cua-evolve.exe --auto ...` 或 `--rollback`），供计划任务/命令行使用。
+/// CLI 入口（`jev-cua-evolve.exe --auto ...`、`--rollback` 或 `--verify`），供计划任务/命令行使用。
 pub fn cli_main() {
     let args = parse_args();
-    let result = if args.rollback {
-        let models_root = args
-            .models
+    let models_root = || {
+        args.models
             .clone()
-            .unwrap_or_else(|| find_client_root().join(".ai00-x-dev/models"));
-        rollback_previous_manifest(&models_root).map(|version| {
+            .unwrap_or_else(|| find_client_root().join(".ai00-x-dev/models"))
+    };
+    let result = if args.rollback {
+        rollback_previous_manifest(&models_root()).map(|version| {
             println!(
                 "rollback complete: active JEV release is {version}; restart client to load it"
             );
         })
+    } else if args.verify {
+        verify_active_release(&models_root()).map(|summary| {
+            println!("{summary}");
+        })
     } else if args.auto {
         auto_evolve(&args)
     } else {
-        Err("usage: jev-cua-evolve --auto [...] | --rollback [--models DIR]".into())
+        Err(
+            "usage: jev-cua-evolve --auto [...] | --rollback [--models DIR] | --verify [--models DIR]"
+                .into(),
+        )
     };
     if let Err(error) = result {
         eprintln!("jev-cua-evolve failed: {error}");
@@ -2991,6 +3185,83 @@ mod tests {
         assert!(!jev.join("candidates/cua-evolve/.evolve.lock").exists());
         // 再回滚一次：当前已是 r1，唯一完好快照就是 r1，必须报错而不是原地弹跳。
         assert!(rollback_previous_manifest(&base).is_err());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn linear_head_bytes(labels: &[&str]) -> Vec<u8> {
+        let bytes = json!({
+            "kind": "linear",
+            "mean": vec![0.0f64; HEAD_DIM],
+            "scale": vec![1.0f64; HEAD_DIM],
+            "weight": vec![vec![0.0f64; HEAD_DIM]; labels.len()],
+            "bias": vec![0.0f64; labels.len()],
+            "labels": labels,
+        });
+        serde_json::to_vec(&bytes).unwrap()
+    }
+
+    #[test]
+    fn head_smoke_rejects_wrong_shape_labels_and_non_finite_values() {
+        let good = linear_head_bytes(&ROUTE_LABELS);
+        validate_head_bytes("island-cua-route-head.json", &good, &ROUTE_LABELS).unwrap();
+        assert!(validate_head_bytes("island-cua-route-head.json", &good, &ACTION_LABELS).is_err());
+        let mut wrong_dim: Value = serde_json::from_slice(&good).unwrap();
+        wrong_dim["mean"] = json!(vec![0.0f64; HEAD_DIM - 1]);
+        let stored = serde_json::to_vec(&wrong_dim).unwrap();
+        assert!(validate_head_bytes("island-cua-route-head.json", &stored, &ROUTE_LABELS).is_err());
+        let mut zero_scale: Value = serde_json::from_slice(&good).unwrap();
+        zero_scale["scale"][0] = json!(0.0);
+        let stored = serde_json::to_vec(&zero_scale).unwrap();
+        assert!(validate_head_bytes("island-cua-route-head.json", &stored, &ROUTE_LABELS).is_err());
+        let mut bad_weight: Value = serde_json::from_slice(&good).unwrap();
+        bad_weight["weight"][1][3] = json!("oops");
+        let stored = serde_json::to_vec(&bad_weight).unwrap();
+        assert!(validate_head_bytes("island-cua-route-head.json", &stored, &ROUTE_LABELS).is_err());
+    }
+
+    #[test]
+    fn verify_release_checks_manifest_digests_and_head_contract() {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("jev-verify-{}-{stamp}", std::process::id()));
+        let jev = base.join("jev");
+        let dir = jev.join("releases/test-r1");
+        fs::create_dir_all(&dir).unwrap();
+        let route = linear_head_bytes(&ROUTE_LABELS);
+        let action = linear_head_bytes(&ACTION_LABELS);
+        fs::write(dir.join("island-cua-route-head.json"), &route).unwrap();
+        fs::write(dir.join("island-cua-action-head.json"), &action).unwrap();
+        let manifest = json!({
+            "enabled": true,
+            "model_version": "test-r1",
+            "feature_version": FEATURE_VERSION,
+            "model_sha256": MODEL_SHA,
+            "vocab_sha256": VOCAB_SHA,
+            "locale": "zh",
+            "files": {
+                "island-cua-route-head.json": sha256_bytes(&route),
+                "island-cua-action-head.json": sha256_bytes(&action),
+            }
+        });
+        fs::write(
+            jev.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let summary = verify_active_release(&base).unwrap();
+        assert_eq!(summary["ok"], true);
+        assert_eq!(summary["version"], "test-r1");
+        assert_eq!(summary["files"], 2);
+        // 活动头被篡改 → 摘要不符，verify 必须报错。
+        fs::write(
+            dir.join("island-cua-action-head.json"),
+            linear_head_bytes(&ROUTE_LABELS),
+        )
+        .unwrap();
+        assert!(verify_active_release(&base).is_err());
+        assert!(verify_release(&base).is_err());
         fs::remove_dir_all(&base).unwrap();
     }
 }
