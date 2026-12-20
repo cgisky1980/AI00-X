@@ -22,6 +22,7 @@ import {
   decideSkillMatch,
   evaluateSkillShadow,
   isDirectLessonReadInstruction,
+  isNotepadAppendInstruction,
   predictSkillBinding,
 } from './islandCuaSkills'
 
@@ -889,8 +890,29 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       'Chrome地址栏里是什么',
       'Chrome当前页面内容是什么',
       'Chrome网页标题是什么',
+      '在记事本末尾追加「明天开会」',
     ]) {
       expect(isDirectLessonReadInstruction(instruction), instruction).toBe(false)
+    }
+  })
+
+  it('记事本追加语义识别：阻止误套整文档替换写技能/只读课程', () => {
+    for (const instruction of [
+      '在记事本末尾追加「明天开会」',
+      '在Notepad最后加上「你好」',
+      '把明天开会追加到记事本末尾',
+    ]) {
+      expect(isNotepadAppendInstruction(instruction), instruction).toBe(true)
+      expect(predictSkillBinding({ instruction, appId: 'notepad-type-last' }).skillId, instruction).toBeNull()
+    }
+    for (const instruction of [
+      '记事本怎么追加内容',
+      '不要追加到记事本',
+      '记事本里现在写的是什么文字',
+      '把记事本内容改成「明天开会」',
+      'Chrome标签页列表',
+    ]) {
+      expect(isNotepadAppendInstruction(instruction), instruction).toBe(false)
     }
   })
 })

@@ -474,6 +474,21 @@ function matchesNotepadWrite(instruction: string): boolean {
   return Boolean(extractNotepadWriteText(instruction))
 }
 
+const NOTEPAD_APPEND_RE = /追加|末尾(?:添加|加上|写入|写|加)|最后(?:添加|加上|写入|写)|结尾(?:添加|加上|写入|写)/
+const NOTEPAD_APPEND_NEGATION_RE = /(?:不要|别|不用|禁止|勿)[^，。；,;.\n]*(?:追加|末尾|最后|结尾|添加|加上)/
+
+/**
+ * 记事本末尾追加语义：现有 window-cli `input-text` 是整文档替换不是追加，
+ * 这类任务不能套用替换写技能/教师程序，也不能被通用只读 inspect 课程误答；
+ * 需要先只读原文再整体写回（或走远端教学），避免只写新增文本覆盖原文档。
+ */
+export function isNotepadAppendInstruction(instruction: string): boolean {
+  const text = (instruction ?? '').trim()
+  if (!text || !NOTEPAD_RE.test(text) || isKnowledgeQuestion(text)) return false
+  if (NOTEPAD_APPEND_NEGATION_RE.test(text)) return false
+  return NOTEPAD_APPEND_RE.test(text)
+}
+
 const DIRECT_LESSON_READ_EXCLUDE_RE = /历史|内存|缓存|版本|快捷键|字体|字号|主题|颜色|编码|路径|行号|按钮|按键|扩展|插件|书签|下载|刷新率|刷新频率|恢复|撤销|找回|占用|磁盘|网址|URL|地址栏|页面(?:标题|内容|正文)|网页(?:标题|内容|正文)|窗口(?:是否|有没有)?(?:标题|大小|位置|坐标|尺寸|分辨率|句柄|进程|置顶|最大化|最小化|激活|前台)|标题栏|字数|字符数|多少字|几行|行数|段落数|设置(?:里|中|内|页|菜单|面板|选项)|配置(?:里|中|内|页|菜单|面板|选项)|浏览记录|访问记录|搜索记录|最近文件/
 
 /**
@@ -484,6 +499,7 @@ const DIRECT_LESSON_READ_EXCLUDE_RE = /历史|内存|缓存|版本|快捷键|字
 export function isDirectLessonReadInstruction(instruction: string): boolean {
   const text = (instruction ?? '').trim()
   if (!text || isKnowledgeQuestion(text)) return false
+  if (isNotepadAppendInstruction(text)) return false
   if (DIRECT_LESSON_READ_EXCLUDE_RE.test(text)) return false
   return true
 }

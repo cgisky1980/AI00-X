@@ -45,7 +45,7 @@ import {
 import {
   CALCULATOR_CLEAR_SKILL, CALCULATOR_READ_SKILL, CHROME_INSPECT_SKILL, CHROME_NEW_TAB_SKILL, CHROME_NEXT_TAB_SKILL,
   DETERMINISTIC_SKILLS, NOTEPAD_CLEAR_SKILL, NOTEPAD_READ_SKILL, NOTEPAD_WRITE_SKILL, evaluateSkillShadow,
-  extractNotepadWriteText, isDirectLessonReadInstruction, predictSkillBinding,
+  extractNotepadWriteText, isDirectLessonReadInstruction, isNotepadAppendInstruction, predictSkillBinding,
   type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
@@ -4058,10 +4058,14 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   const contextKeywords = extractIntentKeywords(context, 60)
   const hitKeyword = (pool: string[], token: string) =>
     pool.some(item => item === token || item.includes(token) || token.includes(item))
+  const notepadAppend = isNotepadAppendInstruction(instruction)
+    && app.processes.some(proc => /^notepad(?:\.exe)?$/i.test(proc))
   let best: { lesson: TeacherLesson; score: number } | undefined
   for (const lesson of lessons) {
     const spec = app.commands.find(item => item.name === lesson.command)
     if (!spec || !riskAllowed(spec.risk)) continue
+    // 记事本追加语义不能套用整文档替换写课程（input-text），否则只写新增文本会覆盖原文；交远端先读再整体写回。
+    if (notepadAppend && lesson.command === 'input-text') continue
     // 用户明确给了要写入的正文时，只匹配带自由文本参数的写命令（如 input-text），
     // 避免旧「清空记事本」上下文把 clear-document 这类无参写命令错配给本轮写文本任务。
     if (mode === 'write' && hasInlinePayload && !hasFreeTextArg(spec)) continue
@@ -4201,7 +4205,13 @@ async function resolveIslandCuaModel(
     return resolveIslandCuaRemoteModel()
   }
   const explicit = islandCuaModel()
-  if (explicit === 'local') return 'local'
+  if (explicit === 'local') {
+    if (isNotepadAppendInstruction(instruction)) {
+      log.info(`cua backend routing -> remote (notepad-append-unsupported): ${processName ?? '?'}/${windowClass ?? '?'}`)
+      return resolveIslandCuaRemoteModel()
+    }
+    return 'local'
+  }
   const explicitRemote = explicit && !isLocalEngineModel(explicit) ? explicit : undefined
   try {
     const profile = readAppProfile(processName, profileWindowScope(processName, windowClass, windowTitle))
@@ -4263,6 +4273,10 @@ async function resolveIslandCuaModel(
       if ((cuaAction === 'write' || inferWindowCliIntent(instruction) === 'write') &&
         !cliApp.commands.some(command => command.risk === 'write')) {
         log.info(`cua backend routing -> remote (no-write-cli-command): ${target}`)
+        return resolveIslandCuaRemoteModel()
+      }
+      if (isNotepadAppendInstruction(instruction) && cliApp.processes.some(proc => /^notepad(?:\.exe)?$/i.test(proc))) {
+        log.info(`cua backend routing -> remote (notepad-append-unsupported): ${target}`)
         return resolveIslandCuaRemoteModel()
       }
       if (pausedTeacherLesson) {
@@ -5925,7 +5939,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     ? ''
     : recentTopicContext
   const matchedLesson = cliApp ? findTeacherLessonForTask(cliApp, text, lessonMatchContext, teacherMode, true) : undefined
-  const windowCliNote = formatWindowCliNote(
+  let windowCliNote = formatWindowCliNote(
     context.processName,
     context.className,
     context.processId,
@@ -5940,6 +5954,11 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
         }
       : undefined,
   )
+  if (isNotepadAppendInstruction(text)) {
+    // 记事本现有 input-text 是整文档替换不是追加：强制先读原文再写回，禁止只传新增文本覆盖原文档。
+    const appendCaution = '⚠️ 追加语义提醒：记事本现有 input-text 命令是整文档替换而非追加；必须先用只读 inspect 读取原文档内容，再把「原内容 + 要追加的文本」整体作为 input-text 的 text 写入以保留原内容；禁止只把新增文本传给 input-text 覆盖原文档。'
+    windowCliNote = [windowCliNote, appendCaution].filter(Boolean).join('\n')
+  }
   if (cliApp) trace.windowCliAppId = cliApp.id
   if (cliApp && matchedLesson?.command === 'inspect' && matchedLesson.appId.startsWith('inspect-')) {
     // 只读 inspect 课程归通用只读应用，遥测学习样本也记到 inspect-<进程> 上。
