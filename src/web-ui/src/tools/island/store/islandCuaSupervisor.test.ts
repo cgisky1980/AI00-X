@@ -110,6 +110,53 @@ describe('产品内自我优化监督器', () => {
     expect(after.state.skills[key]).toMatchObject({ stage: 'paused', pausedReason: 'binding-mismatch' })
   })
 
+  it('失败运行按 应用|动作|失败阶段|原因码 聚合教学缺口，重复达到阈值触发 urgent', () => {
+    const failRun = (at: number): SupervisorRunInput => ({
+      outcome: 'turn-error',
+      evidenceKind: 'none',
+      eligibleForTraining: false,
+      failureStage: 'approval-rejected',
+      reason: 'the user rejected tool "mcp__cua_driver__window_cli"',
+      appId: 'chrome',
+      action: 'control',
+      at,
+    })
+    let state: SupervisorState | undefined
+    let urgent: string[] = []
+    for (let i = 1; i <= 3; i += 1) {
+      const update = applySupervisorRun(state, failRun(i))
+      state = update.state
+      if (i < 3) expect(update.urgentGaps).toEqual([])
+      urgent = update.urgentGaps
+    }
+    expect(urgent).toEqual(['chrome|control|approval-rejected|approval-rejected'])
+    const summary = summarizeSupervisor(state!)
+    expect(summary.teachingQueue[0]).toMatchObject({
+      appId: 'chrome',
+      action: 'control',
+      failureStage: 'approval-rejected',
+      reason: 'approval-rejected',
+      count: 3,
+    })
+    expect(JSON.stringify(summary)).not.toContain('window_cli')
+  })
+
+  it('影子误绑定同时记入教学缺口并暂停技能', () => {
+    const input = shadowPass(50)
+    input.shadow!.independentVerify = 'fail'
+    input.shadow!.bindingMismatch = true
+    const update = applySupervisorRun(undefined, input)
+    expect(update.paused).toHaveLength(1)
+    const summary = summarizeSupervisor(update.state)
+    expect(summary.teachingQueue[0]).toMatchObject({
+      appId: 'calculator.read-current-value',
+      action: 'skill',
+      failureStage: 'shadow-binding',
+      reason: 'binding-mismatch',
+      count: 1,
+    })
+  })
+
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
     const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
     expect(shouldEmitSupervisorTelemetry(first)).toBe(false)

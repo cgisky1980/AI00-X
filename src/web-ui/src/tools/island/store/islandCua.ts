@@ -2192,6 +2192,10 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
       evidenceKind,
       eligibleForTraining,
       failureStage,
+      reason: trace.audit?.reason ?? (trace.error ? clipTraceText(trace.error, 120) : undefined),
+      appId: learningAppId ?? trace.learningAppId ?? trace.windowCliAppId,
+      ...(cliCommands.length ? { action: learningActionFor(cliCommands.slice(-4)) } : {}),
+      localTextOnly: trace.localTextOnly ?? false,
       at: Date.now(),
       ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
     })
