@@ -25,6 +25,9 @@ export interface DeclarativeLessonSource {
   canonicalChat?: string
 }
 
+/** 编译/迁移所需的最小应用目录信息（版本用于绑定技能与窗口 CLI 脚本版本）。 */
+export type DeclarativeCatalogApp = Pick<WindowCliAppInfo, 'id' | 'commands'> & { version?: number }
+
 export type DeclarativeVerifierId = 'teacher-read-contract' | 'pre-post-state-changed' | 'composite-steps'
 
 export const DECLARATIVE_COMPOSITION_MAX_STEPS = 4
@@ -92,6 +95,8 @@ export interface DeclarativeSkill {
   transferredFrom?: string
   /** 迁移来源应用 id（origin=transfer 时）。 */
   transferredFromAppId?: string
+  /** 登记时窗口 CLI 脚本版本：与当前应用版本不一致时视为过期，不直接执行（交回会话重新教学）。 */
+  appVersion?: number
 }
 
 interface DeclarativeSkillStoreFile {
@@ -210,7 +215,7 @@ function catalogRisk(specRisk: 'read' | 'navigate' | 'write'): DeclarativeSkillR
  */
 export function compileDeclarativeSkillFromLesson(
   lesson: DeclarativeLessonSource,
-  app: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  app: DeclarativeCatalogApp,
   now = Date.now(),
 ): DeclarativeCompileResult {
   const instruction = String(lesson.instruction ?? '').trim()
@@ -254,6 +259,7 @@ export function compileDeclarativeSkillFromLesson(
       independentFail: 0,
       consecutivePass: 0,
       origin: 'lesson',
+      ...(typeof app.version === 'number' ? { appVersion: app.version } : {}),
     },
   }
 }
@@ -467,9 +473,17 @@ export function isTransferableDeclarativeSkill(
   return !Object.keys(source.args).some(key => APP_SPECIFIC_ARG_KEYS.has(key.toLowerCase()))
 }
 
+/** 技能绑定的窗口 CLI 脚本版本是否已过期：仅当技能与当前应用版本都为数字且不同。 */
+export function isDeclarativeVersionStale(
+  skill: Pick<DeclarativeSkill, 'appVersion'>,
+  appVersion?: number,
+): boolean {
+  return typeof skill.appVersion === 'number' && typeof appVersion === 'number' && skill.appVersion !== appVersion
+}
+
 function transferRejection(
   source: DeclarativeSkill,
-  targetApp: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  targetApp: DeclarativeCatalogApp,
 ): DeclarativeTransferResult['rejected'] | undefined {
   if (!targetApp.id) return 'target-command-missing'
   if (isCompositeDeclarativeSkill(source)) return 'composite-unsupported'
@@ -489,7 +503,7 @@ function transferRejection(
  */
 export function transferDeclarativeSkillToApp(
   source: DeclarativeSkill,
-  targetApp: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  targetApp: DeclarativeCatalogApp,
   now = Date.now(),
 ): DeclarativeTransferResult {
   const rejected = transferRejection(source, targetApp)
@@ -515,6 +529,7 @@ export function transferDeclarativeSkillToApp(
       origin: 'transfer',
       transferredFrom: source.id,
       transferredFromAppId: source.appId,
+      ...(typeof targetApp.version === 'number' ? { appVersion: targetApp.version } : {}),
     },
   }
 }
@@ -522,7 +537,7 @@ export function transferDeclarativeSkillToApp(
 /** 在其它应用的已晋级 ready 技能中寻找可迁移的唯一源技能；多候选或不可迁移返回 undefined（不猜）。 */
 export function findTransferSource(
   instruction: string,
-  targetApp: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  targetApp: DeclarativeCatalogApp,
   skills: readonly DeclarativeSkill[],
 ): DeclarativeSkill | undefined {
   const matched = skills.filter(skill =>
@@ -530,19 +545,24 @@ export function findTransferSource(
   return matched.length === 1 ? matched[0] : undefined
 }
 
-/** 登记迁移副本（幂等）：已有同源迁移记录时直接返回现有条目（保留其独立验收生命周期）。 */
+/**
+ * 登记迁移副本（幂等）：已有同源迁移记录且目标脚本版本一致时直接返回现有条目（保留独立验收生命周期）；
+ * 目标脚本版本变化时旧副本失效，按新版本重新生成并重置为 shadow 重新验收。
+ */
 export function registerTransferredDeclarativeSkill(
   source: DeclarativeSkill,
-  targetApp: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  targetApp: DeclarativeCatalogApp,
   now = Date.now(),
 ): DeclarativeSkill | undefined {
   const skills = readDeclarativeSkills()
+  const targetVersion = typeof targetApp.version === 'number' ? targetApp.version : undefined
   const existing = skills.find(skill =>
     skill.transferredFrom === source.id && skillAppMatches(skill, targetApp.id))
-  if (existing) return existing
+  if (existing && existing.appVersion === targetVersion) return existing
   const { skill } = transferDeclarativeSkillToApp(source, targetApp, now)
   if (!skill) return undefined
-  skills.push(skill)
+  if (existing) skills[skills.indexOf(existing)] = skill
+  else skills.push(skill)
   const sameApp = skills.filter(item => item.appId === skill.appId)
   if (sameApp.length > DECLARATIVE_SKILL_MAX_PER_APP) {
     const keep = new Set(sameApp.slice(-DECLARATIVE_SKILL_MAX_PER_APP).map(item => item.id))
@@ -667,25 +687,34 @@ export function writeDeclarativeSkills(skills: DeclarativeSkill[]): void {
 /** 自动提取入口：教师示范卡保存/直连成功后编译并合并进声明式技能登记表。 */
 export function registerDeclarativeSkillFromLesson(
   lesson: DeclarativeLessonSource,
-  app: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  app: DeclarativeCatalogApp,
   now = Date.now(),
 ): DeclarativeSkill | undefined {
   const { skill } = compileDeclarativeSkillFromLesson(lesson, app, now)
   if (!skill) return undefined
   const skills = readDeclarativeSkills()
   const existing = skills.findIndex(item => item.id === skill.id)
+  let saved = skill
   if (existing >= 0) {
-    skills[existing] = {
-      ...skill,
-      version: skills[existing].version,
-      createdAt: skills[existing].createdAt,
-      stage: skills[existing].stage,
-      runs: skills[existing].runs,
-      independentPass: skills[existing].independentPass,
-      independentFail: skills[existing].independentFail,
-      consecutivePass: skills[existing].consecutivePass,
-      ...(skills[existing].lastUsedAt ? { lastUsedAt: skills[existing].lastUsedAt } : {}),
-    }
+    const previous = skills[existing]
+    // 底层窗口 CLI 脚本版本变化：旧契约的独立通过记录不再有效，重置为 shadow 重新验收；同版本合并保留生命周期。
+    const versionChanged = typeof skill.appVersion === 'number'
+      && typeof previous.appVersion === 'number'
+      && skill.appVersion !== previous.appVersion
+    saved = versionChanged
+      ? { ...skill, version: previous.version, createdAt: previous.createdAt }
+      : {
+          ...skill,
+          version: previous.version,
+          createdAt: previous.createdAt,
+          stage: previous.stage,
+          runs: previous.runs,
+          independentPass: previous.independentPass,
+          independentFail: previous.independentFail,
+          consecutivePass: previous.consecutivePass,
+          ...(previous.lastUsedAt ? { lastUsedAt: previous.lastUsedAt } : {}),
+        }
+    skills[existing] = saved
   } else {
     skills.push(skill)
   }
@@ -694,10 +723,10 @@ export function registerDeclarativeSkillFromLesson(
     const keep = new Set(sameApp.slice(-DECLARATIVE_SKILL_MAX_PER_APP).map(item => item.id))
     const trimmed = skills.filter(item => item.appId !== skill.appId || keep.has(item.id))
     writeDeclarativeSkills(trimmed)
-    return skill
+    return saved
   }
   writeDeclarativeSkills(skills)
-  return skill
+  return saved
 }
 
 function aggregateDeclarativeRisk(risks: DeclarativeSkillRisk[]): DeclarativeSkillRisk {
@@ -713,7 +742,7 @@ function aggregateDeclarativeRisk(risks: DeclarativeSkillRisk[]): DeclarativeSki
  */
 export function compileDeclarativeCompositionFromSteps(
   source: DeclarativeCompositionSource,
-  app: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  app: DeclarativeCatalogApp,
   now = Date.now(),
 ): DeclarativeCompileResult {
   const instruction = String(source.instruction ?? '').trim()
@@ -767,6 +796,7 @@ export function compileDeclarativeCompositionFromSteps(
       independentFail: 0,
       consecutivePass: 0,
       origin: 'lesson',
+      ...(typeof app.version === 'number' ? { appVersion: app.version } : {}),
     },
   }
 }
@@ -774,7 +804,7 @@ export function compileDeclarativeCompositionFromSteps(
 /** 登记多步骤组合技能（同 id 合并保留既有生命周期；按应用上限裁剪）。 */
 export function registerDeclarativeCompositionFromSteps(
   source: DeclarativeCompositionSource,
-  app: Pick<WindowCliAppInfo, 'id' | 'commands'>,
+  app: DeclarativeCatalogApp,
   now = Date.now(),
 ): DeclarativeSkill | undefined {
   const { skill } = compileDeclarativeCompositionFromSteps(source, app, now)
@@ -783,17 +813,23 @@ export function registerDeclarativeCompositionFromSteps(
   const existing = skills.findIndex(item => item.id === skill.id)
   let saved = skill
   if (existing >= 0) {
-    saved = {
-      ...skill,
-      version: skills[existing].version,
-      createdAt: skills[existing].createdAt,
-      stage: skills[existing].stage,
-      runs: skills[existing].runs,
-      independentPass: skills[existing].independentPass,
-      independentFail: skills[existing].independentFail,
-      consecutivePass: skills[existing].consecutivePass,
-      ...(skills[existing].lastUsedAt ? { lastUsedAt: skills[existing].lastUsedAt } : {}),
-    }
+    const previous = skills[existing]
+    const versionChanged = typeof skill.appVersion === 'number'
+      && typeof previous.appVersion === 'number'
+      && skill.appVersion !== previous.appVersion
+    saved = versionChanged
+      ? { ...skill, version: previous.version, createdAt: previous.createdAt }
+      : {
+          ...skill,
+          version: previous.version,
+          createdAt: previous.createdAt,
+          stage: previous.stage,
+          runs: previous.runs,
+          independentPass: previous.independentPass,
+          independentFail: previous.independentFail,
+          consecutivePass: previous.consecutivePass,
+          ...(previous.lastUsedAt ? { lastUsedAt: previous.lastUsedAt } : {}),
+        }
     skills[existing] = saved
   } else {
     skills.push(skill)

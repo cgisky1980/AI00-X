@@ -8,6 +8,7 @@ import {
   findTransferSource,
   isCompositeDeclarativeSkill,
   isDeclarativeExecutable,
+  isDeclarativeVersionStale,
   isTransferableDeclarativeSkill,
   matchesDeclarativeSkill,
   normalizeDeclarativeSynonyms,
@@ -15,6 +16,7 @@ import {
   predictDeclarativeSkill,
   readDeclarativeSkills,
   registerDeclarativeCompositionFromSteps,
+  registerDeclarativeSkillFromLesson,
   registerTransferredDeclarativeSkill,
   summarizeDeclarativeCapability,
   transferDeclarativeSkillToApp,
@@ -513,5 +515,108 @@ describe('声明式技能能力构成摘要', () => {
       independentFail: 2,
     })
     expect(summary.passRate).toBeCloseTo(5 / 7)
+  })
+})
+
+describe('声明式技能与脚本版本绑定', () => {
+  const versioned = (version?: number) => ({ ...app, ...(typeof version === 'number' ? { version } : {}) })
+
+  it('编译/组合/迁移记录应用脚本版本，版本不同判定过期', () => {
+    const v1 = compileDeclarativeSkillFromLesson(lesson, versioned(1), 100).skill as DeclarativeSkill
+    expect(v1.appVersion).toBe(1)
+    expect(isDeclarativeVersionStale(v1, 1)).toBe(false)
+    expect(isDeclarativeVersionStale(v1, 2)).toBe(true)
+    expect(isDeclarativeVersionStale(v1, undefined)).toBe(false)
+    expect(isDeclarativeVersionStale({ ...v1, appVersion: undefined }, 2)).toBe(false)
+    const composed = compileDeclarativeCompositionFromSteps({
+      appId: 'inspect-settings',
+      instruction: '把设置里的飞行模式打开并查看项目',
+      sourceLessonId: 'l1',
+      steps: [{ command: 'toggle', args: { name: '飞行模式' } }, { command: 'inspect', args: { query: '项目' } }],
+    }, versioned(4), 100).skill as DeclarativeSkill
+    expect(composed.appVersion).toBe(4)
+    const readySource = {
+      ...v1,
+      stage: 'ready' as const,
+      runs: 2,
+      independentPass: 2,
+      independentFail: 0,
+      consecutivePass: 2,
+    }
+    const migrated = transferDeclarativeSkillToApp(readySource, { ...app, id: 'edge-settings', version: 7 }, 100).skill as DeclarativeSkill
+    expect(migrated.appVersion).toBe(7)
+  })
+
+  it('脚本版本变化时登记重置为 shadow；同版本保留生命周期', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const first = registerDeclarativeSkillFromLesson(lesson, versioned(1), 100) as DeclarativeSkill
+      expect(first.appVersion).toBe(1)
+      const passed = applyDeclarativeOutcome(applyDeclarativeOutcome(first, true, 110), true, 120)
+      expect(passed.stage).toBe('ready')
+      const stored = readDeclarativeSkills()
+      stored[0] = passed
+      writeDeclarativeSkills(stored)
+      const same = registerDeclarativeSkillFromLesson(lesson, versioned(1), 130) as DeclarativeSkill
+      expect(same).toMatchObject({ appVersion: 1, stage: 'ready', runs: 2, independentPass: 2 })
+      const changed = registerDeclarativeSkillFromLesson(lesson, versioned(2), 140) as DeclarativeSkill
+      expect(changed).toMatchObject({
+        appVersion: 2,
+        stage: 'shadow',
+        runs: 0,
+        independentPass: 0,
+        independentFail: 0,
+        consecutivePass: 0,
+      })
+      expect(readDeclarativeSkills()).toHaveLength(1)
+      expect(readDeclarativeSkills()[0]).toMatchObject({ appVersion: 2, stage: 'shadow' })
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
+
+  it('迁移副本随目标脚本版本变化重新生成并重置 shadow', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const source = {
+        ...(compileDeclarativeSkillFromLesson(lesson, versioned(1), 100).skill as DeclarativeSkill),
+        stage: 'ready' as const,
+        runs: 2,
+        independentPass: 2,
+        independentFail: 0,
+        consecutivePass: 2,
+      }
+      const target = { ...app, id: 'edge-settings' }
+      const first = registerTransferredDeclarativeSkill(source, { ...target, version: 1 }, 100) as DeclarativeSkill
+      expect(first).toMatchObject({ appId: 'edge-settings', appVersion: 1, stage: 'shadow' })
+      const passed = applyDeclarativeOutcome(applyDeclarativeOutcome(first, true, 110), true, 120)
+      const stored = readDeclarativeSkills()
+      stored[0] = passed
+      writeDeclarativeSkills(stored)
+      expect(readDeclarativeSkills()[0].stage).toBe('ready')
+      expect(registerTransferredDeclarativeSkill(source, { ...target, version: 1 }, 130)).toMatchObject({ stage: 'ready', runs: 2 })
+      const changed = registerTransferredDeclarativeSkill(source, { ...target, version: 2 }, 140) as DeclarativeSkill
+      expect(changed).toMatchObject({ appId: 'edge-settings', appVersion: 2, stage: 'shadow', runs: 0, independentPass: 0 })
+      expect(readDeclarativeSkills()).toHaveLength(1)
+      expect(readDeclarativeSkills()[0]).toMatchObject({ appVersion: 2, stage: 'shadow' })
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
   })
 })

@@ -56,10 +56,10 @@ import {
   type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
-  blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable, matchesDeclarativeSkill,
-  predictDeclarativeComposition, predictDeclarativeSkill, readDeclarativeSkills, recordDeclarativeOutcomeForSourceLesson,
-  recordDeclarativeSkillOutcome, registerDeclarativeCompositionFromSteps, registerDeclarativeSkillFromLesson,
-  registerTransferredDeclarativeSkill, verifyDeclarativeSkillReceipt,
+  blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable, isDeclarativeVersionStale,
+  matchesDeclarativeSkill, predictDeclarativeComposition, predictDeclarativeSkill, readDeclarativeSkills,
+  recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome, registerDeclarativeCompositionFromSteps,
+  registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill, verifyDeclarativeSkillReceipt,
   type DeclarativeSkill,
 } from './islandDeclarativeSkills'
 import { decide } from './islandDecision'
@@ -1752,6 +1752,12 @@ export function syncDeclarativeSkillsFromTeacherLessons(): number {
   } catch {
     return 0
   }
+}
+
+/** 过滤与当前窗口 CLI 目录脚本版本不一致（已过期）的声明式契约：过期技能不直接执行，交回会话重新教学。 */
+function filterFreshDeclarativeSkills(skills: DeclarativeSkill[]): DeclarativeSkill[] {
+  const versions = new Map(listWindowCliApps().map(app => [app.id, app.version]))
+  return skills.filter(skill => !isDeclarativeVersionStale(skill, versions.get(skill.appId)))
 }
 
 /** 解析 window_cli 回执首行：取「」里的实际会话标题作为规范名（各脚本返回约定首行带标题）。 */
@@ -5721,7 +5727,7 @@ async function tryDeclarativeControlSkill(
   syncDeclarativeSkillsFromTeacherLessons()
   const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
   if (!cliApp) return false
-  const nonReadSkills = readDeclarativeSkills().filter(skill => skill.risk !== 'read')
+  const nonReadSkills = filterFreshDeclarativeSkills(readDeclarativeSkills()).filter(skill => skill.risk !== 'read')
   let declarative = predictDeclarativeSkill(
     entry.instruction,
     cliApp.id,
@@ -5856,7 +5862,7 @@ async function tryDeclarativeCompositionSkill(
   context: WindowContext,
 ): Promise<boolean> {
   // 快速路径：本地尚无组合技能时不触发目录同步/应用解析，避免拖慢每条既有直达链路。
-  if (!readDeclarativeSkills().some(skill => Array.isArray(skill.steps) && skill.steps.length >= 2)) return false
+  if (!filterFreshDeclarativeSkills(readDeclarativeSkills()).some(skill => Array.isArray(skill.steps) && skill.steps.length >= 2)) return false
   try {
     await syncWindowCliCatalogFromDisk()
   } catch {
@@ -5868,7 +5874,7 @@ async function tryDeclarativeCompositionSkill(
   const declarative = predictDeclarativeComposition(
     entry.instruction,
     cliApp.id,
-    readDeclarativeSkills(),
+    filterFreshDeclarativeSkills(readDeclarativeSkills()),
     { requireReady: true },
   )
   if (!declarative || !Array.isArray(declarative.steps) || declarative.steps.length < 2) return false
@@ -6183,7 +6189,7 @@ async function tryDirectLessonRead(
       lessonId = lesson.id
     } else {
       // 教师卡缺失时由声明式技能契约接管执行：同应用 + 只读护栏 + 关键词唯一命中 + 已晋级 ready 才执行。
-      const readSkills = readDeclarativeSkills().filter(skill => skill.risk === 'read')
+      const readSkills = filterFreshDeclarativeSkills(readDeclarativeSkills()).filter(skill => skill.risk === 'read')
       declarativeSkill = predictDeclarativeSkill(
         entry.instruction,
         cliApp.id,
@@ -6367,7 +6373,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     const blockedComposition = blockedDeclarativeComposition(
       entry.instruction,
       resolveTeacherCliApp(context.processName, context.className, context.title)?.id ?? '',
-      readDeclarativeSkills(),
+      filterFreshDeclarativeSkills(readDeclarativeSkills()),
     )
     if (!blockedComposition) {
       if (await tryDirectSkill(ticketId, ticket, entry, context)) return
