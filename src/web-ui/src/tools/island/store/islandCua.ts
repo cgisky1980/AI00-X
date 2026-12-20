@@ -5304,6 +5304,42 @@ async function tryDirectSkill(
   return false
 }
 
+const INSPECT_STRUCTURAL_ROLES = new Set([
+  'Pane', 'List', 'ScrollBar', 'Thumb', 'Header', 'Window', 'Group', 'Custom', 'Separator', 'ToolBar', 'MenuBar', 'StatusBar',
+])
+const INSPECT_PRIMARY_ROLES = new Set([
+  'ListItem', 'Text', 'TabItem', 'CheckBox', 'RadioButton', 'ComboBox', 'MenuItem', 'Hyperlink', 'Document',
+])
+const INSPECT_NOISE_NAME = /^(?:左移|右移|上一行|下一行|上一列|下一列|向左翻页|向右翻页|筛选器下拉列表|最小化|最大化|关闭|还原|展开|折叠)/
+
+/** 从通用 inspect UIA 树回执中抽取用户可读的要点（优先 ListItem/Text 等内容控件，跳过滚动条/表头骨架与噪声按钮）。 */
+function summarizeInspectReceipt(receipt: string): string | undefined {
+  const items: Array<{ role: string; name: string; value: string }> = []
+  for (const line of receipt.split(/\r?\n/).slice(1)) {
+    const match = /^\s*-\s*(?:\[\d+\]\s+)?([A-Za-z][A-Za-z0-9_.-]*)\s+"((?:[^"\\]|\\.)*)"(?:\s+\[value="((?:[^"\\]|\\.)*)")?/.exec(line)
+    if (!match) continue
+    items.push({
+      role: match[1],
+      name: match[2].replace(/\\(.)/g, '$1').trim(),
+      value: (match[3] ?? '').replace(/\\(.)/g, '$1').trim(),
+    })
+  }
+  const namesOf = (list: typeof items) => list
+    .map(item => item.name || item.value)
+    .filter(name => Boolean(name) && !INSPECT_NOISE_NAME.test(name))
+  const primary = namesOf(items.filter(item => INSPECT_PRIMARY_ROLES.has(item.role)))
+  const secondary = namesOf(items.filter(item =>
+    ['Button', 'SplitButton', 'Image'].includes(item.role) && !['名称', '修改日期', '类型', '大小'].includes(item.name)))
+  const fallback = namesOf(items.filter(item => !INSPECT_STRUCTURAL_ROLES.has(item.role)))
+  const unique: string[] = []
+  for (const name of primary.length ? primary : secondary.length ? secondary : fallback) {
+    if (unique.includes(name)) continue
+    unique.push(name)
+    if (unique.length >= 10) break
+  }
+  return unique.length ? unique.join('；').slice(0, 240) : undefined
+}
+
 /** 教师卡只读脚本回执的独立校验：非空、首行非失败提示；带聊天参数时规范会话名必须一致。 */
 function verifyTeacherLessonReadReceipt(
   lesson: TeacherLesson,
@@ -5326,19 +5362,13 @@ function verifyTeacherLessonReadReceipt(
   const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   const body = lines.slice(1)
   if (lesson.command === 'inspect') {
-    const cleaned = body
-      .map(line => line
-        .replace(/^\s*-\s*\[\d+\]\s+\S+\s*/, '')
-        .replace(/\s*\[(?:id|actions)=[^\]]*\]$/, '')
-        .replace(/^"([\s\S]*)"$/, '$1')
-        .trim())
-      .filter(line => line && !/^(?:window_id|snapshot_id)=/.test(line))
-    if (!cleaned.length) {
+    const summary = summarizeInspectReceipt(text)
+    if (!summary) {
       return /^(?:window_id|snapshot_id)=/.test(parsed.header)
         ? { status: 'unknown', reason: 'empty-inspect-body' }
         : { status: 'pass', value: parsed.header.slice(0, 200) }
     }
-    return { status: 'pass', value: cleaned.slice(0, 6).join('；').slice(0, 240) }
+    return { status: 'pass', value: summary }
   }
   const summary = body.length
     ? `${parsed.header} ${body.slice(0, 4).join(' ')}`.slice(0, 200)
