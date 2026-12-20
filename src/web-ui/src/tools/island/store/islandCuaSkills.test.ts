@@ -139,6 +139,8 @@ describe('Chrome 控制技能验证器（影子）', () => {
   it('标签页列表验证器：数量与标题行一致通过，不一致/错误/缺头分别判定', () => {
     expect(verifyChromeTabListReceipt('Chrome 标签页数量：2\nGitHub\n百度一下，你就知道'))
       .toEqual({ status: 'pass', value: '2 tabs: GitHub / 百度一下，你就知道' })
+    expect(verifyChromeTabListReceipt('Chrome 标签页数量：2\n404 错误\n无法访问此网站'))
+      .toMatchObject({ status: 'pass' })
     expect(verifyChromeTabListReceipt('Chrome 标签页数量：2\nGitHub'))
       .toMatchObject({ status: 'fail', reason: 'tab-count-mismatch' })
     expect(verifyChromeTabListReceipt('Chrome 标签页数量：0\n'))

@@ -180,6 +180,98 @@ fn parse_window_handle(window_id: &str) -> Result<windows::Win32::Foundation::HW
     Ok(HWND(raw as *mut std::ffi::c_void))
 }
 
+/// 读取目标 Chrome 窗口的 TabItem 列表（顺序即标签栏顺序，第二项为选中态）。
+#[cfg(windows)]
+fn read_chrome_tabs(
+    root: &uiautomation::UIElement,
+    automation: &uiautomation::UIAutomation,
+) -> Result<Vec<(String, bool)>, String> {
+    use uiautomation::patterns::UISelectionItemPattern;
+    use uiautomation::types::{ControlType, TreeScope, UIProperty};
+    use uiautomation::variants::Variant;
+
+    let condition = automation
+        .create_property_condition(
+            UIProperty::ControlType,
+            Variant::from(ControlType::TabItem as i32),
+            None,
+        )
+        .map_err(|error| format!("创建标签页 UIA 条件失败：{error}"))?;
+    let elements = root
+        .find_all(TreeScope::Descendants, &condition)
+        .map_err(|error| format!("遍历 Chrome 标签页控件失败：{error}"))?;
+    let mut tabs = Vec::new();
+    for element in elements {
+        let selected = element
+            .get_pattern::<UISelectionItemPattern>()
+            .ok()
+            .and_then(|pattern| pattern.is_selected().ok())
+            .unwrap_or(false);
+        let title = element
+            .get_name()
+            .unwrap_or_default()
+            .trim()
+            .replace(['\r', '\n'], " ");
+        tabs.push((title, selected));
+    }
+    Ok(tabs)
+}
+
+/// 确定性只读技能直连（Chrome 标签页列表）：原生 UIA 读取全部标签标题，
+/// 返回与 `window_cli inspect` 兼容的「Chrome 标签页数量：N + 标题行」回执。
+#[cfg(windows)]
+pub fn direct_chrome_inspect(window_id: &str) -> Result<String, String> {
+    use std::time::Duration;
+
+    use uiautomation::types::Handle;
+    use uiautomation::UIAutomation;
+
+    let hwnd = parse_window_handle(window_id)?;
+    let automation =
+        UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
+    let root = automation
+        .element_from_handle(Handle::from(hwnd))
+        .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
+    let mut tabs: Vec<(String, bool)> = Vec::new();
+    for attempt in 0..4 {
+        tabs = read_chrome_tabs(&root, &automation)?;
+        if !tabs.is_empty() {
+            break;
+        }
+        if attempt < 3 {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+    if tabs.is_empty() {
+        return Err("未读到 Chrome 标签页（UIA 尚未就绪）".to_string());
+    }
+    let lines: Vec<String> = tabs
+        .iter()
+        .map(|(name, _)| {
+            if name.is_empty() {
+                "（无标题）".to_string()
+            } else {
+                let chars: Vec<char> = name.chars().collect();
+                if chars.len() > 80 {
+                    format!("{}…", chars.into_iter().take(80).collect::<String>())
+                } else {
+                    name.clone()
+                }
+            }
+        })
+        .collect();
+    Ok(format!(
+        "Chrome 标签页数量：{}\n{}",
+        lines.len(),
+        lines.join("\n")
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn direct_chrome_inspect(_window_id: &str) -> Result<String, String> {
+    Err("当前平台不支持原生 UIA Chrome 标签页读取".to_string())
+}
+
 /// 确定性只读技能直连：用原生 UIA 读取计算器结果控件，不创建生成会话、不调用模型，
 /// 返回与 `window_cli inspect` 兼容的紧凑回执供确定性技能验证器独立核验。
 #[cfg(windows)]
@@ -251,10 +343,8 @@ pub fn direct_chrome_control(
     use std::time::{Duration, Instant};
 
     use uiautomation::inputs::Keyboard;
-    use uiautomation::patterns::UISelectionItemPattern;
-    use uiautomation::types::{ControlType, Handle, TreeScope, UIProperty};
-    use uiautomation::variants::Variant;
-    use uiautomation::{UIAutomation, UIElement};
+    use uiautomation::types::Handle;
+    use uiautomation::UIAutomation;
     use windows::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, GetForegroundWindow, IsIconic, IsWindow, SetForegroundWindow, ShowWindow,
         SwitchToThisWindow, SW_RESTORE,
@@ -270,33 +360,6 @@ pub fn direct_chrome_control(
     let root = automation
         .element_from_handle(Handle::from(hwnd))
         .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
-    let condition = automation
-        .create_property_condition(
-            UIProperty::ControlType,
-            Variant::from(ControlType::TabItem as i32),
-            None,
-        )
-        .map_err(|error| format!("创建标签页 UIA 条件失败：{error}"))?;
-    let read_tabs = |root: &UIElement| -> Result<Vec<(String, bool)>, String> {
-        let elements = root
-            .find_all(TreeScope::Descendants, &condition)
-            .map_err(|error| format!("遍历 Chrome 标签页控件失败：{error}"))?;
-        let mut tabs = Vec::new();
-        for element in elements {
-            let selected = element
-                .get_pattern::<UISelectionItemPattern>()
-                .ok()
-                .and_then(|pattern| pattern.is_selected().ok())
-                .unwrap_or(false);
-            let title = element
-                .get_name()
-                .unwrap_or_default()
-                .trim()
-                .replace(['\r', '\n'], " ");
-            tabs.push((title, selected));
-        }
-        Ok(tabs)
-    };
     let selected_index = |tabs: &[(String, bool)]| -> Result<usize, String> {
         let selected: Vec<usize> = tabs
             .iter()
@@ -361,7 +424,7 @@ pub fn direct_chrome_control(
     // Chrome 的 UIA 树是懒启用/异步刷新：首次读取偶发为空或选中态重复，短暂重试几次再下结论。
     let mut before: Vec<(String, bool)> = Vec::new();
     for attempt in 0..4 {
-        before = read_tabs(&root)?;
+        before = read_chrome_tabs(&root, &automation)?;
         let ready = if command == "next-tab" {
             !before.is_empty() && (before.len() < 2 || selected_index(&before).is_ok())
         } else {
@@ -428,7 +491,7 @@ pub fn direct_chrome_control(
     let mut reason: String;
     loop {
         std::thread::sleep(Duration::from_millis(100));
-        let current = match read_tabs(&root) {
+        let current = match read_chrome_tabs(&root, &automation) {
             Ok(tabs) => tabs,
             Err(error) => {
                 reason = error;

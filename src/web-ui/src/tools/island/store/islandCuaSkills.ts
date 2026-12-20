@@ -147,9 +147,13 @@ export function verifyCalculatorClearReceipt(receipt: string): SkillVerifyResult
 export function verifyChromeTabListReceipt(receipt: string): SkillVerifyResult {
   const raw = String(receipt ?? '')
   if (!raw.trim()) return { status: 'unknown', reason: 'empty-receipt' }
-  if (ERROR_RECEIPT_RE.test(raw)) return { status: 'fail', reason: 'error-receipt' }
   const match = /(?:^|\r?\n)Chrome 标签页数量：(\d+)(?:\r?\n([\s\S]*))?$/.exec(raw)
-  if (!match) return { status: 'unknown', reason: 'missing-tab-count-header' }
+  // 先解析结构化头部：标题本身可能含「错误/无法访问」等字样，不能把合法列表误判为错误回执。
+  if (!match) {
+    return ERROR_RECEIPT_RE.test(raw)
+      ? { status: 'fail', reason: 'error-receipt' }
+      : { status: 'unknown', reason: 'missing-tab-count-header' }
+  }
   const declared = Number(match[1])
   const titles = (match[2] ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
   if (!Number.isFinite(declared) || declared < 1) return { status: 'fail', reason: 'invalid-tab-count' }
