@@ -109,6 +109,8 @@ export interface SupervisorVersionRun {
   version: string
   verified: boolean
   wallMs?: number
+  /** 扣除人工审批等待的活跃耗时（方案 §7 双口径）：漂移守护 P95 优先用此口径，避免审批快慢误判版本退化。 */
+  activeMs?: number
   at: number
   taskId?: string
 }
@@ -579,16 +581,17 @@ export function applySupervisorRun(
   if (!isRetry && input.eligibleForTraining) versionTotals.eligibleForTraining += 1
   state.totals.versions[versionKey] = versionTotals
   // 方案 §5.3 回退守护：按时间记录非重试运行（只保留版本/验证/耗时有界账本，重试不重复计入窗口样本）。
-  const rawWallMs = input.latency?.wallMs
-  const validWallMs = typeof rawWallMs === 'number' && Number.isFinite(rawWallMs) && rawWallMs >= 0
-    ? Math.round(rawWallMs)
-    : undefined
+  const normalizeLatency = (value: number | undefined): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined
+  const validWallMs = normalizeLatency(input.latency?.wallMs)
+  const validActiveMs = normalizeLatency(input.latency?.activeMs)
   const runLog = state.recentRuns ?? (state.recentRuns = [])
   if (!isRetry && versionKey !== 'unknown') {
     runLog.push({
       version: versionKey,
       verified: input.outcome === 'verified',
       ...(validWallMs !== undefined ? { wallMs: validWallMs } : {}),
+      ...(validActiveMs !== undefined ? { activeMs: validActiveMs } : {}),
       at: input.at,
       ...(ledgerTaskId ? { taskId: ledgerTaskId } : {}),
     })
@@ -600,6 +603,7 @@ export function applySupervisorRun(
       if (entry.taskId !== ledgerTaskId) continue
       if (input.outcome === 'verified') entry.verified = true
       if (validWallMs !== undefined) entry.wallMs = (entry.wallMs ?? 0) + validWallMs
+      if (validActiveMs !== undefined) entry.activeMs = (entry.activeMs ?? 0) + validActiveMs
       entry.at = input.at
       break
     }
@@ -1163,7 +1167,7 @@ export interface VersionDriftWindowResult {
   p95Ms: number | null
   /** 成功率落后基线百分点差（基线成功率 − 本窗成功率）；正数表示落后。 */
   successDrop: number
-  /** P95 相对基线增长比例（缺耗时样本时为 null，不参与判定）。 */
+  /** 活跃 P95 相对基线增长比例（优先 activeMs 扣除人工审批等待，缺省回退 wallMs；无耗时样本时为 null，不参与判定）。 */
   p95Growth: number | null
   degraded: boolean
 }
@@ -1222,17 +1226,19 @@ export function summarizeVersionRollbackGuard(
   summary.activeRuns = activeEntries.length
   summary.previousRuns = previousEntries.length
   if (!previousVersion || activeEntries.length < size * 2 || previousEntries.length < size) return summary
-  const wallSamples = (list: SupervisorVersionRun[]): number[] =>
-    list.map(entry => entry.wallMs).filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)
+  const latencySamples = (list: SupervisorVersionRun[]): number[] =>
+    list
+      .map(entry => entry.activeMs ?? entry.wallMs)
+      .filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)
   // 基线取上一版本最近一个等长窗口，与活动窗口同规模可比。
   const baselineEntries = previousEntries.slice(-size)
   const baselineVerified = baselineEntries.filter(entry => entry.verified).length
   const baselineRate = baselineVerified / size
-  const baselineP95 = nearestRankPercentile(wallSamples(baselineEntries), 0.95)
+  const baselineP95 = nearestRankPercentile(latencySamples(baselineEntries), 0.95)
   const buildWindow = (index: number, list: SupervisorVersionRun[]): VersionDriftWindowResult => {
     const verified = list.filter(entry => entry.verified).length
     const successRate = verified / size
-    const p95Ms = nearestRankPercentile(wallSamples(list), 0.95)
+    const p95Ms = nearestRankPercentile(latencySamples(list), 0.95)
     const successDrop = baselineRate - successRate
     const p95Growth = p95Ms !== null && baselineP95 !== null && baselineP95 > 0
       ? (p95Ms - baselineP95) / baselineP95
@@ -1764,6 +1770,9 @@ export function readSupervisorState(): SupervisorState | undefined {
             verified: Boolean(item.verified),
             ...(typeof item.wallMs === 'number' && Number.isFinite(item.wallMs) && item.wallMs >= 0
               ? { wallMs: Math.round(item.wallMs) }
+              : {}),
+            ...(typeof item.activeMs === 'number' && Number.isFinite(item.activeMs) && item.activeMs >= 0
+              ? { activeMs: Math.round(item.activeMs) }
               : {}),
             at: Number(item.at),
             ...(typeof item.taskId === 'string' && item.taskId.trim() ? { taskId: item.taskId.trim() } : {}),

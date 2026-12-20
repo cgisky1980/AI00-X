@@ -1802,6 +1802,42 @@ describe('产品内自我优化监督器', () => {
     expect(clearAutoInstallFreeze(cleared, 500)).toBe(cleared)
   })
 
+  it('漂移守护 P95 采用扣除人工等待的活跃耗时：审批变慢不误判，活跃耗时增长才触发', () => {
+    const run = (
+      state: SupervisorState | undefined,
+      version: string,
+      at: number,
+      verified: boolean,
+      wallMs: number,
+      activeMs: number,
+    ) => applySupervisorRun(state, {
+      outcome: verified ? 'verified' : 'unverified',
+      evidenceKind: verified ? 'grounded-inspect' : 'none',
+      failureStage: verified ? 'none' : 'verify-unverified',
+      jevVersion: version,
+      latency: { wallMs, activeMs },
+      at,
+    }).state
+    let at = 1
+    let state: SupervisorState | undefined
+    for (let i = 0; i < 50; i += 1) state = run(state, 'r1', at++, true, 1000, 1000)
+    // 审批等待翻倍（wall 2000）但活跃耗时不变（active 1000）：不触发退化
+    for (let i = 0; i < 100; i += 1) state = run(state, 'r2', at++, true, 2000, 1000)
+    let guard = summarizeVersionRollbackGuard(state)
+    expect(guard.status).toBe('ok')
+    expect(guard.windows.every(window => window.p95Growth === 0 && window.p95Ms === 1000)).toBe(true)
+    expect(state?.recentRuns?.some(entry => entry.activeMs === 1000 && entry.wallMs === 2000)).toBe(true)
+    // 活跃耗时增长 20%（wall 不变）：触发 p95-growth
+    let slow: SupervisorState | undefined
+    let slowAt = 1
+    for (let i = 0; i < 50; i += 1) slow = run(slow, 'r1', slowAt++, true, 1000, 1000)
+    for (let i = 0; i < 100; i += 1) slow = run(slow, 'r2', slowAt++, true, 1000, 1200)
+    guard = summarizeVersionRollbackGuard(slow)
+    expect(guard.status).toBe('rollback-recommended')
+    expect(guard.triggers).toEqual(['p95-growth'])
+    expect(guard.windows.every(window => window.p95Ms === 1200)).toBe(true)
+  })
+
   it('方案 §7 执行前主动取消单列计数：不进入运行分母、版本/应用/动作分布、账本与漂移窗口', () => {
     let state = applySupervisorRun(undefined, {
       outcome: 'verified',

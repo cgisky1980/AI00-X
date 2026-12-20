@@ -275,7 +275,7 @@
       "appIsolationStats": "留出应用 {{app}} · 训练 {{train}} / 留出 {{eval}} · 候选 task@90 {{candidateTask}} / route {{candidateRoute}} · 生产 task@90 {{productionTask}} / route {{productionRoute}}",
       "versionDrift": "版本漂移守护",
       "versionDriftInsufficient": "样本不足：活动 {{active}}（{{activeRuns}} 条）· 基线 {{previous}}（{{previousRuns}} 条）· 每窗 {{window}} 条 × 连续 2 窗",
-      "versionDriftStats": "活动 {{active}} vs 基线 {{previous}}：成功率 {{activeRate}} vs {{previousRate}} · P95 {{activeP95}} vs {{previousP95}}",
+      "versionDriftStats": "活动 {{active}} vs 基线 {{previous}}：成功率 {{activeRate}} vs {{previousRate}} · 活跃 P95 {{activeP95}} vs {{previousP95}}",
       "versionDriftRollbackAlert": "连续 2 个 50 任务窗口退化（{{triggers}}）：活动 {{active}} 落后基线 {{previous}}，建议回退上一兼容版本",
       "versionDriftTriggerSuccess": "成功率落后 >2pp",
       "versionDriftTriggerP95": "P95 增长 >10%",

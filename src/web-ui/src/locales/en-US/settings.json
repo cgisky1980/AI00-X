@@ -275,7 +275,7 @@
       "appIsolationStats": "Held-out app {{app}} · train {{train}} / eval {{eval}} · candidate task@90 {{candidateTask}} / route {{candidateRoute}} · production task@90 {{productionTask}} / route {{productionRoute}}",
       "versionDrift": "Version drift guard",
       "versionDriftInsufficient": "Insufficient samples: active {{active}} ({{activeRuns}}) · baseline {{previous}} ({{previousRuns}}) · {{window}} per window × 2 consecutive windows",
-      "versionDriftStats": "Active {{active}} vs baseline {{previous}}: success {{activeRate}} vs {{previousRate}} · P95 {{activeP95}} vs {{previousP95}}",
+      "versionDriftStats": "Active {{active}} vs baseline {{previous}}: success {{activeRate}} vs {{previousRate}} · active P95 {{activeP95}} vs {{previousP95}}",
       "versionDriftRollbackAlert": "Two consecutive 50-task windows degraded ({{triggers}}): active {{active}} trails baseline {{previous}}; roll back to the previous compatible version",
       "versionDriftTriggerSuccess": "success drop >2pp",
       "versionDriftTriggerP95": "P95 growth >10%",
