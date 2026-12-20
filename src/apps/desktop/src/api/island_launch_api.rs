@@ -310,6 +310,20 @@ pub async fn island_direct_notepad_write(
     .map_err(|error| format!("direct notepad write task failed: {error}"))?
 }
 
+/// 确定性写技能直连：原生 UIA 读取原文后在记事本末尾追加显式文本并回读比对（不创建生成会话/不调用模型）。
+#[tauri::command]
+pub async fn island_direct_notepad_append(
+    window_id: String,
+    window_title: String,
+    text: String,
+) -> Result<island_cua::DirectControlResult, String> {
+    tokio::task::spawn_blocking(move || {
+        island_cua::direct_notepad_append(&window_id, &window_title, &text)
+    })
+    .await
+    .map_err(|error| format!("direct notepad append task failed: {error}"))?
+}
+
 /// 窗口 CLI 只读命令直连请求（已保存脚本命令 + 目标窗口）。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

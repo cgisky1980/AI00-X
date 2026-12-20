@@ -553,6 +553,117 @@ pub fn direct_notepad_write(
     Err("当前平台不支持原生 UIA 记事本写入".to_string())
 }
 
+/// 确定性写技能直连（记事本末尾追加）：前置确认唯一可写 Document 与追加后长度不超 5000，
+/// 先读取原文，再 ValuePattern.set_value(原文 + text)，限时回读确认等于期望全文，返回带前后正文的回执。
+/// 前置失败（acted=false）表示尚未修改文档，可安全回退普通会话链路。
+#[cfg(windows)]
+pub fn direct_notepad_append(
+    window_id: &str,
+    window_title: &str,
+    text: &str,
+) -> Result<DirectControlResult, String> {
+    use std::time::{Duration, Instant};
+
+    use uiautomation::types::Handle;
+    use uiautomation::UIAutomation;
+
+    let precheck = |reason: &str| DirectControlResult {
+        acted: false,
+        ok: false,
+        receipt: String::new(),
+        reason: reason.to_string(),
+    };
+    if text.is_empty() {
+        return Ok(precheck("缺少要追加的记事本文本，未写入"));
+    }
+    let append_len = text.encode_utf16().count();
+    let hwnd = parse_window_handle(window_id)?;
+    let automation =
+        UIAutomation::new().map_err(|error| format!("UI Automation 初始化失败：{error}"))?;
+    let root = automation
+        .element_from_handle(Handle::from(hwnd))
+        .map_err(|error| format!("读取目标窗口 UIA 失败：{error}"))?;
+    let mut patterns = notepad_document_patterns(&root, &automation)?;
+    if patterns.is_empty() {
+        return Ok(precheck("未找到可写的记事本文档，未追加"));
+    }
+    if patterns.len() > 1 {
+        return Ok(precheck("记事本存在多个文档控件，状态无法唯一确认，未追加"));
+    }
+    let pattern = patterns.remove(0);
+    let before = match pattern.get_value() {
+        Ok(value) => value,
+        Err(_) => return Ok(precheck("读取记事本文档内容失败，未追加")),
+    };
+    if pattern.is_readonly().unwrap_or(false) {
+        return Ok(precheck("记事本当前文档为只读，未追加"));
+    }
+    let before_len = before.encode_utf16().count();
+    if before_len + append_len > 5000 {
+        return Ok(precheck(&format!(
+            "追加后记事本文档过长（{} 字符），未追加",
+            before_len + append_len
+        )));
+    }
+    let expected = format!("{before}{text}");
+    if let Err(error) = pattern.set_value(&expected) {
+        return Ok(precheck(&format!("追加写入记事本编辑区失败：{error}")));
+    }
+    let root_title = root.get_name().unwrap_or_default();
+    let title = if !root_title.trim().is_empty() {
+        root_title.trim().to_string()
+    } else if !window_title.trim().is_empty() {
+        window_title.trim().to_string()
+    } else {
+        "记事本".to_string()
+    };
+    let expected_normalized = expected.replace("\r\n", "\n");
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    let mut reason: String;
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        match pattern.get_value() {
+            Ok(value) if value.replace("\r\n", "\n") == expected_normalized => {
+                let after_len = value.encode_utf16().count();
+                return Ok(DirectControlResult {
+                    acted: true,
+                    ok: true,
+                    receipt: format!(
+                        "记事本追加检查｜文档数量：1｜窗口标题：{title}\n追加前（{before_len} 字符）：\n{before}\n追加后（{after_len} 字符）：\n{value}"
+                    ),
+                    reason: String::new(),
+                });
+            }
+            Ok(value) => {
+                reason = format!(
+                    "追加后文档内容不符（期望 {} 字符，实际 {} 字符）",
+                    before_len + append_len,
+                    value.encode_utf16().count()
+                );
+            }
+            Err(error) => reason = format!("追加后读取文档失败：{error}"),
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    Ok(DirectControlResult {
+        acted: true,
+        ok: false,
+        receipt: String::new(),
+        reason,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn direct_notepad_append(
+    _window_id: &str,
+    _window_title: &str,
+    _text: &str,
+) -> Result<DirectControlResult, String> {
+    Err("当前平台不支持原生 UIA 记事本追加".to_string())
+}
+
 /// 读取计算器窗口全部「显示为 X」结果控件的去重值（用于只读核验与清除后归零复核）。
 #[cfg(windows)]
 fn calculator_display_values(

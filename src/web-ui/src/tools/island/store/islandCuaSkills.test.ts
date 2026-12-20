@@ -6,6 +6,7 @@ import {
   CHROME_NEW_TAB_SKILL,
   CHROME_NEXT_TAB_SKILL,
   CHROME_RELOAD_SKILL,
+  NOTEPAD_APPEND_SKILL,
   NOTEPAD_CLEAR_SKILL,
   NOTEPAD_READ_SKILL,
   NOTEPAD_WRITE_SKILL,
@@ -18,7 +19,9 @@ import {
   verifyNotepadClearReceipt,
   verifyNotepadDocumentReceipt,
   verifyNotepadWriteReceipt,
+  verifyNotepadAppendReceipt,
   extractNotepadWriteText,
+  extractNotepadAppendText,
   decideSkillMatch,
   evaluateSkillShadow,
   isDirectLessonReadInstruction,
@@ -327,6 +330,52 @@ describe('记事本只读文档技能验证器（影子）', () => {
     ]) {
       expect(extractNotepadWriteText(instruction), instruction).toBeUndefined()
     }
+  })
+
+  it('追加槽位与前后比对验证器：紧凑回执/写前写后原 UIA 通过，缺写前未知、正文不符失败', () => {
+    expect(extractNotepadAppendText('在记事本末尾追加「明天开会」')).toBe('明天开会')
+    expect(extractNotepadAppendText('把「你好」追加到记事本末尾')).toBe('你好')
+    expect(extractNotepadAppendText('记事本最后加上：abc')).toBe('abc')
+    expect(extractNotepadAppendText('在记事本末尾追加')).toBeUndefined()
+    expect(extractNotepadAppendText('记事本怎么追加内容')).toBeUndefined()
+    expect(extractNotepadAppendText('在记事本末尾追加<文本>')).toBeUndefined()
+    const instruction = '在记事本末尾追加「明天开会」'
+    const compact = '记事本追加检查｜文档数量：1｜窗口标题：无标题 - Notepad\n追加前（4 字符）：\n原有内容\n追加后（8 字符）：\n原有内容明天开会'
+    expect(verifyNotepadAppendReceipt(compact, { instruction })).toEqual({ status: 'pass', value: 'appended 4 chars' })
+    const before = '- Window "无标题 - Notepad"\n  - [0] Document "文本编辑器" [value="原有内容" actions=[set_value,text]]'
+    const after = '- Window "无标题 - Notepad"\n  - [0] Document "文本编辑器" [value="原有内容明天开会" actions=[set_value,text]]'
+    expect(verifyNotepadAppendReceipt(after, { instruction, observations: [before] })).toEqual({ status: 'pass', value: 'appended 4 chars' })
+    expect(verifyNotepadAppendReceipt(after, { instruction })).toMatchObject({ status: 'unknown', reason: 'missing-before-content' })
+    const wrongAfter = '- Window "无标题 - Notepad"\n  - [0] Document "文本编辑器" [value="原有内容明天" actions=[set_value,text]]'
+    expect(verifyNotepadAppendReceipt(wrongAfter, { instruction, observations: [before] })).toMatchObject({ status: 'fail', reason: 'append-content-mismatch' })
+  })
+
+  it('追加影子绑定：写前 inspect + 写后 input-text 前后比对通过', () => {
+    const before = '- Window "无标题 - Notepad"\n  - [0] Document "文本编辑器" [value="原有内容" actions=[set_value,text]]'
+    const after = '- Window "无标题 - Notepad"\n  - [0] Document "文本编辑器" [value="原有内容明天开会" actions=[set_value,text]]'
+    const shadow = evaluateSkillShadow({
+      instruction: '在记事本末尾追加「明天开会」',
+      appId: 'notepad-type-last',
+      callLog: [
+        { tool: 'window_cli', ok: true, windowCliCommand: 'inspect' },
+        { tool: 'window_cli', ok: true, windowCliCommand: 'input-text' },
+      ],
+      observations: [
+        { text: before, sample: { tool: 'window_cli', ok: true, windowCliCommand: 'inspect' } },
+        { text: after, sample: { tool: 'window_cli', ok: true, windowCliCommand: 'input-text' } },
+      ],
+      verified: true,
+      actionHint: 'write',
+    })
+    expect(shadow).toMatchObject({
+      skillId: NOTEPAD_APPEND_SKILL.id,
+      command: 'input-text',
+      independentVerify: 'pass',
+      extractedValue: 'appended 4 chars',
+      bindingMismatch: false,
+      evidenceGap: false,
+      decision: { choice: NOTEPAD_APPEND_SKILL.id, abstain: false, agreed: true },
+    })
   })
 
   it('清空文档验证器：空文档通过，仍含文字/未核验失败，缺回执字段未知', () => {
@@ -802,7 +851,13 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'input-text' }],
       observations: [writeObs(raw)],
       verified: true,
-    })).toBeUndefined()
+    })).toMatchObject({
+      skillId: NOTEPAD_APPEND_SKILL.id,
+      independentVerify: 'unknown',
+      reason: 'missing-before-content',
+      evidenceGap: true,
+      bindingMismatch: false,
+    })
   })
 
   it('记事本写入技能绑定矩阵：只认显式替换写入，追加/清空/否定/缺槽位不误绑', () => {
@@ -903,7 +958,7 @@ describe('技能绑定多样化指令矩阵（防零生成误绑）', () => {
       '把明天开会追加到记事本末尾',
     ]) {
       expect(isNotepadAppendInstruction(instruction), instruction).toBe(true)
-      expect(predictSkillBinding({ instruction, appId: 'notepad-type-last' }).skillId, instruction).toBeNull()
+      expect(predictSkillBinding({ instruction, appId: 'notepad-type-last' }).skillId, instruction).toBe(NOTEPAD_APPEND_SKILL.id)
     }
     for (const instruction of [
       '记事本怎么追加内容',

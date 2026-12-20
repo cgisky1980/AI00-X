@@ -22,6 +22,8 @@ export interface SkillVerifyResult {
 export interface SkillVerifyContext {
   /** 用户原始指令：仅用于核对显式槽位（如写入文本必须与回执正文一致），不参与取数。 */
   instruction: string
+  /** 此前成功的 window_cli 观测回执（如写前 inspect），供追加等需要前后比对的验证器取证。 */
+  observations?: string[]
 }
 
 export interface DeterministicSkill {
@@ -323,6 +325,48 @@ export function verifyNotepadWriteReceipt(receipt: string, context?: SkillVerify
 }
 
 /**
+ * 记事本末尾追加独立验证器（写影子）：必须证明「追加后正文 = 写前正文 + 显式追加文本」。
+ * 两种证据：
+ * - 原生直连紧凑回执「记事本追加检查｜…追加前（M 字符）/追加后（N 字符）」；
+ * - 常规路径：此前 window_cli inspect 回执的写前正文 + 本次 input-text 回执的写后正文。
+ * 缺写前证据记 unknown（不冒充通过）、正文不符判 fail；抽取成功时只记追加字符数，不存原文。
+ */
+export function verifyNotepadAppendReceipt(receipt: string, context?: SkillVerifyContext): SkillVerifyResult {
+  const expected = extractNotepadAppendText(context?.instruction ?? '')
+  if (!expected) return { status: 'unknown', reason: 'missing-expected-text' }
+  const normalize = (value: string) => value.replace(/\r\n/g, '\n')
+  const compact = /^记事本追加检查｜文档数量：1｜窗口标题：[^\r\n]*\r?\n追加前（(\d+) 字符）：\r?\n([\s\S]*?)\r?\n追加后（(\d+) 字符）：\r?\n([\s\S]*)$/.exec(String(receipt ?? ''))
+  if (compact) {
+    const before = compact[2]
+    const after = compact[4]
+    if (before.length !== Number(compact[1]) || after.length !== Number(compact[3])) {
+      return { status: 'fail', reason: 'length-mismatch' }
+    }
+    if (normalize(after) !== normalize(before) + normalize(expected)) {
+      return { status: 'fail', reason: 'append-content-mismatch' }
+    }
+    return { status: 'pass', value: `appended ${expected.length} chars` }
+  }
+  const parsed = parseNotepadDocumentReceipt(receipt)
+  if (parsed.status !== 'pass' || parsed.content === undefined) {
+    return { status: parsed.status, ...(parsed.reason ? { reason: parsed.reason } : {}) }
+  }
+  let before: string | undefined
+  for (const observation of [...(context?.observations ?? [])].reverse()) {
+    const parsedBefore = parseNotepadDocumentReceipt(observation)
+    if (parsedBefore.status === 'pass' && parsedBefore.content !== undefined) {
+      before = parsedBefore.content
+      break
+    }
+  }
+  if (before === undefined) return { status: 'unknown', reason: 'missing-before-content' }
+  if (normalize(parsed.content) !== normalize(before) + normalize(expected)) {
+    return { status: 'fail', reason: 'append-content-mismatch' }
+  }
+  return { status: 'pass', value: `appended ${expected.length} chars` }
+}
+
+/**
  * Chrome 新建标签页独立验证器：脚本自述回执（「已在 Chrome 中发送 Ctrl+T」）没有新建前后
  * TabItem 数量/选中读回，按方案报 unknown；原生直连回执带独立 UIA 读取的「标签页数量：N→N+1」
  * 与选中标签页时才视为有状态变化证据并通过。
@@ -489,6 +533,27 @@ export function isNotepadAppendInstruction(instruction: string): boolean {
   return NOTEPAD_APPEND_RE.test(text)
 }
 
+/** 提取记事本追加的显式文本槽位（引号内/冒号后/唯一引号），缺槽位/占位符/超长返回 undefined。 */
+export function extractNotepadAppendText(instruction: string): string | undefined {
+  if (!isNotepadAppendInstruction(instruction)) return undefined
+  const text = instruction.trim()
+  const collect = (value: string | undefined) => {
+    const payload = value?.trim()
+    if (!payload || /<[A-Za-z_][\w]*>/.test(payload) || payload.length > 2000) return undefined
+    return payload
+  }
+  const verbQuoted = /(?:追加|添加|加上|补上)\s*(?:一段|一些)?(?:文字|内容|文本)?\s*[：:]?\s*[「『“"']([^」』”"']+)[」』”"']/.exec(text)?.[1]
+  const fromVerb = collect(verbQuoted)
+  if (fromVerb) return fromVerb
+  const quoted = [...text.matchAll(/[「『“"']([^」』”"']+)[」』”"']/g)].map(item => item[1])
+  if (quoted.length === 1) {
+    const single = collect(quoted[0])
+    if (single) return single
+  }
+  const colon = /(?:追加|添加|加上|补上)\s*(?:一段|一些)?(?:文字|内容|文本)?\s*[：:]\s*([^\r\n]+?)\s*$/.exec(text)?.[1]
+  return collect(colon)
+}
+
 const DIRECT_LESSON_READ_EXCLUDE_RE = /历史|内存|缓存|版本|快捷键|字体|字号|主题|颜色|编码|路径|行号|按钮|按键|扩展|插件|书签|下载|刷新率|刷新频率|恢复|撤销|找回|占用|磁盘|网址|URL|地址栏|页面(?:标题|内容|正文)|网页(?:标题|内容|正文)|窗口(?:是否|有没有)?(?:标题|大小|位置|坐标|尺寸|分辨率|句柄|进程|置顶|最大化|最小化|激活|前台)|标题栏|字数|字符数|多少字|几行|行数|段落数|设置(?:里|中|内|页|菜单|面板|选项)|配置(?:里|中|内|页|菜单|面板|选项)|浏览记录|访问记录|搜索记录|最近文件/
 
 /**
@@ -582,6 +647,19 @@ export const NOTEPAD_WRITE_SKILL: DeterministicSkill = {
   verify: verifyNotepadWriteReceipt,
 }
 
+export const NOTEPAD_APPEND_SKILL: DeterministicSkill = {
+  id: 'notepad.append-text',
+  version: 1,
+  appId: NOTEPAD_APP_ID,
+  adapter: 'notepad-document-v1',
+  command: 'input-text',
+  risk: 'write',
+  requires: ['uniqueDocumentControl', 'editableDocumentValue', 'explicitAppendSlot', 'beforeAfterReadback'],
+  expected: 'documentValueEqualsBeforePlusAppend',
+  matches: isNotepadAppendInstruction,
+  verify: verifyNotepadAppendReceipt,
+}
+
 export const CHROME_NEW_TAB_SKILL: DeterministicSkill = {
   id: 'chrome.new-tab',
   version: 1,
@@ -630,6 +708,7 @@ export const DETERMINISTIC_SKILLS: DeterministicSkill[] = [
   CHROME_NEW_TAB_SKILL,
   NOTEPAD_READ_SKILL,
   NOTEPAD_WRITE_SKILL,
+  NOTEPAD_APPEND_SKILL,
   NOTEPAD_CLEAR_SKILL,
 ]
 
@@ -719,10 +798,17 @@ export function evaluateSkillShadow(input: ShadowSkillInput): SkillShadowRecord 
         obs.sample && obs.sample.ok && (obs.sample.windowCliCommand ?? '').trim().split(/[\s<]/)[0] === selected)
       ?? [...input.observations].reverse().find(obs => obs.sample?.tool === 'window_cli'))
     : undefined
+  const receiptIndex = receiptObs ? input.observations.indexOf(receiptObs) : -1
+  const priorObservations = receiptObs && receiptIndex > 0
+    ? input.observations.slice(0, receiptIndex).map(obs => obs.text).filter(Boolean)
+    : []
   const verifyResult: SkillVerifyResult = !executedPredicted
     ? { status: 'unknown', reason: 'prediction-not-executed' }
     : receiptObs && receiptObs.text
-      ? skill.verify(receiptObs.text, { instruction: input.instruction })
+      ? skill.verify(receiptObs.text, {
+          instruction: input.instruction,
+          ...(priorObservations.length ? { observations: priorObservations } : {}),
+        })
       : { status: 'unknown', reason: 'no-receipt' }
   const decision = prediction.decision
   return {

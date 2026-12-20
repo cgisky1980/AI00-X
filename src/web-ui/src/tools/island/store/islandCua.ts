@@ -44,8 +44,8 @@ import {
 } from './windowCliCatalog'
 import {
   CALCULATOR_CLEAR_SKILL, CALCULATOR_READ_SKILL, CHROME_INSPECT_SKILL, CHROME_NEW_TAB_SKILL, CHROME_NEXT_TAB_SKILL,
-  DETERMINISTIC_SKILLS, NOTEPAD_CLEAR_SKILL, NOTEPAD_READ_SKILL, NOTEPAD_WRITE_SKILL, evaluateSkillShadow,
-  extractNotepadWriteText, isDirectLessonReadInstruction, isNotepadAppendInstruction, predictSkillBinding,
+  DETERMINISTIC_SKILLS, NOTEPAD_APPEND_SKILL, NOTEPAD_CLEAR_SKILL, NOTEPAD_READ_SKILL, NOTEPAD_WRITE_SKILL, evaluateSkillShadow,
+  extractNotepadAppendText, extractNotepadWriteText, isDirectLessonReadInstruction, isNotepadAppendInstruction, predictSkillBinding,
   type DeterministicSkill, type SkillPrediction, type SkillShadowRecord,
 } from './islandCuaSkills'
 import {
@@ -5416,6 +5416,22 @@ async function tryDirectSkill(
         text,
       }),
       answer: () => `已把「${preview}」写入记事本当前文档（未保存文件）。`,
+    })
+  }
+  if (skill.id === NOTEPAD_APPEND_SKILL.id && skill.risk === 'write') {
+    const text = extractNotepadAppendText(entry.instruction)
+    if (!text) return false
+    const preview = text.length > 80 ? `${text.slice(0, 80)}…` : text
+    return runDirectControlSkill(ticketId, ticket, entry, context, resolved, {
+      approvalReason: `将把「${preview}」追加到记事本窗口「${context.title}」的当前文档末尾（保留原有内容，不会保存文件）`,
+      label: '记事本追加',
+      failureLabel: '记事本追加内容已回读确认',
+      execute: () => invoke<DirectControlExecution>('island_direct_notepad_append', {
+        windowId: context.windowId,
+        windowTitle: context.title,
+        text,
+      }),
+      answer: () => `已把「${preview}」追加到记事本当前文档末尾（未保存文件）。`,
     })
   }
   return false
