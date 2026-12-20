@@ -1757,8 +1757,36 @@ fn safe_release_version(version: &str) -> bool {
         && !version.contains("..")
 }
 
-/// 校验一份历史清单指向的 release 目录与所有文件摘要，返回可恢复的版本号。
+/// 校验一份历史清单是否与桌面端加载契约兼容（元数据、release 目录、文件摘要与头形状/标签），
+/// 返回可恢复的版本号；不兼容快照在回滚选择时跳过。
 fn usable_manifest_version(jev: &Path, manifest: &Value) -> Option<String> {
+    if manifest.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    if manifest.get("feature_version").and_then(Value::as_str) != Some(FEATURE_VERSION) {
+        return None;
+    }
+    if manifest.get("locale").and_then(Value::as_str) != Some("zh") {
+        return None;
+    }
+    for (key, expected) in [("model_sha256", MODEL_SHA), ("vocab_sha256", VOCAB_SHA)] {
+        let ok = manifest
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|value| value.eq_ignore_ascii_case(expected))
+            .unwrap_or(false);
+        if !ok {
+            return None;
+        }
+    }
+    if let Some(governance) = manifest
+        .get("evolve")
+        .and_then(|value| value.get("governance"))
+    {
+        if governance.get("validator_version").and_then(Value::as_str) != Some("cua-audit-v1") {
+            return None;
+        }
+    }
     let version = manifest.get("model_version")?.as_str()?;
     if !safe_release_version(version) {
         return None;
@@ -1775,11 +1803,13 @@ fn usable_manifest_version(jev: &Path, manifest: &Value) -> Option<String> {
         if !safe_release_version(name) {
             return None;
         }
+        let labels = head_labels_for(name)?;
         let expected = expected.as_str()?;
-        let actual = sha256_file(&dir.join(name)).ok()?;
-        if !actual.eq_ignore_ascii_case(expected) {
+        let bytes = fs::read(dir.join(name)).ok()?;
+        if !sha256_bytes(&bytes).eq_ignore_ascii_case(expected) {
             return None;
         }
+        validate_head_bytes(name, &bytes, labels).ok()?;
     }
     Some(version.to_string())
 }
@@ -3269,17 +3299,23 @@ mod tests {
             .as_nanos();
         let base = std::env::temp_dir().join(format!("jev-evolve-{}-{stamp}", std::process::id()));
         let jev = base.join("jev");
-        let make_release = |version: &str, content: &[u8]| -> Value {
+        let route = linear_head_bytes(&ROUTE_LABELS);
+        let make_release = |version: &str, head: &[u8]| -> Value {
             let dir = jev.join("releases").join(version);
             fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("island-cua-route-head.json"), content).unwrap();
+            fs::write(dir.join("island-cua-route-head.json"), head).unwrap();
             json!({
+                "enabled": true,
                 "model_version": version,
-                "files": {"island-cua-route-head.json": sha256_bytes(content)}
+                "feature_version": FEATURE_VERSION,
+                "model_sha256": MODEL_SHA,
+                "vocab_sha256": VOCAB_SHA,
+                "locale": "zh",
+                "files": {"island-cua-route-head.json": sha256_bytes(head)}
             })
         };
-        let old = make_release("jev-zh-01b-r1", b"old-head");
-        let active = make_release("jev-zh-01b-r2", b"new-head");
+        let old = make_release("jev-zh-01b-r1", &route);
+        let active = make_release("jev-zh-01b-r2", &route);
         fs::write(
             jev.join("manifest.json"),
             serde_json::to_vec(&active).unwrap(),
@@ -3291,10 +3327,19 @@ mod tests {
         )
         .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        // 更新但损坏的快照（缺 release 目录/摘要不符）必须被跳过，而不是恢复到坏版本。
+        // 更新但损坏的快照（头形状/标签与桌面端契约不兼容）必须被跳过，而不是恢复到坏版本。
+        let bad_head = b"not a linear head".to_vec();
+        let dir3 = jev.join("releases/jev-zh-01b-r3");
+        fs::create_dir_all(&dir3).unwrap();
+        fs::write(dir3.join("island-cua-route-head.json"), &bad_head).unwrap();
         let broken = json!({
+            "enabled": true,
             "model_version": "jev-zh-01b-r3",
-            "files": {"island-cua-route-head.json": sha256_bytes(b"never-written")}
+            "feature_version": FEATURE_VERSION,
+            "model_sha256": MODEL_SHA,
+            "vocab_sha256": VOCAB_SHA,
+            "locale": "zh",
+            "files": {"island-cua-route-head.json": sha256_bytes(&bad_head)}
         });
         fs::write(
             jev.join("previous-broken.json"),
@@ -3469,7 +3514,7 @@ mod tests {
     }
 
     #[test]
-    fn install_and_verify_rolls_back_when_post_install_smoke_fails() {
+    fn install_and_verify_installs_valid_release_with_governance_and_rolls_back() {
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
@@ -3481,12 +3526,10 @@ mod tests {
         let route = linear_head_bytes(&ROUTE_LABELS);
         let action = linear_head_bytes(&ACTION_LABELS);
         let args = linear_head_bytes(&ARGS_LABELS);
-        let unknown = b"{}".to_vec();
         for (name, bytes) in [
             ("island-cua-route-head.json", &route),
             ("island-cua-action-head.json", &action),
             ("island-cua-args-head.json", &args),
-            ("island-unknown-head.json", &unknown),
         ] {
             fs::write(old_release.join(name), bytes).unwrap();
         }
@@ -3501,7 +3544,6 @@ mod tests {
                 "island-cua-route-head.json": sha256_bytes(&route),
                 "island-cua-action-head.json": sha256_bytes(&action),
                 "island-cua-args-head.json": sha256_bytes(&args),
-                "island-unknown-head.json": sha256_bytes(&unknown),
             }
         });
         fs::write(
@@ -3535,19 +3577,16 @@ mod tests {
         )
         .unwrap();
 
-        let error = install_and_verify(&candidate, "cand-v1", &base, false, &base.join("client"))
-            .unwrap_err();
-        assert!(
-            error.to_string().contains("rolled back to test-r1"),
-            "{error}"
-        );
+        let installed =
+            install_and_verify(&candidate, "cand-v1", &base, false, &base.join("client")).unwrap();
+        assert_eq!(installed, "test-r2");
+        verify_active_release(&base).unwrap();
         let active: Value =
             serde_json::from_slice(&fs::read(jev.join("manifest.json")).unwrap()).unwrap();
-        assert_eq!(active["model_version"], "test-r1");
+        assert_eq!(active["model_version"], "test-r2");
         let history = fs::read_to_string(jev.join("evolve-history.ndjson")).unwrap();
-        assert!(history.contains("\"install-verify-failed\""));
-        assert!(history.contains("\"event\":\"rollback\""));
-        // 新版本（虽被回滚）清单仍保留发布治理字段：训练器版本 + 验证器版本 + 规则/技能/脚本契约摘要。
+        assert!(history.contains("\"event\":\"installed\""));
+        // 新版本清单保留发布治理字段：训练器版本 + 验证器版本 + 规则/技能/脚本契约摘要。
         let installed_manifest: Value =
             serde_json::from_slice(&fs::read(jev.join("releases/test-r2/manifest.json")).unwrap())
                 .unwrap();
@@ -3562,6 +3601,12 @@ mod tests {
                 .map(|value| value.len()),
             Some(64)
         );
+        // 安装后的上一版本快照通过完整契约校验，可回滚到 test-r1。
+        let rolled_back = rollback_previous_manifest(&base).unwrap();
+        assert_eq!(rolled_back, "test-r1");
+        let active: Value =
+            serde_json::from_slice(&fs::read(jev.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(active["model_version"], "test-r1");
         fs::remove_dir_all(&base).unwrap();
     }
 }
