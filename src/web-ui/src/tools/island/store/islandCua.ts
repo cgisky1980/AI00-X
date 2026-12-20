@@ -1785,6 +1785,17 @@ function filterFreshDeclarativeSkills(skills: DeclarativeSkill[]): DeclarativeSk
   return skills.filter(skill => !isDeclarativeVersionStale(skill, versions.get(skill.appId)))
 }
 
+/** 诊断页读取：只展示与当前窗口 CLI 脚本版本一致（未过期）的声明式契约，避免过期条目虚增能力统计。 */
+export function readFreshDeclarativeSkills(): DeclarativeSkill[] {
+  return filterFreshDeclarativeSkills(readDeclarativeSkills())
+}
+
+/** 诊断页读取：过滤脚本版本过期的教师示范卡（需先同步窗口 CLI 目录版本）。 */
+export function readFreshTeacherLessons(): TeacherLesson[] {
+  const versions = new Map(listWindowCliApps().map(app => [app.id, app.version]))
+  return readTeacherLessons().filter(lesson => !isTeacherLessonVersionStale(lesson, versions.get(lesson.appId)))
+}
+
 /** 解析 window_cli 回执首行：取「」里的实际会话标题作为规范名（各脚本返回约定首行带标题）。 */
 function parseWindowCliHeader(text: string): { header: string; canonicalChat?: string } {
   const header = (String(text ?? '').split(/\r?\n/).find(line => line.trim()) ?? '').trim().slice(0, 160)

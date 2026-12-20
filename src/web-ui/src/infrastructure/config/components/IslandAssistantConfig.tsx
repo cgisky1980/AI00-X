@@ -986,6 +986,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
     setContextLog(readContextLog());
     setSupervisor(readSupervisorState() ?? null);
     // 诊断刷新时同步窗口 CLI 目录与教师卡 → 声明式契约，存量教师卡无需等待下一次直连即可在诊断可见。
+    let declarativeLoaded = false;
     if (isTauri()) {
       try {
         const apps = await invoke<WindowCliAppInfo[]>('window_cli_list_apps');
@@ -994,14 +995,20 @@ export const IslandDiagnosticsPage: React.FC = () => {
         // 目录不可用时仍按本地登记表展示。
       }
       try {
-        const { syncDeclarativeSkillsFromTeacherLessons, readTeacherLessons: readLessons } = await import('../../../tools/island/store/islandCua');
+        const {
+          syncDeclarativeSkillsFromTeacherLessons,
+          readFreshTeacherLessons,
+          readFreshDeclarativeSkills,
+        } = await import('../../../tools/island/store/islandCua');
         syncDeclarativeSkillsFromTeacherLessons();
-        setTeacherLessons(readLessons());
+        setTeacherLessons(readFreshTeacherLessons());
+        setDeclarativeSkills(readFreshDeclarativeSkills());
+        declarativeLoaded = true;
       } catch {
         // 同步失败不阻断诊断刷新。
       }
     }
-    setDeclarativeSkills(readDeclarativeSkills());
+    if (!declarativeLoaded) setDeclarativeSkills(readDeclarativeSkills());
     try {
       const result = isTauri()
         ? await invoke<{ samples?: CuaLearningSample[] }>('island_cua_recent_samples', { limit: 8 })
