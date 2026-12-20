@@ -345,6 +345,11 @@
       "revokedDerived": "已撤销任务 {{taskId}} 的样本，并移除派生教师卡 {{lessons}} 条 / 声明式技能 {{declarative}} 条",
       "affectedVersion": "受影响版本 {{version}}",
       "retrainTriggered": "已后台触发受影响版本重评",
+      "miswriteRevoke": "误写回退",
+      "confirmMiswrite": "确认误写并回退",
+      "revokedMiswriteRolledBack": "已按误写纠错撤销任务 {{taskId}} 的样本（受影响版本 {{version}}），并已回退活动版本：{{from}} → {{to}}",
+      "revokedMiswriteNoRollback": "已按误写纠错撤销任务 {{taskId}} 的样本（受影响版本 {{version}}）；当前活动版本未受影响，未执行回退",
+      "revokedMiswriteRollbackFailed": "已撤销任务 {{taskId}} 的样本，但版本回退失败：{{error}}",
       "revokeFailed": "撤销失败：{{error}}"
     },
     "tts": {

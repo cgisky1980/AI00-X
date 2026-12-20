@@ -967,6 +967,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const [teacherLessons, setTeacherLessons] = useState<TeacherLesson[]>([]);
   const [revokeConfirmTaskId, setRevokeConfirmTaskId] = useState<string>();
   const [revokeBusyTaskId, setRevokeBusyTaskId] = useState<string>();
+  const [miswriteConfirmTaskId, setMiswriteConfirmTaskId] = useState<string>();
   const [sampleNote, setSampleNote] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const refresh = useCallback(async () => {
@@ -1059,6 +1060,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const handleRevokeSample = async (taskId: string) => {
     if (revokeConfirmTaskId !== taskId) {
       setRevokeConfirmTaskId(taskId);
+      setMiswriteConfirmTaskId(undefined);
       return;
     }
     if (!isTauri() || revokeBusyTaskId) return;
@@ -1090,6 +1092,79 @@ export const IslandDiagnosticsPage: React.FC = () => {
         retrainTriggered ? t('islandDiagnostics.samples.retrainTriggered') : '',
       ].filter(Boolean);
       setSampleNote({ type: 'success', text: notes.join(' · ') });
+      await refresh();
+    } catch (error) {
+      setSampleNote({ type: 'error', text: t('islandDiagnostics.samples.revokeFailed', { error: String(error) }) });
+    } finally {
+      setRevokeBusyTaskId(undefined);
+    }
+  };
+
+  /**
+   * 误写纠错（方案 §4.2「已上线版本若涉及误写立即回退」）：
+   * 用户确认误写后撤销样本、清理派生教学项并触发重评；若受影响版本正是当前活动版本，立即回退到上一兼容版本。
+   */
+  const handleMiswriteRevoke = async (taskId: string) => {
+    if (miswriteConfirmTaskId !== taskId) {
+      setMiswriteConfirmTaskId(taskId);
+      setRevokeConfirmTaskId(undefined);
+      return;
+    }
+    if (!isTauri() || revokeBusyTaskId) return;
+    setRevokeBusyTaskId(taskId);
+    setSampleNote(null);
+    const sample = samples.find(item => item.taskId === taskId);
+    const affectedVersion = sample?.jevVersion ?? null;
+    const activeVersion = jev?.model_version ?? null;
+    const affectsActive = Boolean(affectedVersion && activeVersion && affectedVersion === activeVersion);
+    try {
+      await invoke('island_cua_revoke_sample', { taskId, reason: 'miswrite-correction' });
+      try {
+        const { revokeDerivedTeachingArtifacts, triggerCuaEvolveForRevocation } = await import('../../../tools/island/store/islandCua');
+        revokeDerivedTeachingArtifacts(taskId);
+        triggerCuaEvolveForRevocation();
+      } catch {
+        // 派生项清理/重评触发失败不阻断误写撤销与回退。
+      }
+      setMiswriteConfirmTaskId(undefined);
+      setRevokeConfirmTaskId(undefined);
+      if (!affectsActive) {
+        setSampleNote({
+          type: 'success',
+          text: t('islandDiagnostics.samples.revokedMiswriteNoRollback', {
+            taskId: taskId.slice(0, 8),
+            version: affectedVersion ?? '—',
+          }),
+        });
+      } else {
+        try {
+          const result = await invoke<{
+            ok?: boolean;
+            from_version?: string | null;
+            rolled_back_to?: string | null;
+            active_version?: string | null;
+          }>('island_cua_rollback');
+          const from = result?.from_version ?? activeVersion ?? '—';
+          const to = result?.active_version ?? result?.rolled_back_to ?? '—';
+          setSampleNote({
+            type: 'success',
+            text: t('islandDiagnostics.samples.revokedMiswriteRolledBack', {
+              taskId: taskId.slice(0, 8),
+              version: affectedVersion,
+              from,
+              to,
+            }),
+          });
+        } catch (error) {
+          setSampleNote({
+            type: 'error',
+            text: t('islandDiagnostics.samples.revokedMiswriteRollbackFailed', {
+              taskId: taskId.slice(0, 8),
+              error: String(error),
+            }),
+          });
+        }
+      }
       await refresh();
     } catch (error) {
       setSampleNote({ type: 'error', text: t('islandDiagnostics.samples.revokeFailed', { error: String(error) }) });
@@ -1549,8 +1624,22 @@ export const IslandDiagnosticsPage: React.FC = () => {
                     ? t('islandDiagnostics.samples.confirmRevoke')
                     : t('islandDiagnostics.samples.revoke')}
                 </Button>
-                {revokeConfirmTaskId === sample.taskId && (
-                  <Button variant="ghost" size="small" onClick={() => setRevokeConfirmTaskId(undefined)}>
+                <Button
+                  variant={miswriteConfirmTaskId === sample.taskId ? 'danger' : 'secondary'}
+                  size="small"
+                  disabled={revokeBusyTaskId === sample.taskId}
+                  onClick={() => void handleMiswriteRevoke(sample.taskId)}
+                >
+                  {miswriteConfirmTaskId === sample.taskId
+                    ? t('islandDiagnostics.samples.confirmMiswrite')
+                    : t('islandDiagnostics.samples.miswriteRevoke')}
+                </Button>
+                {(revokeConfirmTaskId === sample.taskId || miswriteConfirmTaskId === sample.taskId) && (
+                  <Button
+                    variant="ghost"
+                    size="small"
+                    onClick={() => { setRevokeConfirmTaskId(undefined); setMiswriteConfirmTaskId(undefined) }}
+                  >
                     {t('islandDiagnostics.samples.cancel')}
                   </Button>
                 )}

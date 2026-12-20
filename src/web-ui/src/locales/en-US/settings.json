@@ -345,6 +345,11 @@
       "revokedDerived": "Revoked sample for task {{taskId}} and removed {{lessons}} teacher lesson(s) / {{declarative}} declarative skill(s)",
       "affectedVersion": "Affected version {{version}}",
       "retrainTriggered": "Background re-evaluation of affected versions triggered",
+      "miswriteRevoke": "Miswrite rollback",
+      "confirmMiswrite": "Confirm miswrite and roll back",
+      "revokedMiswriteRolledBack": "Revoked task {{taskId}} sample as a miswrite correction (affected {{version}}) and rolled back active version: {{from}} → {{to}}",
+      "revokedMiswriteNoRollback": "Revoked task {{taskId}} sample as a miswrite correction (affected {{version}}); active version is unaffected, no rollback needed",
+      "revokedMiswriteRollbackFailed": "Revoked task {{taskId}} sample, but version rollback failed: {{error}}",
       "revokeFailed": "Revoke failed: {{error}}"
     },
     "tts": {
