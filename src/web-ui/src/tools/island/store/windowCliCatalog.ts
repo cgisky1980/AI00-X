@@ -94,7 +94,13 @@ export function controlActionCompatible(command: string, instruction: string): b
   if (/^(?:reload|refresh)(?:[-_]|$)/.test(name)) {
     return /刷新|重新加载|重新载入|ctrl\s*\+\s*r/i.test(text)
   }
-  if (/^(?:switch|next|prev)[-_]?(?:tab|tabs|window)?$/.test(name)) {
+  if (/^next[-_]?(?:tab|tabs|window)?$/.test(name)) {
+    return /下一个|下个|下一张|下页|向后|往后|右侧|右边|ctrl\s*\+\s*tab/i.test(text)
+  }
+  if (/^(?:prev|previous)[-_]?(?:tab|tabs|window)?$/.test(name)) {
+    return /上一个|上个|上一张|上页|向前|往前|左侧|左边|ctrl\s*\+\s*shift\s*\+\s*tab/i.test(text)
+  }
+  if (/^switch[-_]?(?:tab|tabs|window)?$/.test(name)) {
     return /切换|下一个|上一个/.test(text)
   }
   return true

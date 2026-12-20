@@ -553,6 +553,14 @@ describe('无参控制课程的语义相容守卫', () => {
     expect(controlActionCompatible('reload-tab', '在Chrome里新建一个标签页')).toBe(false)
     expect(controlActionCompatible('new-tab', '在Chrome里刷新当前标签页')).toBe(false)
   })
+
+  it('下一个/上一个标签页方向互斥，不能把「上一个」套到 next-tab', () => {
+    expect(controlActionCompatible('next-tab', '在Chrome里切换到下一个标签页')).toBe(true)
+    expect(controlActionCompatible('next-tab', '在Chrome里切换到上一个标签页')).toBe(false)
+    expect(controlActionCompatible('prev-tab', '在Chrome里切换到上一个标签页')).toBe(true)
+    expect(controlActionCompatible('prev-tab', '在Chrome里切换到下一个标签页')).toBe(false)
+    expect(controlActionCompatible('switch-tab', '在Chrome里切换到上一个标签页')).toBe(true)
+  })
 })
 
 describe('通用 inspect 引文快速验收只接受纯只读轨迹', () => {
