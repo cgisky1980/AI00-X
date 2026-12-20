@@ -606,6 +606,47 @@ export interface SupervisorTelemetrySummary {
   recentRepairs: RepairAttempt[]
 }
 
+export interface SupervisorMetricRatio {
+  numerator: number
+  denominator: number
+  /** 0..1；分母为 0 时为 null（不虚构比例）。 */
+  rate: number | null
+}
+
+export interface SupervisorRateSummary {
+  /** 端到端成功率：独立证据通过目标数 / 运行数。 */
+  endToEndSuccess: SupervisorMetricRatio
+  /** 零生成模型完成率：零生成直达且验证通过 / 运行数。 */
+  zeroGeneration: SupervisorMetricRatio
+  /** 本地独立完成率：零生成直达或本地模型独立完成 / 运行数。 */
+  localIndependent: SupervisorMetricRatio
+  /** 远端介入率：任一阶段调用远端模型 / 运行数。 */
+  remoteIntervention: SupervisorMetricRatio
+}
+
+/** 方案 §7 统一指标口径：所有比例附分子和分母（分母为监督器运行数，空状态返回 null 而非 0%）。 */
+export function summarizeSupervisorRates(state: SupervisorState | undefined): SupervisorRateSummary {
+  const totals = state?.totals
+  const runs = totals?.runs ?? 0
+  const ratio = (numerator: number): SupervisorMetricRatio => ({
+    numerator,
+    denominator: runs,
+    rate: runs > 0 ? numerator / runs : null,
+  })
+  return {
+    endToEndSuccess: ratio(totals?.verified ?? 0),
+    zeroGeneration: ratio(totals?.zeroGeneration ?? 0),
+    localIndependent: ratio(totals?.localIndependent ?? 0),
+    remoteIntervention: ratio(totals?.remoteInterventions ?? 0),
+  }
+}
+
+/** 比例格式化：百分比 + 分子/分母（空分母显示 — (0/0)）。 */
+export function formatSupervisorRate(ratio: SupervisorMetricRatio): string {
+  const percent = ratio.rate === null ? '—' : `${Math.round(ratio.rate * 100)}%`
+  return `${percent} (${ratio.numerator}/${ratio.denominator})`
+}
+
 /** 生成可落遥测的紧凑摘要（不包含用户文本/参数，只含计数与阶段）。 */
 export function summarizeSupervisor(state: SupervisorState): SupervisorTelemetrySummary {
   const skills: SupervisorTelemetrySummary['skills'] = {}
@@ -660,6 +701,7 @@ export function supervisorTelemetryPayload(update: SupervisorUpdate): Record<str
     demoted: update.demoted,
     urgentGaps: update.urgentGaps,
     clearedGaps: update.clearedGaps,
+    rates: summarizeSupervisorRates(update.state),
   }
 }
 

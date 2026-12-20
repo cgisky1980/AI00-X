@@ -6,12 +6,14 @@ import {
   applySupervisorRun,
   buildTeachingBriefHint,
   createSupervisorState,
+  formatSupervisorRate,
   noteTeachingAttempt,
   markSkillAdapterFailure,
   recordRepairOutcome,
   shouldEmitSupervisorTelemetry,
   skillKey,
   summarizeSupervisor,
+  summarizeSupervisorRates,
   supervisorTelemetryPayload,
   type SupervisorRunInput,
   type SupervisorState,
@@ -937,6 +939,80 @@ describe('产品内自我优化监督器', () => {
     expect(summary.totals.teachingHints).toEqual({ runs: 2, saved: 1 })
     expect(summary.teachingQueue[0]).toMatchObject({ key: gapKey, hintRuns: 2, lastHintSavedAt: 20 })
     expect(JSON.stringify(summary)).not.toContain('task-a')
+  })
+
+  it('方案 §7 指标口径：成功率/零生成/本地独立/远端介入均附分子分母，空状态不虚构比例', () => {
+    expect(summarizeSupervisorRates(undefined)).toEqual({
+      endToEndSuccess: { numerator: 0, denominator: 0, rate: null },
+      zeroGeneration: { numerator: 0, denominator: 0, rate: null },
+      localIndependent: { numerator: 0, denominator: 0, rate: null },
+      remoteIntervention: { numerator: 0, denominator: 0, rate: null },
+    })
+    expect(formatSupervisorRate({ numerator: 0, denominator: 0, rate: null })).toBe('— (0/0)')
+    let state: SupervisorState | undefined
+    const run = (input: SupervisorRunInput) => {
+      const update = applySupervisorRun(state, input)
+      state = update.state
+      return update
+    }
+    // 1：零生成直达（本地独立、无远端）
+    run({
+      outcome: 'verified',
+      evidenceKind: 'teacher-contract-receipt',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      zeroGeneration: true,
+      localIndependent: true,
+      prediction: { outcome: 'predicted', reason: 'declarative-skill-direct' },
+      appId: 'chrome',
+      action: 'read',
+      taskId: 'r1',
+      at: 1,
+    })
+    // 2：本地模型独立完成（无远端、非零生成）
+    run({
+      outcome: 'verified',
+      evidenceKind: 'local-model-verify',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      localIndependent: true,
+      appId: 'chrome',
+      action: 'read',
+      taskId: 'r2',
+      at: 2,
+    })
+    // 3：远端介入但失败
+    run({
+      outcome: 'unverified',
+      evidenceKind: 'none',
+      failureStage: 'verify-unverified',
+      remoteInvoked: true,
+      appId: 'notepad',
+      action: 'write',
+      taskId: 'r3',
+      at: 3,
+    })
+    // 4：远端介入且成功
+    const last = run({
+      outcome: 'verified',
+      evidenceKind: 'remote-model-verify',
+      eligibleForTraining: true,
+      failureStage: 'none',
+      remoteInvoked: true,
+      appId: 'notepad',
+      action: 'write',
+      taskId: 'r4',
+      at: 4,
+    })
+    const rates = summarizeSupervisorRates(state!)
+    expect(rates).toEqual({
+      endToEndSuccess: { numerator: 3, denominator: 4, rate: 0.75 },
+      zeroGeneration: { numerator: 1, denominator: 4, rate: 0.25 },
+      localIndependent: { numerator: 2, denominator: 4, rate: 0.5 },
+      remoteIntervention: { numerator: 2, denominator: 4, rate: 0.5 },
+    })
+    expect(formatSupervisorRate(rates.endToEndSuccess)).toBe('75% (3/4)')
+    expect(supervisorTelemetryPayload(last)).toMatchObject({ rates })
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
