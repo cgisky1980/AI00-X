@@ -19,7 +19,7 @@ use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 type R<T> = Result<T, Box<dyn Error>>;
 
@@ -78,6 +78,7 @@ struct BaseData {
 
 struct Args {
     auto: bool,
+    rollback: bool,
     install: bool,
     min_new: usize,
     remote_generate: usize,
@@ -92,6 +93,7 @@ struct Args {
 fn parse_args() -> Args {
     let mut args = Args {
         auto: false,
+        rollback: false,
         install: false,
         min_new: 8,
         remote_generate: 0,
@@ -106,6 +108,7 @@ fn parse_args() -> Args {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--auto" => args.auto = true,
+            "--rollback" => args.rollback = true,
             "--install" => args.install = true,
             "--force" => args.force = true,
             "--allow-regression" => args.allow_regression = true,
@@ -229,7 +232,10 @@ fn load_base(dir: &Path, repo_dataset: &Path, client: &Path, cache_root: &Path) 
         );
         let started = Instant::now();
         let extracted = extract_features(&texts, client, cache_root)?;
-        println!("base features extracted in {:.1}s", started.elapsed().as_secs_f32());
+        println!(
+            "base features extracted in {:.1}s",
+            started.elapsed().as_secs_f32()
+        );
         fs::create_dir_all(dir)?;
         let mut raw = Vec::with_capacity(extracted.len() * 4);
         for value in &extracted {
@@ -256,11 +262,7 @@ fn load_base(dir: &Path, repo_dataset: &Path, client: &Path, cache_root: &Path) 
 }
 
 /// Extract hidden states for texts with a local cache keyed by prompt hash.
-fn extract_features(
-    texts: &[String],
-    client: &Path,
-    cache_root: &Path,
-) -> R<Vec<f32>> {
+fn extract_features(texts: &[String], client: &Path, cache_root: &Path) -> R<Vec<f32>> {
     if texts.is_empty() {
         return Ok(Vec::new());
     }
@@ -357,9 +359,7 @@ fn extract_features(
         parsed.push((idx, hidden));
     }
     parsed.sort_by_key(|(idx, _)| *idx);
-    if parsed.len() != texts.len()
-        || parsed.iter().enumerate().any(|(i, (idx, _))| i != *idx)
-    {
+    if parsed.len() != texts.len() || parsed.iter().enumerate().any(|(i, (idx, _))| i != *idx) {
         return Err(format!(
             "feature extraction incomplete: got {} of {}",
             parsed.len(),
@@ -420,7 +420,13 @@ fn head_logits(head: &Head, row: &[f32]) -> Vec<f64> {
         .collect()
 }
 
-fn head_probabilities(head: &Head, x: &[f32], indices: &[usize], dim: usize, temperature: f64) -> Vec<Vec<f64>> {
+fn head_probabilities(
+    head: &Head,
+    x: &[f32],
+    indices: &[usize],
+    dim: usize,
+    temperature: f64,
+) -> Vec<Vec<f64>> {
     let temp = temperature.max(1e-3);
     indices
         .iter()
@@ -527,9 +533,7 @@ fn dot(a: &[f32], b: &[f32]) -> f64 {
 fn fit_linear(data: &FitData, class_labels: &[&str]) -> Head {
     let dim = data.dim;
     let k = class_labels.len();
-    let train_pos: Vec<usize> = (0..data.indices.len())
-        .filter(|&i| data.train[i])
-        .collect();
+    let train_pos: Vec<usize> = (0..data.indices.len()).filter(|&i| data.train[i]).collect();
     let ntr = train_pos.len();
     let mut mean = vec![0.0f64; dim];
     for &pos in &train_pos {
@@ -601,7 +605,11 @@ fn fit_linear(data: &FitData, class_labels: &[&str]) -> Head {
         }
         let mut gamma = 1.0f64;
         if let (Some(s), Some(y)) = (history_s.last(), history_y.last()) {
-            let sy: f64 = s.iter().zip(y.iter()).map(|(a, b)| *a as f64 * *b as f64).sum();
+            let sy: f64 = s
+                .iter()
+                .zip(y.iter())
+                .map(|(a, b)| *a as f64 * *b as f64)
+                .sum();
             let yy: f64 = y.iter().map(|v| (*v as f64).powi(2)).sum();
             if yy > 1e-18 {
                 gamma = sy / yy;
@@ -649,12 +657,8 @@ fn fit_linear(data: &FitData, class_labels: &[&str]) -> Head {
         if !accepted {
             break;
         }
-        let s: Vec<f32> = (0..p_len)
-            .map(|i| new_params[i] - params[i])
-            .collect();
-        let yvec: Vec<f32> = (0..p_len)
-            .map(|i| new_grad[i] - grad[i])
-            .collect();
+        let s: Vec<f32> = (0..p_len).map(|i| new_params[i] - params[i]).collect();
+        let yvec: Vec<f32> = (0..p_len).map(|i| new_grad[i] - grad[i]).collect();
         let sy = dot(&s, &yvec);
         if sy > 1e-10 {
             if history_s.len() == m {
@@ -831,7 +835,11 @@ fn build_datasets_with_combined<'a>(
     for (n, row) in extra_rows.iter().enumerate() {
         let route = match row.route.as_deref() {
             Some(r) => matches!(r, "cua" | "desktop") || r == "true",
-            None => row.action.as_deref().map(|a| ACTION_LABELS.contains(&a)).unwrap_or(false),
+            None => row
+                .action
+                .as_deref()
+                .map(|a| ACTION_LABELS.contains(&a))
+                .unwrap_or(false),
         };
         r_idx.push(base_n + n);
         r_labels.push(if route { 1 } else { 0 });
@@ -861,8 +869,12 @@ fn build_datasets_with_combined<'a>(
     let mut a_train = Vec::new();
     let mut a_cal = Vec::new();
     for (i, row) in base.rows.iter().enumerate() {
-        let Some(label) = row.action_y.as_deref() else { continue };
-        let Some(ci) = ACTION_LABELS.iter().position(|x| *x == label) else { continue };
+        let Some(label) = row.action_y.as_deref() else {
+            continue;
+        };
+        let Some(ci) = ACTION_LABELS.iter().position(|x| *x == label) else {
+            continue;
+        };
         a_idx.push(i);
         a_labels.push(ci);
         a_groups.push(row.group.clone());
@@ -870,8 +882,12 @@ fn build_datasets_with_combined<'a>(
         a_cal.push(row.split == "calibration");
     }
     for (n, row) in extra_rows.iter().enumerate() {
-        let Some(action) = action_label_for_extra(row) else { continue };
-        let Some(ci) = ACTION_LABELS.iter().position(|x| *x == action) else { continue };
+        let Some(action) = action_label_for_extra(row) else {
+            continue;
+        };
+        let Some(ci) = ACTION_LABELS.iter().position(|x| *x == action) else {
+            continue;
+        };
         a_idx.push(base_n + n);
         a_labels.push(ci);
         a_groups.push(
@@ -900,8 +916,12 @@ fn build_datasets_with_combined<'a>(
     let mut g_train = Vec::new();
     let mut g_cal = Vec::new();
     for (i, row) in base.rows.iter().enumerate() {
-        let Some(label) = row.args_y.as_deref() else { continue };
-        let Some(ci) = ARGS_LABELS.iter().position(|x| *x == label) else { continue };
+        let Some(label) = row.args_y.as_deref() else {
+            continue;
+        };
+        let Some(ci) = ARGS_LABELS.iter().position(|x| *x == label) else {
+            continue;
+        };
         g_idx.push(i);
         g_labels.push(ci);
         if row.source == "missing-args" {
@@ -914,8 +934,12 @@ fn build_datasets_with_combined<'a>(
         g_cal.push(!split_train);
     }
     for (n, row) in extra_rows.iter().enumerate() {
-        let Some(args) = row.args.as_deref() else { continue };
-        let Some(ci) = ARGS_LABELS.iter().position(|x| *x == args) else { continue };
+        let Some(args) = row.args.as_deref() else {
+            continue;
+        };
+        let Some(ci) = ARGS_LABELS.iter().position(|x| *x == args) else {
+            continue;
+        };
         g_idx.push(base_n + n);
         g_labels.push(ci);
         g_groups.push(
@@ -984,11 +1008,17 @@ fn train_candidate(
         .map(|row| serde_json::to_string(row).unwrap_or_default())
         .collect();
     fs::write(dest.join("evolved_inputs.jsonl"), inputs.join("\n") + "\n")?;
-    println!("auto training {version} with {} extra rows", extra_rows.len());
+    println!(
+        "auto training {version} with {} extra rows",
+        extra_rows.len()
+    );
     let extra_texts: Vec<String> = extra_rows.iter().map(|r| r.text.clone()).collect();
     let started = Instant::now();
     let extra_x = extract_features(&extra_texts, client, cache_root)?;
-    println!("extra features extracted in {:.1}s", started.elapsed().as_secs_f32());
+    println!(
+        "extra features extracted in {:.1}s",
+        started.elapsed().as_secs_f32()
+    );
     let mut combined = Vec::with_capacity(base.features.len() + extra_x.len());
     combined.extend_from_slice(&base.features);
     combined.extend_from_slice(&extra_x);
@@ -1159,9 +1189,18 @@ fn evaluate_real_split(
         let fp70 = negative_confidences.iter().filter(|c| **c >= 0.70).count();
         let obj = result.as_object_mut().unwrap();
         obj.insert("negative_n".into(), json!(neg_n));
-        obj.insert("route_fpr70".into(), json!(round_to(fp70 as f64 / neg_n as f64, 4)));
-        obj.insert("route_fpr90".into(), json!(round_to(fp90 as f64 / neg_n as f64, 4)));
-        obj.insert("route_fpr95".into(), json!(round_to(fp95 as f64 / neg_n as f64, 4)));
+        obj.insert(
+            "route_fpr70".into(),
+            json!(round_to(fp70 as f64 / neg_n as f64, 4)),
+        );
+        obj.insert(
+            "route_fpr90".into(),
+            json!(round_to(fp90 as f64 / neg_n as f64, 4)),
+        );
+        obj.insert(
+            "route_fpr95".into(),
+            json!(round_to(fp95 as f64 / neg_n as f64, 4)),
+        );
         obj.insert(
             "route_precision90".into(),
             if tp90 + fp90 > 0 {
@@ -1203,7 +1242,11 @@ fn real_floor_ok(metrics: &Value) -> bool {
             return false;
         }
     }
-    if metrics.get("negative_n").and_then(|v| v.as_u64()).unwrap_or(0) >= 5
+    if metrics
+        .get("negative_n")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        >= 5
         && metrics_f64(metrics, "route_fpr90").unwrap_or(0.0) > 0.25
     {
         return false;
@@ -1213,7 +1256,9 @@ fn real_floor_ok(metrics: &Value) -> bool {
 
 fn regression_guard(report: &Value, manifest: &Value) -> Vec<String> {
     let mut problems = Vec::new();
-    let Some(previous) = manifest.get("cua_heads") else { return problems };
+    let Some(previous) = manifest.get("cua_heads") else {
+        return problems;
+    };
     if !previous.is_object() {
         return problems;
     }
@@ -1224,7 +1269,9 @@ fn regression_guard(report: &Value, manifest: &Value) -> Vec<String> {
             .and_then(|v| v.get(name))
             .and_then(|v| v.get("calibration"));
         let old = old_calibration.and_then(|m| m.get(name));
-        let (Some(c), Some(o)) = (cand, old) else { continue };
+        let (Some(c), Some(o)) = (cand, old) else {
+            continue;
+        };
         let cn = c.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
         let on = o.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
         if cn == 0 || on == 0 {
@@ -1239,11 +1286,17 @@ fn regression_guard(report: &Value, manifest: &Value) -> Vec<String> {
         }
     }
     if let (Some(old_scan), Some(new_scan)) = (
-        previous.get("route_threshold_scan").and_then(|v| v.as_object()),
-        report.get("route_threshold_scan").and_then(|v| v.as_object()),
+        previous
+            .get("route_threshold_scan")
+            .and_then(|v| v.as_object()),
+        report
+            .get("route_threshold_scan")
+            .and_then(|v| v.as_object()),
     ) {
         for threshold in ["0.9", "0.95"] {
-            let (Some(old), Some(new)) = (old_scan.get(threshold), new_scan.get(threshold)) else { continue };
+            let (Some(old), Some(new)) = (old_scan.get(threshold), new_scan.get(threshold)) else {
+                continue;
+            };
             let old_recall = old.get("recall").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let new_recall = new.get("recall").and_then(|v| v.as_f64()).unwrap_or(0.0);
             if new_recall < old_recall - 0.01 {
@@ -1263,7 +1316,12 @@ fn regression_guard(report: &Value, manifest: &Value) -> Vec<String> {
     problems
 }
 
-fn install_release(candidate: &Path, version: &str, models_root: &Path, allow_regression: bool) -> R<String> {
+fn install_release(
+    candidate: &Path,
+    version: &str,
+    models_root: &Path,
+    allow_regression: bool,
+) -> R<String> {
     let report: Value = serde_json::from_str(&fs::read_to_string(candidate.join("report.json"))?)?;
     if report["model_version"].as_str() != Some(version) {
         return Err(format!(
@@ -1287,7 +1345,9 @@ fn install_release(candidate: &Path, version: &str, models_root: &Path, allow_re
     if !regressions.is_empty() && !allow_regression {
         return Err(format!("candidate regression: {}", regressions.join("; ")).into());
     }
-    let old_version = current["model_version"].as_str().ok_or("manifest missing model_version")?;
+    let old_version = current["model_version"]
+        .as_str()
+        .ok_or("manifest missing model_version")?;
     let Some(rpos) = old_version.rfind("-r") else {
         return Err(format!("cannot derive next release from {old_version}").into());
     };
@@ -1295,7 +1355,11 @@ fn install_release(candidate: &Path, version: &str, models_root: &Path, allow_re
     let old_num: u64 = old_version[rpos + 2..].parse()?;
     let old_release = jev.join("releases").join(old_version);
     if !old_release.is_dir() {
-        return Err(format!("missing active release directory: {}", old_release.display()).into());
+        return Err(format!(
+            "missing active release directory: {}",
+            old_release.display()
+        )
+        .into());
     }
     if let Some(files) = current["files"].as_object() {
         for (name, expected) in files {
@@ -1335,19 +1399,44 @@ fn install_release(candidate: &Path, version: &str, models_root: &Path, allow_re
             report["heads"][name]["calibration"].clone(),
         );
     }
+    let mut calibration = Map::new();
+    for name in CUA_HEADS {
+        calibration.insert(
+            name.to_string(),
+            report["heads"][name]["calibration"].clone(),
+        );
+    }
+    let installed_at = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false);
+    let report_sha = sha256_file(&candidate.join("report.json"))?;
     let mut package = current.clone();
-    let obj = package.as_object_mut().ok_or("manifest root is not object")?;
+    let obj = package
+        .as_object_mut()
+        .ok_or("manifest root is not object")?;
     obj.insert("model_version".into(), json!(new_version));
     obj.insert("files".into(), Value::Object(files));
     obj.insert(
         "cua_heads".into(),
         json!({
             "candidate": version,
-            "candidate_report_sha256": sha256_file(&candidate.join("report.json"))?,
+            "candidate_report_sha256": &report_sha,
             "gates": report["gates"],
             "calibration": calibration,
             "route_threshold_scan": report["route_threshold_scan"],
-            "evolved_at": Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false),
+            "evolved_at": &installed_at,
+        }),
+    );
+    // 发布治理：清单记录训练器版本、来源候选与上一版本摘要，配合 previous-*.json 支持回滚与审计。
+    obj.insert(
+        "evolve".into(),
+        json!({
+            "trainer": "jev-evolve",
+            "trainer_version": env!("CARGO_PKG_VERSION"),
+            "candidate": version,
+            "installed_at": &installed_at,
+            "from_version": old_version,
+            "previous_manifest_sha256": sha256_bytes(&current_bytes),
+            "report_sha256": &report_sha,
+            "gates": report["gates"],
         }),
     );
     let mut payload = serde_json::to_string_pretty(&package)?;
@@ -1363,7 +1452,155 @@ fn install_release(candidate: &Path, version: &str, models_root: &Path, allow_re
         fs::copy(&temp, &manifest_path)?;
         let _ = fs::remove_file(&temp);
     }
+    if let Err(error) = append_history(
+        &jev,
+        &json!({
+            "at": &installed_at,
+            "event": "installed",
+            "from_version": old_version,
+            "to_version": &new_version,
+            "candidate": version,
+            "report_sha256": &report_sha,
+            "gates": report["gates"],
+        }),
+    ) {
+        println!("warning: evolve history not recorded: {error}");
+    }
     Ok(new_version)
+}
+
+/// 追加一条发布审计记录（`jev/evolve-history.ndjson`）。写失败只告警，不影响已完成的安装/回滚。
+fn append_history(jev: &Path, entry: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = jev.join("evolve-history.ndjson");
+    let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
+    line.push('\n');
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
+    file.write_all(line.as_bytes())
+}
+
+fn safe_release_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 96
+        && !version.contains('/')
+        && !version.contains('\\')
+        && !version.contains("..")
+}
+
+/// 校验一份历史清单指向的 release 目录与所有文件摘要，返回可恢复的版本号。
+fn usable_manifest_version(jev: &Path, manifest: &Value) -> Option<String> {
+    let version = manifest.get("model_version")?.as_str()?;
+    if !safe_release_version(version) {
+        return None;
+    }
+    let files = manifest.get("files")?.as_object()?;
+    if files.is_empty() {
+        return None;
+    }
+    let dir = jev.join("releases").join(version);
+    if !dir.is_dir() {
+        return None;
+    }
+    for (name, expected) in files {
+        if !safe_release_version(name) {
+            return None;
+        }
+        let expected = expected.as_str()?;
+        let actual = sha256_file(&dir.join(name)).ok()?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return None;
+        }
+    }
+    Some(version.to_string())
+}
+
+/// 从 `jev/previous-*.json` 快照中恢复最近一份「目录存在且摘要全部匹配」的历史清单。
+/// 回滚只切换活动清单；文件与当前版本均保留，被回滚版本的清单另存为 `rolled-back-<sha>.json`，
+/// 以免后续再次回滚时在相邻版本间来回弹跳。返回恢复后的版本号。
+fn rollback_previous_manifest(models_root: &Path) -> R<String> {
+    let jev = models_root.join("jev");
+    let manifest_path = jev.join("manifest.json");
+    let current_bytes = fs::read(&manifest_path).unwrap_or_default();
+    let active_version = serde_json::from_slice::<Value>(&current_bytes)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("model_version")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+    let evo_dir = jev.join("candidates/cua-evolve");
+    fs::create_dir_all(&evo_dir)?;
+    let Some(_lock) = acquire_evolve_lock(&evo_dir)? else {
+        return Err("evolution is running; rollback skipped".into());
+    };
+    let mut snapshots: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(&jev)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("previous-") || !name.ends_with(".json") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        snapshots.push((modified, entry.path()));
+    }
+    snapshots.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, path) in snapshots {
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(version) = usable_manifest_version(&jev, &value) else {
+            continue;
+        };
+        if active_version.as_deref() == Some(version.as_str()) {
+            continue;
+        }
+        if !current_bytes.is_empty() {
+            let parked = jev.join(format!("rolled-back-{}.json", sha256_bytes(&current_bytes)));
+            if !parked.exists() {
+                if let Err(error) = fs::write(&parked, &current_bytes) {
+                    println!("warning: rolled-back manifest not parked: {error}");
+                }
+            }
+        }
+        let temp = jev.join(format!(".manifest.rollback.tmp-{}", std::process::id()));
+        fs::write(&temp, &bytes)?;
+        if fs::rename(&temp, &manifest_path).is_err() {
+            fs::copy(&temp, &manifest_path)?;
+            let _ = fs::remove_file(&temp);
+        }
+        let from_version = active_version.clone().unwrap_or_else(|| "unknown".into());
+        let at = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, false);
+        if let Err(error) = append_history(
+            &jev,
+            &json!({
+                "at": &at,
+                "event": "rollback",
+                "from_version": &from_version,
+                "to_version": &version,
+                "snapshot": path.file_name().and_then(|name| name.to_str()).unwrap_or(""),
+            }),
+        ) {
+            println!("warning: evolve history not recorded: {error}");
+        }
+        println!("rolled back JEV manifest: {from_version} -> {version}");
+        return Ok(version);
+    }
+    Err("no valid previous JEV manifest snapshot available for rollback".into())
+}
+
+/// 发布治理入口（CLI / 后续产品命令可复用）：回滚到上一份可验证的历史清单。
+pub fn rollback_previous(models_root: &Path) -> Result<String, String> {
+    rollback_previous_manifest(models_root).map_err(|error| error.to_string())
 }
 
 fn combined_action(commands: &[String]) -> Option<String> {
@@ -1376,15 +1613,25 @@ fn combined_action(commands: &[String]) -> Option<String> {
         }
         if name.starts_with("clear-")
             || matches!(name.as_str(), "clear" | "reset" | "wipe" | "erase")
-            || matches!(name.as_str(), "new-tab" | "next-tab" | "prev-tab" | "switch-tab" | "close-tab")
-            || name.starts_with("reload") || name.starts_with("refresh")
+            || matches!(
+                name.as_str(),
+                "new-tab" | "next-tab" | "prev-tab" | "switch-tab" | "close-tab"
+            )
+            || name.starts_with("reload")
+            || name.starts_with("refresh")
         {
             kinds.insert("control".into());
             continue;
         }
-        if ["send", "type", "reply", "input", "write"].iter().any(|t| name.contains(t)) {
+        if ["send", "type", "reply", "input", "write"]
+            .iter()
+            .any(|t| name.contains(t))
+        {
             kinds.insert("write".into());
-        } else if ["read", "mention", "list", "inspect", "get", "view", "show"].iter().any(|t| name.contains(t)) {
+        } else if ["read", "mention", "list", "inspect", "get", "view", "show"]
+            .iter()
+            .any(|t| name.contains(t))
+        {
             kinds.insert("read".into());
         } else {
             kinds.insert("control".into());
@@ -1406,27 +1653,49 @@ fn telemetry_examples(path: &Path) -> Vec<SampleRow> {
     if !path.is_file() {
         return rows;
     }
-    let Ok(text) = fs::read_to_string(path) else { return rows };
+    let Ok(text) = fs::read_to_string(path) else {
+        return rows;
+    };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
-        let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
-        let Some(learn) = record.get("learning").and_then(|v| v.as_object()) else { continue };
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(learn) = record.get("learning").and_then(|v| v.as_object()) else {
+            continue;
+        };
         if learn.get("verified").and_then(|v| v.as_bool()) != Some(true) {
             continue;
         }
-        let sample_text = learn.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let sample_text = learn
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
         let commands: Vec<String> = learn
             .get("commands")
             .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
         if sample_text.is_empty() || commands.is_empty() {
             continue;
         }
-        let explicit = learn.get("action").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+        let explicit = learn
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
         let mut action = if ["read", "write", "control"].contains(&explicit.as_str()) {
             explicit
         } else {
@@ -1434,22 +1703,51 @@ fn telemetry_examples(path: &Path) -> Vec<SampleRow> {
         };
         if action == "write"
             && commands.iter().any(|c| {
-                let name = c.split('<').next().unwrap_or("").split_whitespace().next().unwrap_or("").to_lowercase();
-                name.starts_with("clear-") || matches!(name.as_str(), "clear" | "reset" | "wipe" | "erase")
-                    || matches!(name.as_str(), "new-tab" | "next-tab" | "prev-tab" | "switch-tab" | "close-tab")
-                    || name.starts_with("reload") || name.starts_with("refresh")
+                let name = c
+                    .split('<')
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_lowercase();
+                name.starts_with("clear-")
+                    || matches!(name.as_str(), "clear" | "reset" | "wipe" | "erase")
+                    || matches!(
+                        name.as_str(),
+                        "new-tab" | "next-tab" | "prev-tab" | "switch-tab" | "close-tab"
+                    )
+                    || name.starts_with("reload")
+                    || name.starts_with("refresh")
             })
             && commands.iter().all(|c| {
-                let name = c.split('<').next().unwrap_or("").split_whitespace().next().unwrap_or("").to_lowercase();
-                name.starts_with("clear-") || matches!(name.as_str(), "clear" | "reset" | "wipe" | "erase")
-                    || matches!(name.as_str(), "new-tab" | "next-tab" | "prev-tab" | "switch-tab" | "close-tab")
-                    || name.starts_with("reload") || name.starts_with("refresh")
-                    || ["read", "mention", "list", "inspect", "get", "view", "show"].iter().any(|t| name.contains(t))
+                let name = c
+                    .split('<')
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_lowercase();
+                name.starts_with("clear-")
+                    || matches!(name.as_str(), "clear" | "reset" | "wipe" | "erase")
+                    || matches!(
+                        name.as_str(),
+                        "new-tab" | "next-tab" | "prev-tab" | "switch-tab" | "close-tab"
+                    )
+                    || name.starts_with("reload")
+                    || name.starts_with("refresh")
+                    || ["read", "mention", "list", "inspect", "get", "view", "show"]
+                        .iter()
+                        .any(|t| name.contains(t))
             })
         {
             action = "control".into();
         }
-        let ticket = record.get("ticketId").and_then(|v| v.as_str()).unwrap_or("");
+        let ticket = record
+            .get("ticketId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let group = if !ticket.trim().is_empty() {
             format!("telemetry-{}", ticket.chars().take(8).collect::<String>())
         } else {
@@ -1466,7 +1764,11 @@ fn telemetry_examples(path: &Path) -> Vec<SampleRow> {
             extra: BTreeMap::new(),
         });
     }
-    println!("telemetry loaded {} verified learning rows from {}", rows.len(), path.display());
+    println!(
+        "telemetry loaded {} verified learning rows from {}",
+        rows.len(),
+        path.display()
+    );
     rows
 }
 
@@ -1480,10 +1782,17 @@ fn routing_negatives(path: &Path, limit: usize) -> Vec<String> {
             if line.is_empty() {
                 continue;
             }
-            let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
+            let Ok(record) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
             if let Some(learn) = record.get("learning").and_then(|v| v.as_object()) {
                 if learn.get("verified").and_then(|v| v.as_bool()) == Some(true) {
-                    let learned = learn.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+                    let learned = learn
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_lowercase();
                     if !learned.is_empty() {
                         verified_positives.insert(learned);
                     }
@@ -1492,9 +1801,24 @@ fn routing_negatives(path: &Path, limit: usize) -> Vec<String> {
             if record.get("kind").and_then(|v| v.as_str()) != Some("routing") {
                 continue;
             }
-            let text = record.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-            let decision = record.get("decision").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-            let reason = record.get("reason").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let text = record
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let decision = record
+                .get("decision")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let reason = record
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if text.is_empty() {
                 continue;
             }
@@ -1580,7 +1904,9 @@ fn decode_chunked(mut data: &[u8]) -> Vec<u8> {
     while let Some(pos) = data.windows(2).position(|w| w == b"\r\n") {
         let line = String::from_utf8_lossy(&data[..pos]);
         let size_hex = line.split(';').next().unwrap_or("").trim();
-        let Ok(size) = usize::from_str_radix(size_hex, 16) else { break };
+        let Ok(size) = usize::from_str_radix(size_hex, 16) else {
+            break;
+        };
         data = &data[pos + 2..];
         if size == 0 {
             break;
@@ -1622,7 +1948,8 @@ fn http_request(
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
     use std::io::{Read, Write};
-    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n");
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n");
     for (k, v) in headers {
         request.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -1708,7 +2035,11 @@ fn gateway_model_candidates(base: &str, key: &str, explicit: Option<&str>) -> Ve
             if let Some(items) = body.get("data").and_then(|v| v.as_array()) {
                 let ids: Vec<String> = items
                     .iter()
-                    .filter_map(|item| item.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                    .filter_map(|item| {
+                        item.get("id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    })
                     .collect();
                 for preferred in ["ai00s:qwen4-35b-a3b"] {
                     if ids.iter().any(|id| id == preferred) {
@@ -1720,7 +2051,8 @@ fn gateway_model_candidates(base: &str, key: &str, explicit: Option<&str>) -> Ve
                         candidates.push(id.clone());
                     }
                 }
-                if ids.iter().any(|id| id == "ai00-api") && !candidates.contains(&"ai00-api".into()) {
+                if ids.iter().any(|id| id == "ai00-api") && !candidates.contains(&"ai00-api".into())
+                {
                     candidates.push("ai00-api".into());
                 }
             }
@@ -1735,7 +2067,12 @@ fn gateway_model_candidates(base: &str, key: &str, explicit: Option<&str>) -> Ve
 
 fn read_chat_content(resp: &HttpResponse) -> R<String> {
     let raw = String::from_utf8_lossy(&resp.body).to_string();
-    let content_type = resp.headers.get("content-type").cloned().unwrap_or_default().to_lowercase();
+    let content_type = resp
+        .headers
+        .get("content-type")
+        .cloned()
+        .unwrap_or_default()
+        .to_lowercase();
     let stripped = raw.trim_start();
     if !content_type.contains("text/event-stream") && stripped.starts_with('{') {
         let body: Value = serde_json::from_str(&raw)?;
@@ -1747,12 +2084,16 @@ fn read_chat_content(resp: &HttpResponse) -> R<String> {
     let mut parts: Vec<String> = Vec::new();
     for line in raw.lines() {
         let line = line.trim();
-        let Some(data) = line.strip_prefix("data:") else { continue };
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
         let data = data.trim();
         if data.is_empty() || data == "[DONE]" {
             continue;
         }
-        let Ok(chunk) = serde_json::from_str::<Value>(data) else { continue };
+        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
         if let Some(text) = chunk.get("text").and_then(|v| v.as_str()) {
             parts.push(text.to_string());
         } else if let Some(text) = chunk.get("content").and_then(|v| v.as_str()) {
@@ -1764,7 +2105,11 @@ fn read_chat_content(resp: &HttpResponse) -> R<String> {
                 if let Some(piece) = delta
                     .and_then(|d| d.get("content"))
                     .and_then(|v| v.as_str())
-                    .or_else(|| message.and_then(|m| m.get("content")).and_then(|v| v.as_str()))
+                    .or_else(|| {
+                        message
+                            .and_then(|m| m.get("content"))
+                            .and_then(|v| v.as_str())
+                    })
                 {
                     parts.push(piece.to_string());
                 }
@@ -1778,16 +2123,26 @@ fn remote_examples(count: usize, seeds: &[String], client: &Path) -> Vec<SampleR
     if count == 0 {
         return Vec::new();
     }
-    let env_base = std::env::var("AI00_EVOLVE_BASE_URL").unwrap_or_default().trim_end_matches('/').to_string();
+    let env_base = std::env::var("AI00_EVOLVE_BASE_URL")
+        .unwrap_or_default()
+        .trim_end_matches('/')
+        .to_string();
     let env_key = std::env::var("AI00_EVOLVE_API_KEY").unwrap_or_default();
     let env_model = std::env::var("AI00_EVOLVE_MODEL").unwrap_or_default();
-    let (base, key, model, source) = if !env_base.is_empty() || !env_key.is_empty() || !env_model.is_empty() {
+    let (base, key, model, source) = if !env_base.is_empty()
+        || !env_key.is_empty()
+        || !env_model.is_empty()
+    {
         if env_base.is_empty() || env_key.is_empty() || env_model.is_empty() {
             println!("remote-generate skipped: AI00_EVOLVE_BASE_URL/API_KEY/MODEL incomplete");
             return Vec::new();
         }
         (env_base, env_key, env_model, "env")
-    } else if std::env::var("AI00_EVOLVE_GATEWAY").unwrap_or_else(|_| "1".into()).trim() != "0" {
+    } else if std::env::var("AI00_EVOLVE_GATEWAY")
+        .unwrap_or_else(|_| "1".into())
+        .trim()
+        != "0"
+    {
         let token = gateway_token(client);
         if token.is_empty() {
             println!("remote-generate skipped: no gateway token (set AI00_EVOLVE_BASE_URL/API_KEY/MODEL)");
@@ -1797,7 +2152,8 @@ fn remote_examples(count: usize, seeds: &[String], client: &Path) -> Vec<SampleR
             .unwrap_or_else(|_| "http://127.0.0.1:2100/ai00-internal/llm/v1".into())
             .trim_end_matches('/')
             .to_string();
-        let model = std::env::var("AI00_EVOLVE_GATEWAY_MODEL").unwrap_or_else(|_| "ai00-api".into());
+        let model =
+            std::env::var("AI00_EVOLVE_GATEWAY_MODEL").unwrap_or_else(|_| "ai00-api".into());
         (base, token, model, "local-gateway")
     } else {
         println!("remote-generate skipped: gateway disabled and AI00_EVOLVE_* not set");
@@ -1805,7 +2161,15 @@ fn remote_examples(count: usize, seeds: &[String], client: &Path) -> Vec<SampleR
     };
     let prompt = REMOTE_PROMPT
         .replace("{count}", &count.to_string())
-        .replace("{seeds}", &seeds.iter().take(20).cloned().collect::<Vec<_>>().join("；"));
+        .replace(
+            "{seeds}",
+            &seeds
+                .iter()
+                .take(20)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("；"),
+        );
     let models = if source == "local-gateway" {
         let explicit = std::env::var("AI00_EVOLVE_GATEWAY_MODEL").ok();
         gateway_model_candidates(&base, &key, explicit.as_deref())
@@ -1829,7 +2193,13 @@ fn remote_examples(count: usize, seeds: &[String], client: &Path) -> Vec<SampleR
         } else {
             headers.push(("Authorization".into(), format!("Bearer {key}")));
         }
-        let resp = match http_request("POST", &format!("{base}/chat/completions"), &headers, Some(&body), 180) {
+        let resp = match http_request(
+            "POST",
+            &format!("{base}/chat/completions"),
+            &headers,
+            Some(&body),
+            180,
+        ) {
             Ok(resp) => resp,
             Err(error) => {
                 println!("remote-generate unavailable ({source}, {candidate}): {error}");
@@ -1837,7 +2207,10 @@ fn remote_examples(count: usize, seeds: &[String], client: &Path) -> Vec<SampleR
             }
         };
         if resp.status >= 400 {
-            println!("remote-generate unavailable ({source}, {candidate}): HTTP {}", resp.status);
+            println!(
+                "remote-generate unavailable ({source}, {candidate}): HTTP {}",
+                resp.status
+            );
             continue;
         }
         let Ok(content) = read_chat_content(&resp) else {
@@ -1875,9 +2248,29 @@ fn remote_examples(count: usize, seeds: &[String], client: &Path) -> Vec<SampleR
     };
     let mut rows = Vec::new();
     for (index, item) in items.iter().enumerate() {
-        let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        let intent = item.get("intent").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        if text.is_empty() || !["cua_read", "cua_write", "cua_control", "qa", "search", "delegate"].contains(&intent.as_str()) {
+        let text = item
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let intent = item
+            .get("intent")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if text.is_empty()
+            || ![
+                "cua_read",
+                "cua_write",
+                "cua_control",
+                "qa",
+                "search",
+                "delegate",
+            ]
+            .contains(&intent.as_str())
+        {
             continue;
         }
         let (action, route) = match intent.as_str() {
@@ -1886,7 +2279,10 @@ fn remote_examples(count: usize, seeds: &[String], client: &Path) -> Vec<SampleR
             "cua_control" => (Some("control".to_string()), "cua"),
             _ => (None, "other"),
         };
-        let args = item.get("args").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let args = item
+            .get("args")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         let args = if action.is_some() && matches!(args.as_deref(), Some("complete" | "missing")) {
             args
         } else {
@@ -1903,7 +2299,10 @@ fn remote_examples(count: usize, seeds: &[String], client: &Path) -> Vec<SampleR
             extra: BTreeMap::new(),
         });
     }
-    println!("remote-generate got {} rows via {source} model={used_model}", rows.len());
+    println!(
+        "remote-generate got {} rows via {source} model={used_model}",
+        rows.len()
+    );
     rows
 }
 
@@ -1920,7 +2319,11 @@ impl Drop for EvolveLock {
 /// 防止产品内监督器与计划任务并发训练：同一时刻只允许一个自动进化进程。
 fn acquire_evolve_lock(evo_dir: &Path) -> R<Option<EvolveLock>> {
     let path = evo_dir.join(".evolve.lock");
-    match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
         Ok(_) => Ok(Some(EvolveLock { path })),
         Err(_) => {
             let stale = fs::metadata(&path)
@@ -1931,7 +2334,12 @@ fn acquire_evolve_lock(evo_dir: &Path) -> R<Option<EvolveLock>> {
                 .unwrap_or(false);
             if stale {
                 let _ = fs::remove_file(&path);
-                if fs::OpenOptions::new().write(true).create_new(true).open(&path).is_ok() {
+                if fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .is_ok()
+                {
                     return Ok(Some(EvolveLock { path }));
                 }
             }
@@ -1962,7 +2370,11 @@ fn auto_evolve(args: &Args) -> R<()> {
         &client,
         &cache_root,
     )?;
-    println!("base dataset loaded rows={} dim={}", base.rows.len(), base.dim);
+    println!(
+        "base dataset loaded rows={} dim={}",
+        base.rows.len(),
+        base.dim
+    );
     let telemetry = args
         .telemetry
         .clone()
@@ -2020,7 +2432,9 @@ fn auto_evolve(args: &Args) -> R<()> {
     } else {
         json!({})
     };
-    let trained_count = state_i64(&state, "trained_sample_count").max(0).min(merged.len() as i64) as usize;
+    let trained_count = state_i64(&state, "trained_sample_count")
+        .max(0)
+        .min(merged.len() as i64) as usize;
     let new_count = merged.len().saturating_sub(trained_count);
     if !merged.is_empty() {
         write_jsonl(&samples_file, &merged)?;
@@ -2042,13 +2456,22 @@ fn auto_evolve(args: &Args) -> R<()> {
     if new_count < args.min_new && !args.force {
         let skipped = format!(
             "new={} < min_new={} (total={}, trained={})",
-            new_count, args.min_new, merged.len(), trained_count
+            new_count,
+            args.min_new,
+            merged.len(),
+            trained_count
         );
-        state.as_object_mut().unwrap().insert("last_skipped".into(), json!(skipped));
+        state
+            .as_object_mut()
+            .unwrap()
+            .insert("last_skipped".into(), json!(skipped));
         if let Some(parent) = state_file.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(&state_file, format!("{}\n", serde_json::to_string_pretty(&state)?))?;
+        fs::write(
+            &state_file,
+            format!("{}\n", serde_json::to_string_pretty(&state)?),
+        )?;
         println!("auto: not enough new verified samples; skip training");
         return Ok(());
     }
@@ -2066,7 +2489,10 @@ fn auto_evolve(args: &Args) -> R<()> {
         None
     };
     let (holdout_rows, mut train_real): (Vec<SampleRow>, Vec<SampleRow>) = match holdout_n {
-        Some(n) => (merged[merged.len() - n..].to_vec(), merged[..merged.len() - n].to_vec()),
+        Some(n) => (
+            merged[merged.len() - n..].to_vec(),
+            merged[..merged.len() - n].to_vec(),
+        ),
         None => (Vec::new(), merged.clone()),
     };
     for row in &mut train_real {
@@ -2131,7 +2557,11 @@ fn auto_evolve(args: &Args) -> R<()> {
         &extra_rows,
     )?;
     let mut candidates = vec![Candidate {
-        tag: if remote_rows.is_empty() { "real-only".into() } else { "real+remote".into() },
+        tag: if remote_rows.is_empty() {
+            "real-only".into()
+        } else {
+            "real+remote".into()
+        },
         version: version_aug,
         dest: dest_aug,
         report: report_aug,
@@ -2233,14 +2663,23 @@ fn auto_evolve(args: &Args) -> R<()> {
             .map(|m| m.values().all(|v| v.as_bool().unwrap_or(false)))
             .unwrap_or(false);
         if !gates_ok {
-            blocked = Some(format!("{} gates failed: {}", candidate.version, candidate.report["gates"]));
+            blocked = Some(format!(
+                "{} gates failed: {}",
+                candidate.version, candidate.report["gates"]
+            ));
             println!("auto skip {}: gates failed", candidate.tag);
             continue;
         }
         if !holdout_rows.is_empty() {
             let Some(real_metrics) = candidate.real.as_ref() else {
-                blocked = Some(format!("{} real holdout evaluation unavailable", candidate.version));
-                println!("auto skip {}: real holdout evaluation unavailable", candidate.tag);
+                blocked = Some(format!(
+                    "{} real holdout evaluation unavailable",
+                    candidate.version
+                ));
+                println!(
+                    "auto skip {}: real holdout evaluation unavailable",
+                    candidate.tag
+                );
                 continue;
             };
             if !real_floor_ok(real_metrics) {
@@ -2282,7 +2721,10 @@ fn auto_evolve(args: &Args) -> R<()> {
                 match install_release(&candidate.dest, &candidate.version, &models_root, true) {
                     Ok(version) => {
                         installed = Some(version.clone());
-                        println!("auto installed {version} ({}, real-holdout selected) restart required", candidate.tag);
+                        println!(
+                            "auto installed {version} ({}, real-holdout selected) restart required",
+                            candidate.tag
+                        );
                     }
                     Err(error) => {
                         blocked = Some(error.to_string());
@@ -2302,7 +2744,10 @@ fn auto_evolve(args: &Args) -> R<()> {
             ) {
                 Ok(version) => {
                     installed = Some(version.clone());
-                    println!("auto installed {version} ({}) restart required", candidate.tag);
+                    println!(
+                        "auto installed {version} ({}) restart required",
+                        candidate.tag
+                    );
                 }
                 Err(error) => {
                     blocked = Some(error.to_string());
@@ -2358,7 +2803,23 @@ fn auto_evolve(args: &Args) -> R<()> {
     if let Some(parent) = state_file.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(&state_file, format!("{}\n", serde_json::to_string_pretty(&state)?))?;
+    fs::write(
+        &state_file,
+        format!("{}\n", serde_json::to_string_pretty(&state)?),
+    )?;
+    if let Some(reason) = &blocked {
+        if let Err(error) = append_history(
+            &models_root.join("jev"),
+            &json!({
+                "at": &now,
+                "event": "install-blocked",
+                "candidate": &version,
+                "reason": reason,
+            }),
+        ) {
+            println!("warning: evolve history not recorded: {error}");
+        }
+    }
     Ok(())
 }
 
@@ -2377,8 +2838,13 @@ pub struct AutoEvolveRequest {
 pub fn run_auto(request: AutoEvolveRequest) -> Result<(), String> {
     let args = Args {
         auto: true,
+        rollback: false,
         install: request.install,
-        min_new: if request.min_new == 0 { 8 } else { request.min_new },
+        min_new: if request.min_new == 0 {
+            8
+        } else {
+            request.min_new
+        },
         remote_generate: request.remote_generate,
         force: request.force,
         models: request.models_root,
@@ -2390,13 +2856,23 @@ pub fn run_auto(request: AutoEvolveRequest) -> Result<(), String> {
     auto_evolve(&args).map_err(|error| error.to_string())
 }
 
-/// CLI 入口（`jev-cua-evolve.exe --auto ...`），供计划任务/命令行使用。
+/// CLI 入口（`jev-cua-evolve.exe --auto ...` 或 `--rollback`），供计划任务/命令行使用。
 pub fn cli_main() {
     let args = parse_args();
-    let result = if args.auto {
+    let result = if args.rollback {
+        let models_root = args
+            .models
+            .clone()
+            .unwrap_or_else(|| find_client_root().join(".ai00-x-dev/models"));
+        rollback_previous_manifest(&models_root).map(|version| {
+            println!(
+                "rollback complete: active JEV release is {version}; restart client to load it"
+            );
+        })
+    } else if args.auto {
         auto_evolve(&args)
     } else {
-        Err("Rust jev-cua-evolve currently supports --auto mode only".into())
+        Err("usage: jev-cua-evolve --auto [...] | --rollback [--models DIR]".into())
     };
     if let Err(error) = result {
         eprintln!("jev-cua-evolve failed: {error}");
@@ -2447,9 +2923,74 @@ mod tests {
 
     #[test]
     fn combined_action_prefers_write_and_marks_control() {
-        assert_eq!(combined_action(&["inspect".into()]).as_deref(), Some("read"));
-        assert_eq!(combined_action(&["inspect".into(), "input-text".into()]).as_deref(), Some("write"));
-        assert_eq!(combined_action(&["new-tab".into()]).as_deref(), Some("control"));
-        assert_eq!(combined_action(&["reload-tab".into()]).as_deref(), Some("control"));
+        assert_eq!(
+            combined_action(&["inspect".into()]).as_deref(),
+            Some("read")
+        );
+        assert_eq!(
+            combined_action(&["inspect".into(), "input-text".into()]).as_deref(),
+            Some("write")
+        );
+        assert_eq!(
+            combined_action(&["new-tab".into()]).as_deref(),
+            Some("control")
+        );
+        assert_eq!(
+            combined_action(&["reload-tab".into()]).as_deref(),
+            Some("control")
+        );
+    }
+
+    #[test]
+    fn rollback_restores_newest_verified_previous_manifest() {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("jev-evolve-{}-{stamp}", std::process::id()));
+        let jev = base.join("jev");
+        let make_release = |version: &str, content: &[u8]| -> Value {
+            let dir = jev.join("releases").join(version);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("island-cua-route-head.json"), content).unwrap();
+            json!({
+                "model_version": version,
+                "files": {"island-cua-route-head.json": sha256_bytes(content)}
+            })
+        };
+        let old = make_release("jev-zh-01b-r1", b"old-head");
+        let active = make_release("jev-zh-01b-r2", b"new-head");
+        fs::write(
+            jev.join("manifest.json"),
+            serde_json::to_vec(&active).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            jev.join("previous-good.json"),
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        // 更新但损坏的快照（缺 release 目录/摘要不符）必须被跳过，而不是恢复到坏版本。
+        let broken = json!({
+            "model_version": "jev-zh-01b-r3",
+            "files": {"island-cua-route-head.json": sha256_bytes(b"never-written")}
+        });
+        fs::write(
+            jev.join("previous-broken.json"),
+            serde_json::to_vec(&broken).unwrap(),
+        )
+        .unwrap();
+
+        let version = rollback_previous_manifest(&base).unwrap();
+        assert_eq!(version, "jev-zh-01b-r1");
+        let restored: Value =
+            serde_json::from_slice(&fs::read(jev.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(restored["model_version"], "jev-zh-01b-r1");
+        assert!(jev.join("evolve-history.ndjson").is_file());
+        assert!(!jev.join("candidates/cua-evolve/.evolve.lock").exists());
+        // 再回滚一次：当前已是 r1，唯一完好快照就是 r1，必须报错而不是原地弹跳。
+        assert!(rollback_previous_manifest(&base).is_err());
+        fs::remove_dir_all(&base).unwrap();
     }
 }
