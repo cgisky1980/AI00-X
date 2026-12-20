@@ -56,8 +56,8 @@ import {
   type SupervisorRunInput,
 } from './islandCuaSupervisor'
 import {
-  matchesDeclarativeSkill, predictDeclarativeSkill, readDeclarativeSkills, recordDeclarativeSkillOutcome,
-  registerDeclarativeSkillFromLesson, verifyDeclarativeSkillReceipt,
+  matchesDeclarativeSkill, predictDeclarativeSkill, readDeclarativeSkills, recordDeclarativeOutcomeForSourceLesson,
+  recordDeclarativeSkillOutcome, registerDeclarativeSkillFromLesson, verifyDeclarativeSkillReceipt,
   type DeclarativeSkill,
 } from './islandDeclarativeSkills'
 import { decide } from './islandDecision'
@@ -1843,6 +1843,8 @@ function markTeacherLessonHit(lessonId: string, student: boolean) {
       : {}),
   }
   writeTeacherLessons(lessons)
+  // 教师卡命中（含写/控制快速验收）即回写派生声明式契约的一次独立通过，推动自动晋级/自愈。
+  recordDeclarativeOutcomeForSourceLesson(lessonId, true)
 }
 
 /** 本地复用教师卡失败：记一次学生失败，路由暂停自动切本地，等远端重新教/加固后再试。 */
@@ -5671,6 +5673,8 @@ async function tryDeclarativeControlSkill(
   } catch {
     return false
   }
+  // 写/控制任务也要先把既有教师卡同步进声明式登记表，保证契约生命周期与诊断数据完整。
+  syncDeclarativeSkillsFromTeacherLessons()
   const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
   if (!cliApp) return false
   const declarative = predictDeclarativeSkill(
@@ -6009,10 +6013,10 @@ async function tryDirectLessonRead(
     }
     const current = useConcierge.getState().desk.tickets.find(t => t.id === ticketId)
     if (!current || current.phase === 'stopped') return 'handled'
-    // 既有教师卡首次直连成功时同样补录声明式技能契约（兼容升级前已存的课程），并记录独立验收通过推动晋级。
+    // 既有教师卡首次直连成功时同样补录声明式技能契约（兼容升级前已存的课程）；
+    // 独立通过由下方 markTeacherLessonHit → 来源课程回写统一记录，避免重复计数。
     if (lesson) {
-      const compiled = registerDeclarativeSkillFromLesson(lesson, cliApp)
-      if (compiled) recordDeclarativeSkillOutcome(compiled.id, true)
+      registerDeclarativeSkillFromLesson(lesson, cliApp)
     } else if (declarativeSkill) {
       recordDeclarativeSkillOutcome(declarativeSkill.id, true)
     }

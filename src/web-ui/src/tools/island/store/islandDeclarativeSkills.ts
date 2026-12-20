@@ -360,6 +360,24 @@ export function recordDeclarativeSkillOutcome(
   return next
 }
 
+/** 教师卡命中/快速验收通过时，按来源课程回写所有派生声明式契约的独立通过（推动自动晋级）。 */
+export function recordDeclarativeOutcomeForSourceLesson(
+  sourceLessonId: string,
+  verified: boolean,
+  now = Date.now(),
+): number {
+  if (!sourceLessonId) return 0
+  const skills = readDeclarativeSkills()
+  let updated = 0
+  for (let i = 0; i < skills.length; i += 1) {
+    if (skills[i].sourceLessonId !== sourceLessonId) continue
+    skills[i] = applyDeclarativeOutcome(skills[i], verified, now)
+    updated += 1
+  }
+  if (updated) writeDeclarativeSkills(skills)
+  return updated
+}
+
 export function writeDeclarativeSkills(skills: DeclarativeSkill[]): void {
   try {
     if (typeof localStorage === 'undefined') return
