@@ -29,6 +29,7 @@ import {
   summarizeSupervisorBreakdowns,
   summarizeSupervisorRates,
   summarizeSupervisorTemperature,
+  summarizeTeachingBudget,
   summarizeTeachingCost,
   summarizeVersionRollbackGuard,
   summarizeWarmSessions,
@@ -1969,5 +1970,40 @@ describe('产品内自我优化监督器', () => {
     expect(anonymous.totals.runs).toBe(1)
     expect(anonymous.totals.preExecutionCancels).toBe(2)
     expect(anonymous.totals.outcomes['cancelled-pre-execution']).toBe(2)
+  })
+
+  it('教学预算摘要：区分可行动、暂停中、修补无改善与安全/拒批/超窗口缺口', () => {
+    const DAY = 86_400_000
+    const now = 40 * DAY
+    const state = createSupervisorState()
+    state.teaching = {
+      paused: {
+        key: 'paused', appId: 'chrome', action: 'read', failureStage: 'tool-error', reason: 'timeout',
+        count: 2, distinctTasks: 2, lastAt: now - 1000, ineffectiveRepairs: 2, pausedUntil: now + DAY,
+      },
+      actionable: {
+        key: 'actionable', appId: 'chrome', action: 'write', failureStage: 'tool-error', reason: 'timeout',
+        count: 2, distinctTasks: 2, lastAt: now - 1000,
+      },
+      safety: {
+        key: 'safety', appId: 'notepad', action: 'skill', failureStage: 'shadow-binding', reason: 'binding-mismatch',
+        count: 2, distinctTasks: 2, lastAt: now - 1000,
+      },
+      rejected: {
+        key: 'rejected', appId: 'chrome', action: 'read', failureStage: 'approval-rejected', reason: 'approval-rejected',
+        count: 2, distinctTasks: 2, lastAt: now - 1000,
+      },
+      expired: {
+        key: 'expired', appId: 'chrome', action: 'read', failureStage: 'tool-error', reason: 'timeout',
+        count: 2, distinctTasks: 2, lastAt: DAY,
+      },
+    }
+    expect(summarizeTeachingBudget(state, now)).toEqual({
+      total: 5,
+      actionable: 1,
+      paused: 1,
+      ineffective: 1,
+    })
+    expect(summarizeTeachingBudget(undefined, now)).toEqual({ total: 0, actionable: 0, paused: 0, ineffective: 0 })
   })
 })

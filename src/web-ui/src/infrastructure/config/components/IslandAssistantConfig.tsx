@@ -62,7 +62,7 @@ import {
 import { playReply } from '../../../tools/island/hooks/localVoice';
 import { readIslandDiagnostics, type IslandIntentDiagnostic } from '../../../tools/island/store/islandDiagnostics';
 import { readContextLog, type IslandContextLogEntry } from '../../../tools/island/store/islandContextLog';
-import { formatSupervisorAverage, formatSupervisorDuration, formatSupervisorRate, isSafetyGap, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorLatency, summarizeSupervisorRates, summarizeSupervisorTemperature, summarizeTeachingCost, summarizeVersionRollbackGuard, summarizeWarmSessions, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
+import { formatSupervisorAverage, formatSupervisorDuration, formatSupervisorRate, isSafetyGap, readSupervisorState, summarizeAcceptanceAudit, summarizeSupervisorBreakdowns, summarizeSupervisorLatency, summarizeSupervisorRates, summarizeSupervisorTemperature, summarizeTeachingBudget, summarizeTeachingCost, summarizeVersionRollbackGuard, summarizeWarmSessions, type SupervisorState } from '../../../tools/island/store/islandCuaSupervisor';
 import { readDeclarativeSkills, summarizeDeclarativeCapability, type DeclarativeSkill } from '../../../tools/island/store/islandDeclarativeSkills';
 import { clearAutoInstallFreezeForUser, type TeacherLesson } from '../../../tools/island/store/islandCua';
 import { syncWindowCliOverrides, type WindowCliAppInfo } from '../../../tools/island/store/windowCliCatalog';
@@ -1290,6 +1290,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
   const supervisorTemperature = supervisor ? summarizeSupervisorTemperature(supervisor) : null;
   const supervisorBreakdowns = supervisor ? summarizeSupervisorBreakdowns(supervisor) : null;
   const versionRollbackGuard = summarizeVersionRollbackGuard(supervisor ?? undefined);
+  const teachingBudget = summarizeTeachingBudget(supervisor ?? undefined);
   const versionDriftLatest = versionRollbackGuard.windows[versionRollbackGuard.windows.length - 1];
   const versionDriftBaseline = versionRollbackGuard.baseline;
   const versionDriftTriggers = versionRollbackGuard.triggers
@@ -1312,7 +1313,7 @@ export const IslandDiagnosticsPage: React.FC = () => {
         <ConfigPageSection
           title={t('islandDiagnostics.jev.title')}
           description={t('islandDiagnostics.jev.description')}
-          extra={jev?.model_version ? (
+          extra={jev?.model_version || supervisor?.autoInstallFrozen ? (
             <>
               {supervisor?.autoInstallFrozen && (
                 <Button
@@ -1325,18 +1326,22 @@ export const IslandDiagnosticsPage: React.FC = () => {
                   {t('islandDiagnostics.jev.unfreezeAutoInstall')}
                 </Button>
               )}
-              <Button
-                variant={rollbackConfirm ? 'danger' : 'secondary'}
-                size="small"
-                disabled={rollingBack}
-                onClick={() => void handleRollback()}
-              >
-                {rollbackConfirm ? t('islandDiagnostics.jev.rollbackConfirm') : t('islandDiagnostics.jev.rollback')}
-              </Button>
-              {rollbackConfirm && (
-                <Button variant="ghost" size="small" onClick={() => setRollbackConfirm(false)}>
-                  {t('islandDiagnostics.jev.rollbackCancel')}
-                </Button>
+              {jev?.model_version && (
+                <>
+                  <Button
+                    variant={rollbackConfirm ? 'danger' : 'secondary'}
+                    size="small"
+                    disabled={rollingBack}
+                    onClick={() => void handleRollback()}
+                  >
+                    {rollbackConfirm ? t('islandDiagnostics.jev.rollbackConfirm') : t('islandDiagnostics.jev.rollback')}
+                  </Button>
+                  {rollbackConfirm && (
+                    <Button variant="ghost" size="small" onClick={() => setRollbackConfirm(false)}>
+                      {t('islandDiagnostics.jev.rollbackCancel')}
+                    </Button>
+                  )}
+                </>
               )}
             </>
           ) : undefined}
@@ -1771,9 +1776,25 @@ export const IslandDiagnosticsPage: React.FC = () => {
                       count: gap.distinctTasks ?? gap.count,
                     })}
                     {isSafetyGap(gap) ? ` · ${t('islandDiagnostics.supervisor.safetyIsolated')}` : ''}
+                    {typeof gap.pausedUntil === 'number' && gap.pausedUntil > Date.now()
+                      ? ` · ${t('islandDiagnostics.supervisor.gapPaused')}`
+                      : ''}
+                    {(gap.ineffectiveRepairs ?? 0) > 0
+                      ? ` · ${t('islandDiagnostics.supervisor.gapIneffective', { count: gap.ineffectiveRepairs })}`
+                      : ''}
                   </span>
                 </ConfigPageRow>
               ))}
+              <ConfigPageRow label={t('islandDiagnostics.supervisor.teachingBudget')} align="center">
+                <span className="ai00-x-island-assistant-config__mono">
+                  {t('islandDiagnostics.supervisor.teachingBudgetStats', {
+                    total: teachingBudget.total,
+                    actionable: teachingBudget.actionable,
+                    paused: teachingBudget.paused,
+                    ineffective: teachingBudget.ineffective,
+                  })}
+                </span>
+              </ConfigPageRow>
             </>
           )}
         </ConfigPageSection>

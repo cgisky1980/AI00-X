@@ -334,6 +334,10 @@
       "directSource": "Direct source",
       "skillStats": "{{stage}} · bound {{wouldBind}} · independent pass {{passes}}/{{runs}}",
       "teachingGap": "Teaching gap {{stage}}/{{reason}} · {{count}} tasks",
+      "gapPaused": "paused",
+      "gapIneffective": "ineffective repairs {{count}}",
+      "teachingBudget": "Teaching budget",
+      "teachingBudgetStats": "Gaps {{total}} · actionable {{actionable}} · paused {{paused}} · ineffective repairs {{ineffective}}",
       "safetyIsolated": "Safety-isolated",
       "stages": {
         "shadow": "Shadow",

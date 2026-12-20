@@ -1579,6 +1579,34 @@ export function actionableTeachingGaps(
     .slice(0, limit)
 }
 
+export interface TeachingBudgetSummary {
+  /** 近窗口教学缺口总数。 */
+  total: number
+  /** 当前可进入自动教学/提示队列的缺口数（非安全、非拒批、未暂停、未超窗口）。 */
+  actionable: number
+  /** 当前处于暂停期（24h 冷却/两次修补无改善）的缺口数。 */
+  paused: number
+  /** 有修补后复发（修补无改善）记录的缺口数。 */
+  ineffective: number
+}
+
+/** 教学预算摘要（方案 §4.1）：汇总缺口总数、可行动、暂停中与修补无改善计数，供诊断只读展示。 */
+export function summarizeTeachingBudget(state: SupervisorState | undefined, now = Date.now()): TeachingBudgetSummary {
+  const gaps = Object.values(state?.teaching ?? {})
+  const inWindow = (gap: TeachingGap) => now - gap.lastAt <= TEACHING_WINDOW_MS
+  const isPaused = (gap: TeachingGap) => typeof gap.pausedUntil === 'number' && gap.pausedUntil > now
+  return {
+    total: gaps.length,
+    actionable: gaps.filter(gap =>
+      !isSafetyGap(gap)
+      && gap.reason !== 'approval-rejected'
+      && inWindow(gap)
+      && !isPaused(gap)).length,
+    paused: gaps.filter(isPaused).length,
+    ineffective: gaps.filter(gap => (gap.ineffectiveRepairs ?? 0) > 0).length,
+  }
+}
+
 /** 主动教学提示：缺口至少重复出现 2 个独立任务/次数才注入任务书，避免把首次探索当缺口。 */
 export const TEACHING_HINT_MIN_REPEATS = 2
 /** 连续 2 次提示都未保存脚本 → 该缺口进入提示冷却，避免模型一直收到无效催促。 */

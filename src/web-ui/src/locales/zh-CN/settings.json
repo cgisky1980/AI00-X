@@ -334,6 +334,10 @@
       "directSource": "直达来源",
       "skillStats": "{{stage}} · 绑定 {{wouldBind}} · 独立通过 {{passes}}/{{runs}}",
       "teachingGap": "教学缺口 {{stage}}/{{reason}} · {{count}} 个任务",
+      "gapPaused": "暂停中",
+      "gapIneffective": "修补无改善 {{count}} 次",
+      "teachingBudget": "教学预算",
+      "teachingBudgetStats": "缺口 {{total}} · 可行动 {{actionable}} · 暂停中 {{paused}} · 修补无改善 {{ineffective}}",
       "safetyIsolated": "安全隔离",
       "stages": {
         "shadow": "影子",
