@@ -1149,22 +1149,27 @@ export const IslandDiagnosticsPage: React.FC = () => {
     const affectsActive = Boolean(affectedVersion && activeVersion && affectedVersion === activeVersion);
     try {
       await invoke('island_cua_revoke_sample', { taskId, reason: 'miswrite-correction' });
+      let triggerEvolve: (() => boolean) | undefined;
       try {
-        const { revokeDerivedTeachingArtifacts, triggerCuaEvolveForRevocation } = await import('../../../tools/island/store/islandCua');
-        revokeDerivedTeachingArtifacts(taskId);
-        triggerCuaEvolveForRevocation();
+        const mod = await import('../../../tools/island/store/islandCua');
+        mod.revokeDerivedTeachingArtifacts(taskId);
+        triggerEvolve = mod.triggerCuaEvolveForRevocation;
       } catch {
-        // 派生项清理/重评触发失败不阻断误写撤销与回退。
+        // 派生项清理失败不阻断误写撤销与回退。
       }
       setMiswriteConfirmTaskId(undefined);
       setRevokeConfirmTaskId(undefined);
       if (!affectsActive) {
+        const retrainTriggered = triggerEvolve?.() ?? false;
         setSampleNote({
           type: 'success',
-          text: t('islandDiagnostics.samples.revokedMiswriteNoRollback', {
-            taskId: taskId.slice(0, 8),
-            version: affectedVersion ?? '—',
-          }),
+          text: [
+            t('islandDiagnostics.samples.revokedMiswriteNoRollback', {
+              taskId: taskId.slice(0, 8),
+              version: affectedVersion ?? '—',
+            }),
+            retrainTriggered ? t('islandDiagnostics.samples.retrainTriggered') : '',
+          ].filter(Boolean).join(' · '),
         });
       } else {
         try {
@@ -1176,14 +1181,19 @@ export const IslandDiagnosticsPage: React.FC = () => {
           }>('island_cua_rollback');
           const from = result?.from_version ?? activeVersion ?? '—';
           const to = result?.active_version ?? result?.rolled_back_to ?? '—';
+          // 先完成版本回退（释放发布锁）再触发重评，避免训练锁占用导致回退被跳过。
+          const retrainTriggered = triggerEvolve?.() ?? false;
           setSampleNote({
             type: 'success',
-            text: t('islandDiagnostics.samples.revokedMiswriteRolledBack', {
-              taskId: taskId.slice(0, 8),
-              version: affectedVersion,
-              from,
-              to,
-            }),
+            text: [
+              t('islandDiagnostics.samples.revokedMiswriteRolledBack', {
+                taskId: taskId.slice(0, 8),
+                version: affectedVersion,
+                from,
+                to,
+              }),
+              retrainTriggered ? t('islandDiagnostics.samples.retrainTriggered') : '',
+            ].filter(Boolean).join(' · '),
           });
         } catch (error) {
           setSampleNote({
