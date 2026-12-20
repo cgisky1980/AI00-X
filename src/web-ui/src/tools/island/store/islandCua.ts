@@ -2377,6 +2377,8 @@ function normalizeSpans(spans: Partial<CuaSpans>): { spans: Record<string, unkno
 
 const EVOLVE_TRIGGER_KEY = 'ai00-x:cua-evolve-trigger'
 const EVOLVE_TRIGGER_INTERVAL_MS = 6 * 60 * 60_000
+/** 调用失败（非业务跳过/阻断）时缩短退避到 15 分钟重试，避免偶发失败白白等满 6 小时。 */
+const EVOLVE_RETRY_BACKOFF_MS = 15 * 60_000
 
 /** 产品内触发 Rust JEV 自动进化（Rust 侧有文件锁与阈值门禁；失败只记日志不阻断回执）。 */
 function maybeTriggerCuaEvolve() {
@@ -2392,6 +2394,7 @@ function maybeTriggerCuaEvolve() {
         emitTelemetry({ kind: 'evolve', at: new Date().toISOString(), outcome: 'ok', ...result })
       })
       .catch(error => {
+        localStorage.setItem(EVOLVE_TRIGGER_KEY, String(Date.now() - (EVOLVE_TRIGGER_INTERVAL_MS - EVOLVE_RETRY_BACKOFF_MS)))
         log.info(`cua in-product evolve skipped/failed: ${String(error)}`)
         emitTelemetry({ kind: 'evolve', at: new Date().toISOString(), outcome: 'failed', reason: clipTraceText(String(error), 160) })
       })
