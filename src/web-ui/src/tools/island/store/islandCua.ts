@@ -1844,9 +1844,10 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
   const sameApp = lessons.filter(item => item.appId === app.id).sort((a, b) => b.updatedAt - a.updatedAt)
   const kept = new Set(sameApp.slice(0, TEACHER_LESSON_MAX_PER_APP).map(item => item.id))
   writeTeacherLessons(lessons.filter(item => item.appId !== app.id || kept.has(item.id)))
-  // 教学成功即自动提取声明式技能契约，并以本次远端验收通过记为一次独立通过推动自动晋级。
+  // 教学成功即自动提取声明式技能契约，并以本次远端验收通过记为一次独立通过推动自动晋级
+  // （标记 teach：这次是教学本身，不当作「首次教学后的下一次独立复用」观测）。
   const declarative = registerDeclarativeSkillFromLesson(next, app)
-  if (declarative) recordDeclarativeSkillOutcome(declarative.id, true)
+  if (declarative) recordDeclarativeSkillOutcome(declarative.id, true, Date.now(), undefined, { teach: true })
 }
 
 /** 快速验收命中后回写课程效果；本地小模型成功命中权重更高。 */
@@ -3879,7 +3880,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
                 steps,
               }, baseApp)
               if (composition) {
-                recordDeclarativeSkillOutcome(composition.id, true)
+                recordDeclarativeSkillOutcome(composition.id, true, Date.now(), undefined, { teach: true })
                 log.info(`cua declarative composition recorded: app=${baseApp.id} steps=${composition.command}`)
               }
             }

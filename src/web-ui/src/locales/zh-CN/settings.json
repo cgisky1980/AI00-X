@@ -303,6 +303,8 @@
       "slots": "{{count}} 参数槽位",
       "capability": "能力构成",
       "capabilityStats": "共 {{total}} 项 · ready {{ready}} / shadow {{shadow}} / paused {{paused}} · 迁移 {{transfer}} · 组合 {{composite}} · 参数化 {{parameterized}} · 独立通过率 {{rate}}%",
+      "firstReuse": "一次教学复用",
+      "firstReuseStats": "下次独立成功 {{success}}/{{observed}}（{{rate}}） · 尚无后续请求 {{pending}}",
       "lastFailure": "最近失败：{{reason}}"
     },
     "samples": {

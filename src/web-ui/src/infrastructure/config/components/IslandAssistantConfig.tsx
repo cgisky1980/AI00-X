@@ -1326,6 +1326,20 @@ export const IslandDiagnosticsPage: React.FC = () => {
               </span>
             </ConfigPageRow>
           )}
+          {declarativeSkills.length > 0 && declarativeCapability.firstReuse && (
+            <ConfigPageRow label={t('islandDiagnostics.declarative.firstReuse')} align="center">
+              <span className="ai00-x-island-assistant-config__mono">
+                {t('islandDiagnostics.declarative.firstReuseStats', {
+                  success: declarativeCapability.firstReuse.success,
+                  observed: declarativeCapability.firstReuse.observed,
+                  pending: declarativeCapability.firstReuse.pending,
+                  rate: declarativeCapability.firstReuse.rate === null
+                    ? '—'
+                    : `${Math.round(declarativeCapability.firstReuse.rate * 100)}%`,
+                })}
+              </span>
+            </ConfigPageRow>
+          )}
           {declarativeSkills.length === 0 ? (
             <div className="ai00-x-island-assistant-config__empty">{t('islandDiagnostics.declarative.empty')}</div>
           ) : declarativeSkills.slice().reverse().slice(0, 8).map(skill => (

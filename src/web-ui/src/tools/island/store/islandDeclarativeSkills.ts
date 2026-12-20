@@ -120,6 +120,9 @@ export interface DeclarativeSkill {
   lastFailAt?: number
   /** 最近一次产出该契约的教学任务 ID：用户撤销该任务样本时移除派生契约（方案 §4.2）。 */
   sourceTaskId?: string
+  /** 一次教学复用观测（方案 §7）：首次教学后的下一次非教学执行结果（只记录第一次，后续不覆盖）。 */
+  firstReuseOutcome?: 'success' | 'fail'
+  firstReuseAt?: number
 }
 
 interface DeclarativeSkillStoreFile {
@@ -601,6 +604,15 @@ export interface DeclarativeCapabilitySummary {
   independentFail: number
   /** 独立验收通过率（0..1，无运行记录时为 0）。 */
   passRate: number
+  /** 一次教学复用率（方案 §7）：首次教学后的下一次独立请求结果与尚无后续请求数。 */
+  firstReuse: {
+    observed: number
+    success: number
+    failed: number
+    pending: number
+    /** success / observed；尚无后续请求时为 null。 */
+    rate: number | null
+  }
 }
 
 /** 声明式技能能力构成摘要（纯函数）：按阶段/风险/来源/组合与独立通过率盘点当前自创技能能力。 */
@@ -614,6 +626,8 @@ export function summarizeDeclarativeCapability(skills: readonly DeclarativeSkill
   let runs = 0
   let independentPass = 0
   let independentFail = 0
+  let reuseSuccess = 0
+  let reuseFailed = 0
   for (const skill of skills) {
     byStage[skill.stage] += 1
     byRisk[skill.risk] += 1
@@ -624,7 +638,10 @@ export function summarizeDeclarativeCapability(skills: readonly DeclarativeSkill
     runs += skill.runs
     independentPass += skill.independentPass
     independentFail += skill.independentFail
+    if (skill.firstReuseOutcome === 'success') reuseSuccess += 1
+    else if (skill.firstReuseOutcome === 'fail') reuseFailed += 1
   }
+  const reuseObserved = reuseSuccess + reuseFailed
   return {
     total: skills.length,
     byStage,
@@ -637,6 +654,13 @@ export function summarizeDeclarativeCapability(skills: readonly DeclarativeSkill
     independentPass,
     independentFail,
     passRate: runs > 0 ? independentPass / runs : 0,
+    firstReuse: {
+      observed: reuseObserved,
+      success: reuseSuccess,
+      failed: reuseFailed,
+      pending: skills.length - reuseObserved,
+      rate: reuseObserved > 0 ? reuseSuccess / reuseObserved : null,
+    },
   }
 }
 
@@ -865,6 +889,10 @@ function normalizeStoredSkill(skill: DeclarativeSkill): DeclarativeSkill {
     delete next.slots
     delete next.slotTemplate
   }
+  if (next.firstReuseOutcome !== 'success' && next.firstReuseOutcome !== 'fail') {
+    delete next.firstReuseOutcome
+    delete next.firstReuseAt
+  }
   return next
 }
 
@@ -884,13 +912,19 @@ export function readDeclarativeSkills(): DeclarativeSkill[] {
   }
 }
 
-/** 独立验收结果回写声明式技能生命周期：连续通过晋级/恢复 ready，任一失败暂停待重教。 */
+/**
+ * 独立验收结果回写声明式技能生命周期：连续通过晋级/恢复 ready，任一失败暂停待重教。
+ * options.teach=true 表示本次是「首次/重新教学」的通过回写（不算后续独立请求），
+ * 否则第一笔非教学结果冻结为一次教学复用观测（firstReuseOutcome，后续结果不覆盖）。
+ */
 export function applyDeclarativeOutcome(
   current: DeclarativeSkill,
   verified: boolean,
   now = Date.now(),
   reason?: string,
+  options: { teach?: boolean } = {},
 ): DeclarativeSkill {
+  const firstReuseObserved = !options.teach && current.firstReuseOutcome === undefined
   const runs = current.runs + 1
   const independentPass = current.independentPass + (verified ? 1 : 0)
   const independentFail = current.independentFail + (verified ? 0 : 1)
@@ -919,6 +953,9 @@ export function applyDeclarativeOutcome(
     // 失败记录原因供诊断/重教定位（无新原因时保留旧原因）；恢复通过后清除失败标记。
     lastFailReason: verified ? undefined : (reason?.trim().slice(0, 120) || current.lastFailReason),
     lastFailAt: verified ? undefined : now,
+    ...(firstReuseObserved
+      ? { firstReuseOutcome: verified ? 'success' as const : 'fail' as const, firstReuseAt: now }
+      : {}),
   }
 }
 
@@ -927,11 +964,12 @@ export function recordDeclarativeSkillOutcome(
   verified: boolean,
   now = Date.now(),
   reason?: string,
+  options?: { teach?: boolean },
 ): DeclarativeSkill | undefined {
   const skills = readDeclarativeSkills()
   const index = skills.findIndex(skill => skill.id === skillId)
   if (index < 0) return undefined
-  const next = applyDeclarativeOutcome(skills[index], verified, now, reason)
+  const next = applyDeclarativeOutcome(skills[index], verified, now, reason, options)
   skills[index] = next
   writeDeclarativeSkills(skills)
   return next
@@ -943,6 +981,7 @@ export function recordDeclarativeOutcomeForSourceLesson(
   verified: boolean,
   now = Date.now(),
   reason?: string,
+  options?: { teach?: boolean },
 ): number {
   if (!sourceLessonId) return 0
   const skills = readDeclarativeSkills()
@@ -951,7 +990,7 @@ export function recordDeclarativeOutcomeForSourceLesson(
     if (skills[i].sourceLessonId !== sourceLessonId) continue
     // 迁移副本只能在目标应用经自身执行独立验收晋级；源应用教师卡命中不得回写迁移副本，避免跨应用虚假通过。
     if (skills[i].origin === 'transfer') continue
-    skills[i] = applyDeclarativeOutcome(skills[i], verified, now, reason)
+    skills[i] = applyDeclarativeOutcome(skills[i], verified, now, reason, options)
     updated += 1
   }
   if (updated) writeDeclarativeSkills(skills)

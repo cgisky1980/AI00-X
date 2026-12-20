@@ -686,6 +686,81 @@ describe('声明式技能能力构成摘要', () => {
     })
     expect(summary.passRate).toBeCloseTo(5 / 7)
   })
+
+  it('一次教学复用观测：教学通过不算后续请求，首次非教学结果冻结成功/失败且不覆盖', () => {
+    const skill = compileDeclarativeSkillFromLesson(lesson, app, 100).skill as DeclarativeSkill
+    const taught = applyDeclarativeOutcome(skill, true, 110, undefined, { teach: true })
+    expect(taught.runs).toBe(1)
+    expect(taught.firstReuseOutcome).toBeUndefined()
+    expect(taught.firstReuseAt).toBeUndefined()
+    const reused = applyDeclarativeOutcome(taught, true, 120)
+    expect(reused).toMatchObject({ firstReuseOutcome: 'success', firstReuseAt: 120 })
+    // 后续失败不覆盖已冻结的首次复用结果。
+    const laterFail = applyDeclarativeOutcome(reused, false, 130, 'verify-fail')
+    expect(laterFail).toMatchObject({ firstReuseOutcome: 'success', firstReuseAt: 120 })
+    // 首次后续请求失败 → fail，后续成功也不覆盖。
+    const taughtAgain = applyDeclarativeOutcome(
+      compileDeclarativeSkillFromLesson(lesson, app, 100).skill as DeclarativeSkill,
+      true,
+      110,
+      undefined,
+      { teach: true },
+    )
+    const firstFail = applyDeclarativeOutcome(taughtAgain, false, 120, 'runner-error')
+    expect(firstFail).toMatchObject({ firstReuseOutcome: 'fail', firstReuseAt: 120 })
+    const laterOk = applyDeclarativeOutcome(firstFail, true, 140)
+    expect(laterOk).toMatchObject({ firstReuseOutcome: 'fail', firstReuseAt: 120 })
+    // 教学回写本身也不覆盖既有首次复用结果。
+    const reTaught = applyDeclarativeOutcome(laterOk, true, 150, undefined, { teach: true })
+    expect(reTaught).toMatchObject({ firstReuseOutcome: 'fail', firstReuseAt: 120 })
+  })
+
+  it('一次教学复用率汇总：observed/success/failed/pending 与空状态 null 比例', () => {
+    const base: DeclarativeSkill = compileDeclarativeSkillFromLesson(lesson, app, 100).skill as DeclarativeSkill
+    const summary = summarizeDeclarativeCapability([
+      { ...base, id: 'd1', firstReuseOutcome: 'success', firstReuseAt: 10 },
+      { ...base, id: 'd2', firstReuseOutcome: 'fail', firstReuseAt: 20 },
+      { ...base, id: 'd3' },
+    ])
+    expect(summary.firstReuse).toEqual({ observed: 2, success: 1, failed: 1, pending: 1, rate: 0.5 })
+    expect(summarizeDeclarativeCapability([]).firstReuse).toEqual({
+      observed: 0,
+      success: 0,
+      failed: 0,
+      pending: 0,
+      rate: null,
+    })
+  })
+
+  it('来源课程回写区分教学与首次复用；损坏的 firstReuseOutcome 读取时清理', () => {
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const skill = compileDeclarativeSkillFromLesson({ ...lesson, sourceTaskId: 'task-reuse' }, app, 100).skill as DeclarativeSkill
+      writeDeclarativeSkills([skill])
+      // 教学回写：不计首次复用。
+      expect(recordDeclarativeOutcomeForSourceLesson(skill.sourceLessonId, true, 110, undefined, { teach: true })).toBe(1)
+      expect(readDeclarativeSkills()[0].firstReuseOutcome).toBeUndefined()
+      // 下一次独立请求通过：记首次复用成功。
+      expect(recordDeclarativeOutcomeForSourceLesson(skill.sourceLessonId, true, 120)).toBe(1)
+      expect(readDeclarativeSkills()[0]).toMatchObject({ firstReuseOutcome: 'success', firstReuseAt: 120 })
+      // 损坏的 firstReuseOutcome 归一化时删除。
+      const stored = readDeclarativeSkills()
+      stored[0] = { ...stored[0], firstReuseOutcome: 'bogus' as unknown as 'success' }
+      writeDeclarativeSkills(stored)
+      expect(readDeclarativeSkills()[0].firstReuseOutcome).toBeUndefined()
+      expect(readDeclarativeSkills()[0].firstReuseAt).toBeUndefined()
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
+  })
 })
 
 describe('声明式技能与脚本版本绑定', () => {
