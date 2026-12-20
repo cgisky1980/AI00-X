@@ -311,6 +311,7 @@
       "confirmRevoke": "Confirm revoke",
       "cancel": "Cancel",
       "revoked": "Revoked sample for task {{taskId}}; the next evolution run will exclude it",
+      "revokedDerived": "Revoked sample for task {{taskId}} and removed {{lessons}} teacher lesson(s) / {{declarative}} declarative skill(s)",
       "revokeFailed": "Revoke failed: {{error}}"
     },
     "tts": {

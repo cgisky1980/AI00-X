@@ -22,6 +22,7 @@ import {
   registerDeclarativeCompositionFromSteps,
   registerDeclarativeSkillFromLesson,
   registerTransferredDeclarativeSkill,
+  removeDeclarativeSkillsForTask,
   resolveTeacherSlotArgs,
   summarizeDeclarativeCapability,
   transferDeclarativeSkillToApp,
@@ -960,6 +961,63 @@ describe('声明式技能参数化槽位 v1（只读）', () => {
       values: { limit: 8 },
     })
     expect(chat.verifier).toEqual({ id: 'teacher-read-contract', canonicalChat: '工作群' })
+  })
+
+  it('产出任务归因：单步/组合/迁移继承 sourceTaskId，撤销样本可按任务与来源课程移除派生契约', () => {
+    const single = compileDeclarativeSkillFromLesson({
+      ...lesson,
+      sourceTaskId: 'task-1',
+    }, app, 100).skill as DeclarativeSkill
+    expect(single.sourceTaskId).toBe('task-1')
+    const composed = compileDeclarativeCompositionFromSteps({
+      appId: 'chrome',
+      instruction: '新开一个标签页并刷新一下',
+      sourceLessonId: 'chrome|new-tab+reload',
+      sourceTaskId: 'task-1',
+      steps: [{ command: 'new-tab', args: {} }, { command: 'reload', args: {} }],
+    }, {
+      id: 'chrome',
+      commands: [
+        { name: 'new-tab', risk: 'navigate' as const, usage: 'new-tab', description: '新建标签页' },
+        { name: 'reload', risk: 'navigate' as const, usage: 'reload', description: '刷新标签页' },
+      ],
+    }, 100).skill as DeclarativeSkill
+    expect(composed.sourceTaskId).toBe('task-1')
+    const readySingle = { ...single, stage: 'ready' as const, runs: 2, independentPass: 2, independentFail: 0, consecutivePass: 2 }
+    const target = {
+      id: 'edge-settings',
+      commands: [{ name: 'inspect', risk: 'read' as const, usage: 'inspect (query)', description: '读取' }],
+    }
+    const transferred = transferDeclarativeSkillToApp(readySingle, target, 100).skill as DeclarativeSkill
+    expect(transferred.sourceTaskId).toBe('task-1')
+
+    const store = new Map<string, string>()
+    const previous = (globalThis as { localStorage?: unknown }).localStorage
+    ;(globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value) },
+      removeItem: (key: string) => { store.delete(key) },
+      clear: () => { store.clear() },
+    }
+    try {
+      const unrelated = compileDeclarativeSkillFromLesson({
+        ...lesson,
+        instruction: '设置窗口里都有哪些项目啊',
+        sourceTaskId: 'task-2',
+      }, app, 100).skill as DeclarativeSkill
+      // 旧版契约没有 sourceTaskId：按其来源教师卡 id 归属到被移除的教师卡。
+      const legacy = { ...single, id: 'declarative:legacy:removed', sourceTaskId: undefined, sourceLessonId: 'lesson-removed' }
+      writeDeclarativeSkills([single, composed, transferred, unrelated, legacy])
+      expect(readDeclarativeSkills().find(item => item.id === single.id)?.sourceTaskId).toBe('task-1')
+      expect(removeDeclarativeSkillsForTask('task-1', ['lesson-removed'])).toBe(4)
+      expect(readDeclarativeSkills().map(item => item.id)).toEqual([unrelated.id])
+      expect(removeDeclarativeSkillsForTask('task-1', ['lesson-removed'])).toBe(0)
+      expect(removeDeclarativeSkillsForTask('', [])).toBe(0)
+      expect(readDeclarativeSkills()).toHaveLength(1)
+    } finally {
+      if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage
+      else (globalThis as { localStorage?: unknown }).localStorage = previous
+    }
   })
 
   it('读取存储校验槽位契约完整性：损坏槽位/模板丢弃退回静态技能，能力摘要统计参数化数量', () => {

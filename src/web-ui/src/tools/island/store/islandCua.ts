@@ -60,8 +60,8 @@ import {
   isDeclarativeVersionStale, isParameterizedDeclarativeSkill, matchesDeclarativeSkill,
   predictDeclarativeComposition, predictDeclarativeSkill, readDeclarativeSkills,
   recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome, registerDeclarativeCompositionFromSteps,
-  registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill, resolveTeacherSlotArgs,
-  verifyDeclarativeSkillReceipt, type DeclarativeSkill,
+  registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill, removeDeclarativeSkillsForTask,
+  resolveTeacherSlotArgs, verifyDeclarativeSkillReceipt, type DeclarativeSkill,
 } from './islandDeclarativeSkills'
 import { decide } from './islandDecision'
 
@@ -1631,6 +1631,8 @@ interface TeacherLesson {
   /** 只读教师脚本零生成直达失败次数：失败课程暂停自动复用，待远端重新教（同名课程更新）后清零。 */
   directFails?: number
   lastDirectFailAt?: number
+  /** 最近一次产出/更新该教师卡的任务 ID：用户撤销该任务样本时一并移除派生教学项（方案 §4.2）。 */
+  sourceTaskId?: string
   createdAt: number
   updatedAt: number
 }
@@ -1773,7 +1775,26 @@ function parseWindowCliHeader(text: string): { header: string; canonicalChat?: s
   }
 }
 
-function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, instruction: string) {
+/**
+ * 用户撤销某任务样本时，一并移除该任务产出的派生教学项（教师示范卡 + 派生声明式契约/组合）。
+ * 对应方案 §4.2「用户纠错通过原任务 ID 撤销样本与派生项」；返回移除数量供诊断提示。
+ */
+export function revokeDerivedTeachingArtifacts(taskId: string): { lessons: number; declarative: number } {
+  try {
+    const normalized = String(taskId ?? '').trim()
+    if (!normalized) return { lessons: 0, declarative: 0 }
+    const lessons = readTeacherLessons()
+    const removedIds = new Set(lessons.filter(item => item.sourceTaskId === normalized).map(item => item.id))
+    const kept = lessons.filter(item => item.sourceTaskId !== normalized)
+    if (removedIds.size) writeTeacherLessons(kept)
+    const declarative = removeDeclarativeSkillsForTask(normalized, removedIds)
+    return { lessons: removedIds.size, declarative }
+  } catch {
+    return { lessons: 0, declarative: 0 }
+  }
+}
+
+function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, instruction: string, sourceTaskId?: string) {
   const command = sample.windowCliCommand
   if (!command || sample.tool !== 'window_cli' || !sample.ok) return
   const spec = app.commands.find(item => item.name === command)
@@ -1814,6 +1835,7 @@ function recordTeacherLesson(sample: TraceCallSample, app: WindowCliAppInfo, ins
     // 最近失败时间保留：脚本未加固前暂停自动接手，等窗口脚本保存成功后再解除（clearTeacherLessonFails）；
     // 通用 inspect 没有脚本可加固，大模型重新做成即视为重新教会，解除暂停。
     ...(!syntheticInspect && previous?.lastStudentFailAt ? { lastStudentFailAt: previous.lastStudentFailAt } : {}),
+    ...(sourceTaskId ? { sourceTaskId } : {}),
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
   }
@@ -3837,7 +3859,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
             // 记事本追加任务走「先读原文 + input-text 整体写回」（text 是拼好的全文，不是可复用模板）：
             // 不登记成替换写教师课程，避免追加示范/全文污染普通替换写入课程。
             if (sample.windowCliCommand === 'input-text' && isNotepadAppendInstruction(instruction)) continue
-            recordTeacherLesson(sample, recordApp, instruction)
+            recordTeacherLesson(sample, recordApp, instruction, trace.ticketId)
             recorded += 1
             recordedApps.add(recordApp.id)
             const stepsForApp = recordedSteps.get(recordApp.id) ?? []
@@ -3853,6 +3875,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
                 appId: baseApp.id,
                 instruction,
                 sourceLessonId: steps.map(step => `${baseApp.id}|${step.command}`).join('+'),
+                sourceTaskId: trace.ticketId,
                 steps,
               }, baseApp)
               if (composition) {

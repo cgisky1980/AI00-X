@@ -1063,8 +1063,24 @@ export const IslandDiagnosticsPage: React.FC = () => {
     setSampleNote(null);
     try {
       await invoke('island_cua_revoke_sample', { taskId, reason: 'user-correction' });
+      let derived = { lessons: 0, declarative: 0 };
+      try {
+        const { revokeDerivedTeachingArtifacts } = await import('../../../tools/island/store/islandCua');
+        derived = revokeDerivedTeachingArtifacts(taskId);
+      } catch {
+        // 派生教学项清理失败不阻断样本撤销结果。
+      }
       setRevokeConfirmTaskId(undefined);
-      setSampleNote({ type: 'success', text: t('islandDiagnostics.samples.revoked', { taskId: taskId.slice(0, 8) }) });
+      setSampleNote({
+        type: 'success',
+        text: derived.lessons + derived.declarative > 0
+          ? t('islandDiagnostics.samples.revokedDerived', {
+              taskId: taskId.slice(0, 8),
+              lessons: derived.lessons,
+              declarative: derived.declarative,
+            })
+          : t('islandDiagnostics.samples.revoked', { taskId: taskId.slice(0, 8) }),
+      });
       await refresh();
     } catch (error) {
       setSampleNote({ type: 'error', text: t('islandDiagnostics.samples.revokeFailed', { error: String(error) }) });

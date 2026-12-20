@@ -23,6 +23,8 @@ export interface DeclarativeLessonSource {
   instruction: string
   args: Record<string, string | number | boolean>
   canonicalChat?: string
+  /** 首次产出该示范卡的任务 ID：用户撤销该任务样本时一并移除派生契约（方案 §4.2）。 */
+  sourceTaskId?: string
 }
 
 /** 编译/迁移所需的最小应用目录信息（版本用于绑定技能与窗口 CLI 脚本版本）。 */
@@ -64,6 +66,8 @@ export interface DeclarativeCompositionSource {
   appId: string
   instruction: string
   sourceLessonId: string
+  /** 产出该组合的教学任务 ID（撤销样本时用于移除派生组合）。 */
+  sourceTaskId?: string
   steps: Array<{ command: string; args?: Record<string, unknown> }>
 }
 
@@ -114,6 +118,8 @@ export interface DeclarativeSkill {
   /** 最近一次独立验收失败原因（失败暂停时用于诊断与重教定位；恢复成功后清除）。 */
   lastFailReason?: string
   lastFailAt?: number
+  /** 最近一次产出该契约的教学任务 ID：用户撤销该任务样本时移除派生契约（方案 §4.2）。 */
+  sourceTaskId?: string
 }
 
 interface DeclarativeSkillStoreFile {
@@ -433,6 +439,7 @@ export function compileDeclarativeSkillFromLesson(
       consecutivePass: 0,
       origin: 'lesson',
       ...(typeof app.version === 'number' ? { appVersion: app.version } : {}),
+      ...(lesson.sourceTaskId ? { sourceTaskId: lesson.sourceTaskId } : {}),
     },
   }
 }
@@ -733,6 +740,7 @@ export function transferDeclarativeSkillToApp(
     origin: 'transfer' as const,
     transferredFrom: source.id,
     transferredFromAppId: source.appId,
+    ...(source.sourceTaskId ? { sourceTaskId: source.sourceTaskId } : {}),
     ...(typeof targetApp.version === 'number' ? { appVersion: targetApp.version } : {}),
   }
   if (isCompositeDeclarativeSkill(source)) {
@@ -962,6 +970,30 @@ export function writeDeclarativeSkills(skills: DeclarativeSkill[]): void {
   }
 }
 
+/**
+ * 撤销样本时移除派生声明式契约（方案 §4.2：撤销样本与派生项）：
+ * 命中最近产出任务 ID（sourceTaskId）或来源已被移除的教师卡 id（sourceLessonId）的契约全部删除
+ * （含迁移副本/组合），返回移除数量；无命中不写存储。
+ */
+export function removeDeclarativeSkillsForTask(
+  taskId: string,
+  sourceLessonIds: Iterable<string> = [],
+): number {
+  const normalized = String(taskId ?? '').trim()
+  const lessonIds = new Set(Array.from(sourceLessonIds).filter(Boolean))
+  if (!normalized && !lessonIds.size) return 0
+  const skills = readDeclarativeSkills()
+  if (!skills.length) return 0
+  const kept = skills.filter(skill => {
+    if (normalized && skill.sourceTaskId === normalized) return false
+    if (skill.sourceLessonId && lessonIds.has(skill.sourceLessonId)) return false
+    return true
+  })
+  const removed = skills.length - kept.length
+  if (removed > 0) writeDeclarativeSkills(kept)
+  return removed
+}
+
 /** 自动提取入口：教师示范卡保存/直连成功后编译并合并进声明式技能登记表。 */
 export function registerDeclarativeSkillFromLesson(
   lesson: DeclarativeLessonSource,
@@ -1075,6 +1107,7 @@ export function compileDeclarativeCompositionFromSteps(
       consecutivePass: 0,
       origin: 'lesson',
       ...(typeof app.version === 'number' ? { appVersion: app.version } : {}),
+      ...(source.sourceTaskId ? { sourceTaskId: source.sourceTaskId } : {}),
     },
   }
 }
