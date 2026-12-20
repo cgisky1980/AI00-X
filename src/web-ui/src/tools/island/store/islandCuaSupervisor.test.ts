@@ -1838,6 +1838,49 @@ describe('产品内自我优化监督器', () => {
     expect(guard.windows.every(window => window.p95Ms === 1200)).toBe(true)
   })
 
+  it('连续两次修补无改善（保存新版本后同缺口仍复发）暂停自动教学，暂停到期重置预算', () => {
+    let state: SupervisorState | undefined
+    const fail = (at: number) => {
+      state = applySupervisorRun(state, {
+        outcome: 'turn-error',
+        failureStage: 'tool-error',
+        reason: 'timeout',
+        appId: 'chrome',
+        action: 'read',
+        at,
+      }).state
+    }
+    fail(1)
+    fail(2)
+    const gapKey = actionableTeachingGaps(state, 'chrome', 3, 10)[0].key
+    // 第 1 次修补：调度 → 保存 v2
+    state = noteTeachingAttempt(state!, gapKey, 100)
+    state = recordRepairOutcome(state!, { gapKey, appId: 'chrome', outcome: 'saved', baseVersion: 1, savedVersion: 2, at: 150 })
+    expect(state!.teaching[gapKey]).toMatchObject({ repairedVersion: 2, repairRecurrenceCounted: false })
+    // v2 复发：第 1 次修补无改善，尚未暂停
+    fail(200)
+    expect(state!.teaching[gapKey]).toMatchObject({ count: 2, ineffectiveRepairs: 1, repairRecurrenceCounted: true })
+    expect(state!.teaching[gapKey].pausedUntil).toBeUndefined()
+    expect(actionableTeachingGaps(state, 'chrome', 3, 210)).toHaveLength(1)
+    // 第 2 次修补：调度 → 保存 v3
+    state = noteTeachingAttempt(state!, gapKey, 220)
+    state = recordRepairOutcome(state!, { gapKey, appId: 'chrome', outcome: 'saved', baseVersion: 2, savedVersion: 3, at: 230 })
+    expect(state!.teaching[gapKey].repairRecurrenceCounted).toBe(false)
+    // v3 再次复发：第 2 次修补无改善 → 暂停 24h，不再进入可自动教学队列
+    fail(300)
+    expect(state!.teaching[gapKey]).toMatchObject({ count: 2, ineffectiveRepairs: 2, repairRecurrenceCounted: true })
+    const pausedUntil = state!.teaching[gapKey].pausedUntil
+    expect(pausedUntil).toBe(300 + 86_400_000)
+    expect(actionableTeachingGaps(state, 'chrome', 3, 301)).toEqual([])
+    // 暂停到期：可再次进入队列，新尝试重置 attempts 与无改善计数
+    const resumedAt = pausedUntil! + 1
+    expect(actionableTeachingGaps(state, 'chrome', 3, resumedAt)).toHaveLength(1)
+    const resumed = noteTeachingAttempt(state!, gapKey, resumedAt)
+    expect(resumed.teaching[gapKey]).toMatchObject({ attempts: 1, repairRecurrenceCounted: false })
+    expect(resumed.teaching[gapKey].ineffectiveRepairs).toBeUndefined()
+    expect(resumed.teaching[gapKey].pausedUntil).toBeUndefined()
+  })
+
   it('方案 §7 执行前主动取消单列计数：不进入运行分母、版本/应用/动作分布、账本与漂移窗口', () => {
     let state = applySupervisorRun(undefined, {
       outcome: 'verified',

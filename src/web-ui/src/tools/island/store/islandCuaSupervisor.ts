@@ -237,6 +237,10 @@ export interface TeachingGap {
   /** 最近一次修补结果与所修版本（新脚本保存后记录，用于核对修补是否带来改善）。 */
   lastRepairAt?: number
   repairedVersion?: number
+  /** 已保存修补后仍复发的次数（连续两次修补无改善 → 暂停自动教学 24h，方案 §4.1）。 */
+  ineffectiveRepairs?: number
+  /** 本轮修补复发是否已计入 ineffectiveRepairs（同一修补窗口只计一次）。 */
+  repairRecurrenceCounted?: boolean
   /** 近窗口内去重任务数（方案 §4.1 教学排序口径）；无 taskId 的历史记录回退为 count。 */
   distinctTasks?: number
   /** 近窗口内见过的任务 ID（有界，仅用于去重计数；不进入 supervisor 遥测摘要）。 */
@@ -388,6 +392,9 @@ const URGENT_GAP_COUNT = 3
 const MAX_REPAIR_RECORDS = 20
 /** 教学缺口按近 30 天窗口聚合（方案 §4.1）：超出窗口的旧事件不累计、不排队。 */
 const TEACHING_WINDOW_MS = 30 * 24 * 60 * 60_000
+/** 连续两次修补无改善（保存新脚本后同缺口仍复发）→ 暂停自动教学 24 小时。 */
+const MAX_INEFFECTIVE_REPAIRS = 2
+const TEACHING_GAP_PAUSE_MS = 24 * 60 * 60_000
 
 /** 把错误文案归一为稳定原因码（便于跨轮聚合教学缺口，不保存原文）。 */
 export function normalizeGapReason(reason: string | undefined): string {
@@ -694,7 +701,7 @@ export function applySupervisorRun(
       ? boundedTaskIds.length
       : (baseGap?.distinctTasks ?? (boundedTaskIds.length || count))
     // 保留既有的修补预算/暂停状态/修补记录：后续失败不能把暂停或尝试次数冲掉。
-    state.teaching[key] = {
+    const nextGap: TeachingGap = {
       ...baseGap,
       ...gap,
       key,
@@ -703,6 +710,15 @@ export function applySupervisorRun(
       distinctTasks,
       ...(boundedTaskIds.length ? { taskIds: boundedTaskIds } : {}),
     }
+    // 方案 §4.1「连续两次修补无改善则暂停自动教学」：已保存修补版本后同缺口再次复发
+    // （count 收敛到 1 后的第二次失败）视为该次修补无改善；连续两次无改善暂停 24h。
+    if (count === 2 && baseGap?.repairedVersion !== undefined && !baseGap.repairRecurrenceCounted) {
+      const ineffective = (baseGap.ineffectiveRepairs ?? 0) + 1
+      nextGap.ineffectiveRepairs = ineffective
+      nextGap.repairRecurrenceCounted = true
+      if (ineffective >= MAX_INEFFECTIVE_REPAIRS) nextGap.pausedUntil = input.at + TEACHING_GAP_PAUSE_MS
+    }
+    state.teaching[key] = nextGap
     if (count === URGENT_GAP_COUNT) urgentGaps.push(key)
     const entries = Object.values(state.teaching)
     if (entries.length > MAX_TEACHING_GAPS) {
@@ -759,6 +775,7 @@ export function applySupervisorRun(
               pausedUntil: undefined,
               count: Math.min(gap.count, 1),
               lastRepairAt: input.at,
+              repairRecurrenceCounted: false,
             }
           : { hintStreak: (gap.hintStreak ?? 0) + 1 }),
       }
@@ -1622,11 +1639,11 @@ export function buildTeachingBriefHint(
 }
 
 const MAX_GAP_ATTEMPTS = 2
-const GAP_PAUSE_MS = 24 * 60 * 60_000
 
 /**
  * 记录一次针对教学缺口的自动修复尝试：同一缺口连续两次修补后暂停自动教学 24h，
- * 避免「反复修但无改善」持续消耗预算（方案 §4.1）。暂停到期后重新计数一轮新的预算。
+ * 避免「反复修但无改善」持续消耗预算（方案 §4.1）。暂停到期后重新计数一轮新的预算
+ * （同时清零已计的无改善修补次数，给恢复后的教学一次新的两轮预算）。
  */
 export function noteTeachingAttempt(state: SupervisorState, gapKey: string, now: number): SupervisorState {
   const gap = state.teaching?.[gapKey]
@@ -1637,7 +1654,8 @@ export function noteTeachingAttempt(state: SupervisorState, gapKey: string, now:
     ...gap,
     attempts,
     lastAttemptAt: now,
-    ...(attempts >= MAX_GAP_ATTEMPTS ? { pausedUntil: now + GAP_PAUSE_MS } : { pausedUntil: undefined }),
+    ...(attempts >= MAX_GAP_ATTEMPTS ? { pausedUntil: now + TEACHING_GAP_PAUSE_MS } : { pausedUntil: undefined }),
+    ...(pauseExpired ? { ineffectiveRepairs: undefined, repairRecurrenceCounted: false } : {}),
   }
   return {
     ...state,
@@ -1682,9 +1700,10 @@ export function recordRepairOutcome(
         ? {
             count: Math.min(gap.count, 1),
             // 新脚本版本落盘意味着缺口可能已修复：解除上一轮的提示冷却/暂停，给新版本一次干净的验证窗口
-            // （保留历史 attempts，若新版本仍失败会更快触达两次预算上限）。
+            // （保留历史 attempts 与 ineffectiveRepairs，若新版本仍复发会更快触达暂停条件）。
             pausedUntil: undefined,
             hintStreak: 0,
+            repairRecurrenceCounted: false,
             ...(input.savedVersion !== undefined ? { repairedVersion: input.savedVersion } : {}),
           }
         : {}),
