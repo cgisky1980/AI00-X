@@ -56,6 +56,11 @@ pub async fn island_cua_evolve(
 ) -> Result<serde_json::Value, String> {
     let models_root = crate::runtime::get_models_dir();
     let telemetry = telemetry_path();
+    let state_path = models_root
+        .join("jev")
+        .join("candidates")
+        .join("cua-evolve")
+        .join("state.json");
     let request = jev_evolve::AutoEvolveRequest {
         models_root: Some(models_root),
         telemetry: Some(telemetry),
@@ -66,11 +71,58 @@ pub async fn island_cua_evolve(
     };
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
+        let read_state = || {
+            std::fs::read_to_string(&state_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        };
+        let before = read_state();
         match jev_evolve::run_auto(request) {
-            Ok(()) => Ok(serde_json::json!({
-                "ok": true,
-                "elapsed_ms": started.elapsed().as_millis() as u64,
-            })),
+            Ok(()) => {
+                let mut result = serde_json::json!({
+                    "ok": true,
+                    "elapsed_ms": started.elapsed().as_millis() as u64,
+                });
+                if let Some(state) = read_state() {
+                    let str_changed = |key: &str| -> bool {
+                        let Some(after_value) = state.get(key).and_then(Value::as_str) else {
+                            return false;
+                        };
+                        before
+                            .as_ref()
+                            .and_then(|value| value.get(key))
+                            .and_then(Value::as_str)
+                            != Some(after_value)
+                    };
+                    let trained_changed = before
+                        .as_ref()
+                        .and_then(|value| value.get("trained_sample_count"))
+                        .and_then(Value::as_u64)
+                        != state.get("trained_sample_count").and_then(Value::as_u64);
+                    let outcome = if str_changed("last_install_blocked") {
+                        "blocked"
+                    } else if trained_changed {
+                        "trained"
+                    } else {
+                        "skipped"
+                    };
+                    result["outcome"] = Value::String(outcome.to_string());
+                    for key in [
+                        "installed_version",
+                        "last_version",
+                        "last_skipped",
+                        "last_install_blocked",
+                        "last_new",
+                        "sample_count",
+                        "trained_sample_count",
+                    ] {
+                        if let Some(value) = state.get(key) {
+                            result[key] = value.clone();
+                        }
+                    }
+                }
+                Ok(result)
+            }
             Err(error) => Err(format!("jev evolve failed: {error}")),
         }
     })
