@@ -41,6 +41,8 @@ export interface SupervisorState {
   totals: EvidenceSupervisorTotals
   /** P2 失败驱动教学队列：按 应用|动作|失败阶段|原因码 聚合（不存用户文本）。 */
   teaching: Record<string, TeachingGap>
+  /** 修补结果审计：按时间保留最近若干次脚本自优化结果（跨版本，只含计数/版本/结果码）。 */
+  repairs: RepairAttempt[]
   updatedAt: number
 }
 
@@ -57,6 +59,18 @@ export interface TeachingGap {
   lastAttemptAt?: number
   /** 连续两次修补后暂停自动教学至该时间（毫秒时间戳）。 */
   pausedUntil?: number
+  /** 最近一次修补结果与所修版本（新脚本保存后记录，用于核对修补是否带来改善）。 */
+  lastRepairAt?: number
+  repairedVersion?: number
+}
+
+export interface RepairAttempt {
+  gapKey: string
+  appId: string
+  outcome: 'saved' | 'skipped' | 'failed'
+  baseVersion: number
+  savedVersion?: number
+  at: number
 }
 
 export interface SupervisorRunInput {
@@ -112,12 +126,14 @@ export function createSupervisorState(): SupervisorState {
       lastRunAt: 0,
     },
     teaching: {},
+    repairs: [],
     updatedAt: 0,
   }
 }
 
 const MAX_TEACHING_GAPS = 40
 const URGENT_GAP_COUNT = 3
+const MAX_REPAIR_RECORDS = 20
 
 /** 把错误文案归一为稳定原因码（便于跨轮聚合教学缺口，不保存原文）。 */
 export function normalizeGapReason(reason: string | undefined): string {
@@ -168,6 +184,7 @@ export function applySupervisorRun(
       failureStages: { ...base.totals.failureStages },
     },
     teaching: { ...(base.teaching ?? {}) },
+    repairs: [...(base.repairs ?? [])],
     updatedAt: input.at,
   }
   state.totals.runs += 1
@@ -184,9 +201,11 @@ export function applySupervisorRun(
     const key = `${gap.appId}|${gap.action}|${gap.failureStage}|${gap.reason}`
     const previousGap = state.teaching[key]
     const count = (previousGap?.count ?? 0) + 1
+    // 保留既有的修补预算/暂停状态/修补记录：后续失败不能把暂停或尝试次数冲掉。
     state.teaching[key] = {
-      key,
+      ...previousGap,
       ...gap,
+      key,
       count,
       lastAt: input.at,
     }
@@ -275,6 +294,8 @@ export interface SupervisorTelemetrySummary {
   }>
   /** 失败驱动教学队列 Top（按次数降序；只含应用/动作/阶段/原因码/计数）。 */
   teachingQueue: TeachingGap[]
+  /** 最近修补结果审计（只含缺口 key、应用、结果码与版本号）。 */
+  recentRepairs: RepairAttempt[]
 }
 
 /** 生成可落遥测的紧凑摘要（不包含用户文本/参数，只含计数与阶段）。 */
@@ -297,7 +318,8 @@ export function summarizeSupervisor(state: SupervisorState): SupervisorTelemetry
   const teachingQueue = Object.values(state.teaching ?? {})
     .sort((a, b) => b.count - a.count || b.lastAt - a.lastAt)
     .slice(0, 8)
-  return { totals: state.totals, skills, teachingQueue }
+  const recentRepairs = [...(state.repairs ?? [])].slice(-8)
+  return { totals: state.totals, skills, teachingQueue, recentRepairs }
 }
 
 /** 是否值得发一条 supervisor 遥测（阶段变化、教学缺口达到重复阈值，或每 20 轮汇总一次）。 */
@@ -330,17 +352,18 @@ const GAP_PAUSE_MS = 24 * 60 * 60_000
 
 /**
  * 记录一次针对教学缺口的自动修复尝试：同一缺口连续两次修补后暂停自动教学 24h，
- * 避免「反复修但无改善」持续消耗预算（方案 §4.1）。
+ * 避免「反复修但无改善」持续消耗预算（方案 §4.1）。暂停到期后重新计数一轮新的预算。
  */
 export function noteTeachingAttempt(state: SupervisorState, gapKey: string, now: number): SupervisorState {
   const gap = state.teaching?.[gapKey]
   if (!gap) return state
-  const attempts = (gap.attempts ?? 0) + 1
+  const pauseExpired = typeof gap.pausedUntil === 'number' && gap.pausedUntil <= now
+  const attempts = (pauseExpired ? 0 : gap.attempts ?? 0) + 1
   const nextGap: TeachingGap = {
     ...gap,
     attempts,
     lastAttemptAt: now,
-    ...(attempts >= MAX_GAP_ATTEMPTS ? { pausedUntil: now + GAP_PAUSE_MS } : {}),
+    ...(attempts >= MAX_GAP_ATTEMPTS ? { pausedUntil: now + GAP_PAUSE_MS } : { pausedUntil: undefined }),
   }
   return {
     ...state,
@@ -356,6 +379,51 @@ export function markTeachingAttempt(gapKey: string, now = Date.now()): void {
   writeSupervisorState(noteTeachingAttempt(state, gapKey, now))
 }
 
+/**
+ * 记录一次脚本修补的实际结果（saved / skipped / failed）到审计列表：
+ * - 只追加计数/版本/结果码，不存用户文本，最多保留最近 20 条；
+ * - 若保存出新脚本版本，把关联缺口计数收敛到 1，给新版本一个干净的验证窗口
+ *   （保留历史修补 attempts，若新版本仍失败会更快触达两次预算上限）。
+ */
+export function recordRepairOutcome(
+  state: SupervisorState,
+  input: Omit<RepairAttempt, 'at'> & { at: number },
+): SupervisorState {
+  const repair: RepairAttempt = {
+    gapKey: input.gapKey,
+    appId: input.appId,
+    outcome: input.outcome,
+    baseVersion: input.baseVersion,
+    ...(input.savedVersion !== undefined ? { savedVersion: input.savedVersion } : {}),
+    at: input.at,
+  }
+  const repairs = [...(state.repairs ?? []), repair].slice(-MAX_REPAIR_RECORDS)
+  const teaching = { ...(state.teaching ?? {}) }
+  if (input.gapKey && teaching[input.gapKey]) {
+    const gap = teaching[input.gapKey]
+    teaching[input.gapKey] = {
+      ...gap,
+      lastRepairAt: input.at,
+      ...(input.outcome === 'saved'
+        ? {
+            count: Math.min(gap.count, 1),
+            ...(input.savedVersion !== undefined ? { repairedVersion: input.savedVersion } : {}),
+          }
+        : {}),
+    }
+  }
+  return { ...state, repairs, teaching, updatedAt: input.at }
+}
+
+/** 持久化记录一次脚本修补结果（供脚本自优化轮结束时调用）。 */
+export function markRepairOutcome(
+  input: Omit<RepairAttempt, 'at'> & { at?: number },
+): void {
+  const state = readSupervisorState()
+  if (!state) return
+  writeSupervisorState(recordRepairOutcome(state, { ...input, at: input.at ?? Date.now() }))
+}
+
 export function readSupervisorState(): SupervisorState | undefined {
   try {
     if (typeof localStorage === 'undefined') return undefined
@@ -364,6 +432,7 @@ export function readSupervisorState(): SupervisorState | undefined {
     const parsed = JSON.parse(raw) as SupervisorState
     if (!parsed || parsed.version !== SUPERVISOR_VERSION || typeof parsed.skills !== 'object') return undefined
     if (!parsed.teaching || typeof parsed.teaching !== 'object') parsed.teaching = {}
+    if (!Array.isArray(parsed.repairs)) parsed.repairs = []
     return parsed
   } catch {
     return undefined

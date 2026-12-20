@@ -5,6 +5,7 @@ import {
   applySupervisorRun,
   createSupervisorState,
   noteTeachingAttempt,
+  recordRepairOutcome,
   shouldEmitSupervisorTelemetry,
   skillKey,
   summarizeSupervisor,
@@ -210,6 +211,66 @@ describe('产品内自我优化监督器', () => {
     expect(second.teaching[gap.key]).toMatchObject({ attempts: 2, pausedUntil: 3_000 + 86_400_000 })
     expect(actionableTeachingGaps(second, 'chrome', 3, 4_000)).toEqual([])
     expect(actionableTeachingGaps(second, 'chrome', 3, 3_000 + 86_400_000 + 1)).toHaveLength(1)
+  })
+
+  it('后续失败不冲掉修补预算与暂停状态；暂停到期后新一轮尝试重新计数', () => {
+    let state: SupervisorState | undefined
+    const fail = (at: number) => {
+      state = applySupervisorRun(state, {
+        outcome: 'turn-error',
+        failureStage: 'tool-error',
+        reason: 'timeout',
+        appId: 'chrome',
+        action: 'read',
+        at,
+      }).state
+    }
+    fail(1)
+    fail(2)
+    const gapKey = actionableTeachingGaps(state, 'chrome', 3, 10)[0].key
+    state = noteTeachingAttempt(state!, gapKey, 100)
+    state = noteTeachingAttempt(state!, gapKey, 200)
+    const pausedUntil = state.teaching[gapKey].pausedUntil
+    expect(pausedUntil).toBe(200 + 86_400_000)
+    // 同一缺口再次失败：次数继续累计，但 attempts/pausedUntil 必须保留，不能被覆盖丢失。
+    fail(300)
+    expect(state.teaching[gapKey]).toMatchObject({ count: 3, attempts: 2, pausedUntil })
+    expect(actionableTeachingGaps(state, 'chrome', 3, 400)).toEqual([])
+    // 暂停到期后可再次进入教学队列；新尝试重新计数为 1 并清除暂停。
+    expect(actionableTeachingGaps(state, 'chrome', 3, pausedUntil! + 1)).toHaveLength(1)
+    const resumed = noteTeachingAttempt(state!, gapKey, pausedUntil! + 1)
+    expect(resumed.teaching[gapKey]).toMatchObject({ attempts: 1 })
+    expect(resumed.teaching[gapKey].pausedUntil).toBeUndefined()
+  })
+
+  it('修补结果写入审计，保存新脚本版本后缺口计数收敛并记录所修版本', () => {
+    let state = createSupervisorState()
+    for (let i = 1; i <= 3; i += 1) {
+      state = applySupervisorRun(state, {
+        outcome: 'turn-error',
+        failureStage: 'tool-error',
+        reason: 'timeout',
+        appId: 'chrome',
+        action: 'read',
+        at: i,
+      }).state
+    }
+    const gapKey = actionableTeachingGaps(state, 'chrome', 3, 10)[0].key
+    state = noteTeachingAttempt(state, gapKey, 100)
+    state = recordRepairOutcome(state, { gapKey, appId: 'chrome', outcome: 'failed', baseVersion: 1, at: 150 })
+    state = recordRepairOutcome(state, { gapKey, appId: 'chrome', outcome: 'saved', baseVersion: 1, savedVersion: 2, at: 200 })
+    expect(state.repairs.map(item => item.outcome)).toEqual(['failed', 'saved'])
+    expect(state.repairs[1]).toMatchObject({ gapKey, appId: 'chrome', baseVersion: 1, savedVersion: 2, at: 200 })
+    expect(state.teaching[gapKey]).toMatchObject({ count: 1, attempts: 1, repairedVersion: 2, lastRepairAt: 200 })
+    const summary = summarizeSupervisor(state)
+    expect(summary.recentRepairs).toHaveLength(2)
+    expect(JSON.stringify(summary)).not.toContain('instruction')
+    // 审计列表有界：超过 20 条只保留最近 20 条。
+    for (let i = 0; i < 25; i += 1) {
+      state = recordRepairOutcome(state, { gapKey: '', appId: 'chrome', outcome: 'skipped', baseVersion: 2, at: 300 + i })
+    }
+    expect(state.repairs).toHaveLength(20)
+    expect(state.repairs.at(-1)?.at).toBe(324)
   })
 
   it('阶段变化或每 20 轮才发 supervisor 遥测', () => {

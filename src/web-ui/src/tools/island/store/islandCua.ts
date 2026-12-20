@@ -44,8 +44,8 @@ import {
 } from './windowCliCatalog'
 import { evaluateSkillShadow, type SkillShadowRecord } from './islandCuaSkills'
 import {
-  actionableTeachingGaps, applySupervisorRun, markTeachingAttempt, readSupervisorState, shouldEmitSupervisorTelemetry,
-  summarizeSupervisor, writeSupervisorState,
+  actionableTeachingGaps, applySupervisorRun, markRepairOutcome, markTeachingAttempt, readSupervisorState,
+  shouldEmitSupervisorTelemetry, summarizeSupervisor, writeSupervisorState,
 } from './islandCuaSupervisor'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -1051,18 +1051,18 @@ function finishHardeningTurn(sessionId: string, reason: string) {
   if (state.kind === 'optimize') {
     if (state.saved) {
       const savedVersion = Number(/v(\d+)/.exec(state.saveText ?? '')?.[1]) || undefined
-      finishScriptOptimizer(state.appId, state.appVersion ?? 0, 'saved', savedVersion)
+      finishScriptOptimizer(state.appId, state.appVersion ?? 0, 'saved', savedVersion, state.queueGapKey)
       clearTeacherLessonFails(state.appId)
       log.info(`cua script auto-optimize saved: ${state.appId} ${state.saveText ?? ''}`.trim())
       if (ticket) publish(ticket, `已自动复盘并优化窗口脚本：${state.saveText ?? '已保存新版本'}`, 'progress')
       return
     }
     if (reason === 'turn-end') {
-      finishScriptOptimizer(state.appId, state.appVersion ?? 0, 'skipped')
+      finishScriptOptimizer(state.appId, state.appVersion ?? 0, 'skipped', undefined, state.queueGapKey)
       log.info(`cua script auto-optimize skipped by model: ${state.appId} v${state.appVersion ?? 0}`)
       return
     }
-    finishScriptOptimizer(state.appId, state.appVersion ?? 0, 'failed')
+    finishScriptOptimizer(state.appId, state.appVersion ?? 0, 'failed', undefined, state.queueGapKey)
     log.warn(`cua script auto-optimize missing: ${state.appId} reason=${reason}`)
     if (reason === 'timeout') void dshSession.cancel(sessionId).catch(() => {})
     return
@@ -1258,6 +1258,7 @@ function scheduleScriptOptimization(
     kind: 'optimize',
     appVersion: app.version ?? 0,
     reviewOnly: decision.reviewOnly,
+    ...(decision.queueGapKey ? { queueGapKey: decision.queueGapKey } : {}),
   }
   hardeningTurns.set(sessionId, state)
   markScriptOptimizerScheduled(app.id, decision.reasons)
@@ -1479,6 +1480,8 @@ interface HardeningTurnState {
   kind?: 'takeover' | 'optimize'
   appVersion?: number
   reviewOnly?: boolean
+  /** 本轮自动优化由教学队列缺口触发时记录缺口 key，结束时把结果写回监督器修补审计。 */
+  queueGapKey?: string
 }
 const hardeningTurns = new Map<string, HardeningTurnState>()
 
@@ -1537,7 +1540,13 @@ function markScriptOptimizerScheduled(appId: string, reasons: string[]) {
   writeScriptOptimizerStates(states)
 }
 
-function finishScriptOptimizer(appId: string, version: number, outcome: 'saved' | 'skipped' | 'failed', savedVersion?: number) {
+function finishScriptOptimizer(
+  appId: string,
+  version: number,
+  outcome: 'saved' | 'skipped' | 'failed',
+  savedVersion?: number,
+  gapKey?: string,
+) {
   const states = readScriptOptimizerStates()
   const previous = states[appId]
   const now = Date.now()
@@ -1550,6 +1559,14 @@ function finishScriptOptimizer(appId: string, version: number, outcome: 'saved' 
     lastOutcome: outcome,
   }
   writeScriptOptimizerStates(states)
+  markRepairOutcome({
+    gapKey: gapKey ?? '',
+    appId,
+    outcome,
+    baseVersion: version,
+    ...(savedVersion !== undefined ? { savedVersion } : {}),
+    at: now,
+  })
 }
 
 /**
