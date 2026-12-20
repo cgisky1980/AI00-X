@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { CALCULATOR_READ_SKILL, evaluateSkillShadow, verifyCalculatorDisplayReceipt } from './islandCuaSkills'
+import {
+  CALCULATOR_READ_SKILL,
+  verifyCalculatorDisplayReceipt,
+  verifyChromeNextTabReceipt,
+  verifyChromeReloadReceipt,
+  evaluateSkillShadow,
+} from './islandCuaSkills'
 
 describe('计算器读数确定性技能验证器', () => {
   it('识别专用脚本紧凑回执里的唯一显示值，保留负号、小数与千分位', () => {
@@ -19,6 +25,22 @@ describe('计算器读数确定性技能验证器', () => {
     expect(verifyCalculatorDisplayReceipt('未找到唯一格式的「显示为 …」结果控件')).toMatchObject({ status: 'fail', reason: 'error-receipt' })
     expect(verifyCalculatorDisplayReceipt('  - Window "计算器"')).toMatchObject({ status: 'unknown', reason: 'missing-display' })
     expect(verifyCalculatorDisplayReceipt('')).toMatchObject({ status: 'unknown', reason: 'empty-receipt' })
+  })
+})
+
+describe('Chrome 控制技能验证器（影子）', () => {
+  it('下一个标签页回执要求前后选中标题非空且不同', () => {
+    expect(verifyChromeNextTabReceipt('切换前：百度一下，你就知道；切换后：GitHub')).toEqual({ status: 'pass', value: 'GitHub' })
+    expect(verifyChromeNextTabReceipt('切换前：新标签页；切换后：新标签页')).toMatchObject({ status: 'unknown', reason: 'same-title-ambiguous' })
+    expect(verifyChromeNextTabReceipt('未识别到当前选中的 Chrome 标签页')).toMatchObject({ status: 'fail', reason: 'error-receipt' })
+    expect(verifyChromeNextTabReceipt('随便什么输出')).toMatchObject({ status: 'unknown', reason: 'missing-before-after' })
+  })
+
+  it('刷新标签页只发送 Ctrl+R 且标题不变时缺独立加载证据，记 unknown', () => {
+    const receipt = '已向当前激活标签页发送 Ctrl+R；刷新前：Tailscale；刷新后：Tailscale'
+    expect(verifyChromeReloadReceipt(receipt)).toMatchObject({ status: 'unknown', reason: 'reload-needs-load-evidence' })
+    expect(verifyChromeReloadReceipt('已向当前激活标签页发送 Ctrl+R')).toMatchObject({ status: 'unknown', reason: 'missing-before-after-readback' })
+    expect(verifyChromeReloadReceipt('刷新失败：无法连接')).toMatchObject({ status: 'fail', reason: 'error-receipt' })
   })
 })
 
@@ -45,10 +67,11 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
       independentVerify: 'pass',
       extractedValue: '42',
       bindingMismatch: false,
+      evidenceGap: false,
     })
   })
 
-  it('现有 verified 但独立验证不通过时记为误绑定', () => {
+  it('现有 verified 但独立验证无法确认时记证据缺口而非误绑定', () => {
     const shadow = evaluateSkillShadow({
       instruction: '计算器现在显示多少',
       appId: 'inspect-applicationframehost-3cc345eb',
@@ -56,18 +79,70 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
       observations: [obs('  - Window "计算器"')],
       verified: true,
     })
-    expect(shadow).toMatchObject({ wouldBind: true, independentVerify: 'unknown', bindingMismatch: true })
+    expect(shadow).toMatchObject({
+      wouldBind: true,
+      independentVerify: 'unknown',
+      bindingMismatch: false,
+      evidenceGap: true,
+    })
   })
 
-  it('命令不匹配或应用不匹配时不绑定', () => {
-    const otherCommand = evaluateSkillShadow({
+  it('Chrome next-tab 回执通过；刷新回执缺加载证据记证据缺口；错误回执记误绑定', () => {
+    const next = evaluateSkillShadow({
+      instruction: 'Chrome里切到下一个标签页',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'next-tab' }],
+      observations: [obs('切换前：百度一下，你就知道；切换后：GitHub', 'next-tab')],
+      verified: true,
+    })
+    expect(next).toMatchObject({
+      skillId: 'chrome.next-tab',
+      independentVerify: 'pass',
+      extractedValue: 'GitHub',
+      bindingMismatch: false,
+      evidenceGap: false,
+    })
+
+    const reload = evaluateSkillShadow({
+      instruction: 'Chrome里刷新当前标签页',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'reload-tab' }],
+      observations: [obs('已向当前激活标签页发送 Ctrl+R；刷新前：A；刷新后：A', 'reload-tab')],
+      verified: true,
+    })
+    expect(reload).toMatchObject({
+      skillId: 'chrome.reload-tab',
+      independentVerify: 'unknown',
+      reason: 'reload-needs-load-evidence',
+      bindingMismatch: false,
+      evidenceGap: true,
+    })
+
+    const broken = evaluateSkillShadow({
+      instruction: 'Chrome里切到下一个标签页',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'next-tab' }],
+      observations: [obs('未识别到当前选中的 Chrome 标签页', 'next-tab')],
+      verified: true,
+    })
+    expect(broken).toMatchObject({ independentVerify: 'fail', bindingMismatch: true, evidenceGap: false })
+  })
+
+  it('未覆盖的命令或应用不产生影子记录', () => {
+    expect(evaluateSkillShadow({
       instruction: '把计算器清空',
       appId: 'applicationframehost-3cc345eb',
       callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'clear-calculator' }],
       observations: [obs('已点击「清除」；显示为 0；清除条目', 'clear-calculator')],
       verified: true,
-    })
-    expect(otherCommand).toMatchObject({ wouldBind: false, wouldSkipGeneration: false, bindingMismatch: false })
+    })).toBeUndefined()
+    expect(evaluateSkillShadow({
+      instruction: 'Chrome当前有哪些标签页',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs('TabItem x')],
+      verified: true,
+    })).toBeUndefined()
     expect(evaluateSkillShadow({
       instruction: '记事本里写了什么',
       appId: 'notepad-type-last',

@@ -43,6 +43,9 @@ import {
   type WindowCliAppInfo,
 } from './windowCliCatalog'
 import { evaluateSkillShadow, type SkillShadowRecord } from './islandCuaSkills'
+import {
+  applySupervisorRun, readSupervisorState, shouldEmitSupervisorTelemetry, summarizeSupervisor, writeSupervisorState,
+} from './islandCuaSupervisor'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
 export { calculateWorkflowTimeout, isCuaStopCommand } from './islandCuaPolicy'
@@ -2181,6 +2184,33 @@ function reportTelemetry(trace: ExecutionTrace, outcome: string) {
     envelopeFallbacks: trace.envelopeFallbacks,
     uiFeedbackMaxMs: Math.max(0, ...spans.ui_feedback_delay_ms),
   })
+  // 产品内自我优化监督器：每次运行自动聚合证据/影子计数，按门槛晋级技能、遇误绑定暂停；
+  // 阶段变化或每 20 轮产出 supervisor 遥测摘要（替代外部 Python 审计脚本）。
+  try {
+    const update = applySupervisorRun(readSupervisorState(), {
+      outcome,
+      evidenceKind,
+      eligibleForTraining,
+      failureStage,
+      at: Date.now(),
+      ...(trace.shadowSkill ? { shadow: trace.shadowSkill } : {}),
+    })
+    writeSupervisorState(update.state)
+    if (shouldEmitSupervisorTelemetry(update)) {
+      if (update.promoted.length || update.paused.length) {
+        log.info(`cua supervisor skill update: promoted=${update.promoted.join(',') || '-'} paused=${update.paused.join(',') || '-'}`)
+      }
+      emitTelemetry({
+        kind: 'supervisor',
+        at: new Date().toISOString(),
+        ...summarizeSupervisor(update.state),
+        promoted: update.promoted,
+        paused: update.paused,
+      })
+    }
+  } catch {
+    // 监督器失败不能阻断主遥测与回执。
+  }
 }
 
 /**

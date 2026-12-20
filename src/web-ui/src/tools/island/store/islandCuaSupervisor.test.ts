@@ -1,0 +1,127 @@
+import { describe, expect, it } from 'vitest'
+import {
+  SKILL_PROMOTION_GATE,
+  applySupervisorRun,
+  createSupervisorState,
+  shouldEmitSupervisorTelemetry,
+  skillKey,
+  summarizeSupervisor,
+  type SupervisorRunInput,
+  type SupervisorState,
+} from './islandCuaSupervisor'
+
+const shadowPass = (at: number): SupervisorRunInput => ({
+  outcome: 'verified',
+  evidenceKind: 'teacher-contract-receipt',
+  eligibleForTraining: true,
+  failureStage: 'none',
+  at,
+  shadow: {
+    skillId: 'calculator.read-current-value',
+    skillVersion: 1,
+    wouldBind: true,
+    wouldSkipGeneration: true,
+    independentVerify: 'pass',
+    bindingMismatch: false,
+    evidenceGap: false,
+  },
+})
+
+function applyMany(count: number, make: (index: number) => SupervisorRunInput, initial?: SupervisorState) {
+  let state = initial
+  let last = applySupervisorRun(state, make(0))
+  const promoted: string[] = []
+  const paused: string[] = []
+  for (let i = 0; i < count; i += 1) {
+    last = applySupervisorRun(state, make(i))
+    state = last.state
+    promoted.push(...last.promoted)
+    paused.push(...last.paused)
+  }
+  return { state: last.state, promoted, paused, last }
+}
+
+describe('产品内自我优化监督器', () => {
+  it('累计证据分布与失败阶段，且 summarize 只含计数与阶段', () => {
+    const first = applySupervisorRun(undefined, {
+      outcome: 'unverified',
+      evidenceKind: 'none',
+      eligibleForTraining: false,
+      failureStage: 'verify-unverified',
+      at: 100,
+    })
+    expect(first.state.totals).toMatchObject({
+      runs: 1,
+      verified: 0,
+      eligibleForTraining: 0,
+      evidenceKinds: { none: 1 },
+      failureStages: { 'verify-unverified': 1 },
+    })
+    const second = applySupervisorRun(first.state, shadowPass(200))
+    expect(second.state.totals).toMatchObject({
+      runs: 2,
+      verified: 1,
+      eligibleForTraining: 1,
+      evidenceKinds: { none: 1, 'teacher-contract-receipt': 1 },
+    })
+    const summary = summarizeSupervisor(second.state)
+    expect(summary.totals.runs).toBe(2)
+    expect(summary.skills[skillKey('calculator.read-current-value', 1)]).toMatchObject({
+      stage: 'shadow',
+      runs: 1,
+      wouldBind: 1,
+      independentPass: 1,
+    })
+    expect(JSON.stringify(summary)).not.toContain('instruction')
+  })
+
+  it('影子样本达到门槛且零误绑定/零证据缺口时自动晋级 ready', () => {
+    const result = applyMany(SKILL_PROMOTION_GATE.minWouldBind, index => shadowPass(index + 1))
+    const key = skillKey('calculator.read-current-value', 1)
+    expect(result.promoted).toEqual([key])
+    expect(result.state.skills[key]).toMatchObject({ stage: 'ready', wouldBind: SKILL_PROMOTION_GATE.minWouldBind })
+    expect(result.last.promoted).toEqual([key])
+  })
+
+  it('证据缺口阻止晋级，后续补足同版本样本也不会绕过零缺口门槛', () => {
+    let state: SupervisorState | undefined
+    for (let i = 0; i < SKILL_PROMOTION_GATE.minWouldBind; i += 1) {
+      const input = shadowPass(i + 1)
+      if (i === 2) {
+        input.shadow!.independentVerify = 'unknown'
+        input.shadow!.evidenceGap = true
+      }
+      const update = applySupervisorRun(state, input)
+      state = update.state
+      expect(update.promoted).toEqual([])
+    }
+    const key = skillKey('calculator.read-current-value', 1)
+    expect(state!.skills[key]).toMatchObject({ stage: 'shadow', evidenceGap: 1 })
+  })
+
+  it('任何误绑定立即暂停技能版本，已 ready 后再次误绑定也会暂停', () => {
+    const promotedRun = applyMany(SKILL_PROMOTION_GATE.minWouldBind, index => shadowPass(index + 1))
+    const key = skillKey('calculator.read-current-value', 1)
+    const bad = shadowPass(999)
+    bad.shadow!.independentVerify = 'fail'
+    bad.shadow!.bindingMismatch = true
+    const after = applySupervisorRun(promotedRun.state, bad)
+    expect(after.paused).toEqual([key])
+    expect(after.state.skills[key]).toMatchObject({ stage: 'paused', pausedReason: 'binding-mismatch' })
+  })
+
+  it('阶段变化或每 20 轮才发 supervisor 遥测', () => {
+    const first = applySupervisorRun(createSupervisorState(), shadowPass(1))
+    expect(shouldEmitSupervisorTelemetry(first)).toBe(false)
+    const promote = applySupervisorRun(undefined, shadowPass(1))
+    expect(shouldEmitSupervisorTelemetry(promote)).toBe(false)
+    let state: SupervisorState | undefined
+    let emittedAt20 = false
+    for (let i = 0; i < 20; i += 1) {
+      const update = applySupervisorRun(state, shadowPass(i + 1))
+      state = update.state
+      if (i === 19) emittedAt20 = shouldEmitSupervisorTelemetry(update)
+    }
+    expect(emittedAt20).toBe(true)
+  })
+})

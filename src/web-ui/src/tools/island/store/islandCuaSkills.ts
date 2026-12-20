@@ -4,7 +4,7 @@
  * 2026-12-20 架构优化方案：把已验证的「教师卡 + 命令」升级为可独立校验的技能契约——
  * 技能声明适用范围、命令、风险与后置条件，由独立验证器只依据命令回执原文判定目标是否达成，
  * 不采信脚本自述成功。当前阶段只做**影子比对**：只记录「本可直达、会省去生成会话」与独立校验结果，
- * 不改变现有执行/审批/验收路径；先以计算器读数为试点，统计可省去生成比例与误绑定数。
+ * 不改变现有执行/审批/验收路径；先以计算器读数为试点，统计可省去生成比例与误绑定/证据缺口数。
  */
 
 export type DeterministicSkillRisk = 'read' | 'control' | 'write'
@@ -40,8 +40,10 @@ export interface SkillShadowRecord {
   independentVerify: 'pass' | 'fail' | 'unknown'
   extractedValue?: string
   reason?: string
-  /** 绑定会执行但独立验证无法确认现有 verified 结论（误绑定/证据不足）。 */
+  /** 绑定会执行且独立验证明确失败（做错对象/动作）。 */
   bindingMismatch: boolean
+  /** 绑定会执行且现有 verified 成立，但独立验证证据不足（未知）——需要补独立观测或验证器。 */
+  evidenceGap: boolean
 }
 
 export interface ShadowObservation {
@@ -59,6 +61,8 @@ export interface ShadowSkillInput {
 }
 
 const CALCULATOR_APP_ID = 'applicationframehost-3cc345eb'
+const CHROME_APP_ID = 'chrome'
+const ERROR_RECEIPT_RE = /未找到|没有找到|找不到|未识别|未能|缺少|失败|错误|异常|无法|ambiguous|not found|error/i
 
 /**
  * 计算器读数独立验证器：解析只读 inspect 回执，要求「唯一结果控件」且显示值格式明确。
@@ -68,9 +72,7 @@ const CALCULATOR_APP_ID = 'applicationframehost-3cc345eb'
 export function verifyCalculatorDisplayReceipt(receipt: string): SkillVerifyResult {
   const text = String(receipt ?? '').trim()
   if (!text) return { status: 'unknown', reason: 'empty-receipt' }
-  if (/未找到|没有找到|缺少|失败|错误|异常|找不到|无法|ambiguous|not found|error/i.test(text)) {
-    return { status: 'fail', reason: 'error-receipt' }
-  }
+  if (ERROR_RECEIPT_RE.test(text)) return { status: 'fail', reason: 'error-receipt' }
   const rawValues = [...text.matchAll(/^\s*-\s*\[\d+\]\s+Text\s+"显示为\s*([^"]+)"/gm)]
     .map(match => match[1].trim())
     .filter(Boolean)
@@ -87,6 +89,37 @@ export function verifyCalculatorDisplayReceipt(receipt: string): SkillVerifyResu
   return { status: 'pass', value }
 }
 
+/**
+ * Chrome 下一个标签页独立验证器：只验证窗口 CLI 回执的契约结构——
+ * 必须带「切换前：X；切换后：Y」前后读回，X/Y 非空且标题不同（同标题标签无法从标题证明选中位次变化，记 unknown）。
+ * 注意：这是回执契约级验证，脚本自述成分仍存；影子阶段用于估计可省去生成的范围与误绑定。
+ */
+export function verifyChromeNextTabReceipt(receipt: string): SkillVerifyResult {
+  const text = String(receipt ?? '').trim()
+  if (!text) return { status: 'unknown', reason: 'empty-receipt' }
+  if (ERROR_RECEIPT_RE.test(text)) return { status: 'fail', reason: 'error-receipt' }
+  const before = /切换前：(.+?)；切换后：/.exec(text)?.[1]?.trim() ?? ''
+  const afterRaw = /切换后：(.+)$/s.exec(text)?.[1]?.trim() ?? ''
+  if (!before || !afterRaw) return { status: 'unknown', reason: 'missing-before-after' }
+  if (before === afterRaw) return { status: 'unknown', reason: 'same-title-ambiguous' }
+  return { status: 'pass', value: afterRaw.slice(0, 80) }
+}
+
+/**
+ * Chrome 刷新标签页独立验证器：目前脚本回执只证明「已向激活标签页发送 Ctrl+R」并读回前后选中标题，
+ * 刷新后标题不变可能正常，也缺少加载事件/文档代次等独立证据，因此按方案只报「已发出，结果未确认」。
+ */
+export function verifyChromeReloadReceipt(receipt: string): SkillVerifyResult {
+  const text = String(receipt ?? '').trim()
+  if (!text) return { status: 'unknown', reason: 'empty-receipt' }
+  if (ERROR_RECEIPT_RE.test(text)) return { status: 'fail', reason: 'error-receipt' }
+  const sent = /已向当前激活标签页发送 Ctrl\+R/.test(text)
+  const hasReadback = /刷新前：\s*\S/.test(text) && /刷新后：\s*\S/.test(text)
+  if (!sent) return { status: 'unknown', reason: 'missing-send-confirmation' }
+  if (!hasReadback) return { status: 'unknown', reason: 'missing-before-after-readback' }
+  return { status: 'unknown', reason: 'reload-needs-load-evidence' }
+}
+
 export const CALCULATOR_READ_SKILL: DeterministicSkill = {
   id: 'calculator.read-current-value',
   version: 1,
@@ -99,7 +132,35 @@ export const CALCULATOR_READ_SKILL: DeterministicSkill = {
   verify: verifyCalculatorDisplayReceipt,
 }
 
-export const DETERMINISTIC_SKILLS: DeterministicSkill[] = [CALCULATOR_READ_SKILL]
+export const CHROME_NEXT_TAB_SKILL: DeterministicSkill = {
+  id: 'chrome.next-tab',
+  version: 1,
+  appId: CHROME_APP_ID,
+  adapter: 'chrome-tabs-v1',
+  command: 'next-tab',
+  risk: 'control',
+  requires: ['foregroundTarget', 'stableTabOrder', 'uniqueSelectedTab', 'tabCountAtLeastTwo'],
+  expected: 'selectedChangedToNextTab',
+  verify: verifyChromeNextTabReceipt,
+}
+
+export const CHROME_RELOAD_SKILL: DeterministicSkill = {
+  id: 'chrome.reload-tab',
+  version: 1,
+  appId: CHROME_APP_ID,
+  adapter: 'chrome-tabs-v1',
+  command: 'reload-tab',
+  risk: 'control',
+  requires: ['foregroundTarget', 'uniqueSelectedTab'],
+  expected: 'pageReloadedWithLoadEvidence',
+  verify: verifyChromeReloadReceipt,
+}
+
+export const DETERMINISTIC_SKILLS: DeterministicSkill[] = [
+  CALCULATOR_READ_SKILL,
+  CHROME_NEXT_TAB_SKILL,
+  CHROME_RELOAD_SKILL,
+]
 
 function baseWindowCliCommand(item: { tool: string; ok: boolean; windowCliCommand?: string }): string {
   if (item.tool !== 'window_cli' || !item.ok) return ''
@@ -110,7 +171,7 @@ function baseWindowCliCommand(item: { tool: string; ok: boolean; windowCliComman
 
 /**
  * 计算一次影子技能评估：只根据应用作用域、本轮成功命令与回执观测，返回是否本可直达、
- * 独立验证结论与是否误绑定（现有 verified 但独立验证未通过）。不匹配任何技能应用时返回 undefined。
+ * 独立验证结论与误绑定/证据缺口标记。命令不在任何技能覆盖范围内时返回 undefined。
  */
 export function evaluateSkillShadow(input: ShadowSkillInput): SkillShadowRecord | undefined {
   const appId = (input.appId ?? '').trim()
@@ -122,20 +183,8 @@ export function evaluateSkillShadow(input: ShadowSkillInput): SkillShadowRecord 
     .map(item => baseWindowCliCommand(item))
     .filter(Boolean)
   const selected = executed.at(-1) ?? ''
-  const skill = skills.find(item => item.command === selected) ?? skills[0]
-  const wouldBind = Boolean(selected && skill.command === selected)
-  if (!wouldBind) {
-    return {
-      skillId: skill.id,
-      skillVersion: skill.version,
-      command: skill.command,
-      wouldBind: false,
-      wouldSkipGeneration: false,
-      independentVerify: 'unknown',
-      reason: selected ? 'command-mismatch' : 'no-successful-command',
-      bindingMismatch: false,
-    }
-  }
+  const skill = skills.find(item => item.command === selected)
+  if (!skill) return undefined
   const receiptObs = [...input.observations].reverse().find(obs =>
       obs.sample && obs.sample.ok && (obs.sample.windowCliCommand ?? '').trim().split(/[\s<]/)[0] === selected)
     ?? [...input.observations].reverse().find(obs => obs.sample?.tool === 'window_cli')
@@ -151,6 +200,7 @@ export function evaluateSkillShadow(input: ShadowSkillInput): SkillShadowRecord 
     independentVerify: verifyResult.status,
     ...(verifyResult.value ? { extractedValue: verifyResult.value } : {}),
     ...(verifyResult.reason ? { reason: verifyResult.reason } : {}),
-    bindingMismatch: input.verified && verifyResult.status !== 'pass',
+    bindingMismatch: input.verified && verifyResult.status === 'fail',
+    evidenceGap: input.verified && verifyResult.status === 'unknown',
   }
 }
