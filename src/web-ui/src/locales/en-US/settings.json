@@ -284,6 +284,7 @@
       "rollbackGuardDone": "Auto-rolled back: {{version}} → {{to}}",
       "rollbackGuardSkipped": "Skipped (active version changed): {{version}} ({{error}})",
       "rollbackGuardFailed": "Auto-rollback failed: {{version}} ({{error}}); retrying after cooldown",
+      "lastInstallBlocked": "Last auto install blocked: {{reason}}",
       "verifyRelease": "Read-only restart smoke",
       "verifyReleaseOk": "Pass · version {{version}} · {{files}} head files",
       "verifyReleaseMismatch": "Passed but manifest version {{manifest}} differs from loaded {{loaded}}",

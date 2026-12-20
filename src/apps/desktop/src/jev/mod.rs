@@ -100,6 +100,9 @@ pub struct JevStatus {
     /// 最近一次自动进化的真实留出评估摘要（只读展示；无记录时省略字段）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub real_eval: Option<serde_json::Value>,
+    /// 最近一次自动进化安装被阻断的原因（门禁/分层退化/安装冒烟；无记录时省略字段）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_install_blocked: Option<String>,
     pub error: Option<String>,
 }
 
@@ -198,6 +201,9 @@ pub fn status() -> JevStatus {
         governance_files: (package.governance_files > 0).then_some(package.governance_files),
         app_isolation: evolve_state_field("last_app_isolation"),
         real_eval: evolve_state_field("last_real_eval"),
+        last_install_blocked: evolve_state_field("last_install_blocked")
+            .and_then(|value| value.as_str().map(str::trim).map(str::to_owned))
+            .filter(|reason| !reason.is_empty()),
         error: (!package.errors.is_empty()).then(|| package.errors.join(", ")),
     }
 }
@@ -581,5 +587,13 @@ mod tests {
         assert_eq!(real["holdout_n"], 12);
         assert_eq!(real["chosen"], "real-only");
         assert!(evolve_state_field_from_json("{}", "last_real_eval").is_none());
+        let blocked = evolve_state_field_from_json(
+            r#"{"last_install_blocked":"cand-v2 per-action regression vs production: action write"}"#,
+            "last_install_blocked",
+        )
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap();
+        assert!(blocked.contains("per-action regression"));
+        assert!(evolve_state_field_from_json("{}", "last_install_blocked").is_none());
     }
 }

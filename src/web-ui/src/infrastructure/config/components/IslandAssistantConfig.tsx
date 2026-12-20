@@ -942,6 +942,7 @@ interface JevStatus {
     candidate?: { task_acc90?: number | null; route_mean?: number | null } | null;
     production?: { task_acc90?: number | null; route_mean?: number | null } | null;
   } | null;
+  last_install_blocked?: string | null;
   real_eval?: {
     holdout_n?: number | null;
     chosen?: string | null;
@@ -1542,6 +1543,12 @@ export const IslandDiagnosticsPage: React.FC = () => {
                         })}
               </span>
             </ConfigPageRow>
+          )}
+          {jev?.last_install_blocked && (
+            <Alert
+              type="warning"
+              message={t('islandDiagnostics.jev.lastInstallBlocked', { reason: jev.last_install_blocked })}
+            />
           )}
           {jev?.error && <Alert type="error" message={jev.error} />}
           {rollbackResult && <Alert type={rollbackResult.type} message={rollbackResult.text} />}

@@ -284,6 +284,7 @@
       "rollbackGuardDone": "已自动回退：{{version}} → {{to}}",
       "rollbackGuardSkipped": "已跳过（活动版本已切换）：{{version}}（{{error}}）",
       "rollbackGuardFailed": "自动回退失败：{{version}}（{{error}}），冷却后重试",
+      "lastInstallBlocked": "最近自动安装被阻断：{{reason}}",
       "verifyRelease": "重启只读冒烟",
       "verifyReleaseOk": "通过 · 版本 {{version}} · {{files}} 个头文件",
       "verifyReleaseMismatch": "通过但清单版本 {{manifest}} 与已加载版本 {{loaded}} 不一致",
