@@ -98,10 +98,38 @@ fn log_errors(release: &Release) {
     }
 }
 
-/// 当前活动版本包的读写缓存：默认首次访问懒加载，自动进化安装新版本后可整体替换，
-/// 下一次分类立即使用新头而无需重启进程。
+/// 活动清单指纹：路径 + 内容 SHA-256；清单缺失时记 missing。
+/// 同时覆盖产品内热重载与外部计划任务/CLI 安装或回滚（无需重启进程）。
+fn file_fingerprint(path: &Path) -> String {
+    match std::fs::read(path) {
+        Ok(bytes) => format!("{}|{}", path.display(), hex::encode(Sha256::digest(&bytes))),
+        Err(_) => format!("{}|missing", path.display()),
+    }
+}
+
+fn active_fingerprint() -> String {
+    if std::env::var("AI00_X_JEV_MULTIDIM").as_deref() == Ok("0") {
+        return "disabled".into();
+    }
+    let path = std::env::var_os("AI00_X_JEV_MANIFEST")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            crate::runtime::get_models_dir()
+                .join("jev")
+                .join("manifest.json")
+        });
+    file_fingerprint(&path)
+}
+
+struct CachedRelease {
+    fingerprint: String,
+    release: Arc<Release>,
+}
+
+/// 当前活动版本包的读写缓存：首次访问懒加载，清单指纹变化（自动进化安装/回滚/外部更新）时
+/// 自动重新加载，下一次分类立即使用新头而无需重启进程。
 struct ReleaseCache {
-    slot: RwLock<Option<Arc<Release>>>,
+    slot: RwLock<Option<CachedRelease>>,
 }
 
 impl ReleaseCache {
@@ -111,25 +139,35 @@ impl ReleaseCache {
         }
     }
 
-    fn get_or_init(&self, load: impl FnOnce() -> Release) -> Arc<Release> {
+    fn get_or_init(&self, fingerprint: &str, load: impl FnOnce() -> Release) -> Arc<Release> {
         if let Ok(guard) = self.slot.read() {
-            if let Some(release) = guard.as_ref() {
-                return Arc::clone(release);
+            if let Some(entry) = guard.as_ref() {
+                if entry.fingerprint == fingerprint {
+                    return Arc::clone(&entry.release);
+                }
             }
         }
         let mut guard = self.slot.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(release) = guard.as_ref() {
-            return Arc::clone(release);
+        if let Some(entry) = guard.as_ref() {
+            if entry.fingerprint == fingerprint {
+                return Arc::clone(&entry.release);
+            }
         }
         let release = Arc::new(load());
-        *guard = Some(Arc::clone(&release));
+        *guard = Some(CachedRelease {
+            fingerprint: fingerprint.to_owned(),
+            release: Arc::clone(&release),
+        });
         release
     }
 
-    fn replace(&self, release: Release) -> Arc<Release> {
+    fn replace(&self, fingerprint: String, release: Release) -> Arc<Release> {
         let release = Arc::new(release);
         let mut guard = self.slot.write().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(Arc::clone(&release));
+        *guard = Some(CachedRelease {
+            fingerprint,
+            release: Arc::clone(&release),
+        });
         release
     }
 }
@@ -137,7 +175,8 @@ impl ReleaseCache {
 static RELEASE: ReleaseCache = ReleaseCache::new();
 
 pub(super) fn installed() -> Arc<Release> {
-    RELEASE.get_or_init(|| {
+    let fingerprint = active_fingerprint();
+    RELEASE.get_or_init(&fingerprint, || {
         let release = load_active();
         log_errors(&release);
         release
@@ -150,7 +189,7 @@ pub(super) fn reload() -> (Option<String>, Vec<String>) {
     log_errors(&release);
     let version = release.version.clone();
     let errors = release.errors.clone();
-    RELEASE.replace(release);
+    RELEASE.replace(active_fingerprint(), release);
     (version, errors)
 }
 
@@ -524,14 +563,14 @@ mod tests {
     fn release_cache_loads_once_and_hot_replaces_snapshot() {
         let cache = ReleaseCache::new();
         let mut loads = 0;
-        let first = cache.get_or_init(|| {
+        let first = cache.get_or_init("manifest-v1", || {
             loads += 1;
             Release {
                 version: Some("test-r1".into()),
                 ..Release::default()
             }
         });
-        let cached = cache.get_or_init(|| {
+        let cached = cache.get_or_init("manifest-v1", || {
             loads += 1;
             Release {
                 version: Some("test-r2".into()),
@@ -541,17 +580,48 @@ mod tests {
         assert_eq!(loads, 1);
         assert_eq!(first.version.as_deref(), Some("test-r1"));
         assert_eq!(cached.version.as_deref(), Some("test-r1"));
-        let replaced = cache.replace(Release {
-            version: Some("test-r2".into()),
-            ..Release::default()
+        // 外部安装/回滚改变清单指纹后，下次访问自动重新加载。
+        let refreshed = cache.get_or_init("manifest-v2", || {
+            loads += 1;
+            Release {
+                version: Some("test-r2".into()),
+                ..Release::default()
+            }
         });
-        assert_eq!(replaced.version.as_deref(), Some("test-r2"));
-        let after = cache.get_or_init(|| {
+        assert_eq!(loads, 2);
+        assert_eq!(refreshed.version.as_deref(), Some("test-r2"));
+        let replaced = cache.replace(
+            "manifest-v3".into(),
+            Release {
+                version: Some("test-r3".into()),
+                ..Release::default()
+            },
+        );
+        assert_eq!(replaced.version.as_deref(), Some("test-r3"));
+        let after = cache.get_or_init("manifest-v3", || {
             loads += 1;
             Release::default()
         });
-        assert_eq!(loads, 1);
-        assert_eq!(after.version.as_deref(), Some("test-r2"));
+        assert_eq!(loads, 2);
+        assert_eq!(after.version.as_deref(), Some("test-r3"));
+    }
+
+    #[test]
+    fn manifest_fingerprint_changes_with_content_or_missing_state() {
+        let path = std::env::temp_dir().join(format!("jev-fp-{}.json", uuid::Uuid::new_v4()));
+        let missing = file_fingerprint(&path);
+        assert!(missing.ends_with("|missing"));
+        std::fs::write(&path, r#"{"model_version":"v1"}"#).unwrap();
+        let v1 = file_fingerprint(&path);
+        assert!(!v1.ends_with("|missing"));
+        assert_ne!(v1, missing);
+        // 同长度不同内容也必须触发指纹变化。
+        std::fs::write(&path, r#"{"model_version":"v2"}"#).unwrap();
+        let v2 = file_fingerprint(&path);
+        assert_ne!(v2, v1);
+        std::fs::write(&path, r#"{"model_version":"v2"}"#).unwrap();
+        assert_eq!(file_fingerprint(&path), v2);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
