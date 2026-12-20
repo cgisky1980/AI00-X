@@ -155,6 +155,27 @@ describe('Chrome 控制技能验证器（影子）', () => {
       .toMatchObject({ status: 'unknown', reason: 'missing-tab-count-header' })
   })
 
+  it('标签页列表验证器兼容通用 inspect 原始 UIA 树：解析 TabItem、反转义并识别截断', () => {
+    const raw = [
+      'window_id=922178 pid=40716 elements=534 snapshot_id=s00000001',
+      '',
+      '- Window "Chrome"',
+      '  - Pane "Chrome"',
+      '    - [511] TabItem "DeepSeek | 深度求索" [id=view_20 selected=false actions=[select]]',
+      '    - [513] TabItem "含 \\"引用\\" 的标签" [id=view_20 selected=true actions=[select]]',
+    ].join('\n')
+    expect(verifyChromeTabListReceipt(raw))
+      .toEqual({ status: 'pass', value: '2 tabs: DeepSeek | 深度求索 / 含 "引用" 的标签' })
+    expect(verifyChromeTabListReceipt(`${raw}\n…（中间省略）…`))
+      .toMatchObject({ status: 'unknown', reason: 'raw-tree-truncated' })
+    expect(verifyChromeTabListReceipt(`${raw}\nPARTIAL TREE`))
+      .toMatchObject({ status: 'unknown', reason: 'raw-tree-truncated' })
+    expect(verifyChromeTabListReceipt('- Window "Chrome"\n  - [510] Button "标签页搜索" [actions=[expand]]'))
+      .toMatchObject({ status: 'unknown', reason: 'missing-tab-count-header' })
+    expect(verifyChromeTabListReceipt('- Window "Chrome"\n  - [511] TabItem "" [actions=[select]]'))
+      .toMatchObject({ status: 'unknown', reason: 'empty-tab-title' })
+  })
+
   it('新建标签页只发送 Ctrl+T 且无标签计数读回时记 unknown', () => {
     expect(verifyChromeNewTabReceipt('已在 Chrome 中发送 Ctrl+T'))
       .toMatchObject({ status: 'unknown', reason: 'new-tab-needs-tab-count-evidence' })
@@ -193,6 +214,24 @@ describe('记事本只读文档技能验证器（影子）', () => {
     expect(verifyNotepadDocumentReceipt(receipt('这里有错误和无法识别的文字'))).toMatchObject({ status: 'pass' })
   })
 
+  it('兼容通用 inspect 原始 UIA 树：Document value 正文/空文档/转义/截断/多控件', () => {
+    const raw = (line: string) => `window_id=4393820 pid=30380 elements=27 snapshot_id=s00000001\n\n- Window "无标题 - Notepad"\n${line}`
+    expect(verifyNotepadDocumentReceipt(raw('    - [0] Document "文本编辑器" [actions=[set_value,text,scroll]]')))
+      .toEqual({ status: 'pass', value: '' })
+    expect(verifyNotepadDocumentReceipt(raw('    - [0] Document "文本编辑器" [value="明天开会" actions=[set_value,text]]')))
+      .toEqual({ status: 'pass', value: '明天开会' })
+    expect(verifyNotepadDocumentReceipt(raw('    - [0] Document "文本编辑器" [value="他说\\"你好\\"" actions=[set_value,text]]')))
+      .toEqual({ status: 'pass', value: '他说"你好"' })
+    expect(verifyNotepadDocumentReceipt(raw(`    - [0] Document "文本编辑器" [value="${'a'.repeat(5001)}" actions=[set_value,text]]`)))
+      .toMatchObject({ status: 'unknown', reason: 'content-too-long' })
+    expect(verifyNotepadDocumentReceipt(`${raw('    - [0] Document "文本编辑器" [value="明天开会"]')}\n…（中间省略）…`))
+      .toMatchObject({ status: 'unknown', reason: 'raw-tree-truncated' })
+    expect(verifyNotepadDocumentReceipt(raw('    - [0] Document "文本编辑器" [value="一"]\n    - [1] Document "文本编辑器" [value="二"]')))
+      .toMatchObject({ status: 'unknown', reason: 'ambiguous-document' })
+    expect(verifyNotepadDocumentReceipt(raw('    - [1] Pane "编辑区"')))
+      .toMatchObject({ status: 'unknown', reason: 'missing-document-control' })
+  })
+
   it('记事本读数影子绑定；清空/知识问法不绑定', () => {
     const obs = (text: string) => ({
       text,
@@ -215,6 +254,20 @@ describe('记事本只读文档技能验证器（影子）', () => {
       bindingMismatch: false,
       evidenceGap: false,
       decision: { choice: NOTEPAD_READ_SKILL.id, abstain: false, agreed: true },
+    })
+    const rawShadow = evaluateSkillShadow({
+      instruction: '记事本里现在写的是什么文字',
+      appId: 'notepad-type-last',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs('- Window "无标题 - Notepad"\n  - [0] Document "文本编辑器" [value="明天开会" actions=[set_value,text]]')],
+      verified: true,
+    })
+    expect(rawShadow).toMatchObject({
+      skillId: NOTEPAD_READ_SKILL.id,
+      independentVerify: 'pass',
+      extractedValue: '明天开会',
+      bindingMismatch: false,
+      evidenceGap: false,
     })
     expect(evaluateSkillShadow({
       instruction: '把记事本里的内容清空',
@@ -396,6 +449,19 @@ describe('确定性技能影子评估（只记录不改变执行）', () => {
       bindingMismatch: false,
       evidenceGap: false,
       decision: { choice: CHROME_INSPECT_SKILL.id, abstain: false, agreed: true },
+    })
+    const rawShadow = evaluateSkillShadow({
+      instruction: '看看Chrome当前打开了哪些标签页',
+      appId: 'chrome',
+      callLog: [{ tool: 'window_cli', ok: true, windowCliCommand: 'inspect' }],
+      observations: [obs('- Window "Chrome"\n  - [511] TabItem "GitHub" [selected=true]\n  - [513] TabItem "百度一下，你就知道"', 'inspect')],
+      verified: true,
+    })
+    expect(rawShadow).toMatchObject({
+      skillId: CHROME_INSPECT_SKILL.id,
+      independentVerify: 'pass',
+      extractedValue: '2 tabs: GitHub / 百度一下，你就知道',
+      evidenceGap: false,
     })
     expect(evaluateSkillShadow({
       instruction: 'Chrome里切到下一个标签页',

@@ -94,6 +94,8 @@ const CALCULATOR_APP_ID = 'applicationframehost-3cc345eb'
 const CHROME_APP_ID = 'chrome'
 const NOTEPAD_APP_ID = 'notepad-type-last'
 const ERROR_RECEIPT_RE = /未找到|没有找到|找不到|未识别|未定位|未能|缺少|失败|错误|异常|无法|ambiguous|not found|error/i
+/** 通用 inspect 原始 UIA 树被截断的标记（cua-driver 部分树 / 引擎头尾省略）。 */
+const RAW_TREE_TRUNCATED_RE = /PARTIAL TREE|\btruncated:\s*true|…（中间省略）…/i
 
 /**
  * 计算器读数独立验证器：解析只读 inspect 回执，要求「唯一结果控件」且显示值格式明确。
@@ -140,25 +142,34 @@ export function verifyCalculatorClearReceipt(receipt: string): SkillVerifyResult
 }
 
 /**
- * Chrome 标签页列表独立验证器（只读影子）：解析 `inspect` 脚本回执
- * 「Chrome 标签页数量：N」+ 每行一个标签标题。要求数量行存在、标题行数等于 N 且 N≥1；
- * 数量与标题行不一致判 fail；缺数量行/空回执记 unknown；错误回执判 fail。
+ * Chrome 标签页列表独立验证器（只读影子）：兼容两种 inspect 回执——
+ * 专用脚本的紧凑格式「Chrome 标签页数量：N」+ 每行一个标题（标题行数必须等于 N 且 N≥1）；
+ * 通用 inspect 的原始 UIA 树（`- [N] TabItem "标题"` 行，至少 1 个且标题非空）。
+ * 紧凑回执数量与标题行不一致判 fail；原始树被截断/标题为空记 unknown；缺列表结构记 unknown，错误回执判 fail。
  */
 export function verifyChromeTabListReceipt(receipt: string): SkillVerifyResult {
   const raw = String(receipt ?? '')
   if (!raw.trim()) return { status: 'unknown', reason: 'empty-receipt' }
   const match = /(?:^|\r?\n)Chrome 标签页数量：(\d+)(?:\r?\n([\s\S]*))?$/.exec(raw)
-  // 先解析结构化头部：标题本身可能含「错误/无法访问」等字样，不能把合法列表误判为错误回执。
-  if (!match) {
+  if (match) {
+    const declared = Number(match[1])
+    const titles = (match[2] ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    if (!Number.isFinite(declared) || declared < 1) return { status: 'fail', reason: 'invalid-tab-count' }
+    if (titles.length !== declared) return { status: 'fail', reason: 'tab-count-mismatch' }
+    return { status: 'pass', value: `${declared} tabs: ${titles.slice(0, 3).join(' / ')}` }
+  }
+  // 通用 inspect 原始 UIA 树（引擎总是把 inspect 走通用树，不调用专用脚本）：解析 TabItem 行。
+  const rawTitles = [...raw.matchAll(/^\s*-\s+(?:\[\d+\]\s+)?TabItem\s+"((?:[^"\\]|\\.)*)"/gm)]
+    .map(item => item[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim())
+  if (!rawTitles.length) {
     return ERROR_RECEIPT_RE.test(raw)
       ? { status: 'fail', reason: 'error-receipt' }
       : { status: 'unknown', reason: 'missing-tab-count-header' }
   }
-  const declared = Number(match[1])
-  const titles = (match[2] ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-  if (!Number.isFinite(declared) || declared < 1) return { status: 'fail', reason: 'invalid-tab-count' }
-  if (titles.length !== declared) return { status: 'fail', reason: 'tab-count-mismatch' }
-  return { status: 'pass', value: `${declared} tabs: ${titles.slice(0, 3).join(' / ')}` }
+  // 标题本身可能含「错误/无法访问」等字样，解析到 TabItem 后不再做全文错误词判定。
+  if (RAW_TREE_TRUNCATED_RE.test(raw)) return { status: 'unknown', reason: 'raw-tree-truncated' }
+  if (rawTitles.some(title => !title)) return { status: 'unknown', reason: 'empty-tab-title' }
+  return { status: 'pass', value: `${rawTitles.length} tabs: ${rawTitles.slice(0, 3).join(' / ')}` }
 }
 
 /**
@@ -209,31 +220,49 @@ export function verifyChromeReloadReceipt(receipt: string): SkillVerifyResult {
 }
 
 /**
- * 记事本只读文档独立验证器：解析专用脚本回执
- * 「记事本只读检查｜文档数量：1｜窗口标题：X」+「文档内容（N 字符）：\n正文」。
- * 要求文档数量显式为 1、正文声明的字符数与实际一致（不一致判 fail，超长/可能被截断记 unknown），
+ * 记事本只读文档独立验证器：兼容两种 inspect 回执——
+ * 专用脚本紧凑格式「记事本只读检查｜文档数量：1｜窗口标题：X」+「文档内容（N 字符）：\n正文」
+ * （声明字符数必须与实际一致，超长/可能被截断记 unknown）；
+ * 通用 inspect 原始 UIA 树中的唯一 `Document "文本编辑器" [value="正文" …]` 行
+ * （无 value 属性表示编辑区为空；树被截断/多文档控件/超长记 unknown）。
  * 错误回执判 fail；抽取正文前缀供影子记录（不存整篇文档）。
  */
 export function verifyNotepadDocumentReceipt(receipt: string): SkillVerifyResult {
   const raw = String(receipt ?? '')
   if (!raw.trim()) return { status: 'unknown', reason: 'empty-receipt' }
-  if (!/记事本只读检查｜文档数量：1｜窗口标题：/.test(raw)) {
-    return ERROR_RECEIPT_RE.test(raw)
-      ? { status: 'fail', reason: 'error-receipt' }
-      : { status: 'unknown', reason: 'missing-notepad-header' }
+  if (/记事本只读检查｜文档数量：1｜窗口标题：/.test(raw)) {
+    const match = /(?:^|\r?\n)文档内容（(\d+)\s*字符）：\r?\n([\s\S]*)$/.exec(raw)
+    if (!match) return { status: 'unknown', reason: 'missing-document-content' }
+    const declared = Number(match[1])
+    const content = match[2]
+    if (!Number.isFinite(declared)) return { status: 'unknown', reason: 'invalid-length' }
+    if (declared !== content.length) {
+      return declared > 5000
+        ? { status: 'unknown', reason: 'content-too-long-or-clipped' }
+        : { status: 'fail', reason: 'length-mismatch' }
+    }
+    if (content.length > 5000) return { status: 'unknown', reason: 'content-too-long' }
+    return { status: 'pass', value: content.length > 80 ? `${content.slice(0, 80)}…` : content }
   }
-  const match = /(?:^|\r?\n)文档内容（(\d+)\s*字符）：\r?\n([\s\S]*)$/.exec(raw)
-  if (!match) return { status: 'unknown', reason: 'missing-document-content' }
-  const declared = Number(match[1])
-  const content = match[2]
-  if (!Number.isFinite(declared)) return { status: 'unknown', reason: 'invalid-length' }
-  if (declared !== content.length) {
-    return declared > 5000
-      ? { status: 'unknown', reason: 'content-too-long-or-clipped' }
-      : { status: 'fail', reason: 'length-mismatch' }
+  // 通用 inspect 原始 UIA 树：要求存在 Window 行，并解析 Document 控件（编辑器正文在其 value 属性）。
+  const rawTree = /(?:^|\r?\n)\s*-\s+Window\s+"/.test(raw)
+  if (rawTree) {
+    const docs = [...raw.matchAll(/^\s*-\s+(?:\[\d+\]\s+)?Document\s+"((?:[^"\\]|\\.)*)"(.*)$/gm)]
+    if (!docs.length) {
+      return ERROR_RECEIPT_RE.test(raw)
+        ? { status: 'fail', reason: 'error-receipt' }
+        : { status: 'unknown', reason: 'missing-document-control' }
+    }
+    if (docs.length > 1) return { status: 'unknown', reason: 'ambiguous-document' }
+    if (RAW_TREE_TRUNCATED_RE.test(raw)) return { status: 'unknown', reason: 'raw-tree-truncated' }
+    const valueMatch = /\bvalue="((?:[^"\\]|\\.)*)"/.exec(docs[0][2])
+    const content = (valueMatch?.[1] ?? '').replace(/\\"/g, '"').replace(/\\\\/g, '\\')
+    if (content.length > 5000) return { status: 'unknown', reason: 'content-too-long' }
+    return { status: 'pass', value: content.length > 80 ? `${content.slice(0, 80)}…` : content }
   }
-  if (content.length > 5000) return { status: 'unknown', reason: 'content-too-long' }
-  return { status: 'pass', value: content.length > 80 ? `${content.slice(0, 80)}…` : content }
+  return ERROR_RECEIPT_RE.test(raw)
+    ? { status: 'fail', reason: 'error-receipt' }
+    : { status: 'unknown', reason: 'missing-notepad-header' }
 }
 
 /**

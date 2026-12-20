@@ -5330,7 +5330,9 @@ function summarizeInspectReceipt(receipt: string): string | undefined {
     })
   }
   const namesOf = (list: typeof items) => list
-    .map(item => item.name || item.value)
+    .map(item => item.role === 'Document'
+      ? (item.value || '文档内容为空')
+      : (item.name || item.value))
     .filter(name => Boolean(name) && !INSPECT_NOISE_NAME.test(name))
   const primary = namesOf(items.filter(item => INSPECT_PRIMARY_ROLES.has(item.role)))
   const secondary = namesOf(items.filter(item =>
