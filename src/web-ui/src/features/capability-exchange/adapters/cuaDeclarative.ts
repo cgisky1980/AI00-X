@@ -8,15 +8,26 @@
  * 后续 `agent.skill` / `cli.tool` 各自实现同结构的适配器并注册到 registry.ts。
  */
 
-import { DECLARATIVE_VERIFIER_VERSION, extractDeclarativeKeywords, isParameterizedDeclarativeSkill, readDeclarativeSkills, type DeclarativeSkill } from '@/tools/island/store/islandDeclarativeSkills'
+import { invoke } from '@tauri-apps/api/core'
+import {
+  DECLARATIVE_VERIFIER_VERSION,
+  extractDeclarativeKeywords,
+  isParameterizedDeclarativeSkill,
+  readDeclarativeSkills,
+  verifyDeclarativeSkillReceipt,
+  type DeclarativeSkill,
+} from '@/tools/island/store/islandDeclarativeSkills'
+import { findWindowCliApp, listWindowCliApps } from '@/tools/island/store/windowCliCatalog'
 import {
   installCatalogItem,
   isNetworkSourceFresh,
+  readNetworkCapabilities,
+  readNetworkPrefs,
   recordNetworkOutcome,
   refreshNetworkCompatibility,
   type InstallOptions,
 } from '../store/capabilityExchange'
-import { DEFAULT_CAPABILITY_TYPE, type CapContract, type CatalogItem, type NetworkCapability } from '../types'
+import { ALLOWED_CAPABILITY_TYPES, DEFAULT_CAPABILITY_TYPE, type CapContract, type CatalogItem, type NetworkCapability } from '../types'
 import type { ContributionSubmission } from '@/infrastructure/api/service-api/CapExchangeApi'
 
 const LICENSE_GRANT = ['display', 'copy', 'improve', 'attribution', 'share-alike']
@@ -180,4 +191,207 @@ export function installFromCatalog(item: CatalogItem, options: InstallOptions = 
 /** 本机触发说法关键词（供 UI 显示用户为网络条目补充本地匹配关键词）。 */
 export function keywordsForTrigger(localTrigger: string): string[] {
   return extractDeclarativeKeywords(localTrigger)
+}
+
+// ============================================================================
+// H1 隔离试用：用户主动对公开只读目录条目试用一次，结果进入已有本地观察机制
+// ============================================================================
+
+export type CatalogTrialStatus = 'pass' | 'fail' | 'unknown' | 'incompatible' | 'blocked'
+
+export interface CatalogTrialResult {
+  status: CatalogTrialStatus
+  reasonCode?: string
+  receiptDigest?: string
+  targetKey?: string
+}
+
+export interface TrialWindowBrief {
+  windowId: string
+  title: string
+  processName: string
+  className: string
+}
+
+interface TrialWindowContext {
+  windowId: string
+  processId: number
+  processName: string
+  className: string
+}
+
+export interface TrialCatalogOptions {
+  /** 关联的求助提议公开号（仅参与本地回执摘要，不上传原始回执） */
+  offerPublicId?: string
+  /** 指定目标窗口；缺省自动选择第一个兼容窗口 */
+  targetWindowId?: string
+}
+
+/** 隔离试用前置条件（不产生任何副作用）：供测试/UI 判定第三台不兼容设备应被拒绝。 */
+export function checkCatalogTrialCompatibility(
+  item: CatalogItem,
+  apps: ReturnType<typeof listWindowCliApps>,
+  windows: TrialWindowBrief[],
+): { ok: boolean; reasonCode?: string; window?: TrialWindowBrief } {
+  if (!(ALLOWED_CAPABILITY_TYPES as readonly string[]).includes(item.capabilityType)) {
+    return { ok: false, reasonCode: 'unsupported-capability' }
+  }
+  if (item.risk !== 'read') {
+    return { ok: false, reasonCode: 'not-readonly' }
+  }
+  if (!item.contract || typeof item.contract !== 'object') {
+    return { ok: false, reasonCode: 'invalid-contract' }
+  }
+  if (item.contract.risk !== 'read') {
+    return { ok: false, reasonCode: 'not-readonly' }
+  }
+  if (item.contract.schemaVersion !== 1 || item.contract.visibility !== 'public') {
+    return { ok: false, reasonCode: 'invalid-contract' }
+  }
+  if (!Array.isArray(item.contract.slots)) {
+    return { ok: false, reasonCode: 'invalid-contract' }
+  }
+  if (item.contract.slots.length > 0) {
+    return { ok: false, reasonCode: 'parameterized-not-supported' }
+  }
+  const app = apps.find(entry => entry.id === item.appId)
+  const command = app?.commands.find(spec => spec.name === item.contract.operation)
+  if (!app || !command || command.risk !== 'read') {
+    return { ok: false, reasonCode: 'local-command-unavailable' }
+  }
+  const matched = windows.filter(window => {
+    const resolved = findWindowCliApp(window.processName, window.className)
+    return resolved?.id === item.appId
+  })
+  const window = matched[0]
+  if (!window) {
+    return { ok: false, reasonCode: 'no-compatible-window' }
+  }
+  return { ok: true, window }
+}
+
+/**
+ * 隔离试用一次已审核的只读目录条目（H1）：
+ * 1. 确认联网授权、撤回清单新鲜、未被撤回、本机标准命令与目标窗口存在；
+ * 2. 以只读直连执行一次并独立核验回执；
+ * 3. 结果交给既有本地观察机制（`recordNetworkOutcome`），绝不为荣誉直接把条目置 ready；
+ * 4. 返回与提议关联的回执摘要（不上传原始回执）。
+ */
+export async function trialCatalogItem(
+  item: CatalogItem,
+  options: TrialCatalogOptions = {},
+): Promise<CatalogTrialResult> {
+  const prefs = readNetworkPrefs()
+  if (!prefs.catalogBrowse || !prefs.participate) {
+    return { status: 'blocked', reasonCode: 'network-prefs-disabled' }
+  }
+  if (!isNetworkSourceFresh()) {
+    return { status: 'blocked', reasonCode: 'revocation-stale' }
+  }
+  const existing = readNetworkCapabilities().find(
+    entry => entry.publicId === item.publicId && entry.revision === item.revision,
+  )
+  if (existing?.state === 'revoked') {
+    return { status: 'blocked', reasonCode: 'revoked' }
+  }
+  let windows: TrialWindowBrief[] = []
+  try {
+    windows = await invoke<TrialWindowBrief[]>('island_list_windows')
+  } catch {
+    return { status: 'incompatible', reasonCode: 'window-list-unavailable' }
+  }
+  const candidateWindows = options.targetWindowId
+    ? windows.filter(window => window.windowId === options.targetWindowId)
+    : windows
+  const compatibility = checkCatalogTrialCompatibility(item, listWindowCliApps(), candidateWindows)
+  if (!compatibility.ok || !compatibility.window) {
+    return {
+      status: 'incompatible',
+      reasonCode: compatibility.reasonCode ?? (options.targetWindowId ? 'target-window-not-compatible' : 'incompatible'),
+    }
+  }
+  const target = compatibility.window
+  // 安装/更新本地条目进入隔离→影子状态；不直接置 ready
+  const installed = installCatalogItem(item, {})
+  if (!installed || installed.state === 'revoked') {
+    return { status: 'incompatible', reasonCode: 'install-unavailable' }
+  }
+  let context: TrialWindowContext
+  try {
+    context = await invoke<TrialWindowContext>('island_capture_window', { windowId: target.windowId })
+  } catch {
+    return { status: 'incompatible', reasonCode: 'target-context-unavailable' }
+  }
+  const synthetic: DeclarativeSkill = {
+    id: `network:${item.publicId}:${item.revision}`,
+    version: item.revision,
+    appId: item.appId,
+    command: item.contract.operation,
+    args: {},
+    risk: 'read',
+    verifier: {
+      id: 'teacher-read-contract',
+      version: item.verifier?.version ?? DECLARATIVE_VERIFIER_VERSION,
+    },
+    keywords: [],
+    sourceLessonId: `network:${item.publicId}`,
+    createdAt: Date.now(),
+    stage: 'shadow',
+    runs: 0,
+    independentPass: 0,
+    independentFail: 0,
+    consecutivePass: 0,
+    origin: 'network',
+  }
+  let receipt = ''
+  let executed = false
+  try {
+    receipt = await invoke<string>('island_direct_window_cli_read', {
+      request: {
+        app: item.appId,
+        command: item.contract.operation,
+        args: {},
+        pid: context.processId,
+        windowId: Number(context.windowId),
+      },
+    })
+    executed = true
+  } catch {
+    executed = false
+  }
+  let status: CatalogTrialStatus = 'unknown'
+  let reasonCode: string | undefined
+  if (!executed) {
+    status = 'fail'
+    reasonCode = 'runner-error'
+  } else {
+    const verdict = verifyDeclarativeSkillReceipt(synthetic, receipt)
+    if (verdict.status === 'pass') {
+      status = 'pass'
+    } else {
+      status = verdict.status === 'fail' ? 'fail' : 'unknown'
+      reasonCode = verdict.reason ?? (status === 'fail' ? 'verifier-fail' : 'verifier-unknown')
+    }
+  }
+  const targetKey = targetKeyFor(item.appId, context.processName, context.className)
+  recordNetworkOutcome(
+    item.capabilityType,
+    synthetic.id,
+    status === 'pass',
+    targetKey,
+    Date.now(),
+    status === 'pass' ? undefined : `trial-${reasonCode ?? status}`,
+  )
+  const digestSeed = `${options.offerPublicId ?? ''}|${item.publicId}:${item.revision}|${status}|${receipt.slice(0, 160)}`
+  return {
+    status,
+    ...(reasonCode ? { reasonCode } : {}),
+    targetKey,
+    receiptDigest: `rcpt-${fnv1a(digestSeed)}`,
+  }
+}
+
+/** 纯经验提议（无目录条目可试用）的本地手工确认回执摘要。 */
+export function manualReceiptDigest(requestPublicId: string, offerPublicId: string): string {
+  return `rcpt-manual-${fnv1a(`${requestPublicId}|${offerPublicId}`)}`
 }

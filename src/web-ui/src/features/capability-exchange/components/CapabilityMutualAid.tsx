@@ -18,6 +18,9 @@ import { CapExchangeApi } from '@/infrastructure/api/service-api/CapExchangeApi'
 import {
   exportLocalSkillContribution,
   installFromCatalog,
+  manualReceiptDigest,
+  trialCatalogItem,
+  type CatalogTrialResult,
 } from '@/features/capability-exchange/adapters/cuaDeclarative'
 import {
   buildPrivateUsageReport,
@@ -38,6 +41,7 @@ import type {
   CatalogItem,
   HelpOfferItem,
   HelpRequestItem,
+  HelpResolutionItem,
   MyImpact,
   MyProfile,
   NetworkCapability,
@@ -63,6 +67,9 @@ export const CapabilityMutualAid: React.FC = () => {
   const [catalog, setCatalog] = useState<CatalogItem[]>([])
   const [requests, setRequests] = useState<HelpRequestItem[]>([])
   const [offers, setOffers] = useState<Record<string, HelpOfferItem[]>>({})
+  const [myRequestIds, setMyRequestIds] = useState<string[]>([])
+  const [resolutions, setResolutions] = useState<Record<string, HelpResolutionItem>>({})
+  const [trials, setTrials] = useState<Record<string, { running?: boolean; result?: CatalogTrialResult }>>({})
   const [displayName, setDisplayName] = useState('')
   const [visibility, setVisibility] = useState<'anonymous' | 'pseudonym'>('pseudonym')
   const [requestFamily, setRequestFamily] = useState('')
@@ -102,10 +109,12 @@ export const CapabilityMutualAid: React.FC = () => {
         setCatalog(catalogResp.items)
         const [requestResp, mineResp] = await Promise.all([
           CapExchangeApi.listRequests({ limit: 50 }),
-          CapExchangeApi.listMyRequests(50).catch(() => ({ items: [] as HelpRequestItem[] })),
+          CapExchangeApi.listMyRequests(50).catch(() => null),
         ])
+        const mineItems = mineResp?.items ?? []
+        if (mineResp) setMyRequestIds(mineItems.map(item => item.publicId))
         // 首期只展示免费互助：合并公开求助板与自己的求助，过滤历史悬赏/交易类求助
-        const merged: HelpRequestItem[] = [...mineResp.items]
+        const merged: HelpRequestItem[] = [...mineItems]
         for (const item of requestResp.items) {
           if (!merged.some(existing => existing.publicId === item.publicId)) merged.push(item)
         }
@@ -170,6 +179,7 @@ export const CapabilityMutualAid: React.FC = () => {
       })
       // 立即在本地列表展示新建免费求助
       setRequests(prev => [created.request, ...prev.filter(item => item.publicId !== created.request.publicId)])
+      setMyRequestIds(prev => (prev.includes(created.request.publicId) ? prev : [...prev, created.request.publicId]))
       setRequestFamily('')
       setFlash(t('capabilityMutualAid.common.done'))
       await refreshRemote()
@@ -185,6 +195,10 @@ export const CapabilityMutualAid: React.FC = () => {
     try {
       const detail = await CapExchangeApi.getRequest(requestPublicId)
       setOffers(prev => ({ ...prev, [requestPublicId]: detail.offers }))
+      const resolution = detail.resolution
+      if (resolution) {
+        setResolutions(prev => ({ ...prev, [requestPublicId]: resolution }))
+      }
     } catch (err) {
       setError(errorText(err))
     }
@@ -212,6 +226,79 @@ export const CapabilityMutualAid: React.FC = () => {
       setBusy(false)
     }
   }, [offerSummary, offerSkill, loadOffers, refreshRemote, t])
+
+  /** H1 隔离试用：只对提议引用的公开只读条目试用一次，结果进入本地观察机制，绝不直接置 ready。 */
+  const runTrial = useCallback(async (offer: HelpOfferItem) => {
+    const skillPublicId = offer.skillPublicId
+    if (!skillPublicId) return
+    setBusy(true)
+    setFlash('')
+    setError('')
+    setTrials(prev => ({ ...prev, [offer.publicId]: { running: true } }))
+    try {
+      const detail = await CapExchangeApi.getItem(skillPublicId)
+      const result = await trialCatalogItem(detail.item, { offerPublicId: offer.publicId })
+      setTrials(prev => ({ ...prev, [offer.publicId]: { result } }))
+      refreshLocal()
+    } catch (err) {
+      setTrials(prev => ({
+        ...prev,
+        [offer.publicId]: { result: { status: 'fail', reasonCode: 'catalog-item-unavailable' } },
+      }))
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }, [refreshLocal])
+
+  /** H1 求助者本人确认最终有效提议：仅在隔离试用通过或纯经验提议手工确认后调用。 */
+  const resolveHelp = useCallback(async (request: HelpRequestItem, offer: HelpOfferItem, receiptDigest: string) => {
+    setBusy(true)
+    setFlash('')
+    setError('')
+    try {
+      const resp = await CapExchangeApi.resolveRequest(request.publicId, {
+        offerPublicId: offer.publicId,
+        receiptDigest,
+        trialResult: 'pass',
+      })
+      setResolutions(prev => ({ ...prev, [request.publicId]: resp.resolution }))
+      setTrials(prev => {
+        const next = { ...prev }
+        delete next[offer.publicId]
+        return next
+      })
+      setFlash(t('capabilityMutualAid.requests.resolveDone'))
+      await loadOffers(request.publicId)
+      await refreshRemote()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }, [loadOffers, refreshRemote, t])
+
+  const dismissTrial = useCallback((offerPublicId: string) => {
+    setTrials(prev => {
+      const next = { ...prev }
+      delete next[offerPublicId]
+      return next
+    })
+  }, [])
+
+  const thankOffer = useCallback(async (offerPublicId: string) => {
+    setBusy(true)
+    setFlash('')
+    setError('')
+    try {
+      await CapExchangeApi.sendThanks('offer', offerPublicId)
+      setFlash(t('capabilityMutualAid.requests.thanked'))
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }, [t])
 
   const installItem = useCallback((item: CatalogItem) => {
     const installed = installFromCatalog(item, { localTrigger: triggerText })
@@ -260,7 +347,10 @@ export const CapabilityMutualAid: React.FC = () => {
     }
   }, [t])
 
-  const statusLabel = useCallback((status: string) => {
+  const statusLabel = useCallback((status: string, closeReason?: string | null) => {
+    if (status === 'closed' && closeReason === 'resolved') {
+      return t('capabilityMutualAid.requests.statusResolved')
+    }
     switch (status) {
       case 'open':
         return t('capabilityMutualAid.requests.statusOpen')
@@ -272,6 +362,21 @@ export const CapabilityMutualAid: React.FC = () => {
         return t('capabilityMutualAid.requests.statusExpired')
       default:
         return status
+    }
+  }, [t])
+
+  const trialResultText = useCallback((result: CatalogTrialResult) => {
+    switch (result.status) {
+      case 'pass':
+        return t('capabilityMutualAid.requests.trialPass')
+      case 'fail':
+        return t('capabilityMutualAid.requests.trialFail')
+      case 'incompatible':
+        return t('capabilityMutualAid.requests.trialIncompatible')
+      case 'blocked':
+        return t('capabilityMutualAid.requests.trialBlocked')
+      default:
+        return t('capabilityMutualAid.requests.trialUnknown')
     }
   }, [t])
 
@@ -381,39 +486,128 @@ export const CapabilityMutualAid: React.FC = () => {
           </ConfigPageRow>
           <div className="ai00-x-capability-mutual-aid__list">
             {requests.length === 0 && <span>{t('capabilityMutualAid.requests.empty')}</span>}
-            {requests.map(request => (
-              <div key={request.publicId} className="ai00-x-capability-mutual-aid__card">
-                <div className="ai00-x-capability-mutual-aid__row">
-                  <strong>{request.familyId}</strong>
-                  <span>{statusLabel(request.status)}</span>
-                </div>
-                <div className="ai00-x-capability-mutual-aid__row">
-                  <span>
-                    {request.compatibility || '—'} · {request.descriptionCode}
-                  </span>
-                  <Button size="small" variant="secondary" onClick={() => void loadOffers(request.publicId)}>{t('capabilityMutualAid.requests.offers')}</Button>
-                </div>
-                {offers[request.publicId] && (
-                  <div className="ai00-x-capability-mutual-aid__offers">
-                    {offers[request.publicId].map(offer => (
-                      <span key={offer.publicId}>
-                        {offer.summaryCode} · {offer.status}{offer.skillPublicId ? ` · ${offer.skillPublicId}` : ''}
-                      </span>
-                    ))}
+            {requests.map(request => {
+              const isOwner = myRequestIds.includes(request.publicId)
+              const isResolved = request.status === 'closed' && request.closeReason === 'resolved'
+              const canAct = request.status === 'open' || request.status === 'answered'
+              const requestOffers = offers[request.publicId]
+              const resolution = resolutions[request.publicId]
+              return (
+                <div key={request.publicId} className="ai00-x-capability-mutual-aid__card">
+                  <div className="ai00-x-capability-mutual-aid__row">
+                    <strong>{request.familyId}</strong>
+                    <span>
+                      {statusLabel(request.status, request.closeReason)}
+                      {isResolved && request.resolvedAt ? ` · ${request.resolvedAt}` : ''}
+                    </span>
                   </div>
-                )}
-                <div className="ai00-x-capability-mutual-aid__row">
-                  <Input
-                    value={offerSkill[request.publicId] ?? ''}
-                    onChange={event => setOfferSkill(prev => ({ ...prev, [request.publicId]: event.target.value }))}
-                    placeholder={t('capabilityMutualAid.requests.offerSkillPlaceholder')}
-                    aria-label={t('capabilityMutualAid.requests.offerSkill')}
-                  />
-                  <Input value={offerSummary[request.publicId] ?? ''} onChange={event => setOfferSummary(prev => ({ ...prev, [request.publicId]: event.target.value }))} placeholder={t('capabilityMutualAid.requests.offerSummaryPlaceholder')} aria-label={t('capabilityMutualAid.requests.offerSummary')} />
-                  <Button size="small" onClick={() => void submitOffer(request.publicId)} disabled={busy}>{t('capabilityMutualAid.requests.submit')}</Button>
+                  <div className="ai00-x-capability-mutual-aid__row">
+                    <span>
+                      {request.compatibility || '—'} · {request.descriptionCode}
+                      {isOwner ? ` · ${t('capabilityMutualAid.requests.ownerTag')}` : ''}
+                    </span>
+                    <Button size="small" variant="secondary" onClick={() => void loadOffers(request.publicId)}>{t('capabilityMutualAid.requests.offers')}</Button>
+                  </div>
+                  {isOwner && canAct && (
+                    <span className="ai00-x-capability-mutual-aid__hint">{t('capabilityMutualAid.requests.ownerHint')}</span>
+                  )}
+                  {requestOffers && requestOffers.length > 0 && (
+                    <div className="ai00-x-capability-mutual-aid__offers">
+                      {requestOffers.map(offer => {
+                        const trial = trials[offer.publicId]
+                        const trialResult = trial?.result
+                        const offerActive = offer.status !== 'withdrawn' && offer.status !== 'declined'
+                        const skillPublicId = offer.skillPublicId
+                        let offerAction: React.ReactNode = null
+                        if (isOwner && canAct && offerActive) {
+                          offerAction = skillPublicId ? (
+                            <Button
+                              size="small"
+                              variant="secondary"
+                              disabled={busy || trial?.running}
+                              onClick={() => void runTrial(offer)}
+                            >
+                              {trial?.running ? t('capabilityMutualAid.requests.trialRunning') : t('capabilityMutualAid.requests.trial')}
+                            </Button>
+                          ) : (
+                            <Button
+                              size="small"
+                              disabled={busy}
+                              onClick={() => void resolveHelp(request, offer, manualReceiptDigest(request.publicId, offer.publicId))}
+                            >
+                              {t('capabilityMutualAid.requests.confirmManual')}
+                            </Button>
+                          )
+                        } else if (!isOwner && offerActive) {
+                          offerAction = (
+                            <Button size="small" variant="secondary" disabled={busy} onClick={() => void thankOffer(offer.publicId)}>
+                              {t('capabilityMutualAid.requests.thanks')}
+                            </Button>
+                          )
+                        }
+                        let trialAction: React.ReactNode = null
+                        if (trialResult && isOwner && canAct) {
+                          trialAction = trialResult.status === 'pass' ? (
+                            <span className="ai00-x-capability-mutual-aid__inline">
+                              <Button
+                                size="small"
+                                disabled={busy}
+                                onClick={() => void resolveHelp(request, offer, trialResult.receiptDigest ?? manualReceiptDigest(request.publicId, offer.publicId))}
+                              >
+                                {t('capabilityMutualAid.requests.confirmSolved')}
+                              </Button>
+                              <Button size="small" variant="secondary" disabled={busy} onClick={() => dismissTrial(offer.publicId)}>
+                                {t('capabilityMutualAid.requests.notSolved')}
+                              </Button>
+                            </span>
+                          ) : (
+                            <Button size="small" variant="secondary" disabled={busy} onClick={() => void runTrial(offer)}>
+                              {t('capabilityMutualAid.requests.trialAgain')}
+                            </Button>
+                          )
+                        }
+                        return (
+                          <div key={offer.publicId} className="ai00-x-capability-mutual-aid__offer">
+                            <div className="ai00-x-capability-mutual-aid__row">
+                              <span>
+                                {offer.summaryCode} · {offer.status}{skillPublicId ? ` · ${skillPublicId}` : ''}
+                              </span>
+                              <span className="ai00-x-capability-mutual-aid__inline">{offerAction}</span>
+                            </div>
+                            {trialResult && (
+                              <div className="ai00-x-capability-mutual-aid__row">
+                                <span>
+                                  {trialResultText(trialResult)}
+                                  {trialResult.reasonCode ? ` (${trialResult.reasonCode})` : ''}
+                                </span>
+                                {trialAction}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                  {isResolved && resolution && (
+                    <span className="ai00-x-capability-mutual-aid__hint">
+                      {t('capabilityMutualAid.requests.resolution')}: {resolution.offerPublicId} · {resolution.receiptDigest}
+                    </span>
+                  )}
+                  {!isOwner && canAct && (
+                    <div className="ai00-x-capability-mutual-aid__row">
+                      <Input
+                        value={offerSkill[request.publicId] ?? ''}
+                        onChange={event => setOfferSkill(prev => ({ ...prev, [request.publicId]: event.target.value }))}
+                        placeholder={t('capabilityMutualAid.requests.offerSkillPlaceholder')}
+                        aria-label={t('capabilityMutualAid.requests.offerSkill')}
+                      />
+                      <Input value={offerSummary[request.publicId] ?? ''} onChange={event => setOfferSummary(prev => ({ ...prev, [request.publicId]: event.target.value }))} placeholder={t('capabilityMutualAid.requests.offerSummaryPlaceholder')} aria-label={t('capabilityMutualAid.requests.offerSummary')} />
+                      <Button size="small" onClick={() => void submitOffer(request.publicId)} disabled={busy}>{t('capabilityMutualAid.requests.submit')}</Button>
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </ConfigPageSection>
 

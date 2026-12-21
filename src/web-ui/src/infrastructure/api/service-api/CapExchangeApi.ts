@@ -17,6 +17,7 @@ import type {
   ContributionKind,
   HelpOfferItem,
   HelpRequestItem,
+  HelpResolutionItem,
   MarketDispute,
   MarketLedger,
   MarketMandate,
@@ -144,7 +145,7 @@ export const CapExchangeApi = {
   },
 
   getRequest(publicId: string) {
-    return getJson<{ request: HelpRequestItem; offers: HelpOfferItem[] }>(
+    return getJson<{ request: HelpRequestItem; offers: HelpOfferItem[]; resolution: HelpResolutionItem | null }>(
       `/requests/${encodeURIComponent(publicId)}`,
       true,
     )
@@ -210,6 +211,22 @@ export const CapExchangeApi = {
       'POST',
       body,
       body.idempotencyKey,
+    )
+  },
+
+  /** 求助者本人确认最终有效提议（H1：仅记录解决与回执摘要，不发荣誉点） */
+  resolveRequest(
+    requestPublicId: string,
+    body: { offerPublicId: string; receiptDigest: string; trialResult?: 'pass' },
+  ) {
+    return sendJson<{ resolution: HelpResolutionItem; created: boolean }>(
+      `/requests/${encodeURIComponent(requestPublicId)}/resolve`,
+      'POST',
+      {
+        offerPublicId: body.offerPublicId,
+        receiptDigest: body.receiptDigest,
+        trialResult: body.trialResult ?? 'pass',
+      },
     )
   },
 

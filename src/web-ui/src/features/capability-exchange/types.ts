@@ -61,6 +61,21 @@ export interface HelpRequestItem {
   fundingMode?: 'free' | 'simulated' | 'live'
   acceptance?: unknown
   visibility?: 'public' | 'private'
+  closeReason?: string | null
+  resolvedAt?: string | null
+}
+
+export interface HelpResolutionItem {
+  id: number
+  requestPublicId: string
+  offerPublicId: string
+  capabilityType: CapabilityType
+  familyId: string
+  catalogItemPublicId: string | null
+  catalogRevision: number | null
+  trialResult: string
+  receiptDigest: string
+  createdAt: string
 }
 
 export interface HelpOfferItem {
