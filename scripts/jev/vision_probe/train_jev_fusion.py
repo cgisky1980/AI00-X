@@ -146,7 +146,9 @@ def main() -> None:
     parser.add_argument("--data-json", type=Path, required=True)
     parser.add_argument("--crops", type=Path, required=True)
     parser.add_argument("--textsim", type=Path, required=True)
-    parser.add_argument("--text-cache", type=Path, default=None)
+    parser.add_argument("--text-cache", type=Path, default=None, help="SigLIP 文本向量缓存（语义记忆检索）")
+    parser.add_argument("--rwkv-textemb", type=Path, default=None, help="RWKV 文本 prompt hidden 缓存（语义记忆检索）")
+    parser.add_argument("--rwkv-text-key", choices=("emb_quoted", "emb_full"), default="emb_quoted")
     parser.add_argument("--ocr-scores", type=Path, default=None)
     parser.add_argument("--feats", type=Path, default=None, help="可选：feats npz（h, cand_vis），RWKV hidden 消融")
     parser.add_argument("--h-dim", type=int, default=16)
@@ -190,19 +192,27 @@ def main() -> None:
             row_cluster[i] = info.get("cluster", 0)
 
     # 文本向量：目标名 / 指令（可选，用于语义记忆检索）
+    def build_text_space(emb: np.ndarray):
+        q_norm = norm_l2(emb[:N].astype(np.float32))
+        agg: dict[str, list[np.ndarray]] = {}
+        for i in np.nonzero(split == "train")[0]:
+            agg.setdefault(names[i], []).append(q_norm[i])
+        name_vec: dict[str, np.ndarray] = {}
+        for k, vs in agg.items():
+            v = np.mean(np.stack(vs), axis=0)
+            name_vec[k] = v / max(float(np.linalg.norm(v)), 1e-6)
+        return q_norm, name_vec
+
     text_q_norm = None
     name_text_vec: dict[str, np.ndarray] = {}
     if args.text_cache:
         tc = np.load(args.text_cache)
-        eq = tc["emb_quoted"][:N].astype(np.float32)
-        text_q_norm = norm_l2(eq)
-        # 每个名称的文本向量（train 行平均后归一化）
-        agg: dict[str, list[np.ndarray]] = {}
-        for i in np.nonzero(split == "train")[0]:
-            agg.setdefault(names[i], []).append(text_q_norm[i])
-        for k, vs in agg.items():
-            v = np.mean(np.stack(vs), axis=0)
-            name_text_vec[k] = v / max(float(np.linalg.norm(v)), 1e-6)
+        text_q_norm, name_text_vec = build_text_space(tc["emb_quoted"])
+    rwkv_q_norm = None
+    rwkv_name_vec: dict[str, np.ndarray] = {}
+    if args.rwkv_textemb:
+        rc = np.load(args.rwkv_textemb)
+        rwkv_q_norm, rwkv_name_vec = build_text_space(rc[args.rwkv_text_key])
 
     ocr_score = None
     if args.ocr_scores:
@@ -235,13 +245,20 @@ def main() -> None:
     top3_all = np.zeros((N, 8), np.float32)
     seen_all = np.zeros(N, bool)
     sem_all = np.zeros((N, 8), np.float32)
+    rsem_all = np.zeros((N, 8), np.float32)
     n_ex_all = np.zeros(N, np.float32)
+
+    def sem_for(idx_list, bank, q_norm, nvec):
+        if q_norm is None:
+            return np.zeros((len(idx_list), 8), np.float32)
+        return semantic_memory_scores_for(idx_list, bank, nvec, q_norm, crops_norm, names, args.sem_topk)
 
     full_bank = build_bank(crops_norm, names, target, train_idx)
     mem, top3, seen = memory_scores_for(val_idx, full_bank, crops_norm, target, names)
-    sem = (semantic_memory_scores_for(val_idx, full_bank, name_text_vec, text_q_norm, crops_norm, names, args.sem_topk)
-           if text_q_norm is not None else np.zeros_like(mem))
-    mem_all[val_idx], top3_all[val_idx], seen_all[val_idx], sem_all[val_idx] = mem, top3, seen, sem
+    sem = sem_for(val_idx, full_bank, text_q_norm, name_text_vec)
+    rsem = sem_for(val_idx, full_bank, rwkv_q_norm, rwkv_name_vec)
+    mem_all[val_idx], top3_all[val_idx], seen_all[val_idx] = mem, top3, seen
+    sem_all[val_idx], rsem_all[val_idx] = sem, rsem
     for i in val_idx:
         n_ex_all[i] = len(full_bank.get(names[i], ()))
 
@@ -250,17 +267,19 @@ def main() -> None:
             rows_c = np.array([i for i in train_idx if row_cluster[i] == c])
             bank_c = build_bank(crops_norm, names, target, [i for i in train_idx if row_cluster[i] != c])
             mem, top3, seen = memory_scores_for(rows_c, bank_c, crops_norm, target, names)
-            sem = (semantic_memory_scores_for(rows_c, bank_c, name_text_vec, text_q_norm, crops_norm, names, args.sem_topk)
-                   if text_q_norm is not None else np.zeros_like(mem))
-            mem_all[rows_c], top3_all[rows_c], seen_all[rows_c], sem_all[rows_c] = mem, top3, seen, sem
+            sem = sem_for(rows_c, bank_c, text_q_norm, name_text_vec)
+            rsem = sem_for(rows_c, bank_c, rwkv_q_norm, rwkv_name_vec)
+            mem_all[rows_c], top3_all[rows_c], seen_all[rows_c] = mem, top3, seen
+            sem_all[rows_c], rsem_all[rows_c] = sem, rsem
             for i in rows_c:
                 n_ex_all[i] = len(bank_c.get(names[i], ()))
     else:
         # 无聚类文件：train 用全部 train 记忆（不推荐，仅兼容）
         mem, top3, seen = memory_scores_for(train_idx, full_bank, crops_norm, target, names)
-        sem = (semantic_memory_scores_for(train_idx, full_bank, name_text_vec, text_q_norm, crops_norm, names, args.sem_topk)
-               if text_q_norm is not None else np.zeros_like(mem))
-        mem_all[train_idx], top3_all[train_idx], seen_all[train_idx], sem_all[train_idx] = mem, top3, seen, sem
+        sem = sem_for(train_idx, full_bank, text_q_norm, name_text_vec)
+        rsem = sem_for(train_idx, full_bank, rwkv_q_norm, rwkv_name_vec)
+        mem_all[train_idx], top3_all[train_idx], seen_all[train_idx] = mem, top3, seen
+        sem_all[train_idx], rsem_all[train_idx] = sem, rsem
         for i in train_idx:
             n_ex_all[i] = len(full_bank.get(names[i], ()))
 
@@ -274,6 +293,7 @@ def main() -> None:
     mem_rel = rel(mem_all)
     mem_z = mem_rel / rstd(mem_all)
     sem_rel = rel(sem_all)
+    rsem_rel = rel(rsem_all)
     tsq_rel = rel(sim_q)
     tsf_rel = rel(sim_f)
     if ocr_score is not None:
@@ -292,6 +312,7 @@ def main() -> None:
         mem_all.max(axis=1, keepdims=True), mem_all.mean(axis=1, keepdims=True), mem_all.std(axis=1, keepdims=True),
         np.log1p(n_ex_all)[:, None],
         sem_all.max(axis=1, keepdims=True), sem_all.std(axis=1, keepdims=True),
+        rsem_all.max(axis=1, keepdims=True), rsem_all.std(axis=1, keepdims=True),
         sim_q.max(axis=1, keepdims=True), sim_q.std(axis=1, keepdims=True),
         ocr_max, ocr_std,
     ], axis=1)
@@ -299,7 +320,7 @@ def main() -> None:
     row_tiled = np.repeat(row_feats[:, None, :], 8, axis=1)
     cand_feats = np.concatenate([
         mem_all[:, :, None], top3_all[:, :, None], mem_rel[:, :, None], mem_z[:, :, None],
-        sem_all[:, :, None], sem_rel[:, :, None],
+        sem_all[:, :, None], sem_rel[:, :, None], rsem_all[:, :, None], rsem_rel[:, :, None],
         sim_q[:, :, None], tsq_rel[:, :, None], sim_f[:, :, None], tsf_rel[:, :, None],
         ocr_score[:, :, None] if ocr_score is not None else np.zeros((N, 8, 1), np.float32),
         ocr_rel[:, :, None], ocr_hit[:, :, None],
@@ -309,14 +330,16 @@ def main() -> None:
     d_in = X.shape[2]
     feat_names = [
         "seen", "mem_row_max", "mem_row_mean", "mem_row_std", "log_n_ex",
-        "sem_row_max", "sem_row_std", "tsq_row_max", "tsq_row_std", "ocr_row_max", "ocr_row_std",
-        "mem", "mem_top3", "mem_rel", "mem_z", "sem", "sem_rel",
+        "sem_row_max", "sem_row_std", "rsem_row_max", "rsem_row_std",
+        "tsq_row_max", "tsq_row_std", "ocr_row_max", "ocr_row_std",
+        "mem", "mem_top3", "mem_rel", "mem_z", "sem", "sem_rel", "rsem", "rsem_rel",
         "tsq", "tsq_rel", "tsf", "tsf_rel", "ocr", "ocr_rel", "ocr_hit",
         "cx", "cy", "w", "h", "area",
     ]
     assert d_in == len(feat_names), (d_in, len(feat_names))
     print(f"rows={N} fit={len(fit_idx)} dev={len(dev_idx)} val={len(val_idx)} d_in={d_in} "
-          f"ocr={'yes' if ocr_score is not None else 'no'} text_cache={'yes' if text_q_norm is not None else 'no'}",
+          f"ocr={'yes' if ocr_score is not None else 'no'} text_cache={'yes' if text_q_norm is not None else 'no'} "
+          f"rwkv_sem={'yes' if rwkv_q_norm is not None else 'no'}",
           flush=True)
 
     # 标准化（只在 fit 上统计）
@@ -416,6 +439,7 @@ def main() -> None:
         "val_seen": int(seen_val.sum()), "val_unseen": int((~seen_val).sum()),
         "feature_names": feat_names,
         "features": {"ocr": ocr_score is not None, "text_cache": text_q_norm is not None,
+                     "rwkv_semantic": rwkv_q_norm is not None, "rwkv_text_key": args.rwkv_text_key,
                      "rwkv_h": h_t is not None, "cand_vis": cv_t is not None},
         "fusion": {
             "all": metrics_of(val_logits, np.ones(len(val_idx), bool)),
@@ -456,6 +480,10 @@ def main() -> None:
                      ("semantic_memory_fallback", np.where(seen_val[:, None], mem_all[val_idx], sem_all[val_idx]))]:
         for mn, mm in masks.items():
             baselines[key][mn] = base_metrics(arr, mm)
+    if rwkv_q_norm is not None:
+        for key, arr in [("rwkv_semantic_fallback", np.where(seen_val[:, None], mem_all[val_idx], rsem_all[val_idx])),
+                         ("rwkv_sem_only", rsem_all[val_idx])]:
+            baselines[key] = {mn: base_metrics(arr, mm) for mn, mm in masks.items()}
     if ocr_score is not None:
         baselines["ocr_only"] = {mn: base_metrics(ocr_score[val_idx], mm) for mn, mm in masks.items()}
     results["baselines"] = baselines
