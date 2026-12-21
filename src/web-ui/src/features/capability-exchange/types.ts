@@ -56,6 +56,10 @@ export interface HelpRequestItem {
   expiresAt: string
   createdAt: string
   updatedAt: string
+  kind?: 'free' | 'single' | 'group'
+  targetAmount?: number
+  fundingMode?: 'free' | 'simulated'
+  acceptance?: unknown
 }
 
 export interface HelpOfferItem {
@@ -91,6 +95,7 @@ export interface AgentCard {
 }
 
 export interface MyProfile {
+  memberId?: number
   publicId: string
   displayName: string
   visibility: 'anonymous' | 'pseudonym'
@@ -188,4 +193,146 @@ export interface CapNetworkSyncState {
   revocationCursor: number
   lastRevocationSyncAt: number | null
   lastCatalogSyncAt: number | null
+}
+
+// ===== N1 模拟市场（不可消费测试值，与真实积分零互通） =====
+
+export interface MarketMandate {
+  id: number
+  agentPublicId: string
+  maxPerOrder: number
+  maxDaily: number
+  maxMonthly: number
+  maxParallel: number
+  allowGroupBuy: boolean
+  version: number
+  status: 'active' | 'revoked'
+  validUntil: string
+  scope: unknown
+  createdAt: string
+  revokedAt: string | null
+}
+
+export interface MarketPledge {
+  id: number
+  memberId: number
+  agentPublicId: string
+  amount: number
+  status: 'frozen' | 'released' | 'captured' | string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MarketDelivery {
+  revision: number
+  artifactDigest: string
+  verifierVersion: string | null
+  testSuite: string
+  submittedByMemberId: number
+  contract: unknown
+  createdAt: string
+}
+
+export interface MarketReview {
+  deliveryRevision: number
+  reviewerMemberId: number
+  result: 'pass' | 'fail' | 'unknown' | string
+  failureCode: string | null
+  evidenceDigest: string
+  verifierVersion: string | null
+  createdAt: string
+}
+
+export interface MarketEvent {
+  eventType: string
+  actorMemberId: number | null
+  actorRole: string
+  orderRevision: number
+  payload: unknown
+  createdAt: string
+}
+
+export interface MarketDispute {
+  publicId: string
+  openedByMemberId: number | null
+  reasonCode: string
+  evidence: unknown
+  status: 'open' | 'resolved' | 'expired' | string
+  resolutionCode: 'settle' | 'release' | null
+  resolvedBy: number | null
+  appealOfId: number | null
+  dueAt: string
+  createdAt: string
+  resolvedAt: string | null
+}
+
+export interface MarketOrder {
+  publicId: string
+  capabilityType: CapabilityType
+  familyId: string
+  targetSkillPublicId: string | null
+  buyerMemberId: number
+  sellerMemberId: number
+  kind: 'single' | 'group'
+  fundingMode: 'simulated' | 'live'
+  status: 'locked' | 'review' | 'repair' | 'pending' | 'disputed' | 'settled' | 'released' | string
+  totalAmount: number
+  feeAmount: number
+  sellerNet: number
+  feeRateBps: number
+  feeRuleVersion: string
+  acceptance: unknown
+  license: unknown
+  deadlineAt: string
+  deliverBy: string
+  reviewDueAt: string | null
+  observationDueAt: string | null
+  disputeDueAt: string | null
+  expiresAt: string
+  createdAt: string
+  lockedAt: string | null
+  settledAt: string | null
+  releasedAt: string | null
+}
+
+export interface MarketOrderDetail {
+  order: MarketOrder
+  pledges: MarketPledge[]
+  deliveries: MarketDelivery[]
+  reviews: MarketReview[]
+  events: MarketEvent[]
+  disputes: MarketDispute[]
+}
+
+export interface OrderPreview {
+  kind: string
+  fundingMode: string
+  targetAmount: number
+  totalAmount: number
+  feeRuleVersion: string
+  feeRateBps: number
+  feeAmount: number
+  sellerNet: number
+  funderCount: number
+  requiredPassCount: number
+  meetsTarget: boolean
+  fundable: boolean
+}
+
+export interface MarketSimLedgerEntry {
+  id: number
+  direction: 'in' | 'out' | string
+  amount: number
+  sourceType: string
+  balanceAfter: number
+  remarkCode: string | null
+  createdAt: string
+}
+
+export interface MarketLedger {
+  mode: 'simulated'
+  simBalance: number
+  frozenAmount: number
+  entries: MarketSimLedgerEntry[]
+  orders: MarketOrder[]
 }

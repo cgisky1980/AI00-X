@@ -42,4 +42,23 @@
     background-color: var(--color-bg-secondary);
     font-size: var(--font-size-xs, 12px);
   }
+
+  &__inline {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spacing-2, 8px);
+    font-size: var(--font-size-sm, 13px);
+  }
+
+  &__json {
+    margin: 0;
+    padding: var(--spacing-2, 8px);
+    max-height: 240px;
+    overflow: auto;
+    border-radius: var(--radius-sm, 6px);
+    background-color: var(--color-bg-secondary);
+    font-family: var(--font-family-mono);
+    font-size: var(--font-size-xs, 12px);
+    font-variant-numeric: tabular-nums;
+  }
 }

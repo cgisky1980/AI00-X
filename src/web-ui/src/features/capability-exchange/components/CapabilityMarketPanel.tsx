@@ -1,0 +1,374 @@
+/**
+ * N1 模拟市场面板（不可消费测试值）：授权、模拟余额、订单详情、交付/验收/争议/申诉、凭证。
+ * 所有状态迁移与计价由服务端计算，客户端只做展示与发起请求。
+ */
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Alert, Button, Input, Switch } from '@/component-library'
+import {
+  ConfigPageRow,
+  ConfigPageSection,
+} from '@/infrastructure/config/components/common'
+import { CapExchangeApi } from '@/infrastructure/api/service-api/CapExchangeApi'
+import { marketKey, simEvidenceDigest } from '@/features/capability-exchange/store/capabilityMarket'
+import type {
+  CatalogItem,
+  MarketLedger,
+  MarketMandate,
+  MarketOrderDetail,
+  MyProfile,
+} from '@/features/capability-exchange/types'
+
+interface Props {
+  profile: MyProfile | null
+  catalog: CatalogItem[]
+  /** 父组件在求助/提议/锁单变化后自增，触发订单与账本刷新 */
+  refreshTick: number
+  onFlash: (message: string) => void
+  onError: (message: string) => void
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick, onFlash, onError }) => {
+  const { t } = useTranslation('settings')
+  const [ledger, setLedger] = useState<MarketLedger | null>(null)
+  const [mandates, setMandates] = useState<MarketMandate[]>([])
+  const [maxPerOrder, setMaxPerOrder] = useState('50')
+  const [allowGroupBuy, setAllowGroupBuy] = useState(false)
+  const [detail, setDetail] = useState<MarketOrderDetail | null>(null)
+  const [receipt, setReceipt] = useState<Record<string, unknown> | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+
+  const activeMandate = useMemo(
+    () => mandates.find(item => item.status === 'active') ?? null,
+    [mandates],
+  )
+
+  const reload = useCallback(async () => {
+    try {
+      const [mandateResp, ledgerResp] = await Promise.all([
+        CapExchangeApi.listMandates(),
+        CapExchangeApi.getMarketLedger(),
+      ])
+      setMandates(mandateResp.items)
+      setLedger(ledgerResp)
+    } catch (err) {
+      onError(errorText(err))
+    }
+  }, [onError])
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void reload()
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [reload, refreshTick])
+
+  useEffect(() => {
+    const active = mandates.find(item => item.status === 'active')
+    if (active) {
+      setMaxPerOrder(String(active.maxPerOrder))
+      setAllowGroupBuy(active.allowGroupBuy)
+    }
+  }, [mandates])
+
+  const saveMandate = useCallback(async () => {
+    const perOrder = Math.max(1, Math.floor(Number(maxPerOrder) || 0))
+    if (!Number.isFinite(perOrder) || perOrder <= 0) {
+      onError(t('capabilityMutualAid.market.invalidLimit'))
+      return
+    }
+    setBusy('mandate')
+    try {
+      await CapExchangeApi.putMandate(activeMandate?.id ?? 0, {
+        maxPerOrder: perOrder,
+        maxDaily: Math.max(perOrder * 2, 100),
+        maxMonthly: Math.max(perOrder * 10, 500),
+        maxParallel: 2,
+        allowGroupBuy,
+        validDays: 30,
+      })
+      onFlash(t('capabilityMutualAid.common.done'))
+      await reload()
+    } catch (err) {
+      onError(errorText(err))
+    } finally {
+      setBusy(null)
+    }
+  }, [activeMandate, maxPerOrder, allowGroupBuy, reload, onFlash, onError, t])
+
+  const revokeMandate = useCallback(async () => {
+    if (!activeMandate) return
+    setBusy('revoke-mandate')
+    try {
+      await CapExchangeApi.revokeMandate(activeMandate.id)
+      onFlash(t('capabilityMutualAid.common.done'))
+      await reload()
+    } catch (err) {
+      onError(errorText(err))
+    } finally {
+      setBusy(null)
+    }
+  }, [activeMandate, reload, onFlash, onError, t])
+
+  const openOrder = useCallback(async (publicId: string) => {
+    setBusy(`detail-${publicId}`)
+    setReceipt(null)
+    try {
+      const resp = await CapExchangeApi.getOrder(publicId)
+      setDetail(resp.order)
+    } catch (err) {
+      onError(errorText(err))
+    } finally {
+      setBusy(null)
+    }
+  }, [onError])
+
+  const me = profile?.memberId ?? -1
+
+  const submitDelivery = useCallback(async (current: MarketOrderDetail) => {
+    const targetPublicId = current.order.targetSkillPublicId
+    const target = catalog.find(item => item.publicId === targetPublicId)
+    if (!target) {
+      onError(t('capabilityMutualAid.market.targetMissing'))
+      return
+    }
+    setBusy('delivery')
+    try {
+      await CapExchangeApi.submitDelivery(current.order.publicId, {
+        contract: target.contract,
+        testSuite: target.testSuite,
+        verifierVersion: target.verifier?.version ?? undefined,
+        idempotencyKey: marketKey('delivery'),
+      })
+      onFlash(t('capabilityMutualAid.common.done'))
+      const resp = await CapExchangeApi.getOrder(current.order.publicId)
+      setDetail(resp.order)
+      await reload()
+    } catch (err) {
+      onError(errorText(err))
+    } finally {
+      setBusy(null)
+    }
+  }, [catalog, onError, onFlash, reload, t])
+
+  const recordReview = useCallback(async (
+    current: MarketOrderDetail,
+    result: 'pass' | 'fail' | 'unknown',
+  ) => {
+    const latest = current.deliveries[current.deliveries.length - 1]
+    if (!latest) {
+      onError(t('capabilityMutualAid.market.noDelivery'))
+      return
+    }
+    setBusy(`review-${result}`)
+    try {
+      await CapExchangeApi.recordReview(current.order.publicId, {
+        result,
+        deliveryRevision: latest.revision,
+        failureCode: result === 'fail' ? 'local-verifier-failed' : undefined,
+        evidenceDigest: simEvidenceDigest(`${current.order.publicId}:${latest.revision}:${result}`),
+        idempotencyKey: marketKey('review'),
+      })
+      onFlash(t('capabilityMutualAid.common.done'))
+      const resp = await CapExchangeApi.getOrder(current.order.publicId)
+      setDetail(resp.order)
+      await reload()
+    } catch (err) {
+      onError(errorText(err))
+    } finally {
+      setBusy(null)
+    }
+  }, [onError, onFlash, reload, t])
+
+  const openDispute = useCallback(async (current: MarketOrderDetail) => {
+    setBusy('dispute')
+    try {
+      await CapExchangeApi.openDispute(current.order.publicId, {
+        reasonCode: 'quality-mismatch',
+        evidenceDigest: simEvidenceDigest(`${current.order.publicId}:dispute:${Date.now()}`),
+        idempotencyKey: marketKey('dispute'),
+      })
+      onFlash(t('capabilityMutualAid.common.done'))
+      const resp = await CapExchangeApi.getOrder(current.order.publicId)
+      setDetail(resp.order)
+      await reload()
+    } catch (err) {
+      onError(errorText(err))
+    } finally {
+      setBusy(null)
+    }
+  }, [onError, onFlash, reload, t])
+
+  const loadReceipt = useCallback(async (publicId: string) => {
+    setBusy('receipt')
+    try {
+      const resp = await CapExchangeApi.getOrderReceipt(publicId)
+      setReceipt(resp)
+    } catch (err) {
+      onError(errorText(err))
+    } finally {
+      setBusy(null)
+    }
+  }, [onError])
+
+  const orders = ledger?.orders ?? []
+  const detailMe = detail ? {
+    isSeller: detail.order.sellerMemberId === me,
+    isFunder: detail.pledges.some(pledge => pledge.memberId === me),
+    isParticipant:
+      detail.order.buyerMemberId === me
+      || detail.order.sellerMemberId === me
+      || detail.pledges.some(pledge => pledge.memberId === me),
+  } : null
+
+  return (
+    <ConfigPageSection
+      title={t('capabilityMutualAid.market.title')}
+      description={t('capabilityMutualAid.market.description')}
+    >
+      <Alert type="warning" message={t('capabilityMutualAid.market.simNotice')} />
+
+      <ConfigPageRow label={t('capabilityMutualAid.market.simBalance')}>
+        <span>
+          {ledger ? `${ledger.simBalance}${t('capabilityMutualAid.market.pointsUnit')}` : '—'}
+          {' · '}
+          {t('capabilityMutualAid.market.frozenAmount')} {ledger?.frozenAmount ?? 0}
+        </span>
+      </ConfigPageRow>
+
+      <ConfigPageRow label={t('capabilityMutualAid.market.mandate')} multiline>
+        <div className="ai00-x-capability-mutual-aid__row">
+          <span>
+            {activeMandate
+              ? `${t('capabilityMutualAid.market.mandateActive')} · ${activeMandate.maxPerOrder}/${activeMandate.maxDaily}/${activeMandate.maxMonthly}/${activeMandate.maxParallel} · ${activeMandate.validUntil}`
+              : t('capabilityMutualAid.market.mandateNone')}
+          </span>
+        </div>
+        <div className="ai00-x-capability-mutual-aid__row">
+          <Input
+            value={maxPerOrder}
+            onChange={event => setMaxPerOrder(event.target.value)}
+            placeholder={t('capabilityMutualAid.market.perOrder')}
+            aria-label={t('capabilityMutualAid.market.perOrder')}
+          />
+          <label className="ai00-x-capability-mutual-aid__inline">
+            <Switch checked={allowGroupBuy} onChange={event => setAllowGroupBuy(event.currentTarget.checked)} aria-label={t('capabilityMutualAid.market.allowGroupBuy')} />
+            {t('capabilityMutualAid.market.allowGroupBuy')}
+          </label>
+          <Button size="small" onClick={() => void saveMandate()} disabled={busy !== null}>
+            {t('capabilityMutualAid.market.saveMandate')}
+          </Button>
+          {activeMandate && (
+            <Button size="small" variant="secondary" onClick={() => void revokeMandate()} disabled={busy !== null}>
+              {t('capabilityMutualAid.market.revokeMandate')}
+            </Button>
+          )}
+        </div>
+      </ConfigPageRow>
+
+      <div className="ai00-x-capability-mutual-aid__list">
+        {orders.length === 0 && <span>{t('capabilityMutualAid.market.noOrders')}</span>}
+        {orders.map(order => (
+          <div key={order.publicId} className="ai00-x-capability-mutual-aid__card">
+            <div className="ai00-x-capability-mutual-aid__row">
+              <strong>{order.publicId} · {order.familyId}</strong>
+              <span>{order.status}</span>
+            </div>
+            <div className="ai00-x-capability-mutual-aid__row">
+              <span>
+                {order.totalAmount}{t('capabilityMutualAid.market.pointsUnit')}
+                {' · '}{t('capabilityMutualAid.market.fee')} {order.feeAmount}
+                {' · '}{t('capabilityMutualAid.market.sellerNet')} {order.sellerNet}
+                {' · '}{order.kind === 'group' ? t('capabilityMutualAid.market.kindGroup') : t('capabilityMutualAid.market.kindSingle')}
+              </span>
+              <Button size="small" variant="secondary" onClick={() => void openOrder(order.publicId)} disabled={busy !== null}>
+                {t('capabilityMutualAid.market.detail')}
+              </Button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {detail && detailMe && (
+        <div className="ai00-x-capability-mutual-aid__card">
+          <div className="ai00-x-capability-mutual-aid__row">
+            <strong>{t('capabilityMutualAid.market.orderDetail')} · {detail.order.publicId}</strong>
+            <span>{detail.order.status}</span>
+          </div>
+          <div className="ai00-x-capability-mutual-aid__row">
+            <span>
+              {t('capabilityMutualAid.market.deliverBy')} {detail.order.deliverBy}
+              {detail.order.reviewDueAt ? ` · ${t('capabilityMutualAid.market.reviewDueAt')} ${detail.order.reviewDueAt}` : ''}
+              {detail.order.observationDueAt ? ` · ${t('capabilityMutualAid.market.observationDueAt')} ${detail.order.observationDueAt}` : ''}
+            </span>
+          </div>
+          <div className="ai00-x-capability-mutual-aid__row">
+            <span>
+              {t('capabilityMutualAid.market.pledges')}:
+              {' '}{detail.pledges.map(pledge => `${pledge.memberId === me ? t('capabilityMutualAid.market.me') : pledge.memberId}:${pledge.amount}:${pledge.status}`).join(' / ') || '—'}
+            </span>
+          </div>
+          <div className="ai00-x-capability-mutual-aid__row">
+            <span>
+              {t('capabilityMutualAid.market.deliveries')}:
+              {' '}{detail.deliveries.map(delivery => `r${delivery.revision}:${delivery.artifactDigest.slice(0, 8)}`).join(' / ') || '—'}
+            </span>
+          </div>
+          <div className="ai00-x-capability-mutual-aid__row">
+            <span>
+              {t('capabilityMutualAid.market.reviews')}:
+              {' '}{detail.reviews.map(review => `r${review.deliveryRevision}:${review.result}`).join(' / ') || '—'}
+            </span>
+          </div>
+          {detail.disputes.length > 0 && (
+            <div className="ai00-x-capability-mutual-aid__row">
+              <span>
+                {t('capabilityMutualAid.market.disputes')}:
+                {' '}{detail.disputes.map(dispute => `${dispute.publicId}:${dispute.status}${dispute.resolutionCode ? `/${dispute.resolutionCode}` : ''}`).join(' / ')}
+              </span>
+            </div>
+          )}
+          <div className="ai00-x-capability-mutual-aid__row">
+            {detailMe.isSeller && (detail.order.status === 'locked' || detail.order.status === 'repair') && (
+              <Button size="small" onClick={() => void submitDelivery(detail)} disabled={busy !== null}>
+                {t('capabilityMutualAid.market.submitDelivery')}
+              </Button>
+            )}
+            {detailMe.isFunder && detail.order.status === 'review' && (
+              <>
+                <Button size="small" onClick={() => void recordReview(detail, 'pass')} disabled={busy !== null}>
+                  {t('capabilityMutualAid.market.reviewPass')}
+                </Button>
+                <Button size="small" variant="secondary" onClick={() => void recordReview(detail, 'fail')} disabled={busy !== null}>
+                  {t('capabilityMutualAid.market.reviewFail')}
+                </Button>
+                <Button size="small" variant="secondary" onClick={() => void recordReview(detail, 'unknown')} disabled={busy !== null}>
+                  {t('capabilityMutualAid.market.reviewUnknown')}
+                </Button>
+              </>
+            )}
+            {detailMe.isParticipant && ['review', 'pending', 'repair'].includes(detail.order.status) && (
+              <Button size="small" variant="secondary" onClick={() => void openDispute(detail)} disabled={busy !== null}>
+                {t('capabilityMutualAid.market.openDispute')}
+              </Button>
+            )}
+            <Button size="small" variant="secondary" onClick={() => void loadReceipt(detail.order.publicId)} disabled={busy !== null}>
+              {t('capabilityMutualAid.market.receipt')}
+            </Button>
+          </div>
+          {receipt && (
+            <pre className="ai00-x-capability-mutual-aid__json">
+              {JSON.stringify(receipt, null, 2)}
+            </pre>
+          )}
+        </div>
+      )}
+    </ConfigPageSection>
+  )
+}
+
+export default CapabilityMarketPanel

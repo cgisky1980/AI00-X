@@ -16,8 +16,16 @@ import type {
   ContributionKind,
   HelpOfferItem,
   HelpRequestItem,
+  MarketDispute,
+  MarketLedger,
+  MarketMandate,
+  MarketOrder,
+  MarketOrderDetail,
+  MarketPledge,
+  MarketReview,
   MyImpact,
   MyProfile,
+  OrderPreview,
   RevocationItem,
   ValidationBucket,
 } from '@/features/capability-exchange/types'
@@ -165,6 +173,10 @@ export const CapExchangeApi = {
     compatibility?: string
     acceptanceSuite?: string
     descriptionCode: string
+    kind?: 'free' | 'single' | 'group'
+    targetAmount?: number
+    fundingMode?: 'simulated'
+    acceptance?: Record<string, unknown>
     idempotencyKey: string
   }) {
     return sendJson<{ request: HelpRequestItem; created: boolean }>('/requests', 'POST', {
@@ -206,5 +218,161 @@ export const CapExchangeApi = {
 
   getMyImpact() {
     return getJson<MyImpact>('/me/impact')
+  },
+
+  // ===== N1 模拟市场（不可消费测试值） =====
+
+  listMandates() {
+    return getJson<{ items: MarketMandate[] }>('/me/mandates')
+  },
+
+  putMandate(
+    id: number,
+    body: {
+      maxPerOrder?: number
+      maxDaily?: number
+      maxMonthly?: number
+      maxParallel?: number
+      allowGroupBuy?: boolean
+      validDays?: number
+    },
+  ) {
+    return sendJson<{ mandate: MarketMandate }>(`/me/mandates/${id}`, 'PUT', body)
+  },
+
+  revokeMandate(id: number) {
+    return fetchWithAuth<ApiResp<{ ok: boolean }>>(`/api/v1/cap/me/mandates/${id}`, {
+      method: 'DELETE',
+    }).then(resp => resp.data)
+  },
+
+  createPledge(
+    requestPublicId: string,
+    body: { amount: number; idempotencyKey: string },
+  ) {
+    return sendJson<{ pledge: MarketPledge; created: boolean }>(
+      `/requests/${encodeURIComponent(requestPublicId)}/pledges`,
+      'POST',
+      { amount: body.amount },
+      body.idempotencyKey,
+    )
+  },
+
+  listRequestPledges(requestPublicId: string) {
+    return getJson<{ pledges: MarketPledge[]; totalAmount: number; funderCount: number }>(
+      `/requests/${encodeURIComponent(requestPublicId)}/pledges`,
+    )
+  },
+
+  previewOrder(body: { requestPublicId: string; offerPublicId?: string }) {
+    return sendJson<OrderPreview>('/orders/preview', 'POST', {
+      requestPublicId: body.requestPublicId,
+      offerPublicId: body.offerPublicId,
+    })
+  },
+
+  lockOrder(body: { requestPublicId: string; offerPublicId: string }) {
+    return sendJson<{ order: MarketOrderDetail }>('/orders', 'POST', {
+      requestPublicId: body.requestPublicId,
+      offerPublicId: body.offerPublicId,
+    })
+  },
+
+  listMyOrders() {
+    return getJson<{ items: MarketOrder[] }>('/orders')
+  },
+
+  getOrder(publicId: string) {
+    return getJson<{ order: MarketOrderDetail }>(`/orders/${encodeURIComponent(publicId)}`)
+  },
+
+  submitDelivery(
+    orderPublicId: string,
+    body: {
+      contract: CapContract
+      testSuite: string
+      verifierVersion?: string
+      idempotencyKey: string
+    },
+  ) {
+    return sendJson<{ delivery: unknown }>(
+      `/orders/${encodeURIComponent(orderPublicId)}/deliveries`,
+      'POST',
+      {
+        contract: body.contract,
+        testSuite: body.testSuite,
+        verifierVersion: body.verifierVersion,
+      },
+      body.idempotencyKey,
+    )
+  },
+
+  recordReview(
+    orderPublicId: string,
+    body: {
+      result: 'pass' | 'fail' | 'unknown'
+      deliveryRevision: number
+      failureCode?: string
+      evidenceDigest: string
+      verifierVersion?: string
+      idempotencyKey: string
+    },
+  ) {
+    return sendJson<{ review: MarketReview }>(
+      `/orders/${encodeURIComponent(orderPublicId)}/reviews`,
+      'POST',
+      {
+        result: body.result,
+        deliveryRevision: body.deliveryRevision,
+        failureCode: body.failureCode,
+        evidenceDigest: body.evidenceDigest,
+        verifierVersion: body.verifierVersion,
+      },
+      body.idempotencyKey,
+    )
+  },
+
+  openDispute(
+    orderPublicId: string,
+    body: { reasonCode: string; evidenceDigest: string; idempotencyKey: string },
+  ) {
+    return sendJson<{ dispute: MarketDispute }>(
+      `/orders/${encodeURIComponent(orderPublicId)}/disputes`,
+      'POST',
+      {
+        reasonCode: body.reasonCode,
+        evidenceDigest: body.evidenceDigest,
+      },
+      body.idempotencyKey,
+    )
+  },
+
+  appealDispute(
+    orderPublicId: string,
+    body: {
+      disputePublicId: string
+      reasonCode: string
+      evidenceDigest: string
+      idempotencyKey: string
+    },
+  ) {
+    return sendJson<{ dispute: MarketDispute }>(
+      `/orders/${encodeURIComponent(orderPublicId)}/appeals`,
+      'POST',
+      {
+        disputePublicId: body.disputePublicId,
+        reasonCode: body.reasonCode,
+        evidenceDigest: body.evidenceDigest,
+      },
+      body.idempotencyKey,
+    )
+  },
+
+  getMarketLedger() {
+    return getJson<MarketLedger>('/me/market-ledger')
+  },
+
+  getOrderReceipt(orderPublicId: string) {
+    return getJson<Record<string, unknown>>(`/orders/${encodeURIComponent(orderPublicId)}/receipt`)
   },
 }

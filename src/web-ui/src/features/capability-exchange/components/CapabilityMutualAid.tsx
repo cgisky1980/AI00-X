@@ -15,6 +15,8 @@ import {
   ConfigPageSection,
 } from '@/infrastructure/config/components/common'
 import { CapExchangeApi } from '@/infrastructure/api/service-api/CapExchangeApi'
+import CapabilityMarketPanel from '@/features/capability-exchange/components/CapabilityMarketPanel'
+import { marketKey } from '@/features/capability-exchange/store/capabilityMarket'
 import {
   exportLocalSkillContribution,
   installFromCatalog,
@@ -69,6 +71,12 @@ export const CapabilityMutualAid: React.FC = () => {
   const [requestCode, setRequestCode] = useState('needs-readonly-adapter')
   const [offerSummary, setOfferSummary] = useState<Record<string, string>>({})
   const [triggerText, setTriggerText] = useState('')
+  const [requestKind, setRequestKind] = useState<'free' | 'single' | 'group'>('free')
+  const [requestTarget, setRequestTarget] = useState('200')
+  const [offerSkill, setOfferSkill] = useState<Record<string, string>>({})
+  const [pledgeAmount, setPledgeAmount] = useState<Record<string, string>>({})
+  const [pledgeProgress, setPledgeProgress] = useState<Record<string, { totalAmount: number; funderCount: number }>>({})
+  const [marketTick, setMarketTick] = useState(0)
   const [flash, setFlash] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -155,17 +163,21 @@ export const CapabilityMutualAid: React.FC = () => {
       await CapExchangeApi.createRequest({
         familyId: family,
         descriptionCode: requestCode,
+        kind: requestKind,
+        targetAmount: requestKind === 'free' ? 0 : Math.floor(Number(requestTarget) || 0),
+        fundingMode: requestKind === 'free' ? undefined : 'simulated',
         idempotencyKey: makeIdempotencyKey('req'),
       })
       setRequestFamily('')
       setFlash(t('capabilityMutualAid.common.done'))
+      setMarketTick(prev => prev + 1)
       await refreshRemote()
     } catch (err) {
       setError(errorText(err))
     } finally {
       setBusy(false)
     }
-  }, [requestFamily, requestCode, refreshRemote, t])
+  }, [requestFamily, requestCode, requestKind, requestTarget, refreshRemote, t])
 
   const loadOffers = useCallback(async (requestPublicId: string) => {
     try {
@@ -183,11 +195,14 @@ export const CapabilityMutualAid: React.FC = () => {
     setFlash('')
     setError('')
     try {
+      const skillPublicId = (offerSkill[requestPublicId] ?? '').trim()
       await CapExchangeApi.createOffer(requestPublicId, {
         summaryCode: summary,
+        ...(skillPublicId ? { skillPublicId } : {}),
         idempotencyKey: makeIdempotencyKey('offer'),
       })
       setFlash(t('capabilityMutualAid.common.done'))
+      setMarketTick(prev => prev + 1)
       await loadOffers(requestPublicId)
       await refreshRemote()
     } catch (err) {
@@ -195,7 +210,56 @@ export const CapabilityMutualAid: React.FC = () => {
     } finally {
       setBusy(false)
     }
-  }, [offerSummary, loadOffers, refreshRemote, t])
+  }, [offerSummary, offerSkill, loadOffers, refreshRemote, t])
+
+  const loadPledgeProgress = useCallback(async (requestPublicId: string) => {
+    try {
+      const resp = await CapExchangeApi.listRequestPledges(requestPublicId)
+      setPledgeProgress(prev => ({
+        ...prev,
+        [requestPublicId]: { totalAmount: resp.totalAmount, funderCount: resp.funderCount },
+      }))
+    } catch (err) {
+      setError(errorText(err))
+    }
+  }, [])
+
+  const submitPledge = useCallback(async (requestPublicId: string) => {
+    const amount = Math.floor(Number(pledgeAmount[requestPublicId] ?? '0'))
+    if (!Number.isFinite(amount) || amount <= 0) return
+    setBusy(true)
+    setFlash('')
+    setError('')
+    try {
+      await CapExchangeApi.createPledge(requestPublicId, {
+        amount,
+        idempotencyKey: marketKey('pledge'),
+      })
+      setFlash(t('capabilityMutualAid.common.done'))
+      setMarketTick(prev => prev + 1)
+      await loadPledgeProgress(requestPublicId)
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }, [pledgeAmount, loadPledgeProgress, t])
+
+  const lockOrderFromOffer = useCallback(async (requestPublicId: string, offerPublicId: string) => {
+    setBusy(true)
+    setFlash('')
+    setError('')
+    try {
+      await CapExchangeApi.lockOrder({ requestPublicId, offerPublicId })
+      setFlash(t('capabilityMutualAid.common.done'))
+      setMarketTick(prev => prev + 1)
+      await refreshRemote()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }, [refreshRemote, t])
 
   const installItem = useCallback((item: CatalogItem) => {
     const installed = installFromCatalog(item, { localTrigger: triggerText })
@@ -354,6 +418,27 @@ export const CapabilityMutualAid: React.FC = () => {
               onChange={value => setRequestCode(String(value))}
             />
           </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.requests.kind')}>
+            <Select
+              value={requestKind}
+              options={[
+                { value: 'free', label: t('capabilityMutualAid.requests.kindFree') },
+                { value: 'single', label: t('capabilityMutualAid.requests.kindSingle') },
+                { value: 'group', label: t('capabilityMutualAid.requests.kindGroup') },
+              ]}
+              onChange={value => setRequestKind(value === 'single' ? 'single' : value === 'group' ? 'group' : 'free')}
+            />
+          </ConfigPageRow>
+          {requestKind !== 'free' && (
+            <ConfigPageRow label={t('capabilityMutualAid.requests.targetAmount')}>
+              <Input
+                value={requestTarget}
+                onChange={event => setRequestTarget(event.target.value)}
+                placeholder={t('capabilityMutualAid.requests.targetAmountPlaceholder')}
+                aria-label={t('capabilityMutualAid.requests.targetAmount')}
+              />
+            </ConfigPageRow>
+          )}
           <ConfigPageRow label={t('capabilityMutualAid.requests.publish')}>
             <Button size="small" onClick={() => void publishRequest()} disabled={busy || !requestFamily.trim()}>{t('capabilityMutualAid.requests.publish')}</Button>
           </ConfigPageRow>
@@ -366,17 +451,61 @@ export const CapabilityMutualAid: React.FC = () => {
                   <span>{statusLabel(request.status)}</span>
                 </div>
                 <div className="ai00-x-capability-mutual-aid__row">
-                  <span>{request.compatibility || '—'} · {request.descriptionCode}</span>
+                  <span>
+                    {request.compatibility || '—'} · {request.descriptionCode}
+                    {request.kind && request.kind !== 'free'
+                      ? ` · ${request.kind === 'group' ? t('capabilityMutualAid.requests.kindGroup') : t('capabilityMutualAid.requests.kindSingle')} · ${request.targetAmount ?? 0}${t('capabilityMutualAid.market.pointsUnit')} · ${request.fundingMode === 'simulated' ? t('capabilityMutualAid.market.simTag') : request.fundingMode}`
+                      : ''}
+                  </span>
                   <Button size="small" variant="secondary" onClick={() => void loadOffers(request.publicId)}>{t('capabilityMutualAid.requests.offers')}</Button>
                 </div>
                 {offers[request.publicId] && (
                   <div className="ai00-x-capability-mutual-aid__offers">
                     {offers[request.publicId].map(offer => (
-                      <span key={offer.publicId}>{offer.summaryCode} · {offer.status}</span>
+                      <span key={offer.publicId}>
+                        {offer.summaryCode} · {offer.status}{offer.skillPublicId ? ` · ${offer.skillPublicId}` : ''}
+                        {request.kind && request.kind !== 'free' && request.fundingMode === 'simulated' && offer.status !== 'withdrawn' && (
+                          <Button size="small" variant="secondary" onClick={() => void lockOrderFromOffer(request.publicId, offer.publicId)} disabled={busy}>
+                            {t('capabilityMutualAid.requests.lockOrder')}
+                          </Button>
+                        )}
+                      </span>
                     ))}
                   </div>
                 )}
+                {request.kind && request.kind !== 'free' && request.fundingMode === 'simulated' && (
+                  <div className="ai00-x-capability-mutual-aid__row">
+                    <span>
+                      {t('capabilityMutualAid.requests.pledgeProgress')}:{' '}
+                      {pledgeProgress[request.publicId]
+                        ? `${pledgeProgress[request.publicId].totalAmount}/${request.targetAmount ?? 0} · ${pledgeProgress[request.publicId].funderCount}`
+                        : '—'}
+                    </span>
+                    <Button size="small" variant="secondary" onClick={() => void loadPledgeProgress(request.publicId)}>
+                      {t('capabilityMutualAid.requests.refreshProgress')}
+                    </Button>
+                  </div>
+                )}
+                {request.kind && request.kind !== 'free' && request.fundingMode === 'simulated' && (
+                  <div className="ai00-x-capability-mutual-aid__row">
+                    <Input
+                      value={pledgeAmount[request.publicId] ?? ''}
+                      onChange={event => setPledgeAmount(prev => ({ ...prev, [request.publicId]: event.target.value }))}
+                      placeholder={t('capabilityMutualAid.requests.pledgeAmountPlaceholder')}
+                      aria-label={t('capabilityMutualAid.requests.pledgeAmount')}
+                    />
+                    <Button size="small" onClick={() => void submitPledge(request.publicId)} disabled={busy}>
+                      {t('capabilityMutualAid.requests.pledge')}
+                    </Button>
+                  </div>
+                )}
                 <div className="ai00-x-capability-mutual-aid__row">
+                  <Input
+                    value={offerSkill[request.publicId] ?? ''}
+                    onChange={event => setOfferSkill(prev => ({ ...prev, [request.publicId]: event.target.value }))}
+                    placeholder={t('capabilityMutualAid.requests.offerSkillPlaceholder')}
+                    aria-label={t('capabilityMutualAid.requests.offerSkill')}
+                  />
                   <Input value={offerSummary[request.publicId] ?? ''} onChange={event => setOfferSummary(prev => ({ ...prev, [request.publicId]: event.target.value }))} placeholder={t('capabilityMutualAid.requests.offerSummaryPlaceholder')} aria-label={t('capabilityMutualAid.requests.offerSummary')} />
                   <Button size="small" onClick={() => void submitOffer(request.publicId)} disabled={busy}>{t('capabilityMutualAid.requests.submit')}</Button>
                 </div>
@@ -455,6 +584,14 @@ export const CapabilityMutualAid: React.FC = () => {
             </ConfigPageRow>
           ))}
         </ConfigPageSection>
+
+        <CapabilityMarketPanel
+          profile={profile}
+          catalog={catalog}
+          refreshTick={marketTick}
+          onFlash={setFlash}
+          onError={setError}
+        />
       </ConfigPageContent>
     </ConfigPageLayout>
   )
