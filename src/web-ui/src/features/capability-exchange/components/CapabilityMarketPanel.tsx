@@ -38,6 +38,8 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
   const [mandates, setMandates] = useState<MarketMandate[]>([])
   const [maxPerOrder, setMaxPerOrder] = useState('50')
   const [allowGroupBuy, setAllowGroupBuy] = useState(false)
+  const [autoApprove, setAutoApprove] = useState(false)
+  const [reviewEnv, setReviewEnv] = useState<Record<string, string>>({})
   const [detail, setDetail] = useState<MarketOrderDetail | null>(null)
   const [receipt, setReceipt] = useState<Record<string, unknown> | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -72,6 +74,7 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
     if (active) {
       setMaxPerOrder(String(active.maxPerOrder))
       setAllowGroupBuy(active.allowGroupBuy)
+      setAutoApprove(Boolean(active.autoApprove))
     }
   }, [mandates])
 
@@ -89,6 +92,7 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
         maxMonthly: Math.max(perOrder * 10, 500),
         maxParallel: 2,
         allowGroupBuy,
+        autoApprove,
         validDays: 30,
       })
       onFlash(t('capabilityMutualAid.common.done'))
@@ -98,7 +102,7 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
     } finally {
       setBusy(null)
     }
-  }, [activeMandate, maxPerOrder, allowGroupBuy, reload, onFlash, onError, t])
+  }, [activeMandate, maxPerOrder, allowGroupBuy, autoApprove, reload, onFlash, onError, t])
 
   const revokeMandate = useCallback(async () => {
     if (!activeMandate) return
@@ -166,11 +170,13 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
     }
     setBusy(`review-${result}`)
     try {
+      const environment = (reviewEnv[current.order.publicId] ?? '').trim()
       await CapExchangeApi.recordReview(current.order.publicId, {
         result,
         deliveryRevision: latest.revision,
         failureCode: result === 'fail' ? 'local-verifier-failed' : undefined,
         evidenceDigest: simEvidenceDigest(`${current.order.publicId}:${latest.revision}:${result}`),
+        environment: environment || undefined,
         idempotencyKey: marketKey('review'),
       })
       onFlash(t('capabilityMutualAid.common.done'))
@@ -182,7 +188,7 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
     } finally {
       setBusy(null)
     }
-  }, [onError, onFlash, reload, t])
+  }, [onError, onFlash, reload, t, reviewEnv])
 
   const openDispute = useCallback(async (current: MarketOrderDetail) => {
     setBusy('dispute')
@@ -278,7 +284,7 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
         <div className="ai00-x-capability-mutual-aid__row">
           <span>
             {activeMandate
-              ? `${t('capabilityMutualAid.market.mandateActive')} · ${activeMandate.maxPerOrder}/${activeMandate.maxDaily}/${activeMandate.maxMonthly}/${activeMandate.maxParallel} · ${activeMandate.validUntil}`
+              ? `${t('capabilityMutualAid.market.mandateActive')} · ${activeMandate.maxPerOrder}/${activeMandate.maxDaily}/${activeMandate.maxMonthly}/${activeMandate.maxParallel} · ${activeMandate.validUntil}${activeMandate.autoPausedReason ? ` · ${t('capabilityMutualAid.market.autoPausedReason')}: ${activeMandate.autoPausedReason}` : ''}`
               : t('capabilityMutualAid.market.mandateNone')}
           </span>
         </div>
@@ -292,6 +298,10 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
           <label className="ai00-x-capability-mutual-aid__inline">
             <Switch checked={allowGroupBuy} onChange={event => setAllowGroupBuy(event.currentTarget.checked)} aria-label={t('capabilityMutualAid.market.allowGroupBuy')} />
             {t('capabilityMutualAid.market.allowGroupBuy')}
+          </label>
+          <label className="ai00-x-capability-mutual-aid__inline">
+            <Switch checked={autoApprove} onChange={event => setAutoApprove(event.currentTarget.checked)} aria-label={t('capabilityMutualAid.market.autoApprove')} />
+            {t('capabilityMutualAid.market.autoApprove')}
           </label>
           <Button size="small" onClick={() => void saveMandate()} disabled={busy !== null}>
             {t('capabilityMutualAid.market.saveMandate')}
@@ -375,7 +385,13 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
           <div className="ai00-x-capability-mutual-aid__row">
             <span>
               {t('capabilityMutualAid.market.reviews')}:
-              {' '}{detail.reviews.map(review => `r${review.deliveryRevision}:${review.result}`).join(' / ') || '—'}
+              {' '}{detail.reviews.map(review => `r${review.deliveryRevision}:${review.result}${review.environment ? `@${review.environment}` : ''}`).join(' / ') || '—'}
+            </span>
+          </div>
+          <div className="ai00-x-capability-mutual-aid__row">
+            <span>
+              {t('capabilityMutualAid.market.acceptanceSummary')}:
+              {' '}{JSON.stringify(detail.order.acceptance ?? {})}
             </span>
           </div>
           {detail.disputes.length > 0 && (
@@ -402,6 +418,12 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
             )}
             {detailMe.isFunder && detail.order.status === 'review' && (
               <>
+                <Input
+                  value={reviewEnv[detail.order.publicId] ?? ''}
+                  onChange={event => setReviewEnv(prev => ({ ...prev, [detail.order.publicId]: event.target.value }))}
+                  placeholder={t('capabilityMutualAid.market.reviewEnvironmentPlaceholder')}
+                  aria-label={t('capabilityMutualAid.market.reviewEnvironmentPlaceholder')}
+                />
                 <Button size="small" onClick={() => void recordReview(detail, 'pass')} disabled={busy !== null}>
                   {t('capabilityMutualAid.market.reviewPass')}
                 </Button>

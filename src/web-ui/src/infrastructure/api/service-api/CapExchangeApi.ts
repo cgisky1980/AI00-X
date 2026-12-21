@@ -192,6 +192,7 @@ export const CapExchangeApi = {
       summaryCode: string
       skillPublicId?: string
       etaHours?: number
+      priceCredits?: number
       idempotencyKey: string
     },
   ) {
@@ -235,6 +236,7 @@ export const CapExchangeApi = {
       maxMonthly?: number
       maxParallel?: number
       allowGroupBuy?: boolean
+      autoApprove?: boolean
       validDays?: number
     },
   ) {
@@ -249,12 +251,12 @@ export const CapExchangeApi = {
 
   createPledge(
     requestPublicId: string,
-    body: { amount: number; idempotencyKey: string },
+    body: { amount: number; autoApprove?: boolean; idempotencyKey: string },
   ) {
     return sendJson<{ pledge: MarketPledge; created: boolean }>(
       `/requests/${encodeURIComponent(requestPublicId)}/pledges`,
       'POST',
-      { amount: body.amount },
+      { amount: body.amount, autoApprove: body.autoApprove ?? false },
       body.idempotencyKey,
     )
   },
@@ -316,6 +318,7 @@ export const CapExchangeApi = {
       failureCode?: string
       evidenceDigest: string
       verifierVersion?: string
+      environment?: string
       idempotencyKey: string
     },
   ) {
@@ -328,6 +331,7 @@ export const CapExchangeApi = {
         failureCode: body.failureCode,
         evidenceDigest: body.evidenceDigest,
         verifierVersion: body.verifierVersion,
+        environment: body.environment,
       },
       body.idempotencyKey,
     )

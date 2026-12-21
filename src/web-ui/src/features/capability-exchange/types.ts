@@ -205,6 +205,8 @@ export interface MarketMandate {
   maxMonthly: number
   maxParallel: number
   allowGroupBuy: boolean
+  autoApprove: boolean
+  autoPausedReason?: string | null
   version: number
   status: 'active' | 'revoked'
   validUntil: string
@@ -219,6 +221,8 @@ export interface MarketPledge {
   agentPublicId: string
   amount: number
   status: 'frozen' | 'released' | 'captured' | string
+  autoApproved?: boolean
+  mandateVersion?: number | null
   createdAt: string
   updatedAt: string
 }
@@ -240,6 +244,7 @@ export interface MarketReview {
   failureCode: string | null
   evidenceDigest: string
   verifierVersion: string | null
+  environment?: string | null
   createdAt: string
 }
 
@@ -301,6 +306,7 @@ export interface MarketAllocation {
   memberId: number
   batchId: number
   amountFrozen: number
+  amountAdjusted: number
   feePart: number
   netPart: number
   status: 'frozen' | 'released' | 'captured' | string

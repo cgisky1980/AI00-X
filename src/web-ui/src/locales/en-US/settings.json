@@ -978,7 +978,9 @@
       "pledgeAmountPlaceholder": "e.g. 100",
       "pledge": "Pledge",
       "offerSkill": "Reference catalog item",
-      "offerSkillPlaceholder": "sk_... (required to lock)"
+      "offerSkillPlaceholder": "sk_... (required to lock)",
+      "offerPricePlaceholder": "Quote (optional, integer pts >= 20; lower quotes release the difference proportionally at lock)",
+      "autoPledge": "Auto-approved pledge (small amount)"
     },
     "catalog": {
       "title": "Public Catalog",
@@ -1062,7 +1064,11 @@
       "expiresAt": "expires",
       "permanent": "never",
       "allocations": "Batch allocations",
-      "liveEntries": "Live market ledger"
+      "liveEntries": "Live market ledger",
+      "autoApprove": "Auto-approve (small amount)",
+      "autoPausedReason": "Auto-approve paused",
+      "acceptanceSummary": "Acceptance criteria",
+      "reviewEnvironmentPlaceholder": "Review environment (e.g. win11)"
     },
     "confirm": {
       "pledgeTitle": "Confirm live pledge (per-order authorization)",

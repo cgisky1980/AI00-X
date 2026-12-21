@@ -978,7 +978,9 @@
       "pledgeAmountPlaceholder": "例如 100",
       "pledge": "出资",
       "offerSkill": "引用目录条目",
-      "offerSkillPlaceholder": "sk_...（锁单必填）"
+      "offerSkillPlaceholder": "sk_...（锁单必填）",
+      "offerPricePlaceholder": "报价（可选，整数点≥20；低于上限锁单时按比例解冻差额）",
+      "autoPledge": "自动授权出资（小额）"
     },
     "catalog": {
       "title": "公开目录",
@@ -1062,7 +1064,11 @@
       "expiresAt": "到期",
       "permanent": "永久",
       "allocations": "批次分配",
-      "liveEntries": "真实市场流水"
+      "liveEntries": "真实市场流水",
+      "autoApprove": "自动成交（小额）",
+      "autoPausedReason": "自动授权已暂停",
+      "acceptanceSummary": "验收条件",
+      "reviewEnvironmentPlaceholder": "验收环境（如 win11）"
     },
     "confirm": {
       "pledgeTitle": "确认真实出资（逐单授权）",
