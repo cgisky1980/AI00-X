@@ -429,7 +429,8 @@ async function fetchWindowScreenshot(pid, windowId) {
 }
 
 function makeVisualResponse(res) {
-  const lines = [`visual_jev ${res.action} ok`]
+  const backend = res.backend || 'jev'
+  const lines = [`visual_${backend} ${res.action} ok`]
   if (res.action === 'ground') {
     lines.push(`selected=${res.selected} confidence=${(res.confidence * 100).toFixed(1)}% margin=${(res.margin * 100).toFixed(1)}% needs_teacher=${res.needs_teacher} threshold=${res.threshold}`)
     lines.push(`target="${res.target_text}" bbox_px=[${res.bbox_px.join(', ')}] center_px=[${res.center_px.join(', ')}] screenshot=${res.image_size.join('x')}`)
@@ -437,10 +438,15 @@ function makeVisualResponse(res) {
     for (const cand of res.candidates || []) {
       lines.push(`  #${cand.index} prob=${(cand.prob * 100).toFixed(1)}% center_px=[${cand.center_px.join(', ')}] bbox_px=[${cand.bbox_px.join(', ')}] ocr="${String(cand.ocr_text || '').slice(0, 80)}"`)
     }
-    lines.push(`memory: seen=${res.memory.seen} exemplars=${res.memory.exemplars} names=${res.memory.names}`)
+    if (res.memory) lines.push(`memory: seen=${res.memory.seen} exemplars=${res.memory.exemplars} names=${res.memory.names}`)
+    if (res.vl_bbox) lines.push(`vl_bbox(normalized)=[${res.vl_bbox.join(', ')}] raw="${String(res.raw_response || '').slice(0, 80)}"`)
     if (res.needs_teacher) lines.push('needs_teacher=true → verify/click manually; after verified success call window_vision action:"remember" with target_text + bbox_px/center to teach local visual JEV.')
   } else if (res.action === 'remember') {
-    lines.push(`stored target="${res.display}" exemplars_for_name=${res.exemplars_for_name} deduplicated=${res.deduplicated} memory=${res.memory_exemplars} exemplars/${res.memory_names} names`)
+    if (res.stored === false) {
+      lines.push(`stored target="${res.display}" stored=false (${backend} backend keeps no exemplar memory; ${res.note || 'no-op'})`)
+    } else {
+      lines.push(`stored target="${res.display}" exemplars_for_name=${res.exemplars_for_name} deduplicated=${res.deduplicated} memory=${res.memory_exemplars} exemplars/${res.memory_names} names`)
+    }
   }
   lines.push(JSON.stringify(res))
   return lines.join('\n')
