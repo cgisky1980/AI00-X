@@ -6,7 +6,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Alert, Button, Input, Select, Switch } from '@/component-library'
+import { Alert, Button, Input, Modal, Select, Switch } from '@/component-library'
 import {
   ConfigPageContent,
   ConfigPageHeader,
@@ -16,7 +16,11 @@ import {
 } from '@/infrastructure/config/components/common'
 import { CapExchangeApi } from '@/infrastructure/api/service-api/CapExchangeApi'
 import CapabilityMarketPanel from '@/features/capability-exchange/components/CapabilityMarketPanel'
-import { marketKey } from '@/features/capability-exchange/store/capabilityMarket'
+import {
+  marketKey,
+  planFreezeFromBatches,
+  type FreezePlanRow,
+} from '@/features/capability-exchange/store/capabilityMarket'
 import {
   exportLocalSkillContribution,
   installFromCatalog,
@@ -37,6 +41,7 @@ import {
   type DeclarativeSkill,
 } from '@/tools/island/store/islandDeclarativeSkills'
 import type {
+  CapMarketStatus,
   CatalogItem,
   HelpOfferItem,
   HelpRequestItem,
@@ -44,6 +49,7 @@ import type {
   MyProfile,
   NetworkCapability,
   NetworkPrefs,
+  OrderPreview,
 } from '@/features/capability-exchange/types'
 import './CapabilityMutualAid.scss'
 
@@ -54,6 +60,24 @@ function makeIdempotencyKey(prefix: string): string {
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+
+type LiveConfirmState =
+  | {
+      kind: 'pledge'
+      requestPublicId: string
+      request: HelpRequestItem
+      amount: number
+      planRows: FreezePlanRow[]
+      planned: number
+      shortfall: number
+    }
+  | {
+      kind: 'lock'
+      request: HelpRequestItem
+      offer: HelpOfferItem
+      preview: OrderPreview
+    }
+  | null
 
 export const CapabilityMutualAid: React.FC = () => {
   const { t } = useTranslation('settings')
@@ -73,6 +97,9 @@ export const CapabilityMutualAid: React.FC = () => {
   const [triggerText, setTriggerText] = useState('')
   const [requestKind, setRequestKind] = useState<'free' | 'single' | 'group'>('free')
   const [requestTarget, setRequestTarget] = useState('200')
+  const [fundingMode, setFundingMode] = useState<'simulated' | 'live'>('simulated')
+  const [marketStatus, setMarketStatus] = useState<CapMarketStatus | null>(null)
+  const [confirmState, setConfirmState] = useState<LiveConfirmState>(null)
   const [offerSkill, setOfferSkill] = useState<Record<string, string>>({})
   const [pledgeAmount, setPledgeAmount] = useState<Record<string, string>>({})
   const [pledgeProgress, setPledgeProgress] = useState<Record<string, { totalAmount: number; funderCount: number }>>({})
@@ -93,6 +120,13 @@ export const CapabilityMutualAid: React.FC = () => {
 
   const refreshRemote = useCallback(async () => {
     const nextPrefs = readNetworkPrefs()
+    try {
+      const statusResp = await CapExchangeApi.getMarketStatus()
+      setMarketStatus(statusResp)
+    } catch {
+      // 门禁状态读取失败不阻塞其余按需加载；真实交易按钮会保持禁用
+      setMarketStatus(null)
+    }
     try {
       const profileResp = await CapExchangeApi.getMyProfile()
       setProfile(profileResp)
@@ -156,6 +190,10 @@ export const CapabilityMutualAid: React.FC = () => {
   const publishRequest = useCallback(async () => {
     const family = requestFamily.trim().toLowerCase()
     if (!family) return
+    if (requestKind !== 'free' && fundingMode === 'live' && !marketStatus?.liveEnabled) {
+      setError(t('capabilityMutualAid.market.liveBlocked'))
+      return
+    }
     setBusy(true)
     setFlash('')
     setError('')
@@ -165,7 +203,7 @@ export const CapabilityMutualAid: React.FC = () => {
         descriptionCode: requestCode,
         kind: requestKind,
         targetAmount: requestKind === 'free' ? 0 : Math.floor(Number(requestTarget) || 0),
-        fundingMode: requestKind === 'free' ? undefined : 'simulated',
+        fundingMode: requestKind === 'free' ? undefined : fundingMode,
         idempotencyKey: makeIdempotencyKey('req'),
       })
       setRequestFamily('')
@@ -177,7 +215,7 @@ export const CapabilityMutualAid: React.FC = () => {
     } finally {
       setBusy(false)
     }
-  }, [requestFamily, requestCode, requestKind, requestTarget, refreshRemote, t])
+  }, [requestFamily, requestCode, requestKind, requestTarget, fundingMode, marketStatus, refreshRemote, t])
 
   const loadOffers = useCallback(async (requestPublicId: string) => {
     try {
@@ -224,9 +262,7 @@ export const CapabilityMutualAid: React.FC = () => {
     }
   }, [])
 
-  const submitPledge = useCallback(async (requestPublicId: string) => {
-    const amount = Math.floor(Number(pledgeAmount[requestPublicId] ?? '0'))
-    if (!Number.isFinite(amount) || amount <= 0) return
+  const doSubmitPledge = useCallback(async (requestPublicId: string, amount: number) => {
     setBusy(true)
     setFlash('')
     setError('')
@@ -243,9 +279,37 @@ export const CapabilityMutualAid: React.FC = () => {
     } finally {
       setBusy(false)
     }
-  }, [pledgeAmount, loadPledgeProgress, t])
+  }, [loadPledgeProgress, t])
 
-  const lockOrderFromOffer = useCallback(async (requestPublicId: string, offerPublicId: string) => {
+  const submitPledge = useCallback(async (request: HelpRequestItem) => {
+    const amount = Math.floor(Number(pledgeAmount[request.publicId] ?? '0'))
+    if (!Number.isFinite(amount) || amount <= 0) return
+    if (request.fundingMode === 'live') {
+      if (!marketStatus?.liveEnabled) {
+        setError(t('capabilityMutualAid.market.liveBlocked'))
+        return
+      }
+      try {
+        const ledger = await CapExchangeApi.getMarketLedger()
+        const plan = planFreezeFromBatches(amount, ledger.liveBalance.eligibleBatches)
+        setConfirmState({
+          kind: 'pledge',
+          requestPublicId: request.publicId,
+          request,
+          amount,
+          planRows: plan.rows,
+          planned: plan.planned,
+          shortfall: plan.shortfall,
+        })
+      } catch (err) {
+        setError(errorText(err))
+      }
+      return
+    }
+    await doSubmitPledge(request.publicId, amount)
+  }, [pledgeAmount, marketStatus, doSubmitPledge, t])
+
+  const doLockOrder = useCallback(async (requestPublicId: string, offerPublicId: string) => {
     setBusy(true)
     setFlash('')
     setError('')
@@ -260,6 +324,39 @@ export const CapabilityMutualAid: React.FC = () => {
       setBusy(false)
     }
   }, [refreshRemote, t])
+
+  const lockOrderFromOffer = useCallback(async (request: HelpRequestItem, offer: HelpOfferItem) => {
+    if (request.fundingMode === 'live') {
+      if (!marketStatus?.liveEnabled) {
+        setError(t('capabilityMutualAid.market.liveBlocked'))
+        return
+      }
+      try {
+        const preview = await CapExchangeApi.previewOrder({
+          requestPublicId: request.publicId,
+          offerPublicId: offer.publicId,
+        })
+        setConfirmState({ kind: 'lock', request, offer, preview })
+      } catch (err) {
+        setError(errorText(err))
+      }
+      return
+    }
+    await doLockOrder(request.publicId, offer.publicId)
+  }, [marketStatus, doLockOrder, t])
+
+  const confirmLiveAction = useCallback(async () => {
+    const current = confirmState
+    if (!current) return
+    if (current.kind === 'pledge') {
+      if (current.shortfall > 0) return
+      setConfirmState(null)
+      await doSubmitPledge(current.requestPublicId, current.amount)
+      return
+    }
+    setConfirmState(null)
+    await doLockOrder(current.request.publicId, current.offer.publicId)
+  }, [confirmState, doSubmitPledge, doLockOrder])
 
   const installItem = useCallback((item: CatalogItem) => {
     const installed = installFromCatalog(item, { localTrigger: triggerText })
@@ -324,6 +421,7 @@ export const CapabilityMutualAid: React.FC = () => {
   }, [t])
 
   return (
+    <>
     <ConfigPageLayout className="ai00-x-capability-mutual-aid">
       <ConfigPageHeader
         title={t('capabilityMutualAid.title')}
@@ -439,8 +537,33 @@ export const CapabilityMutualAid: React.FC = () => {
               />
             </ConfigPageRow>
           )}
+          {requestKind !== 'free' && (
+            <ConfigPageRow label={t('capabilityMutualAid.requests.fundingMode')}>
+              <Select
+                value={fundingMode}
+                options={[
+                  { value: 'simulated', label: t('capabilityMutualAid.requests.fundingSim') },
+                  { value: 'live', label: t('capabilityMutualAid.requests.fundingLive') },
+                ]}
+                onChange={value => setFundingMode(value === 'live' ? 'live' : 'simulated')}
+              />
+              {fundingMode === 'live' && !marketStatus?.liveEnabled && (
+                <span>{t('capabilityMutualAid.market.liveBlocked')}</span>
+              )}
+            </ConfigPageRow>
+          )}
           <ConfigPageRow label={t('capabilityMutualAid.requests.publish')}>
-            <Button size="small" onClick={() => void publishRequest()} disabled={busy || !requestFamily.trim()}>{t('capabilityMutualAid.requests.publish')}</Button>
+            <Button
+              size="small"
+              onClick={() => void publishRequest()}
+              disabled={
+                busy
+                || !requestFamily.trim()
+                || (requestKind !== 'free' && fundingMode === 'live' && !marketStatus?.liveEnabled)
+              }
+            >
+              {t('capabilityMutualAid.requests.publish')}
+            </Button>
           </ConfigPageRow>
           <div className="ai00-x-capability-mutual-aid__list">
             {requests.length === 0 && <span>{t('capabilityMutualAid.requests.empty')}</span>}
@@ -454,7 +577,7 @@ export const CapabilityMutualAid: React.FC = () => {
                   <span>
                     {request.compatibility || '—'} · {request.descriptionCode}
                     {request.kind && request.kind !== 'free'
-                      ? ` · ${request.kind === 'group' ? t('capabilityMutualAid.requests.kindGroup') : t('capabilityMutualAid.requests.kindSingle')} · ${request.targetAmount ?? 0}${t('capabilityMutualAid.market.pointsUnit')} · ${request.fundingMode === 'simulated' ? t('capabilityMutualAid.market.simTag') : request.fundingMode}`
+                      ? ` · ${request.kind === 'group' ? t('capabilityMutualAid.requests.kindGroup') : t('capabilityMutualAid.requests.kindSingle')} · ${request.targetAmount ?? 0}${t('capabilityMutualAid.market.pointsUnit')} · ${request.fundingMode === 'live' ? t('capabilityMutualAid.market.liveTag') : t('capabilityMutualAid.market.simTag')}`
                       : ''}
                   </span>
                   <Button size="small" variant="secondary" onClick={() => void loadOffers(request.publicId)}>{t('capabilityMutualAid.requests.offers')}</Button>
@@ -464,8 +587,15 @@ export const CapabilityMutualAid: React.FC = () => {
                     {offers[request.publicId].map(offer => (
                       <span key={offer.publicId}>
                         {offer.summaryCode} · {offer.status}{offer.skillPublicId ? ` · ${offer.skillPublicId}` : ''}
-                        {request.kind && request.kind !== 'free' && request.fundingMode === 'simulated' && offer.status !== 'withdrawn' && (
-                          <Button size="small" variant="secondary" onClick={() => void lockOrderFromOffer(request.publicId, offer.publicId)} disabled={busy}>
+                        {request.kind && request.kind !== 'free'
+                          && (request.fundingMode === 'simulated' || request.fundingMode === 'live')
+                          && offer.status !== 'withdrawn' && (
+                          <Button
+                            size="small"
+                            variant="secondary"
+                            onClick={() => void lockOrderFromOffer(request, offer)}
+                            disabled={busy || (request.fundingMode === 'live' && !marketStatus?.liveEnabled)}
+                          >
                             {t('capabilityMutualAid.requests.lockOrder')}
                           </Button>
                         )}
@@ -473,20 +603,25 @@ export const CapabilityMutualAid: React.FC = () => {
                     ))}
                   </div>
                 )}
-                {request.kind && request.kind !== 'free' && request.fundingMode === 'simulated' && (
+                {request.kind && request.kind !== 'free'
+                  && (request.fundingMode === 'simulated' || request.fundingMode === 'live') && (
                   <div className="ai00-x-capability-mutual-aid__row">
                     <span>
                       {t('capabilityMutualAid.requests.pledgeProgress')}:{' '}
                       {pledgeProgress[request.publicId]
                         ? `${pledgeProgress[request.publicId].totalAmount}/${request.targetAmount ?? 0} · ${pledgeProgress[request.publicId].funderCount}`
                         : '—'}
+                      {request.fundingMode === 'live' && !marketStatus?.liveEnabled
+                        ? ` · ${t('capabilityMutualAid.market.liveBlocked')}`
+                        : ''}
                     </span>
                     <Button size="small" variant="secondary" onClick={() => void loadPledgeProgress(request.publicId)}>
                       {t('capabilityMutualAid.requests.refreshProgress')}
                     </Button>
                   </div>
                 )}
-                {request.kind && request.kind !== 'free' && request.fundingMode === 'simulated' && (
+                {request.kind && request.kind !== 'free'
+                  && (request.fundingMode === 'simulated' || request.fundingMode === 'live') && (
                   <div className="ai00-x-capability-mutual-aid__row">
                     <Input
                       value={pledgeAmount[request.publicId] ?? ''}
@@ -494,7 +629,11 @@ export const CapabilityMutualAid: React.FC = () => {
                       placeholder={t('capabilityMutualAid.requests.pledgeAmountPlaceholder')}
                       aria-label={t('capabilityMutualAid.requests.pledgeAmount')}
                     />
-                    <Button size="small" onClick={() => void submitPledge(request.publicId)} disabled={busy}>
+                    <Button
+                      size="small"
+                      onClick={() => void submitPledge(request)}
+                      disabled={busy || (request.fundingMode === 'live' && !marketStatus?.liveEnabled)}
+                    >
                       {t('capabilityMutualAid.requests.pledge')}
                     </Button>
                   </div>
@@ -593,7 +732,102 @@ export const CapabilityMutualAid: React.FC = () => {
           onError={setError}
         />
       </ConfigPageContent>
-    </ConfigPageLayout>
+      </ConfigPageLayout>
+      <Modal
+        isOpen={confirmState !== null}
+        onClose={() => setConfirmState(null)}
+        title={confirmState?.kind === 'lock'
+          ? t('capabilityMutualAid.confirm.lockTitle')
+          : t('capabilityMutualAid.confirm.pledgeTitle')}
+        size="medium"
+        showCloseButton
+        closeOnOverlayClick={false}
+        contentBare
+      >
+        {confirmState && (
+          <div className="ai00-x-capability-mutual-aid__confirm">
+            {confirmState.kind === 'pledge' ? (
+              <>
+                <div className="ai00-x-capability-mutual-aid__row">
+                  <strong>{confirmState.request.familyId}</strong>
+                  <span>
+                    {confirmState.request.kind === 'group'
+                      ? t('capabilityMutualAid.requests.kindGroup')
+                      : t('capabilityMutualAid.requests.kindSingle')}
+                    {' · '}{confirmState.request.targetAmount ?? 0}{t('capabilityMutualAid.market.pointsUnit')}
+                  </span>
+                </div>
+                <div className="ai00-x-capability-mutual-aid__row">
+                  <span>
+                    {t('capabilityMutualAid.confirm.amount')}: {confirmState.amount}{t('capabilityMutualAid.market.pointsUnit')}
+                    {' · '}{t('capabilityMutualAid.confirm.planned')} {confirmState.planned}
+                  </span>
+                </div>
+                <div className="ai00-x-capability-mutual-aid__list">
+                  {confirmState.planRows.map(row => (
+                    <div key={row.batchId} className="ai00-x-capability-mutual-aid__row">
+                      <span>
+                        #{row.batchId} · {row.sourceType} · {row.take}{t('capabilityMutualAid.market.pointsUnit')}
+                        {' · '}{t('capabilityMutualAid.market.expiresAt')} {row.expiresAt ?? t('capabilityMutualAid.market.permanent')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {confirmState.shortfall > 0 && (
+                  <Alert
+                    type="error"
+                    message={`${t('capabilityMutualAid.confirm.insufficientEligible')} (${confirmState.shortfall}${t('capabilityMutualAid.market.pointsUnit')})`}
+                  />
+                )}
+              </>
+            ) : (
+              <>
+                <div className="ai00-x-capability-mutual-aid__row">
+                  <strong>{confirmState.request.familyId}</strong>
+                  <span>
+                    {confirmState.offer.publicId}
+                    {confirmState.offer.skillPublicId ? ` · ${confirmState.offer.skillPublicId}` : ''}
+                  </span>
+                </div>
+                <div className="ai00-x-capability-mutual-aid__row">
+                  <span>
+                    {t('capabilityMutualAid.confirm.total')} {confirmState.preview.totalAmount}{t('capabilityMutualAid.market.pointsUnit')}
+                    {' · '}{t('capabilityMutualAid.market.fee')} {confirmState.preview.feeAmount}
+                    {' · '}{t('capabilityMutualAid.market.sellerNet')} {confirmState.preview.sellerNet}
+                    {' · '}{t('capabilityMutualAid.confirm.requiredPassCount')} {confirmState.preview.requiredPassCount}/{confirmState.preview.funderCount}
+                  </span>
+                </div>
+                <div className="ai00-x-capability-mutual-aid__row">
+                  <span>
+                    {t('capabilityMutualAid.confirm.acceptance')}: {JSON.stringify(confirmState.request.acceptance ?? {})}
+                  </span>
+                </div>
+              </>
+            )}
+            <span>{t('capabilityMutualAid.confirm.deliveryWindow')}</span>
+            <span>{t('capabilityMutualAid.confirm.licenseRule')}</span>
+            <span>{t('capabilityMutualAid.confirm.feeRule')}</span>
+            <span>{t('capabilityMutualAid.confirm.refundRule')}</span>
+            <div className="ai00-x-capability-mutual-aid__row">
+              <Button size="small" variant="secondary" onClick={() => setConfirmState(null)} disabled={busy}>
+                {t('capabilityMutualAid.confirm.cancel')}
+              </Button>
+              <Button
+                size="small"
+                onClick={() => void confirmLiveAction()}
+                disabled={
+                  busy
+                  || !marketStatus?.liveEnabled
+                  || (confirmState.kind === 'pledge' && confirmState.shortfall > 0)
+                }
+              >
+                {t('capabilityMutualAid.confirm.confirm')}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </>
   )
 }
 

@@ -12,6 +12,7 @@ import { fetchWithAuth } from '@/infrastructure/auth/fetchWithAuth'
 import type {
   AgentCard,
   CapContract,
+  CapMarketStatus,
   ContributionItem,
   ContributionKind,
   HelpOfferItem,
@@ -175,7 +176,7 @@ export const CapExchangeApi = {
     descriptionCode: string
     kind?: 'free' | 'single' | 'group'
     targetAmount?: number
-    fundingMode?: 'simulated'
+    fundingMode?: 'simulated' | 'live'
     acceptance?: Record<string, unknown>
     idempotencyKey: string
   }) {
@@ -366,6 +367,10 @@ export const CapExchangeApi = {
       },
       body.idempotencyKey,
     )
+  },
+
+  getMarketStatus() {
+    return getJson<CapMarketStatus>('/market/status', true)
   },
 
   getMarketLedger() {

@@ -232,6 +232,40 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
     >
       <Alert type="warning" message={t('capabilityMutualAid.market.simNotice')} />
 
+      {ledger?.livePaused && (
+        <Alert type="error" message={t('capabilityMutualAid.market.livePausedNotice')} />
+      )}
+
+      <ConfigPageRow label={t('capabilityMutualAid.market.gate')}>
+        <span>
+          {ledger
+            ? `${t('capabilityMutualAid.market.phase')} ${ledger.phase.toUpperCase()} · ${ledger.liveEnabled ? t('capabilityMutualAid.market.liveEnabled') : t('capabilityMutualAid.market.liveDisabled')}${ledger.gateError ? ` · ${ledger.gateError}` : ''}`
+            : '—'}
+        </span>
+      </ConfigPageRow>
+
+      <ConfigPageRow label={t('capabilityMutualAid.market.liveBalance')} multiline>
+        <div className="ai00-x-capability-mutual-aid__row">
+          <span>
+            {ledger
+              ? `${t('capabilityMutualAid.market.availableCredits')} ${ledger.liveBalance.availableCredits} · ${t('capabilityMutualAid.market.eligibleForBounty')} ${ledger.liveBalance.eligibleForBounty} · ${t('capabilityMutualAid.market.frozenCredits')} ${ledger.liveBalance.frozenCredits} · ${t('capabilityMutualAid.market.expiringSoonCredits')} ${ledger.liveBalance.expiringSoonCredits}`
+              : '—'}
+          </span>
+        </div>
+        <span>{t('capabilityMutualAid.market.liveBalanceHint')}</span>
+        {(ledger?.liveBalance.eligibleBatches ?? []).length > 0 && (
+          <div className="ai00-x-capability-mutual-aid__list">
+            {ledger?.liveBalance.eligibleBatches.map(batch => (
+              <div key={batch.batchId} className="ai00-x-capability-mutual-aid__row">
+                <span>
+                  #{batch.batchId} · {batch.sourceType} · {batch.availableAmount}{t('capabilityMutualAid.market.pointsUnit')} · {t('capabilityMutualAid.market.expiresAt')} {batch.expiresAt ?? t('capabilityMutualAid.market.permanent')}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </ConfigPageRow>
+
       <ConfigPageRow label={t('capabilityMutualAid.market.simBalance')}>
         <span>
           {ledger ? `${ledger.simBalance}${t('capabilityMutualAid.market.pointsUnit')}` : '—'}
@@ -276,7 +310,12 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
           <div key={order.publicId} className="ai00-x-capability-mutual-aid__card">
             <div className="ai00-x-capability-mutual-aid__row">
               <strong>{order.publicId} · {order.familyId}</strong>
-              <span>{order.status}</span>
+              <span>
+                {order.fundingMode === 'live'
+                  ? t('capabilityMutualAid.market.liveTag')
+                  : t('capabilityMutualAid.market.simTag')}
+                {' · '}{order.status}
+              </span>
             </div>
             <div className="ai00-x-capability-mutual-aid__row">
               <span>
@@ -292,6 +331,21 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
           </div>
         ))}
       </div>
+
+      {(ledger?.liveEntries ?? []).length > 0 && (
+        <div className="ai00-x-capability-mutual-aid__card">
+          <div className="ai00-x-capability-mutual-aid__row">
+            <strong>{t('capabilityMutualAid.market.liveEntries')}</strong>
+          </div>
+          {(ledger?.liveEntries ?? []).slice(0, 10).map(entry => (
+            <div key={entry.id} className="ai00-x-capability-mutual-aid__row">
+              <span>
+                {entry.entryType} · {entry.direction} {entry.amount}{t('capabilityMutualAid.market.pointsUnit')} · {entry.createdAt}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {detail && detailMe && (
         <div className="ai00-x-capability-mutual-aid__card">
@@ -329,6 +383,14 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
               <span>
                 {t('capabilityMutualAid.market.disputes')}:
                 {' '}{detail.disputes.map(dispute => `${dispute.publicId}:${dispute.status}${dispute.resolutionCode ? `/${dispute.resolutionCode}` : ''}`).join(' / ')}
+              </span>
+            </div>
+          )}
+          {detail.allocations.length > 0 && (
+            <div className="ai00-x-capability-mutual-aid__row">
+              <span>
+                {t('capabilityMutualAid.market.allocations')}:
+                {' '}{detail.allocations.map(allocation => `#${allocation.id} ${allocation.memberId === me ? t('capabilityMutualAid.market.me') : allocation.memberId} ${allocation.amountFrozen}(-${allocation.feePart}/${allocation.netPart}) ${allocation.expiresAt ?? t('capabilityMutualAid.market.permanent')} ${allocation.status}`).join(' / ')}
               </span>
             </div>
           )}

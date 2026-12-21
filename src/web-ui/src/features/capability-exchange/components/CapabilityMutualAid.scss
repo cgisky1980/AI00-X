@@ -61,4 +61,12 @@
     font-size: var(--font-size-xs, 12px);
     font-variant-numeric: tabular-nums;
   }
+
+  &__confirm {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-2, 8px);
+    padding: var(--spacing-3, 12px);
+    font-size: var(--font-size-sm, 13px);
+  }
 }

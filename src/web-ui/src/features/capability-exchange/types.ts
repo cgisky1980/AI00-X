@@ -58,7 +58,7 @@ export interface HelpRequestItem {
   updatedAt: string
   kind?: 'free' | 'single' | 'group'
   targetAmount?: number
-  fundingMode?: 'free' | 'simulated'
+  fundingMode?: 'free' | 'simulated' | 'live'
   acceptance?: unknown
 }
 
@@ -295,6 +295,21 @@ export interface MarketOrder {
   releasedAt: string | null
 }
 
+export interface MarketAllocation {
+  id: number
+  pledgeId: number
+  memberId: number
+  batchId: number
+  amountFrozen: number
+  feePart: number
+  netPart: number
+  status: 'frozen' | 'released' | 'captured' | string
+  expiresAt: string | null
+  createdAt: string
+  settledAt: string | null
+  releasedAt: string | null
+}
+
 export interface MarketOrderDetail {
   order: MarketOrder
   pledges: MarketPledge[]
@@ -302,6 +317,7 @@ export interface MarketOrderDetail {
   reviews: MarketReview[]
   events: MarketEvent[]
   disputes: MarketDispute[]
+  allocations: MarketAllocation[]
 }
 
 export interface OrderPreview {
@@ -329,10 +345,52 @@ export interface MarketSimLedgerEntry {
   createdAt: string
 }
 
+// ===== N2 真实积分公开单（门禁 / 余额四栏 / 批次明细 / 市场账本） =====
+
+export interface CapMarketStatus {
+  phase: string
+  livePaused: boolean
+  liveEnabled: boolean
+  gateError: string | null
+  enabledSources: string[]
+}
+
+export interface MarketEligibleBatch {
+  batchId: number
+  sourceType: string
+  availableAmount: number
+  creditsRemaining: number
+  expiresAt: string | null
+}
+
+export interface MarketLiveBalance {
+  availableCredits: number
+  eligibleForBounty: number
+  frozenCredits: number
+  expiringSoonCredits: number
+  eligibleBatches: MarketEligibleBatch[]
+}
+
+export interface MarketLiveLedgerEntry {
+  id: number
+  memberId: number
+  entryType: 'freeze' | 'release' | 'settle_net' | 'settle_fee' | string
+  direction: 'in' | 'out' | string
+  amount: number
+  batchId: number | null
+  createdAt: string
+}
+
 export interface MarketLedger {
   mode: 'simulated'
+  phase: string
+  liveEnabled: boolean
+  livePaused: boolean
+  gateError: string | null
   simBalance: number
   frozenAmount: number
   entries: MarketSimLedgerEntry[]
+  liveBalance: MarketLiveBalance
+  liveEntries: MarketLiveLedgerEntry[]
   orders: MarketOrder[]
 }
