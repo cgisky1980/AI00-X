@@ -92,14 +92,26 @@ const WINDOW_CLI_SAVE_TOOL = 'window_cli_save_script'
 const WINDOW_VISION_TOOL = 'window_vision'
 /** 本地小模型模式：只暴露 window_cli，隐藏脚本/视觉工具以缩小工具 schema。 */
 const LOCAL_ONLY = process.env.AI00_CUA_LOCAL_ONLY === '1'
+/**
+ * 独立 MCP 宿主的写命令审批门（CUA-RSI 自带 CLI 默认开启；Ai00-X 桌面端由前端审批，
+ * 不设置该环境变量以保持原有行为）。CUA_RSI_ALLOW_WRITE=1 显式关闭审批。
+ */
+const WRITE_APPROVAL = process.env.CUA_RSI_WRITE_APPROVAL === '1' && process.env.CUA_RSI_ALLOW_WRITE !== '1'
+/** 客户端在 initialize 中声明支持 elicitation 后才发起审批请求。 */
+let clientElicitation = false
+const pendingApprovals = new Map()
+let approvalSeq = 0
 let windowCli = null
 
 function windowCliTool() {
+  const description = windowCli
+    ? windowCli.describeTool()
+    : 'Window-specific CLI (unavailable: manifest loader failed).'
   return {
     name: WINDOW_CLI_TOOL,
-    description: windowCli
-      ? windowCli.describeTool()
-      : 'Window-specific CLI (unavailable: manifest loader failed).',
+    description: WRITE_APPROVAL
+      ? `${description}\nWRITE APPROVAL: write-risk commands require user approval through MCP elicitation; clients without elicitation reject writes unless CUA_RSI_ALLOW_WRITE=1.`
+      : description,
     inputSchema: {
       type: 'object',
       properties: {
@@ -341,9 +353,55 @@ function callUpstream(name, args) {
   })
 }
 
+/**
+ * 写命令审批：通过 MCP elicitation/create 向宿主客户端请求用户确认。
+ * 客户端未声明 elicitation 能力时直接拒绝并提示设置 CUA_RSI_ALLOW_WRITE=1。
+ */
+function requestWriteApproval({ app, command, risk, args, pid, window_id }) {
+  if (risk !== 'write') return Promise.resolve()
+  if (!clientElicitation) {
+    return Promise.reject(new Error(
+      `write command ${app}.${command} requires user approval, but this MCP client does not support elicitation; ` +
+      'approve it from a host that supports elicitation or set CUA_RSI_ALLOW_WRITE=1 to allow write commands',
+    ))
+  }
+  const id = `cua-rsi-approval-${++approvalSeq}`
+  const argText = Object.keys(args || {}).length ? ` ${JSON.stringify(args).slice(0, 300)}` : ''
+  const message =
+    `CUA-RSI wants to run a WRITE command: ${app}.${command}${argText}\n` +
+    `Target window: pid ${pid}, window_id ${window_id}. This can type, click, send or modify content in the app. Allow once?`
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingApprovals.delete(id)
+      reject(new Error(`write approval for ${app}.${command} timed out`))
+    }, 120000)
+    timer.unref?.()
+    pendingApprovals.set(id, { resolve, reject, timer })
+    writeOut({
+      jsonrpc: '2.0',
+      id,
+      method: 'elicitation/create',
+      params: {
+        message,
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            approve: { type: 'boolean', title: 'Allow this write action once', default: false },
+          },
+          required: ['approve'],
+        },
+      },
+    })
+  }).then(response => {
+    const approved = Boolean(response && response.action === 'accept' && response.content && response.content.approve === true)
+    if (!approved) throw new Error(`write command ${app}.${command} was not approved by the user`)
+  })
+}
+
 windowCli = createWindowCli({
   baseDir: path.join(__dirname, 'window-cli'),
   callUpstream,
+  authorize: WRITE_APPROVAL ? requestWriteApproval : undefined,
 })
 
 async function handleWindowCliMessage(msg) {
@@ -517,6 +575,19 @@ process.stdin.on('data', chunk => {
     let forwardLine = line
     try {
       const msg = JSON.parse(line)
+      // 宿主对 elicitation/create 的响应（服务端发起请求，无 method）：交回审批等待者，不转发上游。
+      if (msg && msg.id != null && !msg.method && pendingApprovals.has(msg.id)) {
+        const pending = pendingApprovals.get(msg.id)
+        pendingApprovals.delete(msg.id)
+        clearTimeout(pending.timer)
+        if (msg.error) pending.reject(new Error(msg.error.message || 'elicitation request failed'))
+        else pending.resolve(msg.result)
+        continue
+      }
+      if (msg && msg.method === 'initialize' && msg.params && typeof msg.params === 'object') {
+        const capabilities = msg.params.capabilities && typeof msg.params.capabilities === 'object' ? msg.params.capabilities : {}
+        clientElicitation = Boolean(capabilities.elicitation)
+      }
       if (msg && msg.params && typeof msg.params === 'object' && msg.params._meta && typeof msg.params._meta === 'object') {
         upstreamRequestMeta = msg.params._meta
       }

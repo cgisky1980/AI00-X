@@ -61,7 +61,21 @@ const GOVERNANCE_FILES: [&str; 9] = [
     "packages/cua-driver-proxy/window-cli/engine.cjs",
 ];
 
+fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var(key)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+}
+
+/// 默认模型根目录：`JEV_EVOLVE_MODELS` 覆盖，否则 `<client>/.ai00-x-dev/models`。
+fn default_models_root(client: &Path) -> PathBuf {
+    env_path("JEV_EVOLVE_MODELS").unwrap_or_else(|| client.join(".ai00-x-dev/models"))
+}
+
 fn runtime_contract(client: &Path) -> Value {
+    let governance_root = env_path("JEV_EVOLVE_GOVERNANCE_ROOT");
+    let client = governance_root.as_deref().unwrap_or(client);
     let mut files = Map::new();
     let mut combined = String::new();
     for relative in GOVERNANCE_FILES {
@@ -363,6 +377,11 @@ fn sha256_str(text: &str) -> String {
 }
 
 fn find_client_root() -> PathBuf {
+    if let Some(root) = env_path("JEV_EVOLVE_CLIENT_ROOT") {
+        if root.is_dir() {
+            return root;
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         for ancestor in exe.ancestors() {
             if ancestor.join(".ai00-x-dev").is_dir() || ancestor.join("scripts/jev").is_dir() {
@@ -524,19 +543,23 @@ fn extract_features(texts: &[String], client: &Path, cache_root: &Path) -> R<Vec
     if features_path.exists() {
         let _ = fs::remove_file(&features_path);
     }
-    let extractor = client
-        .parent()
-        .ok_or("client root has no parent")?
-        .join("rwkv-rsv/target/release/examples/extract_router_features.exe");
+    let extractor = env_path("JEV_EVOLVE_EXTRACTOR").unwrap_or_else(|| {
+        client
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("rwkv-rsv/target/release/examples/extract_router_features.exe")
+    });
     if !extractor.is_file() {
         return Err(format!(
-            "feature extractor missing: {} (build rwkv-rsv example extract_router_features)",
+            "feature extractor missing: {} (build rwkv-rsv example extract_router_features or set JEV_EVOLVE_EXTRACTOR)",
             extractor.display()
         )
         .into());
     }
-    let model = client.join(".ai00-x-dev/models/rwkv/router-0.1B-int8.st");
-    let vocab = client.join(".ai00-x-dev/models/rwkv/vocab.json");
+    let model = env_path("JEV_EVOLVE_MODEL")
+        .unwrap_or_else(|| client.join(".ai00-x-dev/models/rwkv/router-0.1B-int8.st"));
+    let vocab = env_path("JEV_EVOLVE_VOCAB")
+        .unwrap_or_else(|| client.join(".ai00-x-dev/models/rwkv/vocab.json"));
     if !model.is_file() || !vocab.is_file() {
         return Err(format!(
             "0.1B backbone or vocab missing: {} / {}",
@@ -3040,7 +3063,7 @@ fn auto_evolve(args: &Args) -> R<()> {
     let models_root = args
         .models
         .clone()
-        .unwrap_or_else(|| client.join(".ai00-x-dev/models"));
+        .unwrap_or_else(|| default_models_root(&client));
     let evo_dir = models_root.join("jev/candidates/cua-evolve");
     fs::create_dir_all(&evo_dir)?;
     let Some(_evolve_lock) = acquire_evolve_lock(&evo_dir)? else {
@@ -3051,12 +3074,9 @@ fn auto_evolve(args: &Args) -> R<()> {
     let state_file = evo_dir.join("state.json");
     let cache_root = evo_dir.join("feature-cache");
     let candidates_root = models_root.join("jev/candidates");
-    let base = load_base(
-        &evo_dir.join("base"),
-        &client.join("scripts/jev/data/cua-evolve-base.jsonl"),
-        &client,
-        &cache_root,
-    )?;
+    let base_dataset = env_path("JEV_EVOLVE_BASE_DATASET")
+        .unwrap_or_else(|| client.join("scripts/jev/data/cua-evolve-base.jsonl"));
+    let base = load_base(&evo_dir.join("base"), &base_dataset, &client, &cache_root)?;
     println!(
         "base dataset loaded rows={} dim={}",
         base.rows.len(),
@@ -3703,7 +3723,7 @@ pub fn cli_main() {
     let models_root = || {
         args.models
             .clone()
-            .unwrap_or_else(|| find_client_root().join(".ai00-x-dev/models"))
+            .unwrap_or_else(|| default_models_root(&find_client_root()))
     };
     let result = if args.rollback {
         rollback_previous_manifest(&models_root()).map(|version| {

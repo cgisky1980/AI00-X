@@ -605,7 +605,7 @@ function recordScriptStats(app, commandName, ok, errorMessage) {
   writeStats(app.dir, stats)
 }
 
-function createWindowCli({ baseDir, callUpstream, env = process.env }) {
+function createWindowCli({ baseDir, callUpstream, env = process.env, authorize }) {
   const { apps, warnings } = loadApps(baseDir, env)
   for (const warning of warnings) process.stderr.write(`cua-rsi window-cli: ${warning}\n`)
   // 目标窗口 → 应用缓存：模型调用 window_cli 通常只传 pid/window_id，缓存后不再每次先 list_windows 反查进程。
@@ -1141,6 +1141,17 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
     }
     const { app, commandSpec, pid, windowId } = await resolveAppAndTarget(request)
     const args = coerceArgs(commandSpec, request.args)
+    // 宿主审批钩子：命令解析完成后、执行任何动作之前调用；抛错即拒绝执行（写命令风险评估见 commandSpec.risk）。
+    if (typeof authorize === 'function') {
+      await authorize({
+        app: app.id,
+        command: commandSpec.name,
+        risk: commandSpec.risk,
+        args,
+        pid,
+        window_id: windowId,
+      })
+    }
     const vars = { ...args }
     const target = { pid, window_id: windowId }
     // 同一次命令调用内的窗口快照缓存：openConversation 读到的快照可被随后的 paneMessages 直接复用，
