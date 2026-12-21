@@ -980,7 +980,23 @@
       "offerSkill": "Reference catalog item",
       "offerSkillPlaceholder": "sk_... (required to lock)",
       "offerPricePlaceholder": "Quote (optional, integer pts >= 20; lower quotes release the difference proportionally at lock)",
-      "autoPledge": "Auto-approved pledge (small amount)"
+      "autoPledge": "Auto-approved pledge (small amount)",
+      "visibility": "Visibility",
+      "visibilityPublic": "Public request",
+      "visibilityPrivate": "Private commission (granted accounts only)",
+      "visibilityPrivateTag": "private",
+      "serviceOffers": {
+        "title": "Capability service offers (N4)",
+        "description": "Maintainers publish supported environments, ETA, and adaptation pricing for review; charging download fees for free capabilities is prohibited.",
+        "family": "Capability family",
+        "compatibility": "Compatibility",
+        "price": "Service price (integer pts >= 20)",
+        "eta": "ETA (hours)",
+        "envs": "Supported environments (comma separated)",
+        "submit": "Submit service offer",
+        "empty": "No approved service offers yet",
+        "withdraw": "Withdraw"
+      }
     },
     "catalog": {
       "title": "Public Catalog",
@@ -1068,7 +1084,18 @@
       "autoApprove": "Auto-approve (small amount)",
       "autoPausedReason": "Auto-approve paused",
       "acceptanceSummary": "Acceptance criteria",
-      "reviewEnvironmentPlaceholder": "Review environment (e.g. win11)"
+      "reviewEnvironmentPlaceholder": "Review environment (e.g. win11)",
+      "visibility": "Visibility",
+      "revenueSplits": "Maintainer revenue splits",
+      "splitBeneficiaryPlaceholder": "Co-maintainer member id",
+      "splitBpsPlaceholder": "Co-maintainer bps (e.g. 3000)",
+      "saveSplits": "Save splits (rest to seller)",
+      "splitInvalid": "Co-maintainer id and bps must be valid (1-9999)",
+      "grants": "Private grants",
+      "grantMemberPlaceholder": "Member id to grant",
+      "addGrant": "Add grant",
+      "publishOrder": "Publish (record consent event)",
+      "serviceCharges": "My hosting / consulting charges"
     },
     "confirm": {
       "pledgeTitle": "Confirm live pledge (per-order authorization)",

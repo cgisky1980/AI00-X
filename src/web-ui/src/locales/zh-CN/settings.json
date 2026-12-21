@@ -980,7 +980,23 @@
       "offerSkill": "引用目录条目",
       "offerSkillPlaceholder": "sk_...（锁单必填）",
       "offerPricePlaceholder": "报价（可选，整数点≥20；低于上限锁单时按比例解冻差额）",
-      "autoPledge": "自动授权出资（小额）"
+      "autoPledge": "自动授权出资（小额）",
+      "visibility": "可见范围",
+      "visibilityPublic": "公开求助",
+      "visibilityPrivate": "私享委托（仅授权账号可见）",
+      "visibilityPrivateTag": "私享",
+      "serviceOffers": {
+        "title": "能力服务报价（N4）",
+        "description": "维护者公开支持环境、交期与适配服务价格，经管理审核后展示；禁止对免费能力重复收取下载费。",
+        "family": "能力家族",
+        "compatibility": "兼容档",
+        "price": "服务报价（整数点 ≥20）",
+        "eta": "交期（小时）",
+        "envs": "支持环境（逗号分隔）",
+        "submit": "提交服务报价",
+        "empty": "暂无已审核服务报价",
+        "withdraw": "撤回"
+      }
     },
     "catalog": {
       "title": "公开目录",
@@ -1068,7 +1084,18 @@
       "autoApprove": "自动成交（小额）",
       "autoPausedReason": "自动授权已暂停",
       "acceptanceSummary": "验收条件",
-      "reviewEnvironmentPlaceholder": "验收环境（如 win11）"
+      "reviewEnvironmentPlaceholder": "验收环境（如 win11）",
+      "visibility": "可见范围",
+      "revenueSplits": "多维护者分成",
+      "splitBeneficiaryPlaceholder": "协作者成员编号",
+      "splitBpsPlaceholder": "协作者分成 bps（如 3000）",
+      "saveSplits": "保存分成（其余归承接方）",
+      "splitInvalid": "协作者编号与分成 bps 需合法（1-9999）",
+      "grants": "私享授权账号",
+      "grantMemberPlaceholder": "追加授权成员编号",
+      "addGrant": "追加授权",
+      "publishOrder": "转公开（记录同意事件）",
+      "serviceCharges": "我的附加托管/咨询费用"
     },
     "confirm": {
       "pledgeTitle": "确认真实出资（逐单授权）",

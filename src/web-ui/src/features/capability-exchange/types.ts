@@ -60,6 +60,7 @@ export interface HelpRequestItem {
   targetAmount?: number
   fundingMode?: 'free' | 'simulated' | 'live'
   acceptance?: unknown
+  visibility?: 'public' | 'private'
 }
 
 export interface HelpOfferItem {
@@ -280,6 +281,7 @@ export interface MarketOrder {
   sellerMemberId: number
   kind: 'single' | 'group'
   fundingMode: 'simulated' | 'live'
+  visibility?: 'public' | 'private'
   status: 'locked' | 'review' | 'repair' | 'pending' | 'disputed' | 'settled' | 'released' | string
   totalAmount: number
   feeAmount: number
@@ -316,6 +318,13 @@ export interface MarketAllocation {
   releasedAt: string | null
 }
 
+export interface MarketRevenueSplit {
+  beneficiaryMemberId?: number
+  role: string
+  shareBps: number
+  amount: number
+}
+
 export interface MarketOrderDetail {
   order: MarketOrder
   pledges: MarketPledge[]
@@ -324,6 +333,43 @@ export interface MarketOrderDetail {
   events: MarketEvent[]
   disputes: MarketDispute[]
   allocations: MarketAllocation[]
+  revenueSplits?: MarketRevenueSplit[]
+}
+
+export interface MarketServiceOffer {
+  publicId: string
+  capabilityType: string
+  familyId: string
+  compatibility: string
+  supportedEnvs: string[]
+  etaHours: number | null
+  priceCredits: number
+  status: string
+  sellerMemberId?: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface MarketPrivateGrant {
+  id: number
+  orderId: number
+  granteeMemberId: number
+  licenseScope: unknown
+  licenseUntil: string | null
+  storageUntil: string | null
+  createdAt: string
+}
+
+export interface MarketServiceCharge {
+  id: number
+  memberId: number
+  orderId: number | null
+  chargeType: 'private_storage' | 'large_transfer' | 'consulting' | string
+  amount: number
+  periodStart: string | null
+  periodEnd: string | null
+  status: string
+  createdAt: string
 }
 
 export interface OrderPreview {

@@ -16,6 +16,8 @@ import type {
   MarketLedger,
   MarketMandate,
   MarketOrderDetail,
+  MarketPrivateGrant,
+  MarketServiceCharge,
   MyProfile,
 } from '@/features/capability-exchange/types'
 
@@ -42,6 +44,11 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
   const [reviewEnv, setReviewEnv] = useState<Record<string, string>>({})
   const [detail, setDetail] = useState<MarketOrderDetail | null>(null)
   const [receipt, setReceipt] = useState<Record<string, unknown> | null>(null)
+  const [grants, setGrants] = useState<MarketPrivateGrant[]>([])
+  const [grantMemberId, setGrantMemberId] = useState('')
+  const [splitBeneficiary, setSplitBeneficiary] = useState('')
+  const [splitBps, setSplitBps] = useState('3000')
+  const [myCharges, setMyCharges] = useState<MarketServiceCharge[]>([])
   const [busy, setBusy] = useState<string | null>(null)
 
   const activeMandate = useMemo(
@@ -51,12 +58,14 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
 
   const reload = useCallback(async () => {
     try {
-      const [mandateResp, ledgerResp] = await Promise.all([
+      const [mandateResp, ledgerResp, chargeResp] = await Promise.all([
         CapExchangeApi.listMandates(),
         CapExchangeApi.getMarketLedger(),
+        CapExchangeApi.getMyServiceCharges(),
       ])
       setMandates(mandateResp.items)
       setLedger(ledgerResp)
+      setMyCharges(chargeResp.items ?? [])
     } catch (err) {
       onError(errorText(err))
     }
@@ -121,15 +130,88 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
   const openOrder = useCallback(async (publicId: string) => {
     setBusy(`detail-${publicId}`)
     setReceipt(null)
+    setGrants([])
     try {
       const resp = await CapExchangeApi.getOrder(publicId)
       setDetail(resp.order)
+      if (resp.order.order.visibility === 'private') {
+        try {
+          const grantResp = await CapExchangeApi.listGrants(publicId)
+          setGrants(grantResp.items ?? [])
+        } catch {
+          // 非当事人或旧订单无授权列表时忽略
+        }
+      }
     } catch (err) {
       onError(errorText(err))
     } finally {
       setBusy(null)
     }
   }, [onError])
+
+  const reloadDetail = useCallback(async (current: MarketOrderDetail) => {
+    const resp = await CapExchangeApi.getOrder(current.order.publicId)
+    setDetail(resp.order)
+    if (resp.order.order.visibility === 'private') {
+      const grantResp = await CapExchangeApi.listGrants(current.order.publicId)
+      setGrants(grantResp.items ?? [])
+    }
+  }, [])
+
+  const saveSplits = useCallback(async (current: MarketOrderDetail) => {
+    const beneficiary = Math.floor(Number(splitBeneficiary) || 0)
+    const bps = Math.floor(Number(splitBps) || 0)
+    if (beneficiary <= 0 || bps < 1 || bps >= 10000) {
+      onError(t('capabilityMutualAid.market.splitInvalid'))
+      return
+    }
+    setBusy('splits')
+    try {
+      await CapExchangeApi.putRevenueSplits(current.order.publicId, [
+        {
+          beneficiaryMemberId: current.order.sellerMemberId,
+          role: 'maintainer',
+          shareBps: 10000 - bps,
+        },
+        { beneficiaryMemberId: beneficiary, role: 'co-maintainer', shareBps: bps },
+      ])
+      await reloadDetail(current)
+      onFlash(t('capabilityMutualAid.common.done'))
+    } catch (err) {
+      onError(errorText(err))
+    } finally {
+      setBusy(null)
+    }
+  }, [splitBeneficiary, splitBps, reloadDetail, onFlash, onError, t])
+
+  const addGrant = useCallback(async (current: MarketOrderDetail) => {
+    const memberId = Math.floor(Number(grantMemberId) || 0)
+    if (memberId <= 0) return
+    setBusy('grant')
+    try {
+      await CapExchangeApi.addGrant(current.order.publicId, { granteeMemberId: memberId })
+      setGrantMemberId('')
+      await reloadDetail(current)
+      onFlash(t('capabilityMutualAid.common.done'))
+    } catch (err) {
+      onError(errorText(err))
+    } finally {
+      setBusy(null)
+    }
+  }, [grantMemberId, reloadDetail, onFlash, onError, t])
+
+  const publishCurrent = useCallback(async (current: MarketOrderDetail) => {
+    setBusy('publish')
+    try {
+      await CapExchangeApi.publishOrder(current.order.publicId)
+      await reloadDetail(current)
+      onFlash(t('capabilityMutualAid.common.done'))
+    } catch (err) {
+      onError(errorText(err))
+    } finally {
+      setBusy(null)
+    }
+  }, [reloadDetail, onFlash, onError, t])
 
   const me = profile?.memberId ?? -1
 
@@ -342,6 +424,21 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
         ))}
       </div>
 
+      {myCharges.length > 0 && (
+        <div className="ai00-x-capability-mutual-aid__card">
+          <div className="ai00-x-capability-mutual-aid__row">
+            <strong>{t('capabilityMutualAid.market.serviceCharges')}</strong>
+          </div>
+          {myCharges.map(charge => (
+            <div key={charge.id} className="ai00-x-capability-mutual-aid__row">
+              <span>
+                {charge.chargeType} · {charge.amount}{t('capabilityMutualAid.market.pointsUnit')} · {charge.status} · {charge.createdAt}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {(ledger?.liveEntries ?? []).length > 0 && (
         <div className="ai00-x-capability-mutual-aid__card">
           <div className="ai00-x-capability-mutual-aid__row">
@@ -406,8 +503,64 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
             <div className="ai00-x-capability-mutual-aid__row">
               <span>
                 {t('capabilityMutualAid.market.allocations')}:
-                {' '}{detail.allocations.map(allocation => `#${allocation.id} ${allocation.memberId === me ? t('capabilityMutualAid.market.me') : allocation.memberId} ${allocation.amountFrozen}(-${allocation.feePart}/${allocation.netPart}) ${allocation.expiresAt ?? t('capabilityMutualAid.market.permanent')} ${allocation.status}`).join(' / ')}
+                {' '}{detail.allocations.map(allocation => `#${allocation.id} ${allocation.memberId === me ? t('capabilityMutualAid.market.me') : allocation.memberId} ${allocation.amountFrozen}${allocation.amountAdjusted ? `(-${allocation.amountAdjusted})` : ''}(-${allocation.feePart}/${allocation.netPart}) ${allocation.expiresAt ?? t('capabilityMutualAid.market.permanent')} ${allocation.status}`).join(' / ')}
               </span>
+            </div>
+          )}
+          <div className="ai00-x-capability-mutual-aid__row">
+            <span>
+              {t('capabilityMutualAid.market.visibility')}: {detail.order.visibility === 'private' ? t('capabilityMutualAid.requests.visibilityPrivateTag') : t('capabilityMutualAid.requests.visibilityPublic')}
+            </span>
+          </div>
+          {(detail.revenueSplits ?? []).length > 0 && (
+            <div className="ai00-x-capability-mutual-aid__row">
+              <span>
+                {t('capabilityMutualAid.market.revenueSplits')}:
+                {' '}{(detail.revenueSplits ?? []).map(split => `${split.beneficiaryMemberId === me ? t('capabilityMutualAid.market.me') : split.beneficiaryMemberId ?? '-'}:${split.role}:${split.shareBps}bps/${split.amount}${t('capabilityMutualAid.market.pointsUnit')}`).join(' / ')}
+              </span>
+            </div>
+          )}
+          {detailMe.isSeller && !['settled', 'released'].includes(detail.order.status) && (
+            <div className="ai00-x-capability-mutual-aid__row">
+              <Input
+                value={splitBeneficiary}
+                onChange={event => setSplitBeneficiary(event.target.value)}
+                placeholder={t('capabilityMutualAid.market.splitBeneficiaryPlaceholder')}
+                aria-label={t('capabilityMutualAid.market.splitBeneficiaryPlaceholder')}
+              />
+              <Input
+                value={splitBps}
+                onChange={event => setSplitBps(event.target.value)}
+                placeholder="3000"
+                aria-label={t('capabilityMutualAid.market.splitBpsPlaceholder')}
+              />
+              <Button size="small" variant="secondary" onClick={() => void saveSplits(detail)} disabled={busy !== null}>
+                {t('capabilityMutualAid.market.saveSplits')}
+              </Button>
+            </div>
+          )}
+          {detail.order.visibility === 'private' && (
+            <div className="ai00-x-capability-mutual-aid__row">
+              <span>
+                {t('capabilityMutualAid.market.grants')}:
+                {' '}{grants.map(grant => grant.granteeMemberId === me ? t('capabilityMutualAid.market.me') : grant.granteeMemberId).join(' / ') || '—'}
+              </span>
+              {detail.order.buyerMemberId === me && (
+                <>
+                  <Input
+                    value={grantMemberId}
+                    onChange={event => setGrantMemberId(event.target.value)}
+                    placeholder={t('capabilityMutualAid.market.grantMemberPlaceholder')}
+                    aria-label={t('capabilityMutualAid.market.grantMemberPlaceholder')}
+                  />
+                  <Button size="small" variant="secondary" onClick={() => void addGrant(detail)} disabled={busy !== null}>
+                    {t('capabilityMutualAid.market.addGrant')}
+                  </Button>
+                  <Button size="small" onClick={() => void publishCurrent(detail)} disabled={busy !== null}>
+                    {t('capabilityMutualAid.market.publishOrder')}
+                  </Button>
+                </>
+              )}
             </div>
           )}
           <div className="ai00-x-capability-mutual-aid__row">

@@ -47,6 +47,7 @@ import type {
   HelpRequestItem,
   MyImpact,
   MyProfile,
+  MarketServiceOffer,
   NetworkCapability,
   NetworkPrefs,
   OrderPreview,
@@ -99,6 +100,14 @@ export const CapabilityMutualAid: React.FC = () => {
   const [requestKind, setRequestKind] = useState<'free' | 'single' | 'group'>('free')
   const [requestTarget, setRequestTarget] = useState('200')
   const [fundingMode, setFundingMode] = useState<'simulated' | 'live'>('simulated')
+  const [requestVisibility, setRequestVisibility] = useState<'public' | 'private'>('public')
+  const [serviceOffers, setServiceOffers] = useState<MarketServiceOffer[]>([])
+  const [myServiceOffers, setMyServiceOffers] = useState<MarketServiceOffer[]>([])
+  const [svcFamily, setSvcFamily] = useState('')
+  const [svcCompat, setSvcCompat] = useState('')
+  const [svcPrice, setSvcPrice] = useState('')
+  const [svcEta, setSvcEta] = useState('24')
+  const [svcEnvs, setSvcEnvs] = useState('')
   const [marketStatus, setMarketStatus] = useState<CapMarketStatus | null>(null)
   const [confirmState, setConfirmState] = useState<LiveConfirmState>(null)
   const [offerSkill, setOfferSkill] = useState<Record<string, string>>({})
@@ -201,14 +210,19 @@ export const CapabilityMutualAid: React.FC = () => {
     setFlash('')
     setError('')
     try {
-      await CapExchangeApi.createRequest({
+      const created = await CapExchangeApi.createRequest({
         familyId: family,
         descriptionCode: requestCode,
         kind: requestKind,
         targetAmount: requestKind === 'free' ? 0 : Math.floor(Number(requestTarget) || 0),
         fundingMode: requestKind === 'free' ? undefined : fundingMode,
+        visibility: requestKind === 'free' ? undefined : requestVisibility,
         idempotencyKey: makeIdempotencyKey('req'),
       })
+      if (requestVisibility === 'private' && requestKind !== 'free') {
+        // 私享求助不进公开列表：本地保留本次创建结果以便继续锁单
+        setRequests(prev => [created.request, ...prev.filter(item => item.publicId !== created.request.publicId)])
+      }
       setRequestFamily('')
       setFlash(t('capabilityMutualAid.common.done'))
       setMarketTick(prev => prev + 1)
@@ -218,7 +232,66 @@ export const CapabilityMutualAid: React.FC = () => {
     } finally {
       setBusy(false)
     }
-  }, [requestFamily, requestCode, requestKind, requestTarget, fundingMode, marketStatus, refreshRemote, t])
+  }, [requestFamily, requestCode, requestKind, requestTarget, fundingMode, requestVisibility, marketStatus, refreshRemote, t])
+
+  const loadServiceOffers = useCallback(async () => {
+    try {
+      const [publicResp, mineResp] = await Promise.all([
+        CapExchangeApi.listServiceOffers({ limit: 30 }),
+        CapExchangeApi.listMyServiceOffers(),
+      ])
+      setServiceOffers(publicResp.items ?? [])
+      setMyServiceOffers(mineResp.items ?? [])
+    } catch (err) {
+      setError(errorText(err))
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadServiceOffers()
+  }, [loadServiceOffers])
+
+  const submitServiceOffer = useCallback(async () => {
+    const family = svcFamily.trim().toLowerCase()
+    const price = Math.floor(Number(svcPrice) || 0)
+    if (!family || price < 20) return
+    setBusy(true)
+    setFlash('')
+    setError('')
+    try {
+      const envs = svcEnvs.split(',').map(item => item.trim()).filter(Boolean)
+      const eta = Math.floor(Number(svcEta) || 0)
+      await CapExchangeApi.createServiceOffer({
+        familyId: family,
+        compatibility: svcCompat.trim() || undefined,
+        supportedEnvs: envs.length > 0 ? envs : undefined,
+        etaHours: eta > 0 ? eta : undefined,
+        priceCredits: price,
+      })
+      setSvcFamily('')
+      setSvcPrice('')
+      setSvcEnvs('')
+      setFlash(t('capabilityMutualAid.common.done'))
+      await loadServiceOffers()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }, [svcFamily, svcCompat, svcPrice, svcEta, svcEnvs, loadServiceOffers, t])
+
+  const withdrawServiceOffer = useCallback(async (publicId: string) => {
+    setBusy(true)
+    setError('')
+    try {
+      await CapExchangeApi.withdrawServiceOffer(publicId)
+      await loadServiceOffers()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }, [loadServiceOffers])
 
   const loadOffers = useCallback(async (requestPublicId: string) => {
     try {
@@ -545,6 +618,18 @@ export const CapabilityMutualAid: React.FC = () => {
             </ConfigPageRow>
           )}
           {requestKind !== 'free' && (
+            <ConfigPageRow label={t('capabilityMutualAid.requests.visibility')}>
+              <Select
+                value={requestVisibility}
+                options={[
+                  { value: 'public', label: t('capabilityMutualAid.requests.visibilityPublic') },
+                  { value: 'private', label: t('capabilityMutualAid.requests.visibilityPrivate') },
+                ]}
+                onChange={value => setRequestVisibility(value === 'private' ? 'private' : 'public')}
+              />
+            </ConfigPageRow>
+          )}
+          {requestKind !== 'free' && (
             <ConfigPageRow label={t('capabilityMutualAid.requests.fundingMode')}>
               <Select
                 value={fundingMode}
@@ -584,7 +669,7 @@ export const CapabilityMutualAid: React.FC = () => {
                   <span>
                     {request.compatibility || '—'} · {request.descriptionCode}
                     {request.kind && request.kind !== 'free'
-                      ? ` · ${request.kind === 'group' ? t('capabilityMutualAid.requests.kindGroup') : t('capabilityMutualAid.requests.kindSingle')} · ${request.targetAmount ?? 0}${t('capabilityMutualAid.market.pointsUnit')} · ${request.fundingMode === 'live' ? t('capabilityMutualAid.market.liveTag') : t('capabilityMutualAid.market.simTag')}`
+                      ? ` · ${request.kind === 'group' ? t('capabilityMutualAid.requests.kindGroup') : t('capabilityMutualAid.requests.kindSingle')} · ${request.targetAmount ?? 0}${t('capabilityMutualAid.market.pointsUnit')} · ${request.fundingMode === 'live' ? t('capabilityMutualAid.market.liveTag') : t('capabilityMutualAid.market.simTag')}${request.visibility === 'private' ? ` · ${t('capabilityMutualAid.requests.visibilityPrivateTag')}` : ''}`
                       : ''}
                   </span>
                   <Button size="small" variant="secondary" onClick={() => void loadOffers(request.publicId)}>{t('capabilityMutualAid.requests.offers')}</Button>
@@ -672,6 +757,54 @@ export const CapabilityMutualAid: React.FC = () => {
               </div>
             ))}
           </div>
+        </ConfigPageSection>
+
+        <ConfigPageSection title={t('capabilityMutualAid.serviceOffers.title')} description={t('capabilityMutualAid.serviceOffers.description')}>
+          <ConfigPageRow label={t('capabilityMutualAid.serviceOffers.family')}>
+            <Input value={svcFamily} onChange={event => setSvcFamily(event.target.value)} placeholder={t('capabilityMutualAid.requests.familyIdPlaceholder')} aria-label={t('capabilityMutualAid.serviceOffers.family')} />
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.serviceOffers.compatibility')}>
+            <Input value={svcCompat} onChange={event => setSvcCompat(event.target.value)} placeholder="compat-v1" aria-label={t('capabilityMutualAid.serviceOffers.compatibility')} />
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.serviceOffers.price')}>
+            <Input value={svcPrice} onChange={event => setSvcPrice(event.target.value)} placeholder="≥20" aria-label={t('capabilityMutualAid.serviceOffers.price')} />
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.serviceOffers.eta')}>
+            <Input value={svcEta} onChange={event => setSvcEta(event.target.value)} placeholder="24" aria-label={t('capabilityMutualAid.serviceOffers.eta')} />
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.serviceOffers.envs')}>
+            <Input value={svcEnvs} onChange={event => setSvcEnvs(event.target.value)} placeholder="win11,win10" aria-label={t('capabilityMutualAid.serviceOffers.envs')} />
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.serviceOffers.submit')}>
+            <Button size="small" onClick={() => void submitServiceOffer()} disabled={busy || !svcFamily.trim()}>{t('capabilityMutualAid.serviceOffers.submit')}</Button>
+          </ConfigPageRow>
+          <div className="ai00-x-capability-mutual-aid__list">
+            {serviceOffers.length === 0 && <span>{t('capabilityMutualAid.serviceOffers.empty')}</span>}
+            {serviceOffers.map(offer => (
+              <div key={offer.publicId} className="ai00-x-capability-mutual-aid__card">
+                <div className="ai00-x-capability-mutual-aid__row">
+                  <strong>{offer.familyId} · {offer.priceCredits}{t('capabilityMutualAid.market.pointsUnit')}</strong>
+                  <span>{offer.etaHours ?? '—'}h · {(offer.supportedEnvs ?? []).join(',') || '—'}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+          {myServiceOffers.length > 0 && (
+            <div className="ai00-x-capability-mutual-aid__list">
+              {myServiceOffers.map(offer => (
+                <div key={offer.publicId} className="ai00-x-capability-mutual-aid__card">
+                  <div className="ai00-x-capability-mutual-aid__row">
+                    <span>{offer.familyId} · {offer.priceCredits}{t('capabilityMutualAid.market.pointsUnit')} · {offer.status}</span>
+                    {(offer.status === 'pending' || offer.status === 'approved') && (
+                      <Button size="small" variant="secondary" onClick={() => void withdrawServiceOffer(offer.publicId)} disabled={busy}>
+                        {t('capabilityMutualAid.serviceOffers.withdraw')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </ConfigPageSection>
 
         <ConfigPageSection title={t('capabilityMutualAid.catalog.title')} description={t('capabilityMutualAid.catalog.description')}>

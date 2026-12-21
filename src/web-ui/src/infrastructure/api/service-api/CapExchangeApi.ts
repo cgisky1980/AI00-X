@@ -23,7 +23,11 @@ import type {
   MarketOrder,
   MarketOrderDetail,
   MarketPledge,
+  MarketPrivateGrant,
   MarketReview,
+  MarketRevenueSplit,
+  MarketServiceCharge,
+  MarketServiceOffer,
   MyImpact,
   MyProfile,
   OrderPreview,
@@ -177,6 +181,7 @@ export const CapExchangeApi = {
     kind?: 'free' | 'single' | 'group'
     targetAmount?: number
     fundingMode?: 'simulated' | 'live'
+    visibility?: 'public' | 'private'
     acceptance?: Record<string, unknown>
     idempotencyKey: string
   }) {
@@ -274,10 +279,11 @@ export const CapExchangeApi = {
     })
   },
 
-  lockOrder(body: { requestPublicId: string; offerPublicId: string }) {
+  lockOrder(body: { requestPublicId: string; offerPublicId: string; serviceOfferPublicId?: string }) {
     return sendJson<{ order: MarketOrderDetail }>('/orders', 'POST', {
       requestPublicId: body.requestPublicId,
       offerPublicId: body.offerPublicId,
+      serviceOfferPublicId: body.serviceOfferPublicId,
     })
   },
 
@@ -383,5 +389,86 @@ export const CapExchangeApi = {
 
   getOrderReceipt(orderPublicId: string) {
     return getJson<Record<string, unknown>>(`/orders/${encodeURIComponent(orderPublicId)}/receipt`)
+  },
+
+  // ===== N4 扩展：服务报价 / 私享授权 / 多维护者分成 / 附加费用 =====
+
+  listServiceOffers(params: { family?: string; limit?: number } = {}) {
+    return getJson<{ items: MarketServiceOffer[] }>(`/service-offers${qs(params)}`, true)
+  },
+
+  listMyServiceOffers() {
+    return getJson<{ items: MarketServiceOffer[] }>('/me/service-offers')
+  },
+
+  createServiceOffer(body: {
+    familyId: string
+    compatibility?: string
+    supportedEnvs?: string[]
+    etaHours?: number
+    priceCredits: number
+  }) {
+    return sendJson<{ offer: MarketServiceOffer }>('/service-offers', 'POST', body)
+  },
+
+  withdrawServiceOffer(publicId: string) {
+    return fetchWithAuth<ApiResp<{ offer: MarketServiceOffer }>>(
+      `/api/v1/cap/service-offers/${encodeURIComponent(publicId)}`,
+      { method: 'DELETE' },
+    ).then(resp => {
+      if (resp.code !== 0) throw new Error(resp.message || 'cap api failed')
+      return resp.data
+    })
+  },
+
+  listRevenueSplits(orderPublicId: string) {
+    return getJson<{ items: MarketRevenueSplit[] }>(
+      `/orders/${encodeURIComponent(orderPublicId)}/revenue-splits`,
+    )
+  },
+
+  putRevenueSplits(
+    orderPublicId: string,
+    splits: Array<{ beneficiaryMemberId: number; role: string; shareBps: number }>,
+  ) {
+    return sendJson<{ items: MarketRevenueSplit[] }>(
+      `/orders/${encodeURIComponent(orderPublicId)}/revenue-splits`,
+      'PUT',
+      { splits },
+    )
+  },
+
+  listGrants(orderPublicId: string) {
+    return getJson<{ items: MarketPrivateGrant[] }>(
+      `/orders/${encodeURIComponent(orderPublicId)}/grants`,
+    )
+  },
+
+  addGrant(
+    orderPublicId: string,
+    body: {
+      granteeMemberId: number
+      licenseScope?: Record<string, unknown>
+      licenseUntil?: string
+      storageUntil?: string
+    },
+  ) {
+    return sendJson<{ grant: MarketPrivateGrant }>(
+      `/orders/${encodeURIComponent(orderPublicId)}/grants`,
+      'POST',
+      body,
+    )
+  },
+
+  publishOrder(orderPublicId: string) {
+    return sendJson<{ order: MarketOrder }>(
+      `/orders/${encodeURIComponent(orderPublicId)}/publish`,
+      'POST',
+      {},
+    )
+  },
+
+  getMyServiceCharges() {
+    return getJson<{ items: MarketServiceCharge[] }>('/me/service-charges')
   },
 }
