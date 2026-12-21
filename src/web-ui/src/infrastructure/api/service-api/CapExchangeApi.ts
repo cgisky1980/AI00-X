@@ -139,6 +139,10 @@ export const CapExchangeApi = {
     )
   },
 
+  listMyRequests(limit = 50) {
+    return getJson<{ items: HelpRequestItem[] }>(`/me/requests${qs({ limit })}`)
+  },
+
   getRequest(publicId: string) {
     return getJson<{ request: HelpRequestItem; offers: HelpOfferItem[] }>(
       `/requests/${encodeURIComponent(publicId)}`,
@@ -461,11 +465,12 @@ export const CapExchangeApi = {
   },
 
   publishOrder(orderPublicId: string) {
-    return sendJson<{ order: MarketOrder }>(
-      `/orders/${encodeURIComponent(orderPublicId)}/publish`,
-      'POST',
-      {},
-    )
+    return sendJson<{
+      published: boolean
+      order: MarketOrder
+      requiredConsents: number
+      consentedConsents: number
+    }>(`/orders/${encodeURIComponent(orderPublicId)}/publish`, 'POST', {})
   },
 
   getMyServiceCharges() {

@@ -1094,7 +1094,10 @@
       "grants": "Private grants",
       "grantMemberPlaceholder": "Member id to grant",
       "addGrant": "Add grant",
-      "publishOrder": "Publish (record consent event)",
+      "publishOrder": "Consent to publish",
+      "publishConsent": "Publish consent",
+      "publishDone": "Published",
+      "publishPending": "Consent recorded; waiting for the requester and all funders",
       "serviceCharges": "My hosting / consulting charges"
     },
     "confirm": {
@@ -1110,6 +1113,8 @@
       "licenseRule": "License: follows the public license registered on the request; the locked snapshot cannot be overwritten.",
       "feeRule": "Fee: 5% per order (min 1 pt, rounded up once), prorated across original batches by amount with remainder by batch id; the seller receives net with inherited batch expiry.",
       "refundRule": "Refund: unfilled, rejected, or timed-out orders restore the original batches with original expiry and no platform fee.",
+      "serviceOffer": "Referenced capability service offer (optional)",
+      "serviceOfferNone": "No service offer",
       "cancel": "Cancel",
       "confirm": "Confirm and continue"
     },

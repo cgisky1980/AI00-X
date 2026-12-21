@@ -110,6 +110,7 @@ export const CapabilityMutualAid: React.FC = () => {
   const [svcEnvs, setSvcEnvs] = useState('')
   const [marketStatus, setMarketStatus] = useState<CapMarketStatus | null>(null)
   const [confirmState, setConfirmState] = useState<LiveConfirmState>(null)
+  const [lockServiceOfferId, setLockServiceOfferId] = useState('')
   const [offerSkill, setOfferSkill] = useState<Record<string, string>>({})
   const [offerPrice, setOfferPrice] = useState<Record<string, string>>({})
   const [autoPledge, setAutoPledge] = useState<Record<string, boolean>>({})
@@ -153,8 +154,16 @@ export const CapabilityMutualAid: React.FC = () => {
       try {
         const catalogResp = await CapExchangeApi.listCatalog({ limit: 50 })
         setCatalog(catalogResp.items)
-        const requestResp = await CapExchangeApi.listRequests({ limit: 50 })
-        setRequests(requestResp.items)
+        const [requestResp, mineResp] = await Promise.all([
+          CapExchangeApi.listRequests({ limit: 50 }),
+          CapExchangeApi.listMyRequests(50).catch(() => ({ items: [] as HelpRequestItem[] })),
+        ])
+        // 合并公开求助板与自己的求助（含私享求助），按 publicId 去重
+        const merged: HelpRequestItem[] = [...mineResp.items]
+        for (const item of requestResp.items) {
+          if (!merged.some(existing => existing.publicId === item.publicId)) merged.push(item)
+        }
+        setRequests(merged)
       } catch (err) {
         setError(errorText(err))
       }
@@ -219,10 +228,8 @@ export const CapabilityMutualAid: React.FC = () => {
         visibility: requestKind === 'free' ? undefined : requestVisibility,
         idempotencyKey: makeIdempotencyKey('req'),
       })
-      if (requestVisibility === 'private' && requestKind !== 'free') {
-        // 私享求助不进公开列表：本地保留本次创建结果以便继续锁单
-        setRequests(prev => [created.request, ...prev.filter(item => item.publicId !== created.request.publicId)])
-      }
+      // 立即在本地列表展示新建求助（含私享）；refreshRemote 会从 /me/requests 恢复
+      setRequests(prev => [created.request, ...prev.filter(item => item.publicId !== created.request.publicId)])
       setRequestFamily('')
       setFlash(t('capabilityMutualAid.common.done'))
       setMarketTick(prev => prev + 1)
@@ -389,12 +396,16 @@ export const CapabilityMutualAid: React.FC = () => {
     await doSubmitPledge(request.publicId, amount, Boolean(autoPledge[request.publicId]))
   }, [pledgeAmount, autoPledge, marketStatus, doSubmitPledge, t])
 
-  const doLockOrder = useCallback(async (requestPublicId: string, offerPublicId: string) => {
+  const doLockOrder = useCallback(async (requestPublicId: string, offerPublicId: string, serviceOfferPublicId?: string) => {
     setBusy(true)
     setFlash('')
     setError('')
     try {
-      await CapExchangeApi.lockOrder({ requestPublicId, offerPublicId })
+      await CapExchangeApi.lockOrder({
+        requestPublicId,
+        offerPublicId,
+        serviceOfferPublicId: serviceOfferPublicId || undefined,
+      })
       setFlash(t('capabilityMutualAid.common.done'))
       setMarketTick(prev => prev + 1)
       await refreshRemote()
@@ -416,6 +427,7 @@ export const CapabilityMutualAid: React.FC = () => {
           requestPublicId: request.publicId,
           offerPublicId: offer.publicId,
         })
+        setLockServiceOfferId('')
         setConfirmState({ kind: 'lock', request, offer, preview })
       } catch (err) {
         setError(errorText(err))
@@ -435,8 +447,9 @@ export const CapabilityMutualAid: React.FC = () => {
       return
     }
     setConfirmState(null)
-    await doLockOrder(current.request.publicId, current.offer.publicId)
-  }, [confirmState, doSubmitPledge, doLockOrder])
+    await doLockOrder(current.request.publicId, current.offer.publicId, lockServiceOfferId || undefined)
+    setLockServiceOfferId('')
+  }, [confirmState, doSubmitPledge, doLockOrder, lockServiceOfferId])
 
   const installItem = useCallback((item: CatalogItem) => {
     const installed = installFromCatalog(item, { localTrigger: triggerText })
@@ -956,6 +969,24 @@ export const CapabilityMutualAid: React.FC = () => {
                     {t('capabilityMutualAid.confirm.acceptance')}: {JSON.stringify(confirmState.request.acceptance ?? {})}
                   </span>
                 </div>
+                {serviceOffers.filter(offer => offer.familyId === confirmState.request.familyId).length > 0 && (
+                  <div className="ai00-x-capability-mutual-aid__row">
+                    <span>{t('capabilityMutualAid.confirm.serviceOffer')}</span>
+                    <Select
+                      value={lockServiceOfferId}
+                      options={[
+                        { value: '', label: t('capabilityMutualAid.confirm.serviceOfferNone') },
+                        ...serviceOffers
+                          .filter(offer => offer.familyId === confirmState.request.familyId)
+                          .map(offer => ({
+                            value: offer.publicId,
+                            label: `${offer.publicId} · ${offer.priceCredits}${t('capabilityMutualAid.market.pointsUnit')}`,
+                          })),
+                      ]}
+                      onChange={value => setLockServiceOfferId(String(value))}
+                    />
+                  </div>
+                )}
               </>
             )}
             <span>{t('capabilityMutualAid.confirm.deliveryWindow')}</span>

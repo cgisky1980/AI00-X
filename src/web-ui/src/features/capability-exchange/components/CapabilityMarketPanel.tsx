@@ -203,9 +203,13 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
   const publishCurrent = useCallback(async (current: MarketOrderDetail) => {
     setBusy('publish')
     try {
-      await CapExchangeApi.publishOrder(current.order.publicId)
+      const outcome = await CapExchangeApi.publishOrder(current.order.publicId)
       await reloadDetail(current)
-      onFlash(t('capabilityMutualAid.common.done'))
+      onFlash(
+        outcome.published
+          ? t('capabilityMutualAid.market.publishDone')
+          : `${t('capabilityMutualAid.market.publishPending')} (${outcome.consentedConsents}/${outcome.requiredConsents})`,
+      )
     } catch (err) {
       onError(errorText(err))
     } finally {
@@ -304,6 +308,12 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
   }, [onError])
 
   const orders = ledger?.orders ?? []
+  const publishConsentCount = detail
+    ? detail.events.filter(event => event.eventType === 'order.publish.consent' && event.actorMemberId !== null).length
+    : 0
+  const publishConsentRequired = detail
+    ? 1 + new Set(detail.pledges.map(pledge => pledge.memberId)).size
+    : 0
   const detailMe = detail ? {
     isSeller: detail.order.sellerMemberId === me,
     isFunder: detail.pledges.some(pledge => pledge.memberId === me),
@@ -544,6 +554,7 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
               <span>
                 {t('capabilityMutualAid.market.grants')}:
                 {' '}{grants.map(grant => grant.granteeMemberId === me ? t('capabilityMutualAid.market.me') : grant.granteeMemberId).join(' / ') || '—'}
+                {' · '}{t('capabilityMutualAid.market.publishConsent')} {publishConsentCount}/{publishConsentRequired}
               </span>
               {detail.order.buyerMemberId === me && (
                 <>
@@ -556,10 +567,12 @@ const CapabilityMarketPanel: React.FC<Props> = ({ profile, catalog, refreshTick,
                   <Button size="small" variant="secondary" onClick={() => void addGrant(detail)} disabled={busy !== null}>
                     {t('capabilityMutualAid.market.addGrant')}
                   </Button>
-                  <Button size="small" onClick={() => void publishCurrent(detail)} disabled={busy !== null}>
-                    {t('capabilityMutualAid.market.publishOrder')}
-                  </Button>
                 </>
+              )}
+              {(detail.order.buyerMemberId === me || detailMe.isFunder) && (
+                <Button size="small" onClick={() => void publishCurrent(detail)} disabled={busy !== null}>
+                  {t('capabilityMutualAid.market.publishOrder')}
+                </Button>
               )}
             </div>
           )}

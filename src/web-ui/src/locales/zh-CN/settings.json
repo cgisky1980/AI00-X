@@ -1094,7 +1094,10 @@
       "grants": "私享授权账号",
       "grantMemberPlaceholder": "追加授权成员编号",
       "addGrant": "追加授权",
-      "publishOrder": "转公开（记录同意事件）",
+      "publishOrder": "同意转公开",
+      "publishConsent": "转公开同意",
+      "publishDone": "已转公开",
+      "publishPending": "已记录同意，等待需求方与全部出资人同意",
       "serviceCharges": "我的附加托管/咨询费用"
     },
     "confirm": {
@@ -1110,6 +1113,8 @@
       "licenseRule": "许可：以请求登记的公开发布许可为准，订单锁定后条件快照不可覆盖。",
       "feeRule": "费用：整单 5%（最低 1 点，整单只取整一次），按各原批次出资比例摊分，余数按批次号升序分配；承接方获得净额并继承原批次到期日。",
       "refundRule": "退款规则：未成交、拒收或超时解除冻结时，按原批次、原到期日原路退回，不收平台费。",
+      "serviceOffer": "引用的能力服务报价（可选）",
+      "serviceOfferNone": "不引用服务报价",
       "cancel": "取消",
       "confirm": "确认并继续"
     },
