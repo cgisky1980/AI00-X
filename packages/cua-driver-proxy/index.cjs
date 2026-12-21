@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Cua Driver MCP 精简代理（Ai00-X 岛内 CUA 与独立 CLI 共用）。
+ * CUA-RSI MCP 精简代理：与 Ai00-X 岛内 CUA 共用同一执行器内核。
  *
  * 背景：上游 `cua-driver mcp` 的 tools/list 有 63 个工具、精简 schema 后仍约 155KB
  * （≈39k tokens），直接挂进 32k 上下文的模型会话会直接超限
@@ -21,7 +21,7 @@ const { createWindowCli } = require('./window-cli/engine.cjs')
 const driver = process.argv[2]
 const driverArgs = process.argv.slice(3)
 if (!driver) {
-  process.stderr.write('cua-driver-proxy: missing cua-driver executable path\n')
+  process.stderr.write('cua-rsi: missing cua-driver executable path\n')
   process.exit(2)
 }
 
@@ -617,7 +617,7 @@ child.stdout.on('data', chunk => {
 })
 child.stderr.on('data', chunk => process.stderr.write(chunk))
 child.on('error', error => {
-  process.stderr.write(`cua-driver-proxy: failed to start cua-driver: ${String(error)}\n`)
+  process.stderr.write(`cua-rsi: failed to start cua-driver: ${String(error)}\n`)
   process.exit(1)
 })
 child.on('exit', code => {

@@ -607,7 +607,7 @@ function recordScriptStats(app, commandName, ok, errorMessage) {
 
 function createWindowCli({ baseDir, callUpstream, env = process.env }) {
   const { apps, warnings } = loadApps(baseDir, env)
-  for (const warning of warnings) process.stderr.write(`cua-driver-proxy window-cli: ${warning}\n`)
+  for (const warning of warnings) process.stderr.write(`cua-rsi window-cli: ${warning}\n`)
   // 目标窗口 → 应用缓存：模型调用 window_cli 通常只传 pid/window_id，缓存后不再每次先 list_windows 反查进程。
   const targetAppCache = new Map()
   const targetKey = (pid, windowId) => `${pid}|${windowId}`
@@ -615,7 +615,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env }) {
   // 尤其是复用预热会话的本地小模型不可见（实测报「没有命令 clear-document」）。未命中时按磁盘重载一次。
   const refreshApps = () => {
     const loaded = loadApps(baseDir, env)
-    for (const warning of loaded.warnings) process.stderr.write(`cua-driver-proxy window-cli: ${warning}\n`)
+    for (const warning of loaded.warnings) process.stderr.write(`cua-rsi window-cli: ${warning}\n`)
     apps.clear()
     for (const [id, app] of loaded.apps) apps.set(id, app)
     return apps

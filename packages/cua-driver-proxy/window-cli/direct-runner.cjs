@@ -132,7 +132,7 @@ function readStdin() {
     await rpc('initialize', {
       protocolVersion: '2025-06-18',
       capabilities: {},
-      clientInfo: { name: 'ai00-x-window-cli-direct', version: '1.0.0' },
+      clientInfo: { name: 'cua-rsi-direct', version: '1.0.0' },
     })
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
     const engine = createWindowCli({ baseDir: __dirname, callUpstream, env: process.env })
