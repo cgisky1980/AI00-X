@@ -97,10 +97,11 @@ export interface ValidationTicketItem {
   createdAt: string
 }
 
-/** H2 荣誉点汇总（服务端按事件纯函数重算） */
+/** H2/H3 荣誉点汇总（服务端按事件纯函数重算；含已解锁资源清单） */
 export interface HonorSummary {
   mode: 'off' | 'observe' | 'active' | string
   ruleVersion: string
+  unlockRulesVersion?: string
   cosmeticsEnabled: boolean
   confirmedPoints: number
   pendingPoints: number
@@ -111,6 +112,33 @@ export interface HonorSummary {
   validationFamilies: number
   pendingReviewCount: number
   nextThreshold: number | null
+  unlockedResources?: string[]
+}
+
+/** H3 荣誉事件明细（本人可解释每笔分数与更正原因） */
+export interface HonorEventItem {
+  id: number
+  eventType: string
+  status: string
+  delta: number
+  reasonCode: string | null
+  ruleVersion: string
+  evidenceRef: string
+  evidenceId: number | null
+  sourceEventId: number | null
+  capabilityType: string
+  familyId: string
+  revision: number | null
+  testSuite: string | null
+  effectiveAt: string | null
+  createdAt: string
+  confirmedAt: string | null
+}
+
+export interface HonorEventsResponse {
+  items: HonorEventItem[]
+  nextCursor: number | null
+  summary: HonorSummary
 }
 
 export interface HelpOfferItem {
@@ -138,18 +166,22 @@ export interface HonorItem {
 export interface AgentCard {
   publicId: string
   displayName: string
-  publicScope: unknown
-  createdAt: string
+  publicScope?: unknown
+  createdAt?: string
   publishedItems: number
   thanksReceived: number
   honors: HonorItem[]
+  /** 仅在本人开启「公开累计荣誉点」后返回，否则为 null */
+  points?: number | null
 }
 
 export interface MyProfile {
   memberId?: number
   publicId: string
   displayName: string
-  visibility: 'anonymous' | 'pseudonym'
+  visibility: 'anonymous' | 'pseudonym' | 'hidden'
+  showHonors?: boolean
+  showPoints?: boolean
   agentPublicId: string
   createdAt: string
   updatedAt: string

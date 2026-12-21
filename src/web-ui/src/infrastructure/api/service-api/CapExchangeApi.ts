@@ -18,6 +18,7 @@ import type {
   HelpOfferItem,
   HelpRequestItem,
   HelpResolutionItem,
+  HonorEventsResponse,
   MarketDispute,
   MarketLedger,
   MarketMandate,
@@ -123,7 +124,7 @@ export const CapExchangeApi = {
     return getJson<{
       item: import('@/features/capability-exchange/types').CatalogItem
       revisions: import('@/features/capability-exchange/types').CatalogItem[]
-      author: { publicId: string; displayName: string; publishedItems: number; thanksReceived: number; honors: import('@/features/capability-exchange/types').HonorItem[] } | null
+      author: { publicId: string; displayName: string; publishedItems: number; thanksReceived: number; honors: import('@/features/capability-exchange/types').HonorItem[]; points?: number | null } | null
     }>(`/items/${encodeURIComponent(publicId)}`, true)
   },
 
@@ -162,8 +163,17 @@ export const CapExchangeApi = {
     return getJson<MyProfile>('/me/profile')
   },
 
-  upsertMyProfile(displayName: string, visibility: 'anonymous' | 'pseudonym') {
-    return sendJson<MyProfile>('/me/profile', 'PUT', { displayName, visibility })
+  upsertMyProfile(
+    displayName: string,
+    visibility: 'anonymous' | 'pseudonym' | 'hidden',
+    extras?: { showHonors?: boolean; showPoints?: boolean },
+  ) {
+    return sendJson<MyProfile>('/me/profile', 'PUT', {
+      displayName,
+      visibility,
+      ...(extras?.showHonors !== undefined ? { showHonors: extras.showHonors } : {}),
+      ...(extras?.showPoints !== undefined ? { showPoints: extras.showPoints } : {}),
+    })
   },
 
   createContribution(body: ContributionSubmission) {
@@ -265,6 +275,20 @@ export const CapExchangeApi = {
 
   getMyImpact() {
     return getJson<MyImpact>('/me/impact')
+  },
+
+  /** H3：我的荣誉事件明细与汇总（本人可解释每笔分数） */
+  listMyHonorEvents(limit = 50, cursor?: number) {
+    return getJson<HonorEventsResponse>(`/me/honor-events${qs({ limit, cursor })}`)
+  },
+
+  /** H3：本人以标准原因码申请复核某条荣誉事件 */
+  appealHonorEvent(eventId: number, reasonCode: string) {
+    return sendJson<{ appeal: unknown; created: boolean }>(
+      `/me/honor-events/${eventId}/appeal`,
+      'POST',
+      { reasonCode },
+    )
   },
 
   // ===== N1 模拟市场（不可消费测试值） =====

@@ -24,7 +24,6 @@ import {
 } from '@/features/capability-exchange/adapters/cuaDeclarative'
 import {
   buildPrivateUsageReport,
-  evaluateLocalHonorMirror,
   isNetworkSourceFresh,
   readNetworkCapabilities,
   readNetworkPrefs,
@@ -38,10 +37,13 @@ import {
   type DeclarativeSkill,
 } from '@/tools/island/store/islandDeclarativeSkills'
 import type {
+  AgentCard,
   CatalogItem,
   HelpOfferItem,
   HelpRequestItem,
   HelpResolutionItem,
+  HonorEventItem,
+  HonorSummary,
   MyImpact,
   MyProfile,
   NetworkCapability,
@@ -57,6 +59,36 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+const REASON_KEY_BY_CODE: Record<string, string> = {
+  'wrong-report': 'wrongReport',
+  'duplicate-report': 'duplicateReport',
+  'appeal-accepted': 'appealAccepted',
+  'appeal-ok': 'appealOk',
+  'appeal_accepted': 'appealAccepted',
+  'review_rejected': 'reviewRejected',
+  'daily_limit_review': 'dailyLimitReview',
+  'anomaly_concentrated': 'anomalyConcentrated',
+  'validation_family_quota': 'validationFamilyQuota',
+  'validation_already_credited': 'validationAlreadyCredited',
+  'covered_by_correction': 'coveredByCorrection',
+  'manual-reject': 'manualReject',
+  'manual-ok': 'manualOk',
+  'auto_threshold_lost': 'autoThresholdLost',
+  'recheck': 'recheck',
+  'restored': 'restored',
+  'evidence-valid': 'evidenceValid',
+  'wrong-reversal': 'wrongReversal',
+  'data-error': 'dataError',
+}
+
+const RESOURCE_KEY_BY_ID: Record<string, string> = {
+  'title.first_help': 'titleFirstHelp',
+  'frame.glimmer': 'frameGlimmer',
+  'pet.companion': 'petCompanion',
+  'card.star_map': 'cardStarMap',
+  'frame.helpful_neighbor': 'frameHelpfulNeighbor',
+}
+
 export const CapabilityMutualAid: React.FC = () => {
   const { t } = useTranslation('settings')
   const [prefs, setPrefs] = useState<NetworkPrefs>(() => readNetworkPrefs())
@@ -64,6 +96,13 @@ export const CapabilityMutualAid: React.FC = () => {
   const [networkItems, setNetworkItems] = useState<NetworkCapability[]>(() => readNetworkCapabilities())
   const [profile, setProfile] = useState<MyProfile | null>(null)
   const [impact, setImpact] = useState<MyImpact | null>(null)
+  const [honorEvents, setHonorEvents] = useState<HonorEventItem[]>([])
+  const [honorSummary, setHonorSummary] = useState<HonorSummary | null>(null)
+  const [showHonors, setShowHonors] = useState(false)
+  const [showPoints, setShowPoints] = useState(false)
+  const [publicCard, setPublicCard] = useState<AgentCard | null>(null)
+  const [publicCardHidden, setPublicCardHidden] = useState(false)
+  const [appealReasons, setAppealReasons] = useState<Record<number, string>>({})
   const [catalog, setCatalog] = useState<CatalogItem[]>([])
   const [requests, setRequests] = useState<HelpRequestItem[]>([])
   const [offers, setOffers] = useState<Record<string, HelpOfferItem[]>>({})
@@ -71,7 +110,7 @@ export const CapabilityMutualAid: React.FC = () => {
   const [resolutions, setResolutions] = useState<Record<string, HelpResolutionItem>>({})
   const [trials, setTrials] = useState<Record<string, { running?: boolean; result?: CatalogTrialResult; ticketPublicId?: string }>>({})
   const [displayName, setDisplayName] = useState('')
-  const [visibility, setVisibility] = useState<'anonymous' | 'pseudonym'>('pseudonym')
+  const [visibility, setVisibility] = useState<'anonymous' | 'pseudonym' | 'hidden'>('pseudonym')
   const [requestFamily, setRequestFamily] = useState('')
   const [requestCode, setRequestCode] = useState('needs-readonly-adapter')
   const [offerSummary, setOfferSummary] = useState<Record<string, string>>({})
@@ -83,7 +122,21 @@ export const CapabilityMutualAid: React.FC = () => {
 
   const readyLocalSkills: DeclarativeSkill[] = readDeclarativeSkills()
     .filter(skill => skill.risk === 'read' && skill.stage === 'ready')
-  const honorMirror = useMemo(() => evaluateLocalHonorMirror(report), [report])
+  const honor = honorSummary ?? impact?.honor ?? null
+  const activeHonors = (impact?.honors ?? []).filter(item => !item.revokedAt)
+  const nextRemaining =
+    honor && honor.nextThreshold != null
+      ? Math.max(0, honor.nextThreshold - honor.confirmedPoints)
+      : null
+  const reversedEventIds = useMemo(() => {
+    const sums = new Map<number, number>()
+    for (const event of honorEvents) {
+      if (event.eventType === 'adjustment' && event.status === 'confirmed' && event.sourceEventId != null) {
+        sums.set(event.sourceEventId, (sums.get(event.sourceEventId) ?? 0) + event.delta)
+      }
+    }
+    return new Set([...sums.entries()].filter(([, sum]) => sum < 0).map(([id]) => id))
+  }, [honorEvents])
 
   const refreshLocal = useCallback(() => {
     setReport(buildPrivateUsageReport())
@@ -97,9 +150,32 @@ export const CapabilityMutualAid: React.FC = () => {
       const profileResp = await CapExchangeApi.getMyProfile()
       setProfile(profileResp)
       setDisplayName(profileResp.displayName)
-      setVisibility(profileResp.visibility === 'anonymous' ? 'anonymous' : 'pseudonym')
+      setVisibility(
+        profileResp.visibility === 'anonymous' || profileResp.visibility === 'hidden'
+          ? profileResp.visibility
+          : 'pseudonym',
+      )
+      setShowHonors(Boolean(profileResp.showHonors))
+      setShowPoints(Boolean(profileResp.showPoints))
       const impactResp = await CapExchangeApi.getMyImpact()
       setImpact(impactResp)
+      try {
+        const eventsResp = await CapExchangeApi.listMyHonorEvents(50)
+        setHonorEvents(eventsResp.items)
+        setHonorSummary(eventsResp.summary)
+      } catch {
+        // 荣誉事件读取失败不影响个人成长与求助板
+      }
+      if (profileResp.agentPublicId) {
+        try {
+          const card = await CapExchangeApi.getAgentCard(profileResp.agentPublicId)
+          setPublicCard(card)
+          setPublicCardHidden(false)
+        } catch {
+          setPublicCard(null)
+          setPublicCardHidden(true)
+        }
+      }
     } catch (err) {
       setError(errorText(err))
     }
@@ -153,15 +229,21 @@ export const CapabilityMutualAid: React.FC = () => {
     setFlash('')
     setError('')
     try {
-      const updated = await CapExchangeApi.upsertMyProfile(displayName.trim(), visibility)
+      const updated = await CapExchangeApi.upsertMyProfile(displayName.trim(), visibility, {
+        showHonors,
+        showPoints,
+      })
       setProfile(updated)
+      setShowHonors(Boolean(updated.showHonors))
+      setShowPoints(Boolean(updated.showPoints))
       setFlash(t('capabilityMutualAid.common.done'))
+      await refreshRemote()
     } catch (err) {
       setError(errorText(err))
     } finally {
       setBusy(false)
     }
-  }, [displayName, visibility, t])
+  }, [displayName, visibility, showHonors, showPoints, refreshRemote, t])
 
   const publishRequest = useCallback(async () => {
     const family = requestFamily.trim().toLowerCase()
@@ -384,6 +466,60 @@ export const CapabilityMutualAid: React.FC = () => {
     }
   }, [t])
 
+  const submitAppeal = useCallback(async (eventId: number) => {
+    const reasonCode = appealReasons[eventId] ?? 'evidence-valid'
+    setBusy(true)
+    setFlash('')
+    setError('')
+    try {
+      await CapExchangeApi.appealHonorEvent(eventId, reasonCode)
+      setFlash(t('capabilityMutualAid.honors.appealSubmitted'))
+      await refreshRemote()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }, [appealReasons, refreshRemote, t])
+
+  const eventTypeLabel = useCallback((type: string) => {
+    const key = `capabilityMutualAid.honors.eventTypes.${type}`
+    const text = t(key)
+    return text === key ? type : text
+  }, [t])
+
+  const eventStatusLabel = useCallback((status: string) => {
+    const key = `capabilityMutualAid.honors.status.${status}`
+    const text = t(key)
+    return text === key ? status : text
+  }, [t])
+
+  const reasonLabel = useCallback((code: string | null) => {
+    if (!code) return ''
+    const key = REASON_KEY_BY_CODE[code]
+    return key ? t(`capabilityMutualAid.honors.reasons.${key}`) : code
+  }, [t])
+
+  const resourceLabel = useCallback((resourceId: string) => {
+    const key = RESOURCE_KEY_BY_ID[resourceId]
+    return key ? t(`capabilityMutualAid.honors.resources.${key}`) : resourceId
+  }, [t])
+
+  let publicPreviewText = '—'
+  if (publicCardHidden) {
+    publicPreviewText = t('capabilityMutualAid.profile.publicHidden')
+  } else if (publicCard) {
+    const shownPoints = publicCard.points == null
+      ? t('capabilityMutualAid.profile.pointsHidden')
+      : `${publicCard.points} ${t('capabilityMutualAid.honors.pointsUnit')}`
+    publicPreviewText = t('capabilityMutualAid.profile.publicSummary', {
+      name: publicCard.displayName || t('capabilityMutualAid.profile.anonymousName'),
+      honors: publicCard.honors.length,
+      points: shownPoints,
+      works: publicCard.publishedItems,
+    })
+  }
+
   const trialResultText = useCallback((result: CatalogTrialResult) => {
     switch (result.status) {
       case 'pass':
@@ -442,16 +578,65 @@ export const CapabilityMutualAid: React.FC = () => {
           <ConfigPageRow label={t('capabilityMutualAid.monthly.networkReady')}>
             <span>{report.networkReady}/{report.networkInstalled}</span>
           </ConfigPageRow>
-          <ConfigPageRow label={t('capabilityMutualAid.monthly.honors')}>
-            <span>{impact?.honors.length ?? 0}</span>
+          <ConfigPageRow label={t('capabilityMutualAid.honors.confirmedPoints')}>
+            <span>
+              {honor ? honor.confirmedPoints : 0} {t('capabilityMutualAid.honors.pointsUnit')}
+              {honor && honor.mode === 'observe' && honor.previewPoints !== honor.confirmedPoints
+                ? ` · ${t('capabilityMutualAid.honors.observePreview', { points: honor.previewPoints })}`
+                : ''}
+            </span>
           </ConfigPageRow>
-          <ConfigPageRow label={t('capabilityMutualAid.monthly.honorMirror')} multiline>
+          <ConfigPageRow label={t('capabilityMutualAid.honors.nextThresholdLabel')}>
+            <span>
+              {honor
+                ? honor.nextThreshold == null
+                  ? t('capabilityMutualAid.honors.maxThresholdReached')
+                  : t('capabilityMutualAid.honors.nextThresholdValue', {
+                      remaining: nextRemaining ?? 0,
+                      threshold: honor.nextThreshold,
+                    })
+                : '—'}
+            </span>
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.honors.helpedLabel')}>
+            <span>
+              {honor
+                ? t('capabilityMutualAid.honors.helpedValue', {
+                    helps: honor.confirmedHelps,
+                    beneficiaries: honor.distinctBeneficiaries,
+                  })
+                : '—'}
+            </span>
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.honors.validationLabel')}>
+            <span>
+              {honor
+                ? t('capabilityMutualAid.honors.validationValue', {
+                    validations: honor.confirmedValidations,
+                    families: honor.validationFamilies,
+                  })
+                : '—'}
+            </span>
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.honors.pendingLabel')}>
+            <span>
+              {honor
+                ? t('capabilityMutualAid.honors.pendingValue', {
+                    pendingPoints: honor.pendingPoints,
+                    pendingCount: honor.pendingReviewCount,
+                  })
+                : '—'}
+            </span>
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.honors.unlockedResources')} multiline>
             <div className="ai00-x-capability-mutual-aid__badges">
-              {honorMirror.map(item => (
-                <span key={item.badgeCode} className="ai00-x-capability-mutual-aid__badge">
-                  {t(`capabilityMutualAid.badges.${item.badgeCode}`)} · {item.achieved ? t('capabilityMutualAid.common.yes') : t('capabilityMutualAid.common.no')} ({item.progress})
-                </span>
-              ))}
+              {(honor?.unlockedResources ?? []).length === 0
+                ? <span>{t('capabilityMutualAid.honors.noResources')}</span>
+                : (honor?.unlockedResources ?? []).map(resourceId => (
+                    <span key={resourceId} className="ai00-x-capability-mutual-aid__badge">
+                      {resourceLabel(resourceId)}
+                    </span>
+                  ))}
             </div>
           </ConfigPageRow>
         </ConfigPageSection>
@@ -466,9 +651,22 @@ export const CapabilityMutualAid: React.FC = () => {
               options={[
                 { value: 'pseudonym', label: t('capabilityMutualAid.profile.visibilityPseudonym') },
                 { value: 'anonymous', label: t('capabilityMutualAid.profile.visibilityAnonymous') },
+                { value: 'hidden', label: t('capabilityMutualAid.profile.visibilityHidden') },
               ]}
-              onChange={value => setVisibility(value === 'anonymous' ? 'anonymous' : 'pseudonym')}
+              onChange={value => {
+                const next = String(value)
+                setVisibility(next === 'anonymous' || next === 'hidden' ? next : 'pseudonym')
+              }}
             />
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.profile.showHonors')} align="center">
+            <Switch checked={showHonors} onChange={event => setShowHonors(event.currentTarget.checked)} aria-label={t('capabilityMutualAid.profile.showHonors')} />
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.profile.showPoints')} align="center">
+            <Switch checked={showPoints} onChange={event => setShowPoints(event.currentTarget.checked)} aria-label={t('capabilityMutualAid.profile.showPoints')} />
+          </ConfigPageRow>
+          <ConfigPageRow label={t('capabilityMutualAid.profile.publicPreview')} multiline>
+            <span>{publicPreviewText}</span>
           </ConfigPageRow>
           <ConfigPageRow label={t('capabilityMutualAid.profile.publicId')}>
             <span>{profile ? `${profile.publicId} / ${profile.agentPublicId}` : '—'}</span>
@@ -698,12 +896,75 @@ export const CapabilityMutualAid: React.FC = () => {
         </ConfigPageSection>
 
         <ConfigPageSection title={t('capabilityMutualAid.honors.title')} description={t('capabilityMutualAid.honors.description')}>
-          {(impact?.honors ?? []).length === 0 && <span>{t('capabilityMutualAid.honors.empty')}</span>}
-          {(impact?.honors ?? []).map(honor => (
-            <ConfigPageRow key={honor.badgeCode} label={t(`capabilityMutualAid.badges.${honor.badgeCode}`)}>
-              <span>{honor.grantedAt} · {honor.evidenceCount}</span>
+          {activeHonors.length === 0 && <span>{t('capabilityMutualAid.honors.empty')}</span>}
+          {activeHonors.map(item => (
+            <ConfigPageRow key={item.badgeCode} label={t(`capabilityMutualAid.badges.${item.badgeCode}`)}>
+              <span>
+                {item.grantedAt} · {t('capabilityMutualAid.honors.evidenceCount', { count: item.evidenceCount })} ·{' '}
+                {item.criteriaVersion === 'auto-v1'
+                  ? t('capabilityMutualAid.honors.criteriaAuto')
+                  : t('capabilityMutualAid.honors.criteriaLegacy')}
+              </span>
             </ConfigPageRow>
           ))}
+          <div className="ai00-x-capability-mutual-aid__row">
+            <strong>{t('capabilityMutualAid.honors.eventsTitle')}</strong>
+            <span>{t('capabilityMutualAid.honors.ruleVersionLabel', { version: honor?.ruleVersion ?? '—' })}</span>
+          </div>
+          <div className="ai00-x-capability-mutual-aid__list">
+            {honorEvents.length === 0 && <span>{t('capabilityMutualAid.honors.eventsEmpty')}</span>}
+            {honorEvents.map(event => {
+              const appealable =
+                event.eventType !== 'adjustment' &&
+                (event.status === 'rejected' ||
+                  (event.status === 'confirmed' && reversedEventIds.has(event.id)))
+              return (
+                <div key={event.id} className="ai00-x-capability-mutual-aid__card">
+                  <div className="ai00-x-capability-mutual-aid__row">
+                    <strong>
+                      #{event.id} · {eventTypeLabel(event.eventType)} · {eventStatusLabel(event.status)}
+                    </strong>
+                    <span>
+                      {event.delta > 0 ? `+${event.delta}` : `${event.delta}`} {t('capabilityMutualAid.honors.pointsUnit')}
+                    </span>
+                  </div>
+                  <div className="ai00-x-capability-mutual-aid__row">
+                    <span>
+                      {event.familyId}{event.revision != null ? ` · r${event.revision}` : ''}
+                      {event.testSuite ? ` · ${event.testSuite}` : ''} · {event.confirmedAt ?? event.createdAt}
+                    </span>
+                  </div>
+                  <div className="ai00-x-capability-mutual-aid__row">
+                    <span>{t('capabilityMutualAid.honors.ruleVersionLabel', { version: event.ruleVersion })}</span>
+                    {event.reasonCode && (
+                      <span>{t('capabilityMutualAid.honors.reasonLabel')}: {reasonLabel(event.reasonCode)}</span>
+                    )}
+                  </div>
+                  {event.sourceEventId != null && (
+                    <span className="ai00-x-capability-mutual-aid__hint">
+                      {t('capabilityMutualAid.honors.sourceEventLabel', { id: event.sourceEventId })}
+                    </span>
+                  )}
+                  {appealable && (
+                    <div className="ai00-x-capability-mutual-aid__row">
+                      <Select
+                        value={appealReasons[event.id] ?? 'evidence-valid'}
+                        options={[
+                          { value: 'evidence-valid', label: t('capabilityMutualAid.honors.reasons.evidenceValid') },
+                          { value: 'wrong-reversal', label: t('capabilityMutualAid.honors.reasons.wrongReversal') },
+                          { value: 'data-error', label: t('capabilityMutualAid.honors.reasons.dataError') },
+                        ]}
+                        onChange={value => setAppealReasons(prev => ({ ...prev, [event.id]: String(value) }))}
+                      />
+                      <Button size="small" variant="secondary" disabled={busy} onClick={() => void submitAppeal(event.id)}>
+                        {t('capabilityMutualAid.honors.appeal')}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
         </ConfigPageSection>
 
       </ConfigPageContent>
