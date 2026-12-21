@@ -34,6 +34,7 @@ import type {
   OrderPreview,
   RevocationItem,
   ValidationBucket,
+  ValidationTicketItem,
 } from '@/features/capability-exchange/types'
 import { DEFAULT_CAPABILITY_TYPE } from '@/features/capability-exchange/types'
 
@@ -214,10 +215,27 @@ export const CapExchangeApi = {
     )
   },
 
-  /** 求助者本人确认最终有效提议（H1：仅记录解决与回执摘要，不发荣誉点） */
+  /** 签发一次性验证凭证（H2：help_resolve 绑定提议与条目修订；validation 需指定目录条目） */
+  createValidationTicket(body: {
+    kind: 'help_resolve' | 'validation'
+    requestPublicId?: string
+    offerPublicId?: string
+    catalogItemPublicId?: string
+    testSuite?: string
+    idempotencyKey?: string
+  }) {
+    return sendJson<{ ticket: ValidationTicketItem; created: boolean }>(
+      '/validation-tickets',
+      'POST',
+      body,
+      body.idempotencyKey,
+    )
+  },
+
+  /** 求助者本人确认最终有效提议（H2：可附带绑定本次试用的凭证，由服务端按规则记录/计分） */
   resolveRequest(
     requestPublicId: string,
-    body: { offerPublicId: string; receiptDigest: string; trialResult?: 'pass' },
+    body: { offerPublicId: string; receiptDigest: string; trialResult?: 'pass'; ticketPublicId?: string },
   ) {
     return sendJson<{ resolution: HelpResolutionItem; created: boolean }>(
       `/requests/${encodeURIComponent(requestPublicId)}/resolve`,
@@ -226,6 +244,7 @@ export const CapExchangeApi = {
         offerPublicId: body.offerPublicId,
         receiptDigest: body.receiptDigest,
         trialResult: body.trialResult ?? 'pass',
+        ...(body.ticketPublicId ? { ticketPublicId: body.ticketPublicId } : {}),
       },
     )
   },

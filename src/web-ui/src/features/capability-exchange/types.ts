@@ -75,7 +75,42 @@ export interface HelpResolutionItem {
   catalogRevision: number | null
   trialResult: string
   receiptDigest: string
+  ticketPublicId?: string | null
   createdAt: string
+}
+
+/** H2 一次性验证凭证（绑定账号/任务/条目修订/验证器版本，24h 有效） */
+export interface ValidationTicketItem {
+  publicId: string
+  kind: 'help_resolve' | 'validation' | string
+  capabilityType: CapabilityType
+  familyId: string
+  revision: number
+  catalogItemPublicId: string | null
+  verifier: { id: string | null; version: string | null }
+  testSuite: string
+  requestPublicId: string | null
+  offerPublicId: string | null
+  status: string
+  expiresAt: string
+  usedAt: string | null
+  createdAt: string
+}
+
+/** H2 荣誉点汇总（服务端按事件纯函数重算） */
+export interface HonorSummary {
+  mode: 'off' | 'observe' | 'active' | string
+  ruleVersion: string
+  cosmeticsEnabled: boolean
+  confirmedPoints: number
+  pendingPoints: number
+  previewPoints: number
+  confirmedHelps: number
+  distinctBeneficiaries: number
+  confirmedValidations: number
+  validationFamilies: number
+  pendingReviewCount: number
+  nextThreshold: number | null
 }
 
 export interface HelpOfferItem {
@@ -140,6 +175,7 @@ export interface MyImpact {
   agentPublicId: string
   contributions: ContributionItem[]
   honors: HonorItem[]
+  honor?: HonorSummary
 }
 
 export interface RevocationItem {

@@ -69,7 +69,7 @@ export const CapabilityMutualAid: React.FC = () => {
   const [offers, setOffers] = useState<Record<string, HelpOfferItem[]>>({})
   const [myRequestIds, setMyRequestIds] = useState<string[]>([])
   const [resolutions, setResolutions] = useState<Record<string, HelpResolutionItem>>({})
-  const [trials, setTrials] = useState<Record<string, { running?: boolean; result?: CatalogTrialResult }>>({})
+  const [trials, setTrials] = useState<Record<string, { running?: boolean; result?: CatalogTrialResult; ticketPublicId?: string }>>({})
   const [displayName, setDisplayName] = useState('')
   const [visibility, setVisibility] = useState<'anonymous' | 'pseudonym'>('pseudonym')
   const [requestFamily, setRequestFamily] = useState('')
@@ -227,8 +227,8 @@ export const CapabilityMutualAid: React.FC = () => {
     }
   }, [offerSummary, offerSkill, loadOffers, refreshRemote, t])
 
-  /** H1 隔离试用：只对提议引用的公开只读条目试用一次，结果进入本地观察机制，绝不直接置 ready。 */
-  const runTrial = useCallback(async (offer: HelpOfferItem) => {
+  /** H1/H2 隔离试用：只对提议引用的公开只读条目试用一次，结果进入本地观察机制，绝不直接置 ready。 */
+  const runTrial = useCallback(async (request: HelpRequestItem, offer: HelpOfferItem) => {
     const skillPublicId = offer.skillPublicId
     if (!skillPublicId) return
     setBusy(true)
@@ -237,8 +237,21 @@ export const CapabilityMutualAid: React.FC = () => {
     setTrials(prev => ({ ...prev, [offer.publicId]: { running: true } }))
     try {
       const detail = await CapExchangeApi.getItem(skillPublicId)
+      // H2：先签发绑定本次求助/提议/条目修订的一次性凭证（仅用于服务端计分归因，不授权桌面操作）
+      let ticketPublicId: string | undefined
+      try {
+        const ticketResp = await CapExchangeApi.createValidationTicket({
+          kind: 'help_resolve',
+          requestPublicId: request.publicId,
+          offerPublicId: offer.publicId,
+          idempotencyKey: makeIdempotencyKey('tkt'),
+        })
+        ticketPublicId = ticketResp.ticket.publicId
+      } catch {
+        ticketPublicId = undefined
+      }
       const result = await trialCatalogItem(detail.item, { offerPublicId: offer.publicId })
-      setTrials(prev => ({ ...prev, [offer.publicId]: { result } }))
+      setTrials(prev => ({ ...prev, [offer.publicId]: { result, ticketPublicId } }))
       refreshLocal()
     } catch (err) {
       setTrials(prev => ({
@@ -251,8 +264,13 @@ export const CapabilityMutualAid: React.FC = () => {
     }
   }, [refreshLocal])
 
-  /** H1 求助者本人确认最终有效提议：仅在隔离试用通过或纯经验提议手工确认后调用。 */
-  const resolveHelp = useCallback(async (request: HelpRequestItem, offer: HelpOfferItem, receiptDigest: string) => {
+  /** H1/H2 求助者本人确认最终有效提议：仅在隔离试用通过或纯经验提议手工确认后调用。 */
+  const resolveHelp = useCallback(async (
+    request: HelpRequestItem,
+    offer: HelpOfferItem,
+    receiptDigest: string,
+    ticketPublicId?: string,
+  ) => {
     setBusy(true)
     setFlash('')
     setError('')
@@ -261,6 +279,7 @@ export const CapabilityMutualAid: React.FC = () => {
         offerPublicId: offer.publicId,
         receiptDigest,
         trialResult: 'pass',
+        ...(ticketPublicId ? { ticketPublicId } : {}),
       })
       setResolutions(prev => ({ ...prev, [request.publicId]: resp.resolution }))
       setTrials(prev => {
@@ -525,7 +544,7 @@ export const CapabilityMutualAid: React.FC = () => {
                               size="small"
                               variant="secondary"
                               disabled={busy || trial?.running}
-                              onClick={() => void runTrial(offer)}
+                              onClick={() => void runTrial(request, offer)}
                             >
                               {trial?.running ? t('capabilityMutualAid.requests.trialRunning') : t('capabilityMutualAid.requests.trial')}
                             </Button>
@@ -552,7 +571,12 @@ export const CapabilityMutualAid: React.FC = () => {
                               <Button
                                 size="small"
                                 disabled={busy}
-                                onClick={() => void resolveHelp(request, offer, trialResult.receiptDigest ?? manualReceiptDigest(request.publicId, offer.publicId))}
+                                onClick={() => void resolveHelp(
+                                  request,
+                                  offer,
+                                  trialResult.receiptDigest ?? manualReceiptDigest(request.publicId, offer.publicId),
+                                  trial?.ticketPublicId,
+                                )}
                               >
                                 {t('capabilityMutualAid.requests.confirmSolved')}
                               </Button>
@@ -561,7 +585,7 @@ export const CapabilityMutualAid: React.FC = () => {
                               </Button>
                             </span>
                           ) : (
-                            <Button size="small" variant="secondary" disabled={busy} onClick={() => void runTrial(offer)}>
+                            <Button size="small" variant="secondary" disabled={busy} onClick={() => void runTrial(request, offer)}>
                               {t('capabilityMutualAid.requests.trialAgain')}
                             </Button>
                           )
