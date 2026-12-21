@@ -3681,6 +3681,30 @@ mod tests {
     }
 
     #[test]
+    fn cua_proxy_script_resolves_from_packages() {
+        // cua-driver-proxy 已抽为独立 workspace 子包（client/packages/），dev 布局也要能解析到；
+        // 解析失败时岛内 CUA 会静默回退到 63 工具的原始 cua-driver。
+        let script = cua_proxy_script().expect("cua-driver-proxy should resolve in dev layout");
+        let path = PathBuf::from(&script);
+        assert!(path.is_file(), "proxy script missing: {script}");
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("index.cjs")
+        );
+        let window_cli = path.parent().expect("proxy dir").join("window-cli");
+        assert!(
+            window_cli.join("engine.cjs").is_file(),
+            "window-cli engine missing: {}",
+            window_cli.display()
+        );
+        assert!(
+            window_cli.join("direct-runner.cjs").is_file(),
+            "window-cli direct runner missing: {}",
+            window_cli.display()
+        );
+    }
+
+    #[test]
     fn normalize_worker_body_replaces_legacy_search_rule() {
         let legacy = "Line before.\nPrefer ai00_search (self-hosted, no key) for web lookup; use web_fetch for page bodies; web_search is only a backup.\nLine after.";
         let out = normalize_worker_body(legacy);

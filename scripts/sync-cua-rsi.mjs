@@ -1,0 +1,106 @@
+#!/usr/bin/env node
+/**
+ * CUA-RSI ↔ Ai00-X 内部库单源同步。
+ *
+ * 单源（source of truth）：CUA-RSI 仓库的核心执行器文件
+ *   https://github.com/cgisky1980/CUA-RSI
+ * 内部库（target）：client/packages/cua-driver-proxy/（@ai00-x/cua-driver-proxy）
+ *
+ * 只同步两边逐字节一致的核心文件；内部 package.json / bin 名称 / 发布布局差异不在此列。
+ *
+ * 用法：
+ *   node scripts/sync-cua-rsi.mjs            # 把源同步到内部库
+ *   node scripts/sync-cua-rsi.mjs --check    # 只校验是否漂移（漂移 exit 1；找不到源仓库时提示并 exit 0）
+ *   选项：--source <dir> 或环境变量 CUA_RSI_DIR 指定 CUA-RSI 仓库目录（默认 <client>/../CUA-RSI）
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const CLIENT_ROOT = path.resolve(__dirname, '..')
+const TARGET_ROOT = path.join(CLIENT_ROOT, 'packages', 'cua-driver-proxy')
+
+/** 与 CUA-RSI 仓库保持逐字节一致的核心文件（相对目录）。 */
+const CORE_FILES = [
+  'index.cjs',
+  'window-cli/engine.cjs',
+  'window-cli/direct-runner.cjs',
+  'window-cli/lib/tree.cjs',
+]
+
+function parseArgs(argv) {
+  const args = { check: false, source: '' }
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]
+    if (token === '--check') {
+      args.check = true
+    } else if (token === '--source') {
+      args.source = argv[i + 1] || ''
+      i += 1
+    } else if (token.startsWith('--source=')) {
+      args.source = token.slice('--source='.length)
+    }
+  }
+  return args
+}
+
+const args = parseArgs(process.argv.slice(2))
+const sourceDir = path.resolve(args.source || process.env.CUA_RSI_DIR || path.join(CLIENT_ROOT, '..', 'CUA-RSI'))
+const sourcePkgPath = path.join(sourceDir, 'package.json')
+
+function validSource() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(sourcePkgPath, 'utf8'))
+    return pkg && pkg.name === 'cua-rsi'
+  } catch {
+    return false
+  }
+}
+
+if (!validSource() || !fs.existsSync(path.join(sourceDir, 'index.cjs'))) {
+  const message = `[sync-cua-rsi] CUA-RSI source repo not found at ${sourceDir} (set CUA_RSI_DIR or --source <dir>)`
+  if (args.check) {
+    console.log(`${message} — skip`)
+    process.exit(0)
+  }
+  console.error(message)
+  process.exit(2)
+}
+
+const changed = []
+const missing = []
+for (const relative of CORE_FILES) {
+  const src = path.join(sourceDir, relative)
+  const dst = path.join(TARGET_ROOT, relative)
+  if (!fs.existsSync(src)) {
+    missing.push(relative)
+    continue
+  }
+  const srcBytes = fs.readFileSync(src)
+  const dstBytes = fs.existsSync(dst) ? fs.readFileSync(dst) : null
+  if (dstBytes && srcBytes.equals(dstBytes)) continue
+  changed.push(relative)
+  if (!args.check) {
+    fs.mkdirSync(path.dirname(dst), { recursive: true })
+    fs.writeFileSync(dst, srcBytes)
+  }
+}
+
+if (missing.length) {
+  console.error(`[sync-cua-rsi] source is missing core files: ${missing.join(', ')}`)
+  process.exit(2)
+}
+
+if (args.check) {
+  if (changed.length) {
+    console.error(`[sync-cua-rsi] drift detected (${changed.length}/${CORE_FILES.length}): ${changed.join(', ')}`)
+    console.error('[sync-cua-rsi] run `pnpm run sync:cua-rsi` to sync from the CUA-RSI repo')
+    process.exit(1)
+  }
+  console.log(`[sync-cua-rsi] OK: ${CORE_FILES.length} core files match ${sourceDir}`)
+} else {
+  console.log(
+    `[sync-cua-rsi] ${CORE_FILES.length} core files: ${changed.length} updated${changed.length ? ` (${changed.join(', ')})` : ''}, ${CORE_FILES.length - changed.length} unchanged ← ${sourceDir}`,
+  )
+}

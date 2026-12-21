@@ -36,6 +36,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Clone CUA-RSI source
+        run: git clone --depth 1 https://github.com/cgisky1980/CUA-RSI ../CUA-RSI
+
+      - name: Internal CUA-RSI kernel in sync
+        run: pnpm run check:cua-rsi
+
       - name: Type-check web UI
         run: pnpm run type-check:web
 

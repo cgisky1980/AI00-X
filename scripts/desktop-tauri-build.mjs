@@ -107,6 +107,16 @@ async function main() {
   }
 
   if (r.status === 0) {
+    // 让 exe 旁 dsh-plugins/ 布局完整（含抽为 workspace 子包的 cua-driver-proxy）。
+    console.log('[dsh-plugins] Staging bundled plugins next to the exe...');
+    const staged = spawnSync(process.execPath, [join(__dirname, 'stage-dsh-plugins.mjs')], {
+      cwd: ROOT,
+      stdio: 'inherit',
+    });
+    if (staged.error || staged.status !== 0) {
+      console.error('[dsh-plugins] staging failed:', staged.error?.message ?? `exit ${staged.status}`);
+      process.exit(staged.status ?? 1);
+    }
     await buildResourceArtifacts();
     if (process.platform === 'darwin') {
       patchDmgExtras(ROOT);
