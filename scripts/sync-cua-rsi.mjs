@@ -15,6 +15,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -122,4 +123,12 @@ if (args.check) {
   console.log(
     `[sync-cua-rsi] ${CORE_FILES.length} core files: ${changed.length} updated${changed.length ? ` (${changed.join(', ')})` : ''}, ${CORE_FILES.length - changed.length} unchanged${versionNote} ← ${sourceDir}`,
   )
+  // 本地若已有 target/release/dsh-plugins（desktop build 产物，dev exe 优先读它），同步后刷新镜像。
+  const stagedProxy = path.join(CLIENT_ROOT, 'target', 'release', 'dsh-plugins', 'cua-driver-proxy', 'index.cjs')
+  if (fs.existsSync(stagedProxy)) {
+    const refresh = spawnSync(process.execPath, [path.join(__dirname, 'stage-dsh-plugins.mjs')], { stdio: 'ignore' })
+    if (refresh.status === 0) {
+      console.log('[sync-cua-rsi] refreshed staged plugin mirror (target/release/dsh-plugins)')
+    }
+  }
 }
