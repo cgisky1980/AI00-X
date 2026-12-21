@@ -58,7 +58,7 @@ const GOVERNANCE_FILES: [&str; 9] = [
     "src/web-ui/src/tools/island/store/islandCuaSupervisor.ts",
     "src/web-ui/src/tools/island/store/islandCuaPolicy.ts",
     "src/web-ui/src/tools/island/store/islandCua.ts",
-    "dsh-plugins/cua-driver-proxy/window-cli/engine.cjs",
+    "packages/cua-driver-proxy/window-cli/engine.cjs",
 ];
 
 fn runtime_contract(client: &Path) -> Value {
@@ -4270,7 +4270,7 @@ mod tests {
             "src/web-ui/src/tools/island/store/islandCuaSkills.ts",
             "src/web-ui/src/tools/island/store/islandDeclarativeSkills.ts",
             "src/web-ui/src/tools/island/store/islandCua.ts",
-            "dsh-plugins/cua-driver-proxy/window-cli/engine.cjs",
+            "packages/cua-driver-proxy/window-cli/engine.cjs",
         ] {
             assert!(
                 GOVERNANCE_FILES.contains(&expected),

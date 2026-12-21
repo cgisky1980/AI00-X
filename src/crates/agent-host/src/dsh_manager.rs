@@ -292,7 +292,8 @@ fn install_marker() -> PathBuf {
 /// 随客户端分发的 dsh 插件目录（按子目录名解析）。
 ///
 /// 解析顺序：env 覆盖 → exe 旁 `dsh-plugins/<name>`（release 布局）
-/// → dev 布局 `client/dsh-plugins/<name>`（从 target/release 反推）。
+/// → dev 布局 `client/dsh-plugins/<name>` / `client/packages/<name>`
+/// （从 target/release 反推；后者用于已抽为独立 workspace 子包的插件）。
 fn bundled_plugin_dir(name: &str) -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("AI00X_DSH_PLUGINS_DIR") {
         let p = PathBuf::from(dir).join(name);
@@ -302,22 +303,20 @@ fn bundled_plugin_dir(name: &str) -> Option<PathBuf> {
     }
     let exe = std::env::current_exe().ok()?;
     let exe_dir = exe.parent()?;
-    // release：exe 旁 dsh-plugins/<name>
-    let bundled = exe_dir.join("dsh-plugins").join(name);
-    if bundled.join("package.json").exists() {
-        return Some(bundled);
-    }
-    // dev：client/target/release/../../dsh-plugins/<name>
-    let dev = exe_dir.join("../../dsh-plugins").join(name);
-    if dev.join("package.json").exists() {
-        return Some(dev);
-    }
-    // dev（测试二进制在 target/release/deps/，深一层）
-    let dev_deep = exe_dir.join("../../../dsh-plugins").join(name);
-    if dev_deep.join("package.json").exists() {
-        return Some(dev_deep);
-    }
-    None
+    let candidates = [
+        // release：exe 旁 dsh-plugins/<name>
+        exe_dir.join("dsh-plugins").join(name),
+        // dev：client/target/release/../../dsh-plugins/<name>
+        exe_dir.join("../../dsh-plugins").join(name),
+        // dev：client/target/release/../../packages/<name>（独立 workspace 子包）
+        exe_dir.join("../../packages").join(name),
+        // dev（测试二进制在 target/release/deps/，深一层）
+        exe_dir.join("../../../dsh-plugins").join(name),
+        exe_dir.join("../../../packages").join(name),
+    ];
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.join("package.json").exists())
 }
 
 /// 随客户端分发的 @ai00-x/dsh-ai-bridge 插件目录。
@@ -1855,7 +1854,8 @@ fn resolve_cua_driver() -> Option<String> {
         .map(|candidate| candidate.to_string_lossy().to_string())
 }
 
-/// 岛内 CUA 的 MCP 精简代理脚本路径（`dsh-plugins/cua-driver-proxy/index.cjs`）。
+/// 岛内 CUA 的 MCP 精简代理脚本路径（源码 `packages/cua-driver-proxy/index.cjs`，
+/// 发布布局 `dsh-plugins/cua-driver-proxy/index.cjs`）。
 fn cua_proxy_script() -> Option<String> {
     let dir = bundled_plugin_dir("cua-driver-proxy")?;
     let script = dir.join("index.cjs");

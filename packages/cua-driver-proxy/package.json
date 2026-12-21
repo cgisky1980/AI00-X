@@ -1,8 +1,24 @@
 {
   "name": "@ai00-x/cua-driver-proxy",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Ai00-X Cua Driver MCP proxy: narrows the upstream 63-tool catalog to the island CUA whitelist with compact schemas",
+  "description": "Cua Driver MCP proxy + window-cli engine. Narrows the upstream cua-driver tool catalog to window_cli / window_cli_save_script / window_vision; usable standalone as an MCP server or CLI, or bundled with Ai00-X.",
   "main": "index.cjs",
+  "bin": {
+    "cua-driver-proxy": "bin/cua-driver-proxy.cjs"
+  },
+  "files": [
+    "index.cjs",
+    "bin/",
+    "window-cli/engine.cjs",
+    "window-cli/direct-runner.cjs",
+    "window-cli/lib/"
+  ],
+  "scripts": {
+    "check": "node --check index.cjs && node --check bin/cua-driver-proxy.cjs && node --check window-cli/engine.cjs && node --check window-cli/direct-runner.cjs && node --check window-cli/lib/tree.cjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
   "license": "MIT"
 }

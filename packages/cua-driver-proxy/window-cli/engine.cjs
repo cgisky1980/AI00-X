@@ -7,8 +7,9 @@
  * 复杂解析可登记同目录的 helper 模块（`helper.cjs`）作为受控辅助程序。
  * 宏步骤最终全部转换为对 cua-driver 工具的 JSON-RPC 调用，不绕过现有审批/审计链路。
  *
- * 清单加载顺序：内置 `<baseDir>/apps/*` → `<AI00X_WINDOW_CLI_DIR>/apps/*` →
- * `<DSH_HOME>/window-cli/apps/*`（后加载的同 id 覆盖前者，便于用户/学习登记）。
+ * 清单加载顺序：内置 `<baseDir>/apps/*` → 数据目录 `apps/*`（后加载的同 id 覆盖前者，便于
+ * 用户/学习登记）。数据目录优先级：`AI00X_WINDOW_CLI_DIR` → `CUA_WINDOW_CLI_DIR` →
+ * `<DSH_HOME>/window-cli` → `<APPDATA>/Ai00-X/dsh/window-cli`。
  */
 
 const fs = require('node:fs')
@@ -93,6 +94,9 @@ function clip(text, max = 300) {
 function windowCliDataDir(env) {
   if (typeof env.AI00X_WINDOW_CLI_DIR === 'string' && env.AI00X_WINDOW_CLI_DIR.trim()) {
     return env.AI00X_WINDOW_CLI_DIR.trim()
+  }
+  if (typeof env.CUA_WINDOW_CLI_DIR === 'string' && env.CUA_WINDOW_CLI_DIR.trim()) {
+    return env.CUA_WINDOW_CLI_DIR.trim()
   }
   if (typeof env.DSH_HOME === 'string' && env.DSH_HOME.trim()) {
     return path.join(env.DSH_HOME.trim(), 'window-cli')

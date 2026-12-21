@@ -1,5 +1,5 @@
 /**
- * 窗口专用 CLI 的前端目录（与 `dsh-plugins/cua-driver-proxy/window-cli/apps/*` 清单对齐）。
+ * 窗口专用 CLI 的前端目录（与 `packages/cua-driver-proxy/window-cli/apps/*` 清单对齐）。
  *
  * - 内置应用提供最小启动能力；
  * - 远端模型验收成功后会把轨迹总结成脚本（manifest + script.cjs）保存到

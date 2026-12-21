@@ -5,6 +5,7 @@ packages:
   - "src/ui-kit"
   - "packages/shared"
   - "packages/design-system"
+  - "packages/cua-driver-proxy"
   - "packages/vditor"
   - "packages/aa-avatar-contracts"
   - "packages/aa-avatar-runtime"

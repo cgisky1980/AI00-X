@@ -1,17 +1,18 @@
 #!/usr/bin/env node
 /**
- * Cua Driver MCP 精简代理（Ai00-X 岛内 CUA 专用）。
+ * Cua Driver MCP 精简代理（Ai00-X 岛内 CUA 与独立 CLI 共用）。
  *
  * 背景：上游 `cua-driver mcp` 的 tools/list 有 63 个工具、精简 schema 后仍约 155KB
- * （≈39k tokens），直接挂进岛内 CUA 会话会把 32k 上下文的模型直接顶爆
+ * （≈39k tokens），直接挂进 32k 上下文的模型会话会直接超限
  * （`request (43163 tokens) exceeds the available context size (32768 tokens)`）。
  *
- * 本代理在 dsh-mcp-client 与 cua-driver 之间做一层 stdio 透传：
- * - tools/list 响应只保留岛内 CUA 白名单里的工具，并把工具描述换成精简版、
+ * 本代理在 MCP 客户端与 cua-driver 之间做一层 stdio 透传：
+ * - tools/list 响应只保留白名单里的工具，并把工具描述换成精简版、
  *   递归去掉 schema 里的冗长 description/title/examples；
  * - tools/call 对白名单外工具直接返回 JSON-RPC 错误；其余消息原样双向转发。
  *
  * 用法：node index.cjs <cua-driver 可执行文件> [cua-driver args...]
+ *       独立 CLI 见 `bin/cua-driver-proxy.cjs`（`cua-driver-proxy mcp`）。
  */
 const { spawn } = require('node:child_process')
 const path = require('node:path')

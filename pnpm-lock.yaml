@@ -208,6 +208,8 @@ importers:
         specifier: ~5.8.3
         version: 5.8.3
 
+  packages/cua-driver-proxy: {}
+
   packages/design-system:
     dependencies:
       '@radix-ui/react-alert-dialog':
