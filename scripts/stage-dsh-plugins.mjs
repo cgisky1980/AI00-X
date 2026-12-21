@@ -55,6 +55,14 @@ function stagePlugin({ name, dir }) {
     recursive: true,
     filter: from => shouldCopy(dir, from),
   })
+  const required = ['package.json', ...(name === 'cua-driver-proxy'
+    ? ['index.cjs', 'window-cli/engine.cjs', 'window-cli/direct-runner.cjs']
+    : [])]
+  for (const relative of required) {
+    if (!fs.existsSync(path.join(dest, relative))) {
+      throw new Error(`staged plugin ${name} is missing ${relative}`)
+    }
+  }
   return countFiles(dest)
 }
 

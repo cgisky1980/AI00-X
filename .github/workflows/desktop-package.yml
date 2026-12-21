@@ -310,6 +310,7 @@ jobs:
             dist/underlay.zip
             dist/sounds.zip
             dist/cua-driver-*.zip
+            dist/dsh-plugins.zip
             dist/runtime-*.zip
             dist/resources-manifest-*.json
             dist/latest-*.json

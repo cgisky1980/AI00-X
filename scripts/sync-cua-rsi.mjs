@@ -49,16 +49,18 @@ const args = parseArgs(process.argv.slice(2))
 const sourceDir = path.resolve(args.source || process.env.CUA_RSI_DIR || path.join(CLIENT_ROOT, '..', 'CUA-RSI'))
 const sourcePkgPath = path.join(sourceDir, 'package.json')
 
-function validSource() {
+function readJson(file) {
   try {
-    const pkg = JSON.parse(fs.readFileSync(sourcePkgPath, 'utf8'))
-    return pkg && pkg.name === 'cua-rsi'
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
   } catch {
-    return false
+    return null
   }
 }
 
-if (!validSource() || !fs.existsSync(path.join(sourceDir, 'index.cjs'))) {
+const sourceMeta = readJson(sourcePkgPath)
+const validSource = Boolean(sourceMeta && sourceMeta.name === 'cua-rsi')
+
+if (!validSource || !fs.existsSync(path.join(sourceDir, 'index.cjs'))) {
   const message = `[sync-cua-rsi] CUA-RSI source repo not found at ${sourceDir} (set CUA_RSI_DIR or --source <dir>)`
   if (args.check) {
     console.log(`${message} — skip`)
@@ -92,15 +94,32 @@ if (missing.length) {
   process.exit(2)
 }
 
+// 版本对齐：内部包 version 跟随 CUA-RSI（description / 包名保持内部口径）。
+const internalPkgPath = path.join(TARGET_ROOT, 'package.json')
+const internalPkg = readJson(internalPkgPath)
+if (!internalPkg) {
+  console.error(`[sync-cua-rsi] internal package.json missing or invalid: ${internalPkgPath}`)
+  process.exit(2)
+}
+const sourceVersion = String(sourceMeta.version || '')
+const versionDrift = Boolean(sourceVersion) && internalPkg.version !== sourceVersion
+if (!args.check && versionDrift) {
+  internalPkg.version = sourceVersion
+  fs.writeFileSync(internalPkgPath, `${JSON.stringify(internalPkg, null, 2)}\n`)
+}
+
 if (args.check) {
-  if (changed.length) {
-    console.error(`[sync-cua-rsi] drift detected (${changed.length}/${CORE_FILES.length}): ${changed.join(', ')}`)
+  const drift = [...changed]
+  if (versionDrift) drift.push(`package.json.version (CUA-RSI ${sourceVersion} vs internal ${internalPkg.version})`)
+  if (drift.length) {
+    console.error(`[sync-cua-rsi] drift detected (${drift.length}): ${drift.join(', ')}`)
     console.error('[sync-cua-rsi] run `pnpm run sync:cua-rsi` to sync from the CUA-RSI repo')
     process.exit(1)
   }
-  console.log(`[sync-cua-rsi] OK: ${CORE_FILES.length} core files match ${sourceDir}`)
+  console.log(`[sync-cua-rsi] OK: ${CORE_FILES.length} core files match ${sourceDir} (version ${sourceVersion})`)
 } else {
+  const versionNote = versionDrift ? `, version → ${sourceVersion}` : ''
   console.log(
-    `[sync-cua-rsi] ${CORE_FILES.length} core files: ${changed.length} updated${changed.length ? ` (${changed.join(', ')})` : ''}, ${CORE_FILES.length - changed.length} unchanged ← ${sourceDir}`,
+    `[sync-cua-rsi] ${CORE_FILES.length} core files: ${changed.length} updated${changed.length ? ` (${changed.join(', ')})` : ''}, ${CORE_FILES.length - changed.length} unchanged${versionNote} ← ${sourceDir}`,
   )
 }

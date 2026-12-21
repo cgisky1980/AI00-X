@@ -213,6 +213,17 @@ async function buildResourceArtifacts() {
       throw err;
     }
 
+    // 0b. dsh-plugins：dsh 插件 + CUA-RSI 执行器打包，由资源清单按 extract:dsh-plugins
+    // 下发并解包到 <exe>/dsh-plugins（stage-dsh-plugins.mjs 已在 tauri build 成功后执行）。
+    const pluginsDir = join(ROOT, 'target', 'release', 'dsh-plugins');
+    if (!existsSync(join(pluginsDir, 'cua-driver-proxy', 'index.cjs'))) {
+      const err = new Error('dsh-plugins staging missing cua-driver-proxy (run scripts/stage-dsh-plugins.mjs)');
+      err.fatal = true;
+      throw err;
+    }
+    zipDir(pluginsDir, join(dist, 'dsh-plugins.zip'));
+    console.log('[resources] packed dsh-plugins.zip');
+
     // 1. sounds → dist/sounds.zip (was bundled with the exe before the split)
     const soundsSrc = join(ROOT, 'src', 'apps', 'desktop', 'sounds');
     if (existsSync(soundsSrc)) {
@@ -229,6 +240,7 @@ async function buildResourceArtifacts() {
       { key: 'main', file: 'main.zip', kind: 'zip', version: pkg.version },
       { key: 'underlay', file: 'underlay.zip', kind: 'zip', version: pkg.version },
       { key: 'cua-driver', file: `cua-driver-${platformId()}.zip`, kind: 'extract:cua-driver', version: String(cuaLock.version) },
+      { key: 'dsh-plugins', file: 'dsh-plugins.zip', kind: 'extract:dsh-plugins', version: pkg.version },
     ];
     if (existsSync(join(dist, 'sounds.zip'))) {
       entries.push({ key: 'sounds', file: 'sounds.zip', kind: 'extract:sounds', version: pkg.version });
