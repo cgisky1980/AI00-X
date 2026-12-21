@@ -27,11 +27,18 @@ CROP_MARGIN = 0.15
 
 
 def load_tower(model_dir: Path, device: str):
+    import json
+
     import torch
     from transformers import AutoImageProcessor, SiglipVisionConfig, SiglipVisionModel
 
-    # 该 HF 仓库 config.json 为 siglip 旧格式（model_type: siglip，vision image_size 384 / patch16 / hidden 768）
-    config = SiglipVisionConfig(image_size=384)
+    # HF 仓库 config.json 为 siglip 旧格式（顶层 model_type=siglip，视觉参数在 vision_config 内）；
+    # 按 vision_config 动态构造，兼容 base-patch16-384(hidden768) 与 so400m-patch14-384(hidden1152)。
+    raw = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+    vc = dict(raw.get("vision_config", {}))
+    vc.pop("model_type", None)
+    vc.setdefault("image_size", 384)
+    config = SiglipVisionConfig(**vc)
     model = SiglipVisionModel.from_pretrained(str(model_dir), config=config)
     dtype = torch.float16 if device == "cuda" else torch.float32
     model = model.to(device=device, dtype=dtype).eval()

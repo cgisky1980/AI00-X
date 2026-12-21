@@ -24,10 +24,14 @@ def metrics(logits: torch.Tensor, target: torch.Tensor) -> dict:
     probs = torch.softmax(logits.float(), dim=-1)
     n = probs.shape[0]
     pred = probs.argmax(dim=-1)
-    ranks = (probs > probs[torch.arange(n), target][:, None]).sum(dim=1) + 1
+    p_true = probs[torch.arange(n), target][:, None]
+    # 并列按平均秩计（等特征的候选裁剪会产生相同相似度）
+    greater = (probs > p_true).sum(dim=1)
+    equal_other = (probs == p_true).sum(dim=1) - 1
+    ranks = 1.0 + greater.float() + 0.5 * equal_other.float()
     return {"n": n, "top1": round(float((pred == target).float().mean()), 4),
-            "mrr": round(float((1.0 / ranks.float()).mean()), 4),
-            "mean_rank": round(float(ranks.float().mean()), 3)}
+            "mrr": round(float((1.0 / ranks).mean()), 4),
+            "mean_rank": round(float(ranks.mean()), 3)}
 
 
 def main() -> None:
@@ -54,15 +58,21 @@ def main() -> None:
     val = split == "val"
 
     def encode_texts(texts):
+        # SigLIP(SiglipTextModel) 的 pooler_output 取 last_hidden_state[:, -1]；
+        # GemmaTokenizer 默认不返回 attention_mask 且右 padding，直接 get_text_features 会把 pad 位置当末位，
+        # 同一文本向量随 batch 最长长度变化（bug）。这里显式 mask 并 gather 每条样本最后一个真实 token 的 hidden。
         embs = []
         with torch.no_grad():
             for off in range(0, len(texts), args.batch):
                 enc = tok(texts[off:off + args.batch], padding=True, truncation=True, max_length=64,
-                          return_tensors="pt").to(device)
-                e = model.get_text_features(**enc)
-                if not isinstance(e, torch.Tensor):
-                    e = e.pooler_output if getattr(e, "pooler_output", None) is not None else e[0]
-                embs.append(F.normalize(e.float(), dim=-1).cpu())
+                          return_tensors="pt")
+                ids = enc["input_ids"].to(device)
+                mask = (ids != tok.pad_token_id).long()
+                out = model.text_model(input_ids=ids, attention_mask=mask)
+                hs = out.last_hidden_state
+                pos = mask.sum(dim=1) - 1
+                pooled = model.text_model.head(hs[torch.arange(ids.shape[0], device=device), pos])
+                embs.append(F.normalize(pooled.float(), dim=-1).cpu())
         return torch.cat(embs, dim=0)
 
     variants = {

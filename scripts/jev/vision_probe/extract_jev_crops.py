@@ -33,6 +33,7 @@ def main() -> None:
     parser.add_argument("--vision-dir", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--rows-per-batch", type=int, default=8)
+    parser.add_argument("--crop-batch", type=int, default=64)
     parser.add_argument("--limit", type=int, default=0)
     args = parser.parse_args()
 
@@ -43,7 +44,7 @@ def main() -> None:
     if args.limit:
         rows = rows[: args.limit]
     N = len(rows)
-    feats = np.zeros((N, 8, 768), dtype=np.float16)
+    chunks = []
     t0 = time.perf_counter()
     for off in range(0, N, args.rows_per_batch):
         chunk = rows[off:off + args.rows_per_batch]
@@ -58,25 +59,25 @@ def main() -> None:
                     crop = img
                 crops.append(crop)
         outs = []
-        for coff in range(0, len(crops), 64):
-            sub = crops[coff:coff + 64]
+        for coff in range(0, len(crops), args.crop_batch):
+            sub = crops[coff:coff + args.crop_batch]
             pixel = processor(images=sub, return_tensors="pt")["pixel_values"].to(device, dtype=dtype)
             with torch.inference_mode():
                 out = tower(pixel_values=pixel)
                 pooled = out.pooler_output.float().cpu().numpy()
             outs.append(pooled)
         arr = np.concatenate(outs, axis=0).astype(np.float16)
-        for k, r in enumerate(chunk):
-            feats[off + k] = arr[k * 8:(k + 1) * 8]
+        chunks.append(arr.reshape(len(chunk), 8, -1))
         done = min(N, off + len(chunk))
         if done % 240 < args.rows_per_batch or done == N:
             el = time.perf_counter() - t0
             print(f"crops {done}/{N} elapsed={el:.0f}s ({done / max(el, 1e-6):.1f} rows/s)", flush=True)
 
+    feats = np.concatenate(chunks, axis=0) if chunks else np.zeros((0, 8, 0), dtype=np.float16)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     np.savez(args.out, cand_crop=feats)
-    meta = {"rows": N, "dim": 768, "crop_margin": CROP_MARGIN,
-            "seconds": round(time.perf_counter() - t0, 1)}
+    meta = {"rows": N, "dim": int(feats.shape[-1]), "crop_margin": CROP_MARGIN,
+            "model_dir": str(args.vision_dir), "seconds": round(time.perf_counter() - t0, 1)}
     (args.out.with_suffix(".meta.json")).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(meta, ensure_ascii=False), flush=True)
 

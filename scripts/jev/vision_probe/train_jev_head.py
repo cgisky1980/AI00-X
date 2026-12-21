@@ -26,7 +26,7 @@ import torch.nn.functional as F
 
 class JEVHead(nn.Module):
     def __init__(self, d_h: int = 768, d_v: int = 768, d_b: int = 5, hidden: int = 512,
-                 dropout: float = 0.1, use_h: bool = True, use_vis: bool = True):
+                 dropout: float = 0.1, use_h: bool = True, use_vis: bool = True, simple_mlp: bool = False):
         super().__init__()
         self.use_h = use_h
         self.use_vis = use_vis
@@ -36,12 +36,21 @@ class JEVHead(nn.Module):
         if use_vis:
             self.norm_v = nn.LayerNorm(d_v)
             self.fv = nn.Linear(d_v, 256)
-        self.fb = nn.Linear(d_b, 32)
-        in_dim = (256 if use_h else 0) + (256 if use_vis else 0) + 32
-        self.mlp = nn.Sequential(
-            nn.Linear(in_dim, hidden), nn.GELU(), nn.Dropout(dropout),
-            nn.Linear(hidden, 128), nn.GELU(), nn.Linear(128, 1),
-        )
+        base_dim = (256 if use_h else 0) + (256 if use_vis else 0)
+        if simple_mlp:
+            # 低维特征直接进 2 层 MLP（层前已做 --normalize-feats 标准化），防止中间层过拟合
+            self.fb = nn.Identity()
+            in_dim = base_dim + d_b
+            self.mlp = nn.Sequential(
+                nn.Linear(in_dim, hidden), nn.GELU(), nn.Dropout(dropout), nn.Linear(hidden, 1),
+            )
+        else:
+            self.fb = nn.Linear(d_b, 32)
+            in_dim = base_dim + 32
+            self.mlp = nn.Sequential(
+                nn.Linear(in_dim, hidden), nn.GELU(), nn.Dropout(dropout),
+                nn.Linear(hidden, 128), nn.GELU(), nn.Linear(128, 1),
+            )
 
     def forward(self, h, vis, bb):
         k = vis.shape[1]
@@ -60,9 +69,13 @@ def compute_metrics(logits: torch.Tensor, target: torch.Tensor, bins: int = 10) 
     pred = probs.argmax(dim=-1)
     top1 = float((pred == target).float().mean())
     hit = (pred == target)
-    ranks = (probs > probs[torch.arange(n), target][:, None]).sum(dim=1) + 1
-    mrr = float((1.0 / ranks.float()).mean())
-    mean_rank = float(ranks.float().mean())
+    p_true = probs[torch.arange(n), target][:, None]
+    # 并列（相同裁剪特征→相同相似度/概率）按平均秩计，避免并列被误当成 rank 1 而虚高 MRR
+    greater = (probs > p_true).sum(dim=1)
+    equal_other = (probs == p_true).sum(dim=1) - 1
+    ranks = 1.0 + greater.float() + 0.5 * equal_other.float()
+    mrr = float((1.0 / ranks).mean())
+    mean_rank = float(ranks.mean())
     p_true = probs[torch.arange(n), target].clamp_min(1e-9)
     nll = float(-torch.log(p_true).mean())
     onehot = F.one_hot(target, probs.shape[1]).float()
@@ -96,12 +109,15 @@ def main() -> None:
     parser.add_argument("--sources", default="all", help="训练/评测的来源过滤，逗号分隔：all 或 uia,screenparse")
     parser.add_argument("--no-h", action="store_true", help="不使用 0.1B hidden 分支")
     parser.add_argument("--no-vis", action="store_true", help="不使用候选视觉向量分支（仅 bbox/textsim 低维特征）")
+    parser.add_argument("--normalize-feats", action="store_true", help="对候选低维特征（bbox/textsim）按训练集均值方差标准化")
+    parser.add_argument("--simple-mlp", action="store_true", help="低维特征直接接 2 层 MLP（不经 fb→32 与 128 隐藏层）")
     parser.add_argument("--hidden", type=int, default=512)
     parser.add_argument("--data-json", type=Path, default=None)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--uia-weight", type=float, default=3.0)
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--batch", type=int, default=128)
+    parser.add_argument("--scheduler", choices=("cosine", "const"), default="cosine", help="lr 调度：cosine 或 constant")
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--dropout", type=float, default=0.1)
@@ -142,18 +158,26 @@ def main() -> None:
     tr = torch.tensor([s == "train" for s in split.tolist()])
     va = ~tr
     print(f"train={int(tr.sum())} val={int(va.sum())} sources(train)={ {s: int(((source==s)&tr.numpy()).sum()) for s in set(source.tolist())} }", flush=True)
+    feat_mean = feat_std = None
+    if args.normalize_feats:
+        feat_mean = bbox[tr].mean(dim=0, keepdim=True)
+        feat_std = bbox[tr].std(dim=0, keepdim=True).clamp_min(1e-6)
+        bbox = (bbox - feat_mean) / feat_std
 
     # 来源加权（UIA 样本少，按 --uia-weight 上调；screenparse 权重 1）
     w_src = torch.tensor([args.uia_weight if s == "uia" else 1.0 for s in source.tolist()], dtype=torch.float32)
     w_tr = w_src[tr]
     w_tr = w_tr / w_tr.mean()
 
-    model = JEVHead(d_b=bbox.shape[-1], hidden=args.hidden, dropout=args.dropout,
-                    use_h=not args.no_h, use_vis=not args.no_vis).to(device)
-    print(f"feat_kind={feat_kind} sources={args.sources} d_b={bbox.shape[-1]} use_h={not args.no_h} "
-          f"use_vis={not args.no_vis} hidden={args.hidden} dropout={args.dropout} wd={args.weight_decay}", flush=True)
+    model = JEVHead(d_h=h.shape[-1], d_v=vis.shape[-1], d_b=bbox.shape[-1], hidden=args.hidden,
+                    dropout=args.dropout, use_h=not args.no_h, use_vis=not args.no_vis,
+                    simple_mlp=args.simple_mlp).to(device)
+    print(f"feat_kind={feat_kind} sources={args.sources} d_h={h.shape[-1]} d_v={vis.shape[-1]} d_b={bbox.shape[-1]} "
+          f"use_h={not args.no_h} use_vis={not args.no_vis} simple={args.simple_mlp} norm={args.normalize_feats} "
+          f"sched={args.scheduler} hidden={args.hidden} dropout={args.dropout} wd={args.weight_decay}", flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
+    sched = (torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
+             if args.scheduler == "cosine" else None)
     rng = np.random.RandomState(args.seed)
     tr_idx = torch.nonzero(tr).flatten()
     H_tr, V_tr, B_tr, Y_tr, W_tr = (h[tr].to(device), vis[tr].to(device), bbox[tr].to(device),
@@ -177,7 +201,8 @@ def main() -> None:
             opt.step()
             tot_loss += float(loss.detach())
             nb += 1
-        sched.step()
+        if sched is not None:
+            sched.step()
         model.eval()
         with torch.no_grad():
             val_logits = model(H_va, V_va, B_va)
@@ -221,11 +246,16 @@ def main() -> None:
             "target_text": r.get("target_text") if r else None,
         })
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    torch.save({"state_dict": model.state_dict(), "args": vars(args), "best_epoch": best["epoch"]},
-               args.out_dir / "jev_head.pt")
+    ckpt = {"state_dict": model.state_dict(), "args": vars(args), "best_epoch": best["epoch"]}
+    if feat_mean is not None:
+        ckpt["feat_mean"] = feat_mean.squeeze(0)
+        ckpt["feat_std"] = feat_std.squeeze(0)
+    torch.save(ckpt, args.out_dir / "jev_head.pt")
     result = {"best_epoch": best["epoch"], "best_val_loss": round(best["loss"], 4),
               "feat_kind": feat_kind, "sources": args.sources, "textsim": bool(args.textsim),
-              "use_h": not args.no_h, "use_vis": not args.no_vis, "uia_weight": args.uia_weight, "hidden": args.hidden,
+              "use_h": not args.no_h, "use_vis": not args.no_vis, "normalize_feats": args.normalize_feats,
+              "simple_mlp": args.simple_mlp, "scheduler": args.scheduler,
+              "uia_weight": args.uia_weight, "hidden": args.hidden,
               "dropout": args.dropout, "weight_decay": args.weight_decay,
               "metrics": metrics, "samples": samples, "history_last": history[-1],
               "history": history}
