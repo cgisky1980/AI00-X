@@ -17,6 +17,7 @@
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const { createWindowCli } = require('./window-cli/engine.cjs')
+const visual = require('./lib/visual.cjs')
 
 const driver = process.argv[2]
 const driverArgs = process.argv.slice(3)
@@ -150,39 +151,9 @@ function windowCliSaveTool() {
 }
 
 // 脚本专用模式：不向模型暴露 cua-driver 原始工具，桌面操作默认只能经 window_cli 命令脚本完成。
-// 额外提供 window_vision 作为「空 UIA 窗口」的远端视觉回退通道（Qt/QML 自定义绘制窗口等）。
+// 额外提供 window_vision 作为「空 UIA 窗口」的视觉回退通道（含本地视觉 JEV ground / remember）。
 function windowVisionTool() {
-  return {
-    name: WINDOW_VISION_TOOL,
-    description: [
-      'Vision fallback for a window whose UIA tree is empty/unusable (Qt/QML/custom-rendered windows such as Weixin 4.x; window_cli inspect shows elements=0 or only empty Panes). REMOTE MODEL ONLY — local small-model mode must never call it.',
-      'Use only when UIA is empty/unavailable; normal windows with a usable UIA tree must keep using window_cli scripts. Call with { pid, window_id, action, ... }. Always start with action:"screenshot" to get the window PNG plus its exact screenshot pixel size, and use those screenshot pixel coordinates for x/y (origin top-left); re-screenshot after every action and verify each step.',
-      'Actions: screenshot {}; focus {} (bring the target window to foreground when another window overlaps it); click {x,y, delivery_mode?}; double_click {x,y}; right_click {x,y}; type_text {text, delivery_mode?}; press_key {key}; hotkey {keys:["ctrl","c"]}; scroll {direction:"up|down|left|right", amount? (wheel ticks 1-20, default 3), x?, y?}; drag {from_x,from_y,to_x,to_y}; wait {ms}.',
-      'Background delivery is the default; if the driver returns background_unavailable or a verified no-op, retry the same action once with delivery_mode:"foreground". Mutating actions auto-raise the target window first to avoid clicks landing on an overlapping window. Never save a vision flow as a window_cli script; vision is a one-off remote fallback.',
-    ].join('\n'),
-    inputSchema: {
-      type: 'object',
-      properties: {
-        pid: { type: 'integer' },
-        window_id: { type: 'integer' },
-        action: { type: 'string', enum: ['screenshot', 'focus', 'click', 'double_click', 'right_click', 'type_text', 'press_key', 'hotkey', 'scroll', 'drag', 'wait'] },
-        x: { type: 'number' },
-        y: { type: 'number' },
-        from_x: { type: 'number' },
-        from_y: { type: 'number' },
-        to_x: { type: 'number' },
-        to_y: { type: 'number' },
-        text: { type: 'string' },
-        key: { type: 'string' },
-        keys: { type: 'array', items: { type: 'string' } },
-        direction: { type: 'string' },
-        amount: { type: 'number' },
-        delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
-        ms: { type: 'integer' },
-      },
-      required: ['pid', 'window_id', 'action'],
-    },
-  }
+  return visual.windowVisionTool()
 }
 
 function shapeTools() {
@@ -446,9 +417,39 @@ async function handleWindowCliSaveMessage(msg) {
   }
 }
 
+/** 取目标窗口最新截图（base64 PNG）供视觉 JEV 本地推理使用。 */
+async function fetchWindowScreenshot(pid, windowId) {
+  const result = await callUpstream('get_window_state', {
+    pid, window_id: windowId, include_screenshot: true, max_elements: 30, max_depth: 4,
+  })
+  const content = Array.isArray(result.content) ? result.content : []
+  const image = content.find(item => item && item.type === 'image' && typeof item.data === 'string')
+  if (!image) throw new Error('视觉 JEV 需要截图，但 get_window_state 未返回 image（请确认窗口可见）')
+  return image.data
+}
+
+function makeVisualResponse(res) {
+  const lines = [`visual_jev ${res.action} ok`]
+  if (res.action === 'ground') {
+    lines.push(`selected=${res.selected} confidence=${(res.confidence * 100).toFixed(1)}% margin=${(res.margin * 100).toFixed(1)}% needs_teacher=${res.needs_teacher} threshold=${res.threshold}`)
+    lines.push(`target="${res.target_text}" bbox_px=[${res.bbox_px.join(', ')}] center_px=[${res.center_px.join(', ')}] screenshot=${res.image_size.join('x')}`)
+    lines.push('top candidates (click center_px with window_vision action:"click", x/y are screenshot pixels):')
+    for (const cand of res.candidates || []) {
+      lines.push(`  #${cand.index} prob=${(cand.prob * 100).toFixed(1)}% center_px=[${cand.center_px.join(', ')}] bbox_px=[${cand.bbox_px.join(', ')}] ocr="${String(cand.ocr_text || '').slice(0, 80)}"`)
+    }
+    lines.push(`memory: seen=${res.memory.seen} exemplars=${res.memory.exemplars} names=${res.memory.names}`)
+    if (res.needs_teacher) lines.push('needs_teacher=true → verify/click manually; after verified success call window_vision action:"remember" with target_text + bbox_px/center to teach local visual JEV.')
+  } else if (res.action === 'remember') {
+    lines.push(`stored target="${res.display}" exemplars_for_name=${res.exemplars_for_name} deduplicated=${res.deduplicated} memory=${res.memory_exemplars} exemplars/${res.memory_names} names`)
+  }
+  lines.push(JSON.stringify(res))
+  return lines.join('\n')
+}
+
 /**
  * 视觉回退通道：直接转发 cua-driver 的截图/坐标动作（不走脚本引擎），
- * 供 UIA 树为空的 Qt/QML/自定义绘制窗口（如微信 4.x）使用。
+ * 供 UIA 树为空的 Qt/QML/自定义绘制窗口（如微信 4.x）使用；
+ * action:"ground"/"remember" 调用本地视觉 JEV sidecar（不消耗远端模型）。
  */
 async function handleWindowVisionMessage(msg) {
   try {
@@ -460,6 +461,41 @@ async function handleWindowVisionMessage(msg) {
     const delivery = params.delivery_mode === 'foreground'
       ? 'foreground'
       : params.delivery_mode === 'background' ? 'background' : undefined
+    if (action === 'ground' || action === 'remember') {
+      const imageBase64 = params.image_base64 && typeof params.image_base64 === 'string'
+        ? params.image_base64
+        : await fetchWindowScreenshot(pid, windowId)
+      let res
+      if (action === 'ground') {
+        res = await visual.visualGround({
+          image_base64: imageBase64,
+          instruction: params.instruction || params.text || '',
+          target_text: params.target_text,
+          candidates: params.candidates,
+          threshold: params.threshold,
+          max_candidates: params.max_candidates,
+        })
+      } else {
+        res = await visual.visualRemember({
+          image_base64: imageBase64,
+          instruction: params.instruction || params.text || '',
+          target_text: params.target_text,
+          bbox: params.bbox,
+          box_px: params.box_px,
+          click: (Number.isFinite(Number(params.x)) && Number.isFinite(Number(params.y)) && params.click !== false)
+            ? { x: Number(params.x), y: Number(params.y), width: Number(params.width) || 48, height: Number(params.height) || 48 }
+            : params.click,
+          width: params.width,
+          height: params.height,
+          source: params.source || 'teacher',
+        })
+      }
+      writeOut({
+        jsonrpc: '2.0', id: msg.id,
+        result: { resultType: 'complete', content: [{ type: 'text', text: makeVisualResponse(res) }] },
+      })
+      return
+    }
     if (action === 'wait') {
       const ms = Math.max(50, Math.min(5000, Math.trunc(Number(params.ms) || 500)))
       await new Promise(resolve => setTimeout(resolve, ms))
@@ -530,7 +566,7 @@ async function handleWindowVisionMessage(msg) {
         ...(delivery ? { delivery_mode: delivery } : {}),
       }
     } else {
-      throw new Error(`window_vision 不支持的 action：${action || '(空)'}（可用 screenshot/focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag/wait）`)
+      throw new Error(`window_vision 不支持的 action：${action || '(空)'}（可用 screenshot/focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag/wait/ground/remember）`)
     }
     // 坐标/输入类动作先尝试把目标窗口置前，避免被同应用文章窗/其他窗口遮挡，点击落到别的窗口上。
     if (action !== 'screenshot' && action !== 'focus') {

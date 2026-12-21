@@ -1,0 +1,267 @@
+'use strict'
+
+/**
+ * 视觉 JEV sidecar 客户端：把本地 SigLIP2 + 视觉样例记忆 + OCR + 几何融合头接入 CUA-RSI。
+ *
+ * 运行时是 client/scripts/jev/vision_probe/visual_jev_runtime.py（常驻 JSON-lines 子进程），
+ * 入口命令解析优先级：
+ *   1. CUA_RSI_VISUAL_CMD（完整命令字符串，支持引号；例如 "uv run ... python visual_jev_runtime.py --serve"）
+ *   2. CUA_RSI_VISUAL_PYTHON + CUA_RSI_VISUAL_SCRIPT
+ *   3. 仓库相邻的 client/scripts/jev/vision_probe/visual_jev_runtime.py（自动用 uv 启动）
+ *
+ * 环境变量透传给 Python 运行时：
+ *   CUA_RSI_VISUAL_VISION_DIR / CUA_RSI_VISUAL_CHECKPOINT / CUA_RSI_VISUAL_MEMORY /
+ *   CUA_RSI_VISUAL_DEVICE / CUA_RSI_VISUAL_THRESHOLD
+ */
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { spawn } = require('node:child_process')
+
+const PKG_ROOT = path.resolve(__dirname, '..')
+
+const VISUAL_ACTION_DESCRIPTION = [
+  'Vision fallback for a window whose UIA tree is empty/unusable (Qt/QML/custom-rendered windows such as Weixin 4.x; window_cli inspect shows elements=0 or only empty Panes).',
+  'Call with { pid, window_id, action, ... }. Always start with action:"screenshot" (for image-capable models) or action:"ground" (local visual JEV) and use screenshot pixel coordinates for click x/y; re-screenshot/re-ground after actions and verify each step.',
+  'Actions: screenshot {}; focus {}; click {x,y, delivery_mode?}; double_click {x,y}; right_click {x,y}; type_text {text, delivery_mode?}; press_key {key}; hotkey {keys:["ctrl","c"]}; scroll {direction, amount?, x?, y?}; drag {from_x,from_y,to_x,to_y}; wait {ms};',
+  'ground {instruction, target_text?, candidates?, threshold?, max_candidates?} — LOCAL visual JEV (memory+OCR+SigLIP fusion, no remote model): ranks candidate controls (or OCR text boxes if candidates omitted) and returns selected bbox/center_px/bbox_px/confidence/needs_teacher. Use when UIA lacks the target; if needs_teacher is true, take over (vision model clicks, or ask user) and then teach via remember.',
+  'remember {target_text, instruction?, bbox? (normalized x0,y0,x1,y1) | box_px? | x,y[,width,height], source?} — store a verified target crop as a visual exemplar for target_text so the local visual JEV recognizes it next time (no script saved, no retrain).',
+  'Background delivery is the default; if the driver returns background_unavailable or a verified no-op, retry the same action once with delivery_mode:"foreground". Mutating actions auto-raise the target window first to avoid clicks landing on an overlapping window. Never save a vision flow as a window_cli script.',
+].join('\n')
+
+function windowVisionTool() {
+  return {
+    name: 'window_vision',
+    description: VISUAL_ACTION_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pid: { type: 'integer' },
+        window_id: { type: 'integer' },
+        action: {
+          type: 'string',
+          enum: ['screenshot', 'focus', 'click', 'double_click', 'right_click', 'type_text', 'press_key',
+            'hotkey', 'scroll', 'drag', 'wait', 'ground', 'remember'],
+        },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        from_x: { type: 'number' },
+        from_y: { type: 'number' },
+        to_x: { type: 'number' },
+        to_y: { type: 'number' },
+        text: { type: 'string' },
+        instruction: { type: 'string' },
+        target_text: { type: 'string' },
+        candidates: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        bbox: { type: 'array', items: { type: 'number' } },
+        box_px: { type: 'array', items: { type: 'number' } },
+        threshold: { type: 'number' },
+        max_candidates: { type: 'integer' },
+        width: { type: 'number' },
+        height: { type: 'number' },
+        source: { type: 'string' },
+        key: { type: 'string' },
+        keys: { type: 'array', items: { type: 'string' } },
+        direction: { type: 'string' },
+        amount: { type: 'number' },
+        delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
+        ms: { type: 'integer' },
+      },
+      required: ['pid', 'window_id', 'action'],
+    },
+  }
+}
+
+function splitCommand(line) {
+  const out = []
+  const re = /"([^"]*)"|'([^']*)'|([^\s]+)/g
+  let m
+  while ((m = re.exec(String(line || ''))) !== null) {
+    out.push(m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[3]))
+  }
+  return out
+}
+
+function findOnPath(command, env) {
+  const dirs = String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean)
+  const win = process.platform === 'win32'
+  const exts = win ? (env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').map(ext => ext.trim()).filter(Boolean) : ['']
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = win && !path.extname(command) ? path.join(dir, command + ext) : path.join(dir, command)
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate
+      } catch {
+        // 继续查找。
+      }
+    }
+  }
+  return null
+}
+
+function resolveVisualCommand(env = process.env) {
+  if (env.CUA_RSI_VISUAL_CMD && String(env.CUA_RSI_VISUAL_CMD).trim()) {
+    const argv = splitCommand(env.CUA_RSI_VISUAL_CMD)
+    if (argv.length) return argv
+  }
+  const script = env.CUA_RSI_VISUAL_SCRIPT
+    ? path.resolve(env.CUA_RSI_VISUAL_SCRIPT)
+    : path.resolve(PKG_ROOT, '..', 'client', 'scripts', 'jev', 'vision_probe', 'visual_jev_runtime.py')
+  if (!fs.existsSync(script)) {
+    throw new Error(
+      `visual JEV runtime not found at ${script}; set CUA_RSI_VISUAL_CMD (e.g. "python /path/to/visual_jev_runtime.py --serve") or CUA_RSI_VISUAL_SCRIPT`,
+    )
+  }
+  if (env.CUA_RSI_VISUAL_PYTHON) return [env.CUA_RSI_VISUAL_PYTHON, script, '--serve']
+  const uv = findOnPath('uv', env)
+  if (uv) {
+    return [
+      uv, 'run', '--no-project',
+      '--with', 'torch', '--with', 'torchvision', '--with', 'transformers', '--with', 'safetensors',
+      '--with', 'pillow', '--with', 'numpy', '--with', 'rapidocr-onnxruntime',
+      '--default-index', 'https://pypi.org/simple',
+      '--index', 'https://download.pytorch.org/whl/cu128',
+      'python', script, '--serve',
+    ]
+  }
+  const py = findOnPath(process.platform === 'win32' ? 'python' : 'python3', env) || (process.platform === 'win32' ? 'python' : 'python3')
+  return [py, script, '--serve']
+}
+
+let child = null
+let childKey = ''
+let stdoutBuf = ''
+let stderrTail = ''
+let nextId = 1
+const pending = new Map()
+
+function envKey(env) {
+  return [
+    'CUA_RSI_VISUAL_CMD', 'CUA_RSI_VISUAL_PYTHON', 'CUA_RSI_VISUAL_SCRIPT', 'CUA_RSI_VISUAL_VISION_DIR',
+    'CUA_RSI_VISUAL_CHECKPOINT', 'CUA_RSI_VISUAL_MEMORY', 'CUA_RSI_VISUAL_DEVICE', 'CUA_RSI_VISUAL_THRESHOLD',
+  ].map(key => `${key}=${env[key] || ''}`).join('|')
+}
+
+function failPending(error) {
+  for (const entry of pending.values()) {
+    clearTimeout(entry.timer)
+    entry.reject(error)
+  }
+  pending.clear()
+}
+
+function shutdown() {
+  if (!child) return
+  const proc = child
+  child = null
+  childKey = ''
+  stdoutBuf = ''
+  try {
+    proc.stdin.end()
+  } catch {
+    // ignore
+  }
+  try {
+    proc.kill()
+  } catch {
+    // ignore
+  }
+}
+
+function ensureChild(env) {
+  const key = envKey(env)
+  if (child && childKey === key && !child.killed && child.exitCode == null) return child
+  shutdown()
+  const argv = resolveVisualCommand(env)
+  stderrTail = ''
+  childKey = key
+  child = spawn(argv[0], argv.slice(1), {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+    env: { ...env, CUA_RSI_VISUAL_MEMORY: env.CUA_RSI_VISUAL_MEMORY || path.join(os.homedir(), '.cua', 'visual', 'memory.npz') },
+  })
+  child.stderr.on('data', chunk => {
+    stderrTail = `${stderrTail}${String(chunk)}`.slice(-2000)
+  })
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', chunk => {
+    stdoutBuf += chunk
+    let idx
+    while ((idx = stdoutBuf.indexOf('\n')) >= 0) {
+      const line = stdoutBuf.slice(0, idx).trim()
+      stdoutBuf = stdoutBuf.slice(idx + 1)
+      if (!line) continue
+      let message
+      try {
+        message = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (message && message.id != null && pending.has(message.id)) {
+        const entry = pending.get(message.id)
+        pending.delete(message.id)
+        clearTimeout(entry.timer)
+        if (message.ok === false && message.error) entry.reject(new Error(message.error))
+        else entry.resolve(message)
+      }
+    }
+  })
+  child.on('error', error => {
+    failPending(new Error(`cannot start visual JEV runtime (${argv[0]}): ${error.message}`))
+  })
+  child.on('exit', code => {
+    child = null
+    const tail = stderrTail.trim() ? `: ${stderrTail.trim().slice(-400)}` : ''
+    failPending(new Error(`visual JEV runtime exited (${code})${tail}`))
+  })
+  return child
+}
+
+function request(payload, { env = process.env, timeoutMs = 240000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let proc
+    try {
+      proc = ensureChild(env)
+    } catch (error) {
+      reject(error)
+      return
+    }
+    const id = nextId
+    nextId += 1
+    const timer = setTimeout(() => {
+      pending.delete(id)
+      reject(new Error(`visual JEV request timed out after ${timeoutMs}ms${stderrTail.trim() ? `: ${stderrTail.trim().slice(-200)}` : ''}`))
+    }, timeoutMs)
+    pending.set(id, { resolve, reject, timer })
+    try {
+      proc.stdin.write(`${JSON.stringify({ ...payload, id })}\n`)
+    } catch (error) {
+      pending.delete(id)
+      clearTimeout(timer)
+      reject(error)
+    }
+  })
+}
+
+async function visualStatus(opts = {}) {
+  return request({ action: 'status' }, opts)
+}
+
+async function visualGround(payload, opts = {}) {
+  return request({ action: 'ground', ...(payload || {}) }, opts)
+}
+
+async function visualRemember(payload, opts = {}) {
+  return request({ action: 'remember', ...(payload || {}) }, opts)
+}
+
+process.on('exit', shutdown)
+
+module.exports = {
+  windowVisionTool,
+  resolveVisualCommand,
+  visualStatus,
+  visualGround,
+  visualRemember,
+  shutdown,
+}

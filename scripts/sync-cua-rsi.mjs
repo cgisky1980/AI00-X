@@ -25,6 +25,7 @@ const TARGET_ROOT = path.join(CLIENT_ROOT, 'packages', 'cua-driver-proxy')
 /** 与 CUA-RSI 仓库保持逐字节一致的核心文件（相对目录）。 */
 const CORE_FILES = [
   'index.cjs',
+  'lib/visual.cjs',
   'window-cli/engine.cjs',
   'window-cli/direct-runner.cjs',
   'window-cli/lib/tree.cjs',

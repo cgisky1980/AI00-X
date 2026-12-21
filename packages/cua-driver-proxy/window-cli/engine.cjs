@@ -1238,6 +1238,39 @@ function createWindowCli({ baseDir, callUpstream, env = process.env, authorize }
       parseTree,
       tokenOf,
       findPaneRange,
+      /**
+       * 本地视觉 JEV 定位：抓当前窗口截图 → visual_jev_runtime（记忆+OCR+SigLIP2+几何融合头）→
+       * 返回 {selected,bbox,bbox_px,center_px,confidence,needs_teacher,candidates,...}。
+       * 仅只读分析，可直接用于 UIA 树缺失/自绘控件的脚本；需要点击时配合 ctx.callTool('click',{x:center_px[0],y:center_px[1]})。
+       */
+      visualGround: async options => {
+        const opts = options && typeof options === 'object' ? options : {}
+        const instruction = String(opts.instruction || '').trim()
+        const targetText = opts.target_text != null ? String(opts.target_text).trim() : ''
+        if (!instruction && !targetText) throw new WindowCliError('visualGround 需要 instruction 或 target_text')
+        const shot = await callUpstream('get_window_state', {
+          pid: target.pid,
+          window_id: target.window_id,
+          include_screenshot: true,
+          max_elements: 30,
+          max_depth: 4,
+        })
+        if (shot && shot.isError) throw new WindowCliError(`visualGround 截图失败：${clip(shot.text || '无详情', 240)}`)
+        const content = Array.isArray(shot && shot.content) ? shot.content : []
+        const image = content.find(item => item && item.type === 'image' && typeof item.data === 'string')
+        if (!image) throw new WindowCliError('visualGround 截图失败：get_window_state 未返回 image')
+        const visual = require('../lib/visual.cjs')
+        const res = await visual.visualGround({
+          image_base64: image.data,
+          instruction: instruction || targetText,
+          target_text: opts.target_text,
+          candidates: opts.candidates,
+          threshold: opts.threshold,
+          max_candidates: opts.max_candidates,
+        }, { env })
+        if (!res || res.ok === false) throw new WindowCliError(`visualGround 失败：${res && res.error ? res.error : '无返回'}`)
+        return res
+      },
       sleep: ms => sleep(Math.max(0, Math.min(Number(ms) || 0, 3000))),
       readTree: readTreeSanitized,
       /** 取 Pane 内全部文本行（保留原顺序），默认返回最后 20 行；skip 可为 RegExp 或正则字符串。 */
@@ -1728,7 +1761,8 @@ function createWindowCli({ baseDir, callUpstream, env = process.env, authorize }
       'OUTPUT CONTRACT: return ONLY compact target text (for a chat: the target message lines, usually <800 chars; mention [图片]/[表情] placeholders). Raw UIA tree output (5+ lines like `- [12] Text "..."`) is REJECTED at runtime, and whole trees/unrelated conversations trigger upstream content inspection 400 errors. Results are capped at 2600 chars (head+tail kept).',
       'Example chat reader: module.exports = { recentMessages: async (args, ctx) => { const chat = String(args.chat || "").trim(); if (!chat) throw new Error("缺少会话名 chat"); await ctx.openConversation(chat); return ctx.paneMessages("消息列表", { limit: args.limit || 5 }); } }; commands: [{ name:"recent-messages", handler:"recentMessages", risk:"read", args:[{name:"chat",type:"string",required:true},{name:"limit",type:"integer",default:5}], description:"读取指定会话最近 N 条消息" }].',
       'Example chat sender (write): module.exports = { sendChat: async (args, ctx) => ctx.sendChatMessage(String(args.chat || "").trim(), String(args.text || "")) }; commands: [{ name:"send-chat", handler:"sendChat", risk:"write", args:[{name:"chat",type:"string",required:true},{name:"text",type:"string",required:true}], description:"向指定会话发送文本" }] — save WITHOUT run, then call send-chat once via window_cli (user approval will be requested); never build preview/diagnostic scripts.',
-      'Rules: never use screenshot or x/y coordinates; parameterize conversation/group/chat names and input text through args (no hardcoded names/message contents; conversation matching ignores whitespace so speech-spaced names like "R W K V技术研发群" match "RWKV技术研发群"); only read/navigate actions unless the user explicitly asked for text input or sending; throw clear Chinese errors listing candidates when a target is missing; prefer one openConversation + one paneMessages/readTree per command; do not dedupe message rows (repeated text is a separate message).',
+      'Visual fallback helper: ctx.visualGround({instruction, target_text?, candidates?, threshold?}) runs the LOCAL visual JEV (visual_jev_runtime: SigLIP2 + visual exemplar memory + OCR + geometry fusion head, no remote model) on a fresh window screenshot and returns {selected,bbox,bbox_px,center_px,confidence,needs_teacher,candidates}. Use ONLY when the UIA tree lacks the target (empty UIA / Qt/QML / custom-drawn controls): if confidence >= threshold and needs_teacher is false, click center_px via ctx.callTool("click", {x:r.center_px[0], y:r.center_px[1]}) and verify with a fresh read/ground; if needs_teacher is true throw a clear error instead of blindly clicking. When a usable UIA token exists, keep using ctx.tokenOf.',
+      'Rules: never use raw screenshot or x/y coordinates (except center_px from ctx.visualGround when UIA lacks the target); parameterize conversation/group/chat names and input text through args (no hardcoded names/message contents; conversation matching ignores whitespace so speech-spaced names like "R W K V技术研发群" match "RWKV技术研发群"); only read/navigate actions unless the user explicitly asked for text input or sending; throw clear Chinese errors listing candidates when a target is missing; prefer one openConversation + one paneMessages/readTree per command; do not dedupe message rows (repeated text is a separate message).',
       'OUTPUT VALIDATION: the script handler must return a non-empty compact string. Save/run is REJECTED if output is empty, contains object stringification like "[object Object]" (usually from concatenating ctx.openConversation/ctx.clickText results), contains a raw UIA tree, or is an error message from a broken handler. Self-test with real args and check the output is the actual target content before saving.',
       'Risk is inferred locally from script content (type_text/set_value/press_key/hotkey/drag/run_steps/sendChatMessage -> write requires approval; click/scroll -> navigate; else read).',
     ].join('\n')
