@@ -1,0 +1,210 @@
+/**
+ * 能力交换与双向贡献激励 API（web-ui 版）
+ *
+ * 封装 `/api/v1/cap/*`（N0 免费互助）：
+ * - 公开读：catalog / items / revocations / requests / agents
+ * - 会员写：profile / contributions / requests / offers / thanks / validation / impact
+ *
+ * token 与 baseUrl 由 fetchWithAuth 内部处理；公开读使用 noAuth 避免无登录时触发刷新。
+ */
+
+import { fetchWithAuth } from '@/infrastructure/auth/fetchWithAuth'
+import type {
+  AgentCard,
+  CapContract,
+  ContributionItem,
+  ContributionKind,
+  HelpOfferItem,
+  HelpRequestItem,
+  MyImpact,
+  MyProfile,
+  RevocationItem,
+  ValidationBucket,
+} from '@/features/capability-exchange/types'
+import { DEFAULT_CAPABILITY_TYPE } from '@/features/capability-exchange/types'
+
+interface ApiResp<T> {
+  code: number
+  message?: string
+  data: T
+}
+
+function qs(params: Record<string, string | number | undefined>): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') search.set(key, String(value))
+  }
+  const text = search.toString()
+  return text ? `?${text}` : ''
+}
+
+async function getJson<T>(path: string, noAuth = false): Promise<T> {
+  const resp = await fetchWithAuth<ApiResp<T>>(`/api/v1/cap${path}`, noAuth ? { noAuth: true } : {})
+  if (resp.code !== 0) throw new Error(resp.message || `cap api failed: ${path}`)
+  return resp.data
+}
+
+async function sendJson<T>(
+  path: string,
+  method: 'POST' | 'PUT',
+  body: unknown,
+  idempotencyKey?: string,
+): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
+  const resp = await fetchWithAuth<ApiResp<T>>(`/api/v1/cap${path}`, {
+    method,
+    headers,
+    body: JSON.stringify(body),
+  })
+  if (resp.code !== 0) throw new Error(resp.message || `cap api failed: ${path}`)
+  return resp.data
+}
+
+export interface CatalogQuery {
+  family?: string
+  compatibility?: string
+  cursor?: number
+  limit?: number
+}
+
+export interface RequestQuery {
+  family?: string
+  status?: string
+  cursor?: number
+  limit?: number
+}
+
+export interface ContributionSubmission {
+  capabilityType?: string
+  kind: ContributionKind
+  familyId: string
+  revision?: number
+  payload?: Record<string, unknown>
+  item?: {
+    appId: string
+    compatibility: string
+    risk: 'read'
+    contract: CapContract
+    testSuite: string
+    verifierId: string
+    verifierVersion: string
+    license: { grant: string[] }
+  }
+  idempotencyKey: string
+}
+
+export const CapExchangeApi = {
+  // ===== 公开读 =====
+
+  listCatalog(params: CatalogQuery = {}) {
+    return getJson<{ items: import('@/features/capability-exchange/types').CatalogItem[]; nextCursor: number | null }>(
+      `/catalog${qs({ capabilityType: DEFAULT_CAPABILITY_TYPE, ...params })}`,
+      true,
+    )
+  },
+
+  getItem(publicId: string) {
+    return getJson<{
+      item: import('@/features/capability-exchange/types').CatalogItem
+      revisions: import('@/features/capability-exchange/types').CatalogItem[]
+      author: { publicId: string; displayName: string; publishedItems: number; thanksReceived: number; honors: import('@/features/capability-exchange/types').HonorItem[] } | null
+    }>(`/items/${encodeURIComponent(publicId)}`, true)
+  },
+
+  listRevocations(since: number) {
+    return getJson<{ items: RevocationItem[]; latestSeq: number }>(
+      `/revocations${qs({ capabilityType: DEFAULT_CAPABILITY_TYPE, since, limit: 100 })}`,
+      true,
+    )
+  },
+
+  listRequests(params: RequestQuery = {}) {
+    return getJson<{ items: HelpRequestItem[]; nextCursor: number | null }>(
+      `/requests${qs({ capabilityType: DEFAULT_CAPABILITY_TYPE, ...params })}`,
+      true,
+    )
+  },
+
+  getRequest(publicId: string) {
+    return getJson<{ request: HelpRequestItem; offers: HelpOfferItem[] }>(
+      `/requests/${encodeURIComponent(publicId)}`,
+      true,
+    )
+  },
+
+  getAgentCard(publicId: string) {
+    return getJson<AgentCard>(`/agents/${encodeURIComponent(publicId)}`, true)
+  },
+
+  // ===== 会员读写 =====
+
+  getMyProfile() {
+    return getJson<MyProfile>('/me/profile')
+  },
+
+  upsertMyProfile(displayName: string, visibility: 'anonymous' | 'pseudonym') {
+    return sendJson<MyProfile>('/me/profile', 'PUT', { displayName, visibility })
+  },
+
+  createContribution(body: ContributionSubmission) {
+    return sendJson<{ contribution: ContributionItem; created: boolean }>(
+      '/contributions',
+      'POST',
+      body,
+      body.idempotencyKey,
+    )
+  },
+
+  listMyContributions() {
+    return getJson<{ items: ContributionItem[] }>('/me/contributions')
+  },
+
+  createRequest(body: {
+    familyId: string
+    compatibility?: string
+    acceptanceSuite?: string
+    descriptionCode: string
+    idempotencyKey: string
+  }) {
+    return sendJson<{ request: HelpRequestItem; created: boolean }>('/requests', 'POST', {
+      capabilityType: DEFAULT_CAPABILITY_TYPE,
+      ...body,
+    }, body.idempotencyKey)
+  },
+
+  createOffer(
+    requestPublicId: string,
+    body: {
+      summaryCode: string
+      skillPublicId?: string
+      etaHours?: number
+      idempotencyKey: string
+    },
+  ) {
+    return sendJson<{ offer: HelpOfferItem; created: boolean }>(
+      `/requests/${encodeURIComponent(requestPublicId)}/offers`,
+      'POST',
+      body,
+      body.idempotencyKey,
+    )
+  },
+
+  sendThanks(targetType: 'item' | 'offer', targetPublicId: string) {
+    return sendJson<{ created: boolean }>('/thanks', 'POST', {
+      targetType,
+      targetPublicId,
+    })
+  },
+
+  putValidationDay(day: string, buckets: ValidationBucket[]) {
+    return sendJson<{ ok: boolean }>(`/validation/${day}`, 'PUT', {
+      capabilityType: DEFAULT_CAPABILITY_TYPE,
+      buckets,
+    })
+  },
+
+  getMyImpact() {
+    return getJson<MyImpact>('/me/impact')
+  },
+}

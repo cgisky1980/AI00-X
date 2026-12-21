@@ -37,6 +37,7 @@ export type ConfigTab =
   | 'plugins'
   | 'island-assistant'
   | 'island-diagnostics'
+  | 'capability-mutual-aid'
   | 'basics';
 
 export interface ConfigTabDef {
@@ -314,6 +315,33 @@ export const SETTINGS_CATEGORIES: ConfigCategoryDef[] = [
           '诊断',
           '语音意图',
           '麦克风',
+        ],
+      },
+    ],
+  },
+  {
+    id: 'capability-exchange',
+    nameKey: 'configCenter.categories.capabilityExchange',
+    tabs: [
+      {
+        id: 'capability-mutual-aid',
+        labelKey: 'configCenter.tabs.capabilityMutualAid',
+        descriptionKey: 'configCenter.tabDescriptions.capabilityMutualAid',
+        icon: Network,
+        keywords: [
+          'capability',
+          'mutual aid',
+          'contribution',
+          'catalog',
+          'help',
+          'bounty',
+          'network',
+          '能力',
+          '互助',
+          '悬赏',
+          '贡献',
+          '目录',
+          '名片',
         ],
       },
     ],

@@ -61,11 +61,17 @@ import {
   bindDeclarativeCompositionSlots, bindDeclarativeSlots, blockedDeclarativeComposition, findTransferSource, isDeclarativeExecutable,
   isDeclarativeVerifierStale, isDeclarativeVersionStale, isParameterizedDeclarativeSkill, matchesDeclarativeSkill,
   predictDeclarativeComposition, predictDeclarativeSkill, readDeclarativeSkills,
-  recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome, registerDeclarativeCompositionFromSteps,
+  recordDeclarativeOutcomeForSourceLesson, recordDeclarativeSkillOutcome as recordLocalDeclarativeSkillOutcome, registerDeclarativeCompositionFromSteps,
   registerDeclarativeSkillFromLesson, registerTransferredDeclarativeSkill, removeDeclarativeSkillsForSourceLessons,
   removeDeclarativeSkillsForTask, resolveTeacherSlotArgs, verifyDeclarativeSkillReceipt,
   type DeclarativeSkill,
 } from './islandDeclarativeSkills'
+import {
+  readAllExecutableDeclarativeSkills,
+  recordNetworkSkillOutcome,
+  setActiveTargetKey,
+  targetKeyFor,
+} from '@/features/capability-exchange/adapters/cuaDeclarative'
 import { decide } from './islandDecision'
 
 /** 兼容旧引用：超时表与审批分级已抽到 `islandCuaPolicy`（纯函数，可单测）。 */
@@ -1790,6 +1796,22 @@ function filterFreshDeclarativeSkills(skills: DeclarativeSkill[]): DeclarativeSk
     return !isDeclarativeVersionStale(skill, app?.version, app?.scriptSha256)
       && !isDeclarativeVerifierStale(skill)
   })
+}
+
+/**
+ * 记录声明式技能独立验收结果：本地登记表照旧处理，联网来源（id 前缀 network:）同步回写
+ * 联网生命周期（两个不同目标独立通过才晋级 ready）。
+ */
+function recordDeclarativeSkillOutcome(
+  skillId: string,
+  verified: boolean,
+  now = Date.now(),
+  reason?: string,
+  options?: { teach?: boolean },
+): DeclarativeSkill | undefined {
+  const updated = recordLocalDeclarativeSkillOutcome(skillId, verified, now, reason, options)
+  if (!options?.teach) recordNetworkSkillOutcome(skillId, verified, reason)
+  return updated
 }
 
 /** 诊断页读取：只展示与当前窗口 CLI 脚本版本一致（未过期）的声明式契约，避免过期条目虚增能力统计。 */
@@ -5980,7 +6002,8 @@ async function tryDeclarativeControlSkill(
   syncDeclarativeSkillsFromTeacherLessons()
   const cliApp = resolveTeacherCliApp(context.processName, context.className, context.title)
   if (!cliApp) return false
-  const nonReadSkills = filterFreshDeclarativeSkills(readDeclarativeSkills()).filter(skill => skill.risk !== 'read')
+  setActiveTargetKey(targetKeyFor(cliApp.id, context.processName, context.className))
+  const nonReadSkills = filterFreshDeclarativeSkills(readAllExecutableDeclarativeSkills()).filter(skill => skill.risk !== 'read')
   let declarative = predictDeclarativeSkill(
     entry.instruction,
     cliApp.id,
@@ -6138,7 +6161,7 @@ async function tryDeclarativeCompositionSkill(
   context: WindowContext,
 ): Promise<boolean> {
   // 快速路径：本地尚无组合技能时不触发目录同步/应用解析，避免拖慢每条既有直达链路。
-  if (!filterFreshDeclarativeSkills(readDeclarativeSkills()).some(skill => Array.isArray(skill.steps) && skill.steps.length >= 2)) return false
+  if (!filterFreshDeclarativeSkills(readAllExecutableDeclarativeSkills()).some(skill => Array.isArray(skill.steps) && skill.steps.length >= 2)) return false
   try {
     await syncWindowCliCatalogFromDisk()
   } catch {
@@ -6150,7 +6173,7 @@ async function tryDeclarativeCompositionSkill(
   const resolved = resolveDeclarativeCompositionToRun(
     entry.instruction,
     cliApp,
-    filterFreshDeclarativeSkills(readDeclarativeSkills()),
+    filterFreshDeclarativeSkills(readAllExecutableDeclarativeSkills()),
   )
   if (!resolved) return false
   const declarative = resolved.skill
@@ -6481,7 +6504,8 @@ async function tryDirectLessonRead(
       if (slotResolution?.bound) rawArgs = slotResolution.args
     } else {
       // 教师卡缺失时由声明式技能契约接管执行：同应用 + 只读护栏 + 关键词唯一命中 + 已晋级 ready 才执行。
-      const readSkills = filterFreshDeclarativeSkills(readDeclarativeSkills()).filter(skill => skill.risk === 'read')
+      setActiveTargetKey(targetKeyFor(cliApp.id, context.processName, context.className))
+      const readSkills = filterFreshDeclarativeSkills(readAllExecutableDeclarativeSkills()).filter(skill => skill.risk === 'read')
       declarativeSkill = predictDeclarativeSkill(
         entry.instruction,
         cliApp.id,
@@ -6681,7 +6705,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     const blockedComposition = blockedDeclarativeComposition(
       entry.instruction,
       resolveTeacherCliApp(context.processName, context.className, context.title)?.id ?? '',
-      filterFreshDeclarativeSkills(readDeclarativeSkills()),
+      filterFreshDeclarativeSkills(readAllExecutableDeclarativeSkills()),
     )
     if (!blockedComposition) {
       if (await tryDirectSkill(ticketId, ticket, entry, context)) return

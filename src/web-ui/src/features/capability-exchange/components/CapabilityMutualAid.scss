@@ -1,0 +1,45 @@
+.ai00-x-capability-mutual-aid {
+  &__list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-2, 8px);
+    padding-top: var(--spacing-2, 8px);
+  }
+
+  &__card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-2, 8px);
+    padding: var(--spacing-3, 12px);
+    border: 1px solid var(--color-border-subtle);
+    border-radius: var(--radius-base, 8px);
+  }
+
+  &__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-2, 8px);
+  }
+
+  &__offers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-2, 8px);
+    color: var(--color-text-muted);
+    font-size: var(--font-size-xs, 12px);
+  }
+
+  &__badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-2, 8px);
+  }
+
+  &__badge {
+    padding: var(--spacing-1, 4px) var(--spacing-2, 8px);
+    border-radius: var(--radius-sm, 6px);
+    background-color: var(--color-bg-secondary);
+    font-size: var(--font-size-xs, 12px);
+  }
+}

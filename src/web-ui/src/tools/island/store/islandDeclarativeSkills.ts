@@ -57,8 +57,8 @@ export type DeclarativeSkillRisk = 'read' | 'control' | 'write'
 
 export type DeclarativeStage = 'shadow' | 'ready' | 'paused'
 
-/** 技能来源：lesson 由教师示范卡提取；transfer 由其它应用的已晋级技能迁移而来（需在目标应用独立验收）。 */
-export type DeclarativeOrigin = 'lesson' | 'transfer'
+/** 技能来源：lesson 由教师示范卡提取；transfer 由其它应用的已晋级技能迁移而来；network 来自联网目录（需本机独立验收）。 */
+export type DeclarativeOrigin = 'lesson' | 'transfer' | 'network'
 
 export const DECLARATIVE_PROMOTION = {
   /** 至少独立验收通过次数才允许晋级 ready。 */
@@ -711,7 +711,7 @@ export function predictDeclarativeSkill(
     && matchesDeclarativeSkill(instruction, skill))
   if (matched.length === 1) return matched[0]
   // 本地教师卡提取的契约优先于迁移副本（目标应用本地教学后可能同时存在两条同义契约）。
-  const local = matched.filter(skill => skill.origin !== 'transfer')
+  const local = matched.filter(skill => skill.origin !== 'transfer' && skill.origin !== 'network')
   return local.length === 1 ? local[0] : undefined
 }
 
@@ -729,7 +729,7 @@ export function predictDeclarativeComposition(
     && matchesDeclarativeSkill(instruction, skill))
   if (matched.length === 1) return matched[0]
   // 与单步预测一致：本地教学提取的组合优先于迁移副本（目标应用重新教学后可能同时存在两条同义组合）。
-  const local = matched.filter(skill => skill.origin !== 'transfer')
+  const local = matched.filter(skill => skill.origin !== 'transfer' && skill.origin !== 'network')
   return local.length === 1 ? local[0] : undefined
 }
 

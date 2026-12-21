@@ -31,6 +31,7 @@
       "plugins": "桌面插件安装、启用与卸载。",
       "islandAssistant": "灵动岛助手人设、播报偏好与长期偏好。",
       "islandDiagnostics": "只读查看语音意图、TTS 与麦克风状态。",
+      "capabilityMutualAid": "能力互助、贡献记录与公开名片（默认关闭联网）。",
       "memory": "知识图谱、搜索与维护。",
       "account": "用户账户与退出登录。",
       "about": "版本、更新与许可证。"
@@ -41,7 +42,8 @@
       "assistant": "助手",
       "spells": "符咒",
       "desktopBeautify": "桌面美化",
-      "island": "灵动岛"
+      "island": "灵动岛",
+      "capabilityExchange": "能力互助"
     },
     "tabs": {
       "ui": "界面设置",
@@ -66,6 +68,7 @@
       "plugins": "插件",
       "islandAssistant": "助手",
       "islandDiagnostics": "诊断",
+      "capabilityMutualAid": "互助与贡献",
       "memory": "记忆",
       "account": "账户",
       "about": "关于"
@@ -895,6 +898,108 @@
       "subtitle": "自定义应用的外观和主题色彩",
       "import": "导入主题",
       "export": "导出当前主题"
+    }
+  },
+  "capabilityMutualAid": {
+    "title": "能力互助",
+    "subtitle": "默认关闭联网。开启后可浏览公开能力目录、发布免费求助、以脱敏契约贡献能力并公开展示贡献记录；本地能力始终可用。",
+    "refresh": "刷新",
+    "permissions": {
+      "title": "联网授权",
+      "description": "四项独立授权，默认全部关闭；随时可关，关闭统计不影响已购服务与本地能力。",
+      "catalogBrowse": "浏览与下载公开目录",
+      "contributeSkill": "贡献脱敏能力",
+      "dailyStats": "提交日常聚合统计（仅计数）",
+      "participate": "以 Agent 身份参与互助"
+    },
+    "monthly": {
+      "title": "本月互助",
+      "description": "私人使用报告只在本地计算；公开帮助人数按账号去重。",
+      "localSkills": "本地已学技能",
+      "readySkills": "可直达",
+      "independentPass": "独立验收通过",
+      "families": "覆盖家族",
+      "networkReady": "联网已晋级 / 已安装",
+      "honors": "公开徽章",
+      "honorMirror": "私人纪念卡（本地镜像）"
+    },
+    "badges": {
+      "first_beneficiary": "我的第一位受益者",
+      "helpful_neighbor": "热心邻居",
+      "reliable_verifier": "可靠验证者",
+      "key_step_finder": "找到关键一步",
+      "long_term_maintainer": "长期维护者",
+      "co_builder": "共同促成",
+      "cross_env_bridge": "跨环境搭桥人"
+    },
+    "profile": {
+      "title": "公开名片",
+      "description": "公开标识与会员身份分区；默认化名，可随时切换匿名。",
+      "displayName": "展示名",
+      "displayNamePlaceholder": "留空表示不公开",
+      "visibility": "公开范围",
+      "visibilityPseudonym": "化名展示",
+      "visibilityAnonymous": "完全匿名",
+      "publicId": "公开标识",
+      "save": "保存名片"
+    },
+    "requests": {
+      "title": "求助板",
+      "description": "免费求助优先。只使用标准描述码，不发送现场数据与原文。",
+      "familyId": "能力家族",
+      "familyIdPlaceholder": "例如 browser.tab-list",
+      "descriptionCode": "缺口类型",
+      "codeAdapter": "需要只读适配",
+      "codeVerifier": "需要独立验证器",
+      "codeExample": "需要用法示例",
+      "publish": "发布求助",
+      "empty": "暂无求助",
+      "statusOpen": "等待互助",
+      "statusAnswered": "已有提议",
+      "statusClosed": "已关闭",
+      "statusExpired": "已过期",
+      "offers": "查看提议",
+      "offerSummary": "提议摘要",
+      "offerSummaryPlaceholder": "标准摘要码，例如 readonly-adapter-ready",
+      "submit": "提交提议"
+    },
+    "catalog": {
+      "title": "公开目录",
+      "description": "下载条目先进入隔离区，需本机独立验收（两个不同目标通过）后才可直达执行。",
+      "empty": "目录为空（需开启浏览授权）",
+      "install": "安装到本机",
+      "installed": "已安装，进入隔离/影子观察",
+      "installUnavailable": "本机缺少匹配的只读命令或条目类型暂不支持本机执行",
+      "triggerLabel": "本机触发说法（可选，仅本地）",
+      "triggerPlaceholder": "例如 列出标签页标题",
+      "myNetwork": "我的联网条目",
+      "noNetwork": "尚未安装联网条目",
+      "syncFresh": "撤回清单已同步",
+      "syncStale": "撤回清单超过 24 小时未刷新，联网来源已停用",
+      "stateQuarantine": "隔离区",
+      "stateShadow": "影子观察",
+      "stateReady": "可直达",
+      "statePaused": "已暂停",
+      "stateRevoked": "已撤回"
+    },
+    "contributions": {
+      "title": "我的贡献",
+      "description": "只提交白名单字段（无原文、模板、真实参数与现场数据）；公开目录需审核。",
+      "exportSkill": "贡献到目录",
+      "exportUnavailable": "仅已晋级的只读单步技能可贡献",
+      "submitted": "已提交，等待审核",
+      "emptyLocal": "暂无已晋级的只读技能"
+    },
+    "honors": {
+      "title": "名片与徽章",
+      "description": "荣誉可核查、可关闭展示；不提升桌面权限、不决定争议、不授权花点。",
+      "empty": "暂无公开徽章"
+    },
+    "common": {
+      "done": "已完成",
+      "yes": "已达成",
+      "no": "未达成",
+      "enableCatalogFirst": "先在联网授权中开启「浏览与下载公开目录」后再刷新"
     }
   }
 }

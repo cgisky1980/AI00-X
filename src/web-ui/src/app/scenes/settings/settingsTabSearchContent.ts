@@ -176,4 +176,14 @@ export const SETTINGS_TAB_SEARCH_CONTENT: Record<ConfigTab, readonly SettingsTab
     { ns: 'settings', key: 'islandDiagnostics.intents.title' },
   ],
 
+  'capability-mutual-aid': [
+    { ns: 'settings', key: 'configCenter.tabs.capabilityMutualAid' },
+    { ns: 'settings', key: 'configCenter.tabDescriptions.capabilityMutualAid' },
+    { ns: 'settings', key: 'capabilityMutualAid.title' },
+    { ns: 'settings', key: 'capabilityMutualAid.subtitle' },
+    { ns: 'settings', key: 'capabilityMutualAid.requests.title' },
+    { ns: 'settings', key: 'capabilityMutualAid.catalog.title' },
+    { ns: 'settings', key: 'capabilityMutualAid.contributions.title' },
+  ],
+
 };

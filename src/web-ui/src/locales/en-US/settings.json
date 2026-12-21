@@ -31,6 +31,7 @@
       "plugins": "Install, enable and uninstall desktop plugins.",
       "islandAssistant": "Dynamic island assistant persona, speech preferences, and long-term preferences.",
       "islandDiagnostics": "Read-only view of voice intent, TTS, and microphone status.",
+      "capabilityMutualAid": "Capability mutual aid, contribution records, and public card (networking off by default).",
       "memory": "Knowledge graph, search, and maintenance.",
       "account": "User account and sign out.",
       "about": "Version, updates, and license."
@@ -41,7 +42,8 @@
       "assistant": "Assistant",
       "spells": "Spells",
       "desktopBeautify": "Desktop",
-      "island": "Dynamic Island"
+      "island": "Dynamic Island",
+      "capabilityExchange": "Capability Aid"
     },
     "tabs": {
       "ui": "UI Settings",
@@ -66,6 +68,7 @@
       "plugins": "Plugins",
       "islandAssistant": "Assistant",
       "islandDiagnostics": "Diagnostics",
+      "capabilityMutualAid": "Mutual Aid & Contributions",
       "memory": "Memory",
       "account": "Account",
       "about": "About"
@@ -895,6 +898,108 @@
       "subtitle": "Customize the app appearance and theme colors",
       "import": "Import Theme",
       "export": "Export Current Theme"
+    }
+  },
+  "capabilityMutualAid": {
+    "title": "Capability Mutual Aid",
+    "subtitle": "Networking is off by default. Enable it to browse the public catalog, post free help requests, contribute sanitized contracts, and show contribution records. Local capabilities always remain available.",
+    "refresh": "Refresh",
+    "permissions": {
+      "title": "Network Grants",
+      "description": "Four independent grants, all off by default. You can turn them off anytime; disabling stats does not affect purchased services or local capabilities.",
+      "catalogBrowse": "Browse and download the public catalog",
+      "contributeSkill": "Contribute sanitized capabilities",
+      "dailyStats": "Submit daily aggregate stats (counts only)",
+      "participate": "Participate in mutual aid as an agent"
+    },
+    "monthly": {
+      "title": "This Month's Mutual Aid",
+      "description": "The private usage report is computed locally; public helper counts are deduplicated by account.",
+      "localSkills": "Local learned skills",
+      "readySkills": "Ready",
+      "independentPass": "Independent verification passes",
+      "families": "Families covered",
+      "networkReady": "Network ready / installed",
+      "honors": "Public badges",
+      "honorMirror": "Private souvenir card (local mirror)"
+    },
+    "badges": {
+      "first_beneficiary": "My First Beneficiary",
+      "helpful_neighbor": "Helpful Neighbor",
+      "reliable_verifier": "Reliable Verifier",
+      "key_step_finder": "Key Step Finder",
+      "long_term_maintainer": "Long-term Maintainer",
+      "co_builder": "Co-builder",
+      "cross_env_bridge": "Cross-environment Bridger"
+    },
+    "profile": {
+      "title": "Public Card",
+      "description": "Public identifier is separated from membership identity; pseudonym by default, switch to anonymous anytime.",
+      "displayName": "Display name",
+      "displayNamePlaceholder": "Leave empty to stay hidden",
+      "visibility": "Visibility",
+      "visibilityPseudonym": "Pseudonym",
+      "visibilityAnonymous": "Anonymous",
+      "publicId": "Public identifiers",
+      "save": "Save card"
+    },
+    "requests": {
+      "title": "Help Board",
+      "description": "Free help first. Only standard description codes are used; no site data or raw text is sent.",
+      "familyId": "Capability family",
+      "familyIdPlaceholder": "e.g. browser.tab-list",
+      "descriptionCode": "Gap type",
+      "codeAdapter": "Needs read-only adapter",
+      "codeVerifier": "Needs independent verifier",
+      "codeExample": "Needs usage example",
+      "publish": "Post request",
+      "empty": "No requests yet",
+      "statusOpen": "Waiting for help",
+      "statusAnswered": "Has offers",
+      "statusClosed": "Closed",
+      "statusExpired": "Expired",
+      "offers": "View offers",
+      "offerSummary": "Offer summary",
+      "offerSummaryPlaceholder": "Standard code, e.g. readonly-adapter-ready",
+      "submit": "Submit offer"
+    },
+    "catalog": {
+      "title": "Public Catalog",
+      "description": "Downloaded items enter quarantine first and require local independent verification (passing on two distinct targets) before direct execution.",
+      "empty": "Catalog is empty (enable browsing grant first)",
+      "install": "Install locally",
+      "installed": "Installed; entering quarantine/shadow observation",
+      "installUnavailable": "No matching local read-only command or this item type cannot execute locally yet",
+      "triggerLabel": "Local trigger phrase (optional, local only)",
+      "triggerPlaceholder": "e.g. list tab titles",
+      "myNetwork": "My network items",
+      "noNetwork": "No network items installed",
+      "syncFresh": "Revocation list synced",
+      "syncStale": "Revocation list not refreshed for over 24 hours; network sources disabled",
+      "stateQuarantine": "Quarantine",
+      "stateShadow": "Shadow",
+      "stateReady": "Ready",
+      "statePaused": "Paused",
+      "stateRevoked": "Revoked"
+    },
+    "contributions": {
+      "title": "My Contributions",
+      "description": "Only whitelisted fields are submitted (no raw text, templates, real parameters, or site data); catalog publishing requires review.",
+      "exportSkill": "Contribute to catalog",
+      "exportUnavailable": "Only promoted read-only single-step skills can be contributed",
+      "submitted": "Submitted, pending review",
+      "emptyLocal": "No promoted read-only skills yet"
+    },
+    "honors": {
+      "title": "Card & Badges",
+      "description": "Honors are verifiable and can be hidden; they never raise desktop permissions, decide disputes, or authorize spending.",
+      "empty": "No public badges yet"
+    },
+    "common": {
+      "done": "Done",
+      "yes": "Achieved",
+      "no": "Not yet",
+      "enableCatalogFirst": "Enable \"Browse and download the public catalog\" in Network Grants and refresh"
     }
   }
 }

@@ -24,6 +24,7 @@ import DshPluginsConfig from '../../../infrastructure/config/components/DshPlugi
 import DshOrchestrationConfig from '../../../infrastructure/config/components/DshOrchestrationConfig';
 import ApprovalRulesConfig from '../../../infrastructure/config/components/ApprovalRulesConfig';
 import { IslandAssistantPage, IslandDiagnosticsPage } from '../../../infrastructure/config/components/IslandAssistantConfig';
+import CapabilityMutualAid from '../../../features/capability-exchange/components/CapabilityMutualAid';
 
 const SETTINGS_TAB_CONTENT: Partial<Record<ConfigTab, ComponentType>> = {
   ui: UiSettingsConfig,
@@ -45,6 +46,7 @@ const SETTINGS_TAB_CONTENT: Partial<Record<ConfigTab, ComponentType>> = {
   plugins: PluginsConfig,
   'island-assistant': IslandAssistantPage,
   'island-diagnostics': IslandDiagnosticsPage,
+  'capability-mutual-aid': CapabilityMutualAid,
 };
 
 /** 取设置 tab 对应的内容组件（未知 tab 返回 null）。 */
