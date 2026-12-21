@@ -7,8 +7,10 @@
   {"action":"status"}
   {"action":"ground","instruction":"点击保存按钮","target_text":"保存",
    "image_path":"...png" | "image_base64":"...",
-   "candidates":[{"bbox":[x0,y0,x1,y1] 归一化} | {"box_px":[..]}],   # 省略则用全图 OCR 文本框自动作候选
-   "threshold":0.6, "max_candidates":24}
+   "candidates":[{"bbox":[x0,y0,x1,y1] 归一化} | {"box_px":[..]}],   # 省略则全图 OCR 过滤+同线合并后自动作候选
+   "threshold":0.6, "max_candidates":8}
+  说明：自动 OCR 候选会过滤低置信/单字/长段落(>28 字)并按同一行近邻合并；候选数 > max_candidates（默认 8，
+  与训练 K=8 对齐）时按目标文本 OCR 相似度收窄（显式传入的 UIA/bbox 候选同样适用）。
   {"action":"remember","target_text":"Save","instruction":"点击保存",
    "image_path":... , "bbox":[..] | "box_px":[..] | "click":{"x":..,"y":..,"width":48,"height":48},
    "source":"teacher"}
@@ -262,7 +264,113 @@ class VisualJevRuntime:
         return raw, name_key(raw)
 
     @staticmethod
-    def _candidate_bboxes(req: dict, W: int, H: int, ocr_boxes: list[dict], max_candidates: int):
+    def _iou(a, b) -> float:
+        ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+        ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+        if ix1 <= ix0 or iy1 <= iy0:
+            return 0.0
+        inter = (ix1 - ix0) * (iy1 - iy0)
+        aa = max(1e-9, (a[2] - a[0]) * (a[3] - a[1]))
+        bb = max(1e-9, (b[2] - b[0]) * (b[3] - b[1]))
+        return inter / max(1e-9, aa + bb - inter)
+
+    @classmethod
+    def _merge_ocr_boxes(cls, ocr_boxes: list[dict], min_score: float = 0.2,
+                         min_text_len: int = 2, max_text_len: int = 28):
+        """过滤低置信/单字/长段落后，按同一行近邻规则合并被切碎的 OCR 文本片段（如图标+标签、多词按钮）。"""
+        rows = []
+        for b in ocr_boxes:
+            txt = str(b.get("text") or "").strip()
+            if not txt or float(b.get("score", 0.0)) < min_score:
+                continue
+            box = [max(0.0, min(1.0, float(v))) for v in b["box"]]
+            if box[2] <= box[0] or box[3] <= box[1]:
+                continue
+            if len(txt) < min_text_len or len(txt) > max_text_len:  # 单字噪声/长段落正文不是控件候选
+                continue
+            rows.append({"box": box, "text": txt, "score": float(b.get("score", 0.0))})
+        rows.sort(key=lambda r: (-r["score"], r["box"][1], r["box"][0]))
+        kept = []
+        for r in rows:
+            if any(cls._iou(r["box"], k["box"]) > 0.75 for k in kept):
+                continue
+            kept.append(r)
+        n = len(kept)
+        parent = list(range(n))
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a, b):
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        for i in range(n):
+            xi0, yi0, xi1, yi1 = kept[i]["box"]
+            hi, wi, cyi = yi1 - yi0, xi1 - xi0, (yi0 + yi1) / 2
+            for j in range(i + 1, n):
+                xj0, yj0, xj1, yj1 = kept[j]["box"]
+                hj, wj, cyj = yj1 - yj0, xj1 - xj0, (yj0 + yj1) / 2
+                inter_h = max(0.0, min(yi1, yj1) - max(yi0, yj0))
+                if inter_h / max(1e-9, min(hi, hj)) < 0.45:
+                    continue
+                if min(hi, hj) / max(hi, hj, 1e-9) < 0.4:
+                    continue
+                if abs(cyi - cyj) > 0.45 * max(hi, hj):
+                    continue
+                gap = max(0.0, max(xi0, xj0) - min(xi1, xj1))
+                if gap > 0.9 * max(hi, hj):
+                    continue
+                union(i, j)
+        groups: dict[int, list[dict]] = {}
+        for i in range(n):
+            groups.setdefault(find(i), []).append(kept[i])
+        merged = []
+        for items in groups.values():
+            items.sort(key=lambda r: r["box"][0])
+            x0 = min(r["box"][0] for r in items)
+            y0 = min(r["box"][1] for r in items)
+            x1 = max(r["box"][2] for r in items)
+            y1 = max(r["box"][3] for r in items)
+            txt = ""
+            for it in items:
+                t = it["text"]
+                if not txt:
+                    txt = t
+                elif re.search(r"[A-Za-z0-9]$", txt) and re.match(r"[A-Za-z0-9]", t):
+                    txt += " " + t
+                else:
+                    txt += t
+            merged.append({"box": [x0, y0, x1, y1], "text": txt.strip(),
+                           "score": max(it["score"] for it in items)})
+        merged.sort(key=lambda b: (round(b["box"][1], 3), b["box"][0]))
+        return merged
+
+    @staticmethod
+    def _cand_ocr_hint(target_text: str, bbox: list[float], cand_text: str, ocr_boxes: list[dict]) -> float:
+        parts, _ = candidate_ocr_text(bbox, ocr_boxes, pad=0.15)
+        if cand_text:
+            parts = list(parts) + [cand_text]
+        return ocr_parts_score(target_text, parts) if parts else 0.0
+
+    @classmethod
+    def _narrow(cls, cands: list[dict], target_text: str, ocr_boxes: list[dict], max_candidates: int):
+        """候选数 > max_candidates 时按目标文本相关度收窄（默认 8，匹配训练 K=8；同分保留原顺序）。"""
+        if len(cands) <= max_candidates:
+            return cands
+        scored = [(cls._cand_ocr_hint(target_text, c["bbox"], c.get("text", ""), ocr_boxes), idx, c)
+                  for idx, c in enumerate(cands)]
+        scored.sort(key=lambda t: (-t[0], t[1]))
+        keep = sorted(scored[:max_candidates], key=lambda t: t[1])
+        return [c for _, _, c in keep]
+
+    def _candidate_bboxes(self, req: dict, W: int, H: int, ocr_boxes: list[dict],
+                          target_text: str, max_candidates: int):
+        max_candidates = max(1, int(max_candidates))
         cands = req.get("candidates")
         out = []
         if cands:
@@ -283,12 +391,18 @@ class VisualJevRuntime:
                     continue
                 if bbox[2] > bbox[0] and bbox[3] > bbox[1]:
                     out.append({"bbox": [max(0.0, min(1.0, v)) for v in bbox], "text": text})
-        else:
-            rows = [b for b in ocr_boxes if b["text"].strip()]
-            rows.sort(key=lambda b: (round(b["box"][1], 3), b["box"][0]))
-            for b in rows[:max(0, int(max_candidates))]:
-                out.append({"bbox": [max(0.0, min(1.0, v)) for v in b["box"]], "text": b["text"]})
-        return out
+            narrowed = self._narrow(out, target_text, ocr_boxes, max_candidates)
+            meta = {"source": "provided", "raw": len(cands), "merged": len(out), "selected": len(narrowed)}
+            return narrowed, meta
+        merged = self._merge_ocr_boxes(ocr_boxes)
+        auto = [{"bbox": b["box"], "text": b["text"]} for b in merged]
+        narrowed = self._narrow(auto, target_text, ocr_boxes, max_candidates)
+        meta = {"source": "ocr_auto", "ocr_boxes": len(ocr_boxes),
+                "filtered_len": sum(1 for b in ocr_boxes
+                                    if len(str(b.get("text") or "").strip()) < 2
+                                    or len(str(b.get("text") or "").strip()) > 28),
+                "merged": len(auto), "selected": len(narrowed)}
+        return narrowed, meta
 
     def _feature_vector(self, cands, crop_norm, target_text, target_key, instruction,
                         ocr_boxes, tsq, tsf, ocr_scores):
@@ -387,8 +501,8 @@ class VisualJevRuntime:
         work = img.copy()
         work.thumbnail((self.max_side, self.max_side))
         ocr_boxes = self._ocr_boxes(img)
-        max_candidates = int(req.get("max_candidates", 24) or 24)
-        cands = self._candidate_bboxes(req, W, H, ocr_boxes, max_candidates)
+        max_candidates = int(req.get("max_candidates", 8) or 8)
+        cands, cand_meta = self._candidate_bboxes(req, W, H, ocr_boxes, target_text, max_candidates)
         if not cands:
             raise ValueError("没有候选框：请提供 candidates 或确保截图 OCR 能识别文本")
         bboxes = [c["bbox"] for c in cands]
@@ -451,6 +565,7 @@ class VisualJevRuntime:
             "confidence": round(float(probs[best]), 4), "margin": round(margin, 4),
             "threshold": threshold, "needs_teacher": needs_teacher,
             "image_size": [W, H], "num_candidates": len(cands),
+            "candidate_info": cand_meta,
             "memory": {"seen": bool(mem_info["seen"]), "exemplars": int(mem_info["n_ex"]),
                        "names": len(self._bank)},
             "candidates": out_cands[: min(len(out_cands), 8)],
