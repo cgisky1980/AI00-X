@@ -2610,8 +2610,8 @@ impl Backend for Gpu {
     }
     #[allow(clippy::too_many_arguments)]
     fn c2w_attn(&self, q: u64, kf: u64, vf: u64, out: u64, t: usize, base: usize, prefix: usize, kvch: usize, scale: f32) -> anyhow::Result<()> {
-        anyhow::ensure!(t > 0 && prefix + t <= 160, "c2w_attn: bad shape t={t} prefix={prefix}");
-        launch!(self, "c2w_attn", cfg((t as u32, 1), 256, 0), q, kf, vf, out, t as i32, base as i32, prefix as i32, kvch as i32, scale);
+        anyhow::ensure!(t > 0 && prefix + t <= 160 && kvch % 16 == 0, "c2w_attn: bad shape t={t} prefix={prefix} kvch={kvch}");
+        launch!(self, "c2w_attn", cfg((t as u32, 1), 512, 0), q, kf, vf, out, t as i32, base as i32, prefix as i32, kvch as i32, scale);
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]

@@ -10508,39 +10508,40 @@ extern "C" __global__ void c2w_add_mul(float* x, const float* y, const float* sc
     x[i] += y[i] * scale[i % cols];
 }
 
-// Sliding-window causal attention of the code2wav transformer: full = [prefix old rows | t new rows]; the score of
-// a position sums the per-head dot products times scale, softmax over the window, the weights applied to all head
-// dims. Grid = t blocks (one query token), block = 256.
+// Sliding-window causal attention of the code2wav transformer: full = [prefix old rows | t new rows]; 16 heads of 64
+// dims each attend independently. Grid = t blocks (one query token), block = 512 (one warp per head).
 extern "C" __global__ void c2w_attn(const float* q, const float* kf, const float* vf, float* out, int t, int base,
                                     int prefix, int kvch, float scale) {
-    int ti = blockIdx.x, tid = threadIdx.x;
+    int ti = blockIdx.x, tid = threadIdx.x, head = tid >> 5, lane = tid & 31;
     int total = prefix + t;
     int pbase = base >= prefix ? 0 : prefix - base;
     int jmin = ti > pbase ? ti : pbase;
     int jmax = prefix + ti;
     if (jmax > total - 1) jmax = total - 1;
-    __shared__ float sc[160];
-    const float* qp = q + (size_t)ti * kvch;
+    int hd = kvch >> 4, hoff = head * hd;
+    __shared__ float sc[16][160];
+    const float* qp = q + (size_t)ti * kvch + hoff;
     for (int j = jmin; j <= jmax; j++) {
-        const float* kp = kf + (size_t)j * kvch;
+        const float* kp = kf + (size_t)j * kvch + hoff;
         float dot = 0.0f;
-        for (int d = tid; d < kvch; d += blockDim.x) dot += qp[d] * kp[d];
-        dot = block_sum(dot);
-        if (tid == 0) sc[j] = dot * scale;
-    }
-    if (tid == 0) {
-        float mx = -INFINITY;
-        for (int j = jmin; j <= jmax; j++) mx = fmaxf(mx, sc[j]);
-        float sumv = 0.0f;
-        for (int j = jmin; j <= jmax; j++) { float e = expf(sc[j] - mx); sc[j] = e; sumv += e; }
-        float inv = sumv > 0.0f ? 1.0f / sumv : 0.0f;
-        for (int j = jmin; j <= jmax; j++) sc[j] *= inv;
+        for (int d = lane; d < hd; d += 32) dot += qp[d] * kp[d];
+        dot = warp_sum(dot);
+        if (lane == 0) sc[head][j] = dot * scale;
     }
     __syncthreads();
-    for (int d = tid; d < kvch; d += blockDim.x) {
+    if (lane == 0) {
+        float mx = -INFINITY;
+        for (int j = jmin; j <= jmax; j++) mx = fmaxf(mx, sc[head][j]);
+        float sumv = 0.0f;
+        for (int j = jmin; j <= jmax; j++) { float e = expf(sc[head][j] - mx); sc[head][j] = e; sumv += e; }
+        float inv = sumv > 0.0f ? 1.0f / sumv : 0.0f;
+        for (int j = jmin; j <= jmax; j++) sc[head][j] *= inv;
+    }
+    __syncthreads();
+    for (int d = lane; d < hd; d += 32) {
         float acc = 0.0f;
-        for (int j = jmin; j <= jmax; j++) acc += sc[j] * vf[(size_t)j * kvch + d];
-        out[(size_t)ti * kvch + d] = acc;
+        for (int j = jmin; j <= jmax; j++) acc += sc[head][j] * vf[(size_t)j * kvch + hoff + d];
+        out[(size_t)ti * kvch + hoff + d] = acc;
     }
 }
 

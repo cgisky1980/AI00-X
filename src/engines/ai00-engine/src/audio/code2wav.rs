@@ -509,34 +509,33 @@ impl Code2Wav {
                 let j_min = ti.max(prefix.saturating_sub(base));
                 let j_max = (prefix + ti).min(total - 1);
                 let qi = &q[ti * KV_CH..(ti + 1) * KV_CH];
+                let dst = &mut attn[ti * KV_CH..(ti + 1) * KV_CH];
                 let mut scores = vec![f32::NEG_INFINITY; total];
-                let mut mx = f32::NEG_INFINITY;
-                for j in j_min..=j_max {
-                    let kj = &kf[j * KV_CH..(j + 1) * KV_CH];
-                    let mut acc = 0f32;
-                    for head in 0..N_HEAD {
-                        let off = head * D_HEAD;
+                for head in 0..N_HEAD {
+                    let off = head * D_HEAD;
+                    let mut mx = f32::NEG_INFINITY;
+                    for j in j_min..=j_max {
+                        let kj = &kf[j * KV_CH + off..j * KV_CH + off + D_HEAD];
                         let mut dot = 0f32;
                         for d in 0..D_HEAD {
-                            dot += qi[off + d] * kj[off + d];
+                            dot += qi[off + d] * kj[d];
                         }
-                        acc += dot * scale;
+                        let s = dot * scale;
+                        scores[j] = s;
+                        mx = mx.max(s);
                     }
-                    scores[j] = acc;
-                    mx = mx.max(acc);
-                }
-                let mut sum = 0f32;
-                for s in &mut scores[j_min..=j_max] {
-                    let e = (*s - mx).exp();
-                    *s = e;
-                    sum += e;
-                }
-                let dst = &mut attn[ti * KV_CH..(ti + 1) * KV_CH];
-                for j in j_min..=j_max {
-                    let w = scores[j] / sum;
-                    let vj = &vf[j * KV_CH..(j + 1) * KV_CH];
-                    for d in 0..KV_CH {
-                        dst[d] += w * vj[d];
+                    let mut sum = 0f32;
+                    for s in &mut scores[j_min..=j_max] {
+                        let e = (*s - mx).exp();
+                        *s = e;
+                        sum += e;
+                    }
+                    for j in j_min..=j_max {
+                        let w = scores[j] / sum;
+                        let vj = &vf[j * KV_CH + off..j * KV_CH + off + D_HEAD];
+                        for d in 0..D_HEAD {
+                            dst[off + d] += w * vj[d];
+                        }
                     }
                 }
             }
