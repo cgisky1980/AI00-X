@@ -1,4 +1,4 @@
-//! 灵动岛文本意图：RWKV 3B mean-hidden + 冻结线性头。
+//! 灵动岛文本意图：RWKV-7 0.1B mean-hidden + 冻结线性头。
 //!
 //! 语音只做 ASR 转写，意图统一走文字侧。训练与推理共用 `spec-base-seedq`
 //! 提示词（见 `参考/2026-12-09-灵动岛意图路由-RWKV3B决策头实验.md`）：
@@ -33,6 +33,13 @@ const PROMPT_SUFFIX: &str = "\n\nAssistant: {\"label\": \"";
 const MAX_TOKENS: usize = 512;
 const MAX_PAYLOAD_BYTES: usize = 16_384;
 pub(crate) const HIDDEN_DIM: usize = engine::HIDDEN_DIM;
+
+/// mean-pooled 最后层 hidden 与参与池化的 token 数。
+#[derive(Debug, Clone)]
+pub struct MeanHidden {
+    pub hidden: Vec<f32>,
+    pub tokens: usize,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IntentGuess {
@@ -444,9 +451,9 @@ pub async fn classify_island_with_features(
     let prompt = format!("{PROMPT_PREFIX}{payload}{PROMPT_SUFFIX}");
     let installed = release::installed();
     let package = installed.applies(locale).then_some(installed.as_ref());
-    // 独立 0.1B 引擎：与聊天模型（Spark/RWKV 3B）解耦，分类始终用 768 维。
+    // 独立 0.1B 自研引擎侧车：与聊天模型解耦，分类始终用 768 维。
     let (hidden, tokens) = engine::mean_hidden(prompt, MAX_TOKENS).await?;
-    let features = crate::rwkv_llm::MeanHidden { hidden, tokens };
+    let features = MeanHidden { hidden, tokens };
     if features.hidden.len() != HIDDEN_DIM || !features.hidden.iter().all(|x| x.is_finite()) {
         return Err(format!(
             "意图特征维度 {}，期望 {HIDDEN_DIM}",

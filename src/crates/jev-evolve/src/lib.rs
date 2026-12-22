@@ -5,7 +5,7 @@
 //!   `.ai00-x-dev/models/jev/cua-evolve/base/` (dataset.jsonl + features.bin), exported once during migration.
 //! - Real telemetry samples are merged from `island_cua_telemetry.ndjson`, deduped with
 //!   `cua-evolve/samples.jsonl`, and only their new texts are feature-extracted by calling the
-//!   existing Rust extractor binary (`rwkv-rsv/target/release/examples/extract_router_features.exe`).
+//!   self-developed `ai00-engine features` batch extractor (overridable with `JEV_EVOLVE_EXTRACTOR`).
 //! - All three CUA heads (route/action/args) are trained with a pure-Rust L-BFGS linear softmax
 //!   trainer, calibrated with grouped temperature scaling, gated and evaluated on a chronological
 //!   real holdout with real routing negatives, then atomically installed as `jev-zh-01b-rN`.
@@ -544,38 +544,44 @@ fn extract_features(texts: &[String], client: &Path, cache_root: &Path) -> R<Vec
         let _ = fs::remove_file(&features_path);
     }
     let extractor = env_path("JEV_EVOLVE_EXTRACTOR").unwrap_or_else(|| {
-        client
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("rwkv-rsv/target/release/examples/extract_router_features.exe")
+        [
+            client.join("src/engines/ai00-engine/target/release/ai00-engine.exe"),
+            client.join("target/release/ai00-engine.exe"),
+        ]
+        .into_iter()
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| client.join("src/engines/ai00-engine/target/release/ai00-engine.exe"))
     });
     if !extractor.is_file() {
         return Err(format!(
-            "feature extractor missing: {} (build rwkv-rsv example extract_router_features or set JEV_EVOLVE_EXTRACTOR)",
+            "feature extractor missing: {} (build ai00-engine release or set JEV_EVOLVE_EXTRACTOR)",
             extractor.display()
         )
         .into());
     }
-    let model = env_path("JEV_EVOLVE_MODEL")
-        .unwrap_or_else(|| client.join(".ai00-x-dev/models/rwkv/router-0.1B-int8.st"));
-    let vocab = env_path("JEV_EVOLVE_VOCAB")
-        .unwrap_or_else(|| client.join(".ai00-x-dev/models/rwkv/vocab.json"));
-    if !model.is_file() || !vocab.is_file() {
+    let model = env_path("JEV_EVOLVE_MODEL").unwrap_or_else(|| {
+        [
+            client.join("target/release/models/rwkv/router-0.1B.gguf"),
+            client.join(".ai00-x-dev/models/rwkv/router-0.1B.gguf"),
+        ]
+        .into_iter()
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| client.join("target/release/models/rwkv/router-0.1B.gguf"))
+    });
+    if !model.is_file() {
         return Err(format!(
-            "0.1B backbone or vocab missing: {} / {}",
-            model.display(),
-            vocab.display()
+            "0.1B backbone missing: {} (convert router-0.1B-int8.st with scripts/rwkv-st-to-gguf.py)",
+            model.display()
         )
         .into());
     }
     let status = Command::new(&extractor)
+        .arg("features")
         .current_dir(client)
         .env("DATA", &prompts_path)
         .env("OUT", &features_path)
         .env("MODEL_PATH", &model)
-        .env("VOCAB_JSON", &vocab)
         .env("MAX_TOKENS", "512")
-        .env("BATCH", "16")
         .status()?;
     if !status.success() {
         return Err(format!("extractor failed with status {status}").into());

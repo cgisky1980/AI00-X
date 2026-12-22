@@ -1,4 +1,4 @@
-//! 灵动岛助手回复情绪：RWKV 3B mean-hidden + 冻结线性头。
+//! 灵动岛助手回复情绪：RWKV-7 0.1B mean-hidden + 冻结线性头。
 //!
 //! 与文字意图共用骨干，但使用独立的提示词与头文件（8 类）：
 //! neutral / happy / excited / curious / thinking / concerned / sad / surprised。
@@ -134,7 +134,7 @@ pub async fn classify_reply(payload: &str) -> Result<EmotionGuess, String> {
     let started = Instant::now();
     let prompt = format!("{PROMPT_PREFIX}{payload}{PROMPT_SUFFIX}");
     let (hidden, tokens) = engine::mean_hidden(prompt, MAX_TOKENS).await?;
-    let features = crate::rwkv_llm::MeanHidden { hidden, tokens };
+    let features = super::MeanHidden { hidden, tokens };
     if features.hidden.len() != HIDDEN_DIM || !features.hidden.iter().all(|x| x.is_finite()) {
         return Err(format!(
             "情绪特征维度 {}，期望 {HIDDEN_DIM}",

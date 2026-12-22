@@ -4,11 +4,13 @@
 //! channel mixing, token shift, group norm). Matrices reuse `deepseek::mat` so the GEMVs run on
 //! the GPU backend when one opens (and on CPU quantized dots otherwise).
 
-use crate::deepseek::mat::{Mat, matvec_many};
+use crate::deepseek::mat::{Mat, matvec_many, matvec_rows, matvec_rows_many, matvec_rows_sets};
 use crate::gguf::Gguf;
 use anyhow::{Context, Result, ensure};
+use rayon::prelude::*;
 
 pub mod chat;
+pub mod hidden;
 
 pub const ARCH: &str = "rwkv7";
 
@@ -360,8 +362,9 @@ impl<'a> Rwkv7Model<'a> {
         self.toks.clear();
     }
 
-    /// Run one token through the network, advance the state, and return the logits.
-    pub fn step(&mut self, token: u32) -> Vec<f32> {
+    /// Run one token through the layers and advance the state, returning the final residual `x`
+    /// (after the last channel mix, before the output norm and head).
+    fn forward_host(&mut self, token: u32) -> Vec<f32> {
         let cfg = &self.cfg;
         let (c, h, n, eps) = (cfg.n_embd, cfg.n_head, cfg.head_size, cfg.eps);
         let token = token as usize;
@@ -511,13 +514,269 @@ impl<'a> Rwkv7Model<'a> {
                 x[j] += ff_out[j];
             }
         }
-        let mut x_norm = vec![0f32; c];
-        layer_norm(&x, &self.out_norm_w, &self.out_norm_b, eps, &mut x_norm);
+        self.toks.push(token as u32);
+        x
+    }
+
+    /// Run one token through the network, advance the state, and return the logits.
+    pub fn step(&mut self, token: u32) -> Vec<f32> {
+        let x = self.forward_host(token);
+        let cfg = &self.cfg;
+        let mut x_norm = vec![0f32; cfg.n_embd];
+        layer_norm(&x, &self.out_norm_w, &self.out_norm_b, cfg.eps, &mut x_norm);
         let mut logits = vec![0f32; cfg.n_vocab];
         self.head.matvec(&x_norm, &mut logits);
-        self.toks.push(token as u32);
         self.last_logits = logits.clone();
         logits
+    }
+
+    /// Mean-pooled final-layer residual `x` over `ids` from a zero state (no output norm or head).
+    /// Mirrors rwkv-rsv's `forward_seq_mean_hidden`, the JEV 0.1B intent feature.
+    ///
+    /// Tokens run in chunks of up to 256: inside a chunk each layer projects every token with
+    /// batched GPU GEMMs (`matvec_rows_sets` / `matvec_rows_many` / `matvec_rows`) while the
+    /// per-head DPLR recurrence runs on the CPU in parallel over heads. This is ~10x faster than
+    /// feeding the prompt one decode step at a time.
+    pub fn mean_hidden(&mut self, ids: &[u32]) -> Vec<f32> {
+        self.reset();
+        let mut sum = vec![0f32; self.cfg.n_embd];
+        if ids.is_empty() {
+            return sum;
+        }
+        for chunk in ids.chunks(256) {
+            let part = self.forward_chunk_x_sum(chunk);
+            for (acc, v) in sum.iter_mut().zip(&part) {
+                *acc += *v;
+            }
+        }
+        let inv = 1.0 / ids.len() as f32;
+        for v in &mut sum {
+            *v *= inv;
+        }
+        sum
+    }
+
+    /// One chunk of the sequence-parallel mean-hidden pass: accumulate the final residual `x` over
+    /// the chunk's tokens (the caller averages across chunks).
+    fn forward_chunk_x_sum(&mut self, ids: &[u32]) -> Vec<f32> {
+        let (c, h, n, eps, n_ff) = (self.cfg.n_embd, self.cfg.n_head, self.cfg.head_size, self.cfg.eps, self.cfg.n_ff);
+        let t = ids.len();
+        let Self { emb, emb_norm_w, emb_norm_b, layers, state, toks, .. } = self;
+        let mut x = vec![0f32; t * c];
+        for (ti, &id) in ids.iter().enumerate() {
+            let mut row = vec![0f32; c];
+            if (id as usize) < emb.rows {
+                emb.row_into(id as usize, &mut row);
+            }
+            layer_norm(&row, emb_norm_w, emb_norm_b, eps, &mut x[ti * c..(ti + 1) * c]);
+        }
+        toks.extend_from_slice(ids);
+        let mut v_first: Option<Vec<f32>> = None;
+        for (li, layer) in layers.iter().enumerate() {
+            let st = &mut state[li];
+            let (wm, am, vm, gm) = (layer.w1.rows, layer.a1.rows, layer.v1.rows, layer.g1.rows);
+            // Token shift: x6 = [xr, xw, xk, xv, xa, xg], each [t, c], set after set.
+            let mut ln1 = vec![0f32; t * c];
+            for ti in 0..t {
+                layer_norm(&x[ti * c..(ti + 1) * c], &layer.attn_norm_w, &layer.attn_norm_b, eps, &mut ln1[ti * c..(ti + 1) * c]);
+            }
+            let mut x6 = vec![0f32; 6 * t * c];
+            for ti in 0..t {
+                let cur = &ln1[ti * c..(ti + 1) * c];
+                let prev: &[f32] = if ti == 0 { &st.tmix_x } else { &ln1[(ti - 1) * c..ti * c] };
+                for k in 0..6 {
+                    let w = &layer.lerp_fused[k * c..(k + 1) * c];
+                    let dst = &mut x6[(k * t + ti) * c..(k * t + ti + 1) * c];
+                    for j in 0..c {
+                        dst[j] = cur[j] + w[j] * (prev[j] - cur[j]);
+                    }
+                }
+            }
+            st.tmix_x.copy_from_slice(&ln1[(t - 1) * c..]);
+
+            // r/k/v and the four low-rank first stages: one batched GPU round trip each.
+            let rkv = matvec_rows_sets(
+                &[(layer.receptance, 0usize), (layer.key, 2), (layer.value, 3)],
+                &x6,
+                t,
+            );
+            let (r_all, k_all, v_raw) = (&rkv[..t * c], &rkv[t * c..2 * t * c], &rkv[2 * t * c..3 * t * c]);
+            if li == 0 {
+                v_first = Some(v_raw.to_vec());
+            }
+            let lo = matvec_rows_sets(
+                &[(layer.w1, 1usize), (layer.a1, 4), (layer.v1, 3), (layer.g1, 5)],
+                &x6,
+                t,
+            );
+            let (o_w, o_a, o_v, o_g) = (0usize, t * wm, t * wm + t * am, t * wm + t * am + t * vm);
+            let mut mid_in = vec![0f32; t * (wm + am + vm + gm)];
+            for ti in 0..t {
+                for j in 0..wm {
+                    mid_in[o_w + ti * wm + j] = lo[o_w + ti * wm + j].tanh();
+                }
+                mid_in[o_a + ti * am..o_a + (ti + 1) * am].copy_from_slice(&lo[o_a + ti * am..o_a + (ti + 1) * am]);
+                mid_in[o_v + ti * vm..o_v + (ti + 1) * vm].copy_from_slice(&lo[o_v + ti * vm..o_v + (ti + 1) * vm]);
+                for j in 0..gm {
+                    let v = lo[o_g + ti * gm + j];
+                    mid_in[o_g + ti * gm + j] = 1.0 / (1.0 + (-v).exp());
+                }
+            }
+            let mid_out = matvec_rows_many(
+                &[(layer.w2, t), (layer.a2, t), (layer.v2, t), (layer.g2, t)],
+                &mid_in,
+            );
+            let w_out_all = &mid_out[..t * c];
+            let a_out_all = &mid_out[t * c..2 * t * c];
+            let v_out_all = &mid_out[2 * t * c..3 * t * c];
+            let g_all = &mid_out[3 * t * c..4 * t * c];
+
+            // Per-token w/a/v(k)/k_mod/kk/b vectors for the WKV recurrence.
+            let mut w_all = vec![0f32; t * c];
+            let mut a_all = vec![0f32; t * c];
+            let mut v_all = vec![0f32; t * c];
+            let mut k_mod_all = vec![0f32; t * c];
+            let mut kk_all = vec![0f32; t * c];
+            let mut b_all = vec![0f32; t * c];
+            const DECAY: f32 = -0.606_530_66;
+            for ti in 0..t {
+                let row = ti * c;
+                let w_out = &w_out_all[row..row + c];
+                let a_out = &a_out_all[row..row + c];
+                let v_out = &v_out_all[row..row + c];
+                for j in 0..c {
+                    let a = 1.0 / (1.0 + (-(layer.a0[j] + a_out[j])).exp());
+                    a_all[row + j] = a;
+                    let sig = 1.0 / (1.0 + (-(layer.w0[j] + w_out[j])).exp());
+                    w_all[row + j] = (DECAY * sig).exp();
+                    let v0 = v_raw[row + j];
+                    let v = if li == 0 {
+                        v0
+                    } else {
+                        let vf = v_first.as_ref().expect("v_first set by layer 0")[row + j];
+                        let gate = 1.0 / (1.0 + (-(layer.v0[j] + v_out[j])).exp());
+                        v0 + (vf - v0) * gate
+                    };
+                    v_all[row + j] = v;
+                    let k0 = k_all[row + j];
+                    let ka = k0 * layer.k_a[j];
+                    k_mod_all[row + j] = k0 + (a * ka - ka);
+                }
+                let mut kk_raw = vec![0f32; c];
+                for j in 0..c {
+                    kk_raw[j] = k_all[row + j] * layer.k_k[j];
+                }
+                let kk_l2 = l2_norm_groups(&kk_raw, h, n);
+                for j in 0..c {
+                    kk_all[row + j] = kk_l2[j];
+                    b_all[row + j] = -kk_l2[j] * a_all[row + j];
+                }
+            }
+
+            // DPLR recurrence per head (heads are independent → parallel), then group norm,
+            // the r·k·r_k·v skip and the output gate.
+            let (ln_w, ln_b, r_k) = (&layer.time_mix_ln_w, &layer.time_mix_ln_b, &layer.r_k);
+            let heads_out: Vec<Vec<f32>> = st
+                .tmix_rnn
+                .par_chunks_mut(n * n)
+                .enumerate()
+                .map(|(hi, s)| {
+                    let mut out = vec![0f32; t * n];
+                    let base = hi * n;
+                    let mut sa = vec![0f32; n];
+                    let mut y = vec![0f32; n];
+                    for ti in 0..t {
+                        let row = ti * c + base;
+                        let (w, k, v, kk, b, r) = (
+                            &w_all[row..row + n],
+                            &k_mod_all[row..row + n],
+                            &v_all[row..row + n],
+                            &kk_all[row..row + n],
+                            &b_all[row..row + n],
+                            &r_all[row..row + n],
+                        );
+                        for i in 0..n {
+                            let srow = &s[i * n..(i + 1) * n];
+                            let mut acc = 0f32;
+                            for j in 0..n {
+                                acc += kk[j] * srow[j];
+                            }
+                            sa[i] = acc;
+                        }
+                        for i in 0..n {
+                            let srow = &mut s[i * n..(i + 1) * n];
+                            let (si, vi) = (sa[i], v[i]);
+                            for j in 0..n {
+                                srow[j] = srow[j] * w[j] + vi * k[j] + si * b[j];
+                            }
+                        }
+                        for i in 0..n {
+                            let srow = &s[i * n..(i + 1) * n];
+                            let mut acc = 0f32;
+                            for j in 0..n {
+                                acc += srow[j] * r[j];
+                            }
+                            y[i] = acc;
+                        }
+                        let mean = y.iter().sum::<f32>() / n as f32;
+                        let var = y.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n as f32;
+                        let inv = 1.0 / (var + GN_EPS).sqrt();
+                        let mut skip = 0f32;
+                        for j in 0..n {
+                            skip += r[j] * k[j] * r_k[base + j];
+                        }
+                        for j in 0..n {
+                            let idx = base + j;
+                            let yn = (y[j] - mean) * inv * ln_w[idx] + ln_b[idx];
+                            out[ti * n + j] = (yn + skip * v[j]) * g_all[ti * c + idx];
+                        }
+                    }
+                    out
+                })
+                .collect();
+            let mut y_g = vec![0f32; t * c];
+            for (hi, head) in heads_out.iter().enumerate() {
+                for ti in 0..t {
+                    y_g[ti * c + hi * n..ti * c + hi * n + n].copy_from_slice(&head[ti * n..(ti + 1) * n]);
+                }
+            }
+            let y_out = matvec_rows(&layer.output, &y_g.chunks_exact(c).collect::<Vec<_>>());
+            for i in 0..t * c {
+                x[i] += y_out[i];
+            }
+
+            // Channel mixing: token shift on ln2, then batched ffn key/value.
+            let mut ln2 = vec![0f32; t * c];
+            for ti in 0..t {
+                layer_norm(&x[ti * c..(ti + 1) * c], &layer.attn_norm_2_w, &layer.attn_norm_2_b, eps, &mut ln2[ti * c..(ti + 1) * c]);
+            }
+            let mut xb = vec![0f32; t * c];
+            for ti in 0..t {
+                let cur = &ln2[ti * c..(ti + 1) * c];
+                let prev: &[f32] = if ti == 0 { &st.cmix_x } else { &ln2[(ti - 1) * c..ti * c] };
+                let dst = &mut xb[ti * c..(ti + 1) * c];
+                for j in 0..c {
+                    dst[j] = cur[j] + layer.channel_mix_lerp_k[j] * (prev[j] - cur[j]);
+                }
+            }
+            st.cmix_x.copy_from_slice(&ln2[(t - 1) * c..]);
+            let mut ff_pre = matvec_rows(&layer.channel_mix_key, &xb.chunks_exact(c).collect::<Vec<_>>());
+            for v in &mut ff_pre {
+                let r = v.max(0.0);
+                *v = r * r;
+            }
+            let ff_out = matvec_rows(&layer.channel_mix_value, &ff_pre.chunks_exact(n_ff).collect::<Vec<_>>());
+            for i in 0..t * c {
+                x[i] += ff_out[i];
+            }
+        }
+        let mut sum = vec![0f32; c];
+        for ti in 0..t {
+            for j in 0..c {
+                sum[j] += x[ti * c + j];
+            }
+        }
+        sum
     }
 
     /// Feed `ids` (continuing the current state) and return the logits after the last token.

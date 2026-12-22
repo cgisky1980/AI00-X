@@ -2223,6 +2223,24 @@ enum Cmd {
         #[arg(long)]
         marker: Option<String>,
     },
+    /// RWKV-7 mean-hidden server (JEV 0.1B intent features): POST /v1/hidden {prompt, max_tokens} ->
+    /// {hidden: [...], tokens: N}.
+    Hidden {
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:8094")]
+        addr: String,
+    },
+    /// Batch RWKV-7 mean-hidden extraction for JEV auto-evolution: reads JSONL {"text"} at $DATA
+    /// (or --data) and writes JSONL {"idx","hidden"} to $OUT (or --out) using $MODEL_PATH (or --model).
+    Features {
+        #[arg(long)]
+        model: Option<PathBuf>,
+        #[arg(long)]
+        data: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Qwen3-TTS server: POST /v1/tts (JSON request -> raw f32le 24 kHz mono PCM, chunked when stream=true).
     Tts {
         #[arg(long)]
@@ -2870,6 +2888,12 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
         }
         Cmd::Embed { model, mmproj, addr, marker } => {
             ai00_engine::embed::run(ai00_engine::embed::EmbedOptions { model, mmproj, addr, marker })?;
+        }
+        Cmd::Hidden { model, addr } => {
+            ai00_engine::rwkv7::hidden::run(ai00_engine::rwkv7::hidden::HiddenOptions { model, addr })?;
+        }
+        Cmd::Features { model, data, out } => {
+            ai00_engine::rwkv7::hidden::run_features(ai00_engine::rwkv7::hidden::FeaturesOptions { model, data, out })?;
         }
         Cmd::Tts { model_dir, quant, addr, gpu, ctx } => {
             ai00_engine::audio::tts::run(ai00_engine::audio::tts::TtsOptions { addr, model_dir, quant, gpu, ctx })?;
