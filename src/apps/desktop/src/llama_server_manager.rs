@@ -640,6 +640,13 @@ struct EngineLaunch {
 }
 
 /// 该 GGUF 是否交给自研引擎：引擎可执行文件存在且架构受支持。
+pub(crate) fn engine_arch_supported(gguf_path: &Path) -> bool {
+    let Ok(meta) = crate::gguf_meta::read_llm_meta(gguf_path) else {
+        return false;
+    };
+    ENGINE_ARCHS.contains(&meta.architecture.to_ascii_lowercase().as_str())
+}
+
 fn engine_for(gguf_path: &Path) -> Option<EngineLaunch> {
     let exe = find_engine_exe()?;
     let meta = crate::gguf_meta::read_llm_meta(gguf_path).ok()?;
@@ -1305,30 +1312,11 @@ pub(crate) struct BuiltinCatalogModel {
 
 /// 内置 GGUF 目录（本地对话模型切换档）。
 ///
-/// 2026-12-14 起提供 Spark-X2.6-4B-Q8 本地槽位；2026-12-17 增加
-/// Spark-X2.6-1.7B（bartowski Q5_K_M）本地槽位，与 RWKV 3B 并列可切换；
-/// 用户决策「仅本机使用」：`download_repo` 留空 → 不提供内置下载，只按
-/// `models/llm/<file>` 就绪判定。原有 Qwen3.8/MiniCPM5 等登记保持移除。
-const BUILTIN_GGUF: &[BuiltinCatalogModel] = &[
-    BuiltinCatalogModel {
-        key: "spark-x2.6-4b-q8",
-        display: "Spark-X2.6 4B",
-        file_rel: "llm/Spark-X2.6-4B-Q8_0.gguf",
-        size_bytes: 4_375_021_824,
-        gguf_file: "Spark-X2.6-4B-Q8_0.gguf",
-        download_repo: "",
-        download_dir: "",
-    },
-    BuiltinCatalogModel {
-        key: "spark-x2.6-1.7b-q5",
-        display: "Spark-X2.6 1.7B",
-        file_rel: "llm/Spark-X2.6-1.7B-Q5_K_M.gguf",
-        size_bytes: 1_331_620_768,
-        gguf_file: "Spark-X2.6-1.7B-Q5_K_M.gguf",
-        download_repo: "",
-        download_dir: "",
-    },
-];
+/// 2026-12-22 起所有推理改由自研 `ai00-engine` 承担，本地对话/视觉槽位不再登记
+/// Spark-X2.6（`spark2_5` 架构仅 llama-server 支持），改为在 `gguf_builtin_catalog`
+/// 中列出「自研引擎支持且本机存在」的自定义目录 GGUF（如 DeskForge-Qwen3.5-4B）。
+/// 旧 llama-server 专属模型槽位已移除；下载目录保持为空，仅按本机文件就绪判定。
+const BUILTIN_GGUF: &[BuiltinCatalogModel] = &[];
 
 /// 内置本地 GGUF 模型目录（供 local_models 与上下文设置复用）。
 pub(crate) fn builtin_gguf_models() -> &'static [BuiltinCatalogModel] {
@@ -1383,7 +1371,7 @@ fn builtin_urls(entry: &BuiltinCatalogModel) -> (String, String) {
 #[tauri::command]
 pub fn gguf_builtin_catalog() -> Vec<BuiltinGgufEntry> {
     let models_dir = crate::runtime::get_models_dir();
-    BUILTIN_GGUF
+    let mut out: Vec<BuiltinGgufEntry> = BUILTIN_GGUF
         .iter()
         .map(|m| {
             let on_disk = models_dir.join(m.file_rel);
@@ -1402,7 +1390,29 @@ pub fn gguf_builtin_catalog() -> Vec<BuiltinGgufEntry> {
                 downloadable: !m.download_repo.is_empty(),
             }
         })
-        .collect()
+        .collect();
+    // 本地模型槽位只列出自研 ai00-engine 能原生加载的 GGUF（models/llm + 自定义目录）。
+    for info in list_gguf_models() {
+        let path = Path::new(&info.gguf_path);
+        if engine_for(path).is_none() {
+            continue;
+        }
+        let display = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&info.id)
+            .to_string();
+        out.push(BuiltinGgufEntry {
+            key: format!("engine:{}", info.gguf_path),
+            display,
+            file_rel: info.gguf_path.clone(),
+            size_bytes: info.size_bytes,
+            downloaded: true,
+            resolved_path: Some(info.gguf_path),
+            downloadable: false,
+        });
+    }
+    out
 }
 
 /// 触发内置 GGUF 模型下载（复用通用下载链路：进度/断点/多源回退）。

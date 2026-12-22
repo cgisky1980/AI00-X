@@ -33,6 +33,7 @@ pub async fn selected_local_ref() -> String {
                 .as_deref()
                 .map(str::trim)
                 .filter(|v| !v.is_empty() && *v != "local")
+                .filter(|v| local_ref_available(v))
             {
                 return selected.to_string();
             }
@@ -43,6 +44,7 @@ pub async fn selected_local_ref() -> String {
                 .as_deref()
                 .map(str::trim)
                 .filter(|v| ai00_x_core::service::config::types::is_physical_local_ref(v))
+                .filter(|v| local_ref_available(v))
             {
                 return primary.to_string();
             }
@@ -58,6 +60,19 @@ pub async fn selected_local_ref() -> String {
         }
     }
     "rwkv-local".to_string()
+}
+
+/// 旧配置（如已下线的 `local-model:spark-x2.6-1.7b-q5`）或已移走的模型文件不算可用，
+/// 让 `selected_local_ref` 自动回落到当前默认（DeskForge Qwen3.5-4B）。
+fn local_ref_available(reference: &str) -> bool {
+    if let Some(key) = reference.strip_prefix("local-model:") {
+        return crate::llama_server_manager::builtin_gguf_entry(key).is_some();
+    }
+    if let Some(path) = reference.strip_prefix("gguf-local:") {
+        return Path::new(path).is_file()
+            && crate::llama_server_manager::engine_arch_supported(Path::new(path));
+    }
+    true
 }
 
 /// 当前本地选择的（物理引用, 展示名, 上下文窗口）——供网关模型列表与状态展示。
