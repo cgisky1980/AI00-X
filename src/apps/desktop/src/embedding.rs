@@ -8,7 +8,7 @@ pub fn get_embedding_dir() -> PathBuf {
     crate::runtime::get_models_dir().join("embedding")
 }
 
-const SPACE: &str = "eg2:031f0d4b:q4_k_xl:b12977:mean:768:search:v1";
+const SPACE: &str = "eg2:031f0d4b:q4_k_xl:ai00-engine:mean:768:search:v1";
 static QUERY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 use ai00_x_core::service::ai_memory::AIMemory;

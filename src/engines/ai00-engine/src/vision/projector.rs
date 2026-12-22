@@ -76,7 +76,11 @@ impl VisionProjector {
             return Ok(PreprocessedImage { width, height, rgb });
         }
         let (w, h) = smart_resize(img.width() as usize, img.height() as usize, c.merge_align(), c.image_min_pixels, c.image_max_pixels);
-        let resized = resize_bilinear(img, w, h);
+        let resized = if matches!(c.kind, ProjectorKind::Gemma4V | ProjectorKind::Gemma4Uv) {
+            crate::vision::image::resize_bicubic(img, w, h)?
+        } else {
+            resize_bilinear(img, w, h)
+        };
         PreprocessedImage::from_u8(w, h, resized.as_raw(), c.image_mean, c.image_std)
     }
 

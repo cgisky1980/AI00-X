@@ -120,7 +120,8 @@ impl ClipConfig {
         };
         let patch_area = patch_size * patch_size * n_merge * n_merge;
         let (min_tok, max_tok) = match kind {
-            ProjectorKind::Gemma4V | ProjectorKind::Gemma4Uv => (40, 280),
+            // llama.cpp mtmd-model.cpp sets Gemma4V/Uv token limits with set_limit_image_tokens(70, 1120).
+            ProjectorKind::Gemma4V | ProjectorKind::Gemma4Uv => (70, 1120),
             ProjectorKind::Inkling2V => (1, 4096),
             ProjectorKind::DeepSeek41V => (1, 1024),
             ProjectorKind::MuseGlimmer => (1, 1024),

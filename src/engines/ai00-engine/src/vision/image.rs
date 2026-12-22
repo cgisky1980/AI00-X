@@ -437,6 +437,120 @@ pub fn resize_lanczos(src: &Rgb, width: usize, height: usize) -> anyhow::Result<
     RgbImage::from_raw(width as u32, height as u32, bytes).context("lanczos resize: buffer size")
 }
 
+/// Pillow-compatible bicubic resize (`mtmd-image.cpp::resize_pillow`, a = -0.5, antialias when downsampling).
+pub fn resize_bicubic(src: &Rgb, width: usize, height: usize) -> anyhow::Result<Rgb> {
+    const PRECISION_BITS: i32 = 22;
+    let (sw, sh) = (src.width() as usize, src.height() as usize);
+    anyhow::ensure!(width > 0 && height > 0 && width <= 65536 && height <= 65536, "resize target {width}x{height} is out of range");
+    if (sw, sh) == (width, height) { return Ok(src.clone()); }
+    let bicubic = |x: f64| -> f64 {
+        let x = x.abs();
+        const A: f64 = -0.5;
+        if x < 1.0 {
+            ((A + 2.0) * x - (A + 3.0)) * x * x + 1.0
+        } else if x < 2.0 {
+            (((x - 5.0) * x + 8.0) * x - 4.0) * A
+        } else {
+            0.0
+        }
+    };
+    let precompute = |in_size: usize, out_size: usize| -> (Vec<i32>, Vec<i32>, usize) {
+        let scale = in_size as f64 / out_size as f64;
+        let filterscale = scale.max(1.0);
+        let support = 2.0 * filterscale;
+        let ksize = support.ceil() as usize * 2 + 1;
+        let mut pre = vec![0.0f64; out_size * ksize];
+        let mut bounds = vec![0i32; out_size * 2];
+        let ss = 1.0 / filterscale;
+        for xx in 0..out_size {
+            let center = (xx as f64 + 0.5) * scale;
+            let mut xmin = (center - support + 0.5) as i64;
+            if xmin < 0 { xmin = 0; }
+            let mut xmax = (center + support + 0.5) as i64;
+            if xmax > in_size as i64 { xmax = in_size as i64; }
+            let cnt = (xmax - xmin).max(0) as usize;
+            let mut ww = 0.0;
+            for x in 0..cnt {
+                let w = bicubic((x as f64 + xmin as f64 - center + 0.5) * ss);
+                pre[xx * ksize + x] = w;
+                ww += w;
+            }
+            if ww != 0.0 {
+                for x in 0..cnt { pre[xx * ksize + x] /= ww; }
+            }
+            bounds[xx * 2] = xmin as i32;
+            bounds[xx * 2 + 1] = cnt as i32;
+        }
+        let fxp = (1u64 << PRECISION_BITS) as f64;
+        let weights: Vec<i32> = pre.iter().map(|&w| {
+            let rounded = w * fxp + if w < 0.0 { -0.5 } else { 0.5 };
+            rounded.trunc() as i32
+        }).collect();
+        (bounds, weights, ksize)
+    };
+    let clip8 = |v: i32| -> u8 { v.clamp(0, 255) as u8 };
+    let resample_h = |src: &[u8], in_nx: usize, in_ny: usize, out_nx: usize, ksize: usize, bounds: &[i32], weights: &[i32]| -> Vec<u8> {
+        let mut out = vec![0u8; out_nx * in_ny * 3];
+        for yy in 0..in_ny {
+            let srow = &src[yy * in_nx * 3..(yy + 1) * in_nx * 3];
+            let drow = &mut out[yy * out_nx * 3..(yy + 1) * out_nx * 3];
+            for xx in 0..out_nx {
+                let xmin = bounds[xx * 2] as usize;
+                let xcnt = bounds[xx * 2 + 1] as usize;
+                let k = &weights[xx * ksize..(xx + 1) * ksize];
+                let (mut s0, mut s1, mut s2) = (1i32 << (PRECISION_BITS - 1), 1i32 << (PRECISION_BITS - 1), 1i32 << (PRECISION_BITS - 1));
+                for x in 0..xcnt {
+                    let p = &srow[(xmin + x) * 3..(xmin + x + 1) * 3];
+                    let kw = k[x];
+                    s0 += p[0] as i32 * kw;
+                    s1 += p[1] as i32 * kw;
+                    s2 += p[2] as i32 * kw;
+                }
+                drow[xx * 3] = clip8(s0 >> PRECISION_BITS);
+                drow[xx * 3 + 1] = clip8(s1 >> PRECISION_BITS);
+                drow[xx * 3 + 2] = clip8(s2 >> PRECISION_BITS);
+            }
+        }
+        out
+    };
+    let resample_v = |src: &[u8], in_nx: usize, out_ny: usize, ksize: usize, bounds: &[i32], weights: &[i32]| -> Vec<u8> {
+        let row_elems = in_nx * 3;
+        let mut out = vec![0u8; row_elems * out_ny];
+        let mut acc = vec![0i32; row_elems];
+        for yy in 0..out_ny {
+            let ymin = bounds[yy * 2] as usize;
+            let ycnt = bounds[yy * 2 + 1] as usize;
+            let k = &weights[yy * ksize..(yy + 1) * ksize];
+            acc.fill(1i32 << (PRECISION_BITS - 1));
+            for y in 0..ycnt {
+                let srow = &src[(ymin + y) * row_elems..(ymin + y + 1) * row_elems];
+                let w = k[y];
+                for (a, &s) in acc.iter_mut().zip(srow) { *a += s as i32 * w; }
+            }
+            let drow = &mut out[yy * row_elems..(yy + 1) * row_elems];
+            for (d, &a) in drow.iter_mut().zip(&acc) { *d = clip8(a >> PRECISION_BITS); }
+        }
+        out
+    };
+    let src_raw = src.as_raw();
+    let bytes: Vec<u8>;
+    if sw != width && sh != height {
+        let (bh, wh, kh) = precompute(sw, width);
+        let (bv, wv, kv) = precompute(sh, height);
+        let tmp = resample_h(src_raw, sw, sh, width, kh, &bh, &wh);
+        bytes = resample_v(&tmp, width, height, kv, &bv, &wv);
+    } else if sw != width {
+        let (bh, wh, kh) = precompute(sw, width);
+        bytes = resample_h(src_raw, sw, sh, width, kh, &bh, &wh);
+    } else if sh != height {
+        let (bv, wv, kv) = precompute(sh, height);
+        bytes = resample_v(src_raw, sw, height, kv, &bv, &wv);
+    } else {
+        bytes = src_raw.clone();
+    }
+    RgbImage::from_raw(width as u32, height as u32, bytes).context("bicubic resize: buffer size")
+}
+
 /// Bilinear resize with align-corners (`(src-1)/(dst-1)`), matching `mtmd_image.cpp::resize_bilinear`.
 pub fn resize_bilinear(src: &Rgb, width: usize, height: usize) -> Rgb {
     let (sw, sh) = (src.width() as usize, src.height() as usize);

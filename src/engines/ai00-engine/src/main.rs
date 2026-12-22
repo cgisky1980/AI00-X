@@ -2210,6 +2210,19 @@ enum Cmd {
         #[arg(long, default_value_t = 4096)]
         ctx: usize,
     },
+    /// EmbeddingGemma 2 + Gemma4V embedding server: POST /v1/embeddings (OpenAI shape; input string or
+    /// {prompt_string, multimodal_data} with the LLAMA_MEDIA_MARKER marker in the prompt).
+    Embed {
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long)]
+        mmproj: Option<PathBuf>,
+        #[arg(long, default_value = "127.0.0.1:8093")]
+        addr: String,
+        /// Media marker (default: $LLAMA_MEDIA_MARKER, else <__media__>).
+        #[arg(long)]
+        marker: Option<String>,
+    },
     /// Qwen3-TTS server: POST /v1/tts (JSON request -> raw f32le 24 kHz mono PCM, chunked when stream=true).
     Tts {
         #[arg(long)]
@@ -2854,6 +2867,9 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
         Cmd::Update { check } => ai00_engine::update::run(check)?,
         Cmd::Asr { model_dir, model, mmproj, addr, gpu, ctx } => {
             ai00_engine::audio::asr::run(ai00_engine::audio::asr::AsrOptions { addr, model_dir, model, mmproj, gpu, ctx })?;
+        }
+        Cmd::Embed { model, mmproj, addr, marker } => {
+            ai00_engine::embed::run(ai00_engine::embed::EmbedOptions { model, mmproj, addr, marker })?;
         }
         Cmd::Tts { model_dir, quant, addr, gpu, ctx } => {
             ai00_engine::audio::tts::run(ai00_engine::audio::tts::TtsOptions { addr, model_dir, quant, gpu, ctx })?;

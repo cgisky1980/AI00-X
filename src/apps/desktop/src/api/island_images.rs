@@ -17,7 +17,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const SPACE: &str = "gemma2:031f0d4b:UD-Q4_K_XL:mmproj-Q8_0:b12977:mean:768:png480:v1";
+const SPACE: &str = "gemma2:031f0d4b:UD-Q4_K_XL:mmproj-Q8_0:ai00-engine:mean:768:png480:v1";
 const DIM: usize = 768;
 const MODEL: &str = "embeddinggemma-2-UD-Q4_K_XL.gguf";
 const PROJ: &str = "mmproj-Q8_0.gguf";
@@ -124,13 +124,8 @@ async fn encode(
 
 pub(crate) async fn encode_text(text: String, document: bool) -> Result<Vec<f32>, String> {
     let dir = crate::embedding::get_embedding_dir().join("embeddinggemma-2-031f0d4b");
-    let exe = crate::runtime::get_runtime_dir()
-        .join("llama/b12977-cpu")
-        .join(if cfg!(windows) {
-            "llama-server.exe"
-        } else {
-            "llama-server"
-        });
+    let exe = crate::llama_server_manager::find_engine_exe()
+        .ok_or_else(|| "未找到自研推理引擎 ai00-engine".to_string())?;
     encode_input(dir, exe, text, None, false, document).await
 }
 
@@ -186,33 +181,12 @@ async fn encode_input(
         let mut command = Command::new(&exe);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
-        command.arg("-m").arg(dir.join(MODEL));
+        command.arg("embed").arg("--model").arg(dir.join(MODEL));
         if vision {
             command.arg("--mmproj").arg(dir.join(PROJ));
         }
         let child = command
-            .args([
-                "--host",
-                "127.0.0.1",
-                "--port",
-                &port.to_string(),
-                "--embeddings",
-                "--pooling",
-                "mean",
-                "-c",
-                "2048",
-                "-b",
-                "2048",
-                "-ub",
-                "2048",
-                "-np",
-                "1",
-                "--no-webui",
-                "--log-disable",
-                "-ngl",
-                "0",
-                "--no-mmproj-offload",
-            ])
+            .args(["--addr", &format!("127.0.0.1:{port}")])
             .env("LLAMA_MEDIA_MARKER", &marker)
             .env("LLAMA_API_KEY", &key)
             .stdin(Stdio::null())
@@ -220,7 +194,7 @@ async fn encode_input(
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|_| "无法启动预编译 llama-server")?;
+            .map_err(|_| "无法启动自研推理引擎 ai00-engine")?;
         #[cfg(windows)]
         crate::llama_server_manager::bind_to_kill_on_close_job(&child);
         let client = reqwest::Client::builder()
@@ -499,19 +473,8 @@ pub async fn island_images_query(
         .as_ref()
         .map(|s| Sha256::digest(s.as_bytes()).to_vec());
     let dir = crate::embedding::get_embedding_dir().join("embeddinggemma-2-031f0d4b");
-    let exe = if cfg!(windows) {
-        "llama-server.exe"
-    } else {
-        "llama-server"
-    };
-    let cpu = crate::runtime::get_runtime_dir()
-        .join("llama/b12977-cpu")
-        .join(exe);
-    let binary = if cpu.is_file() {
-        cpu
-    } else {
-        crate::runtime::get_llama_dir().join(exe)
-    };
+    let binary = crate::llama_server_manager::find_engine_exe()
+        .ok_or_else(|| "未找到自研推理引擎 ai00-engine".to_string())?;
     let vector = match encode(dir, binary, text.clone(), image).await {
         Ok(v) => Some(v),
         Err(_) if !save && digest.is_none() => None,
