@@ -19,7 +19,8 @@ fn builtin_model_path(entry: &crate::llama_server_manager::BuiltinCatalogModel) 
 }
 
 /// 当前逻辑 `local` 指向的物理后端：优先 `ai.local_model`；否则沿用 primary 的物理
-/// 本地引用；否则取第一个已就绪的内置 GGUF；最后回退 RWKV 3B。
+/// 本地引用；否则默认使用 agent/GUI 微调的 Qwen3.5-4B（视觉槽位同款，一个模型
+/// 双用对话与 grounding）；再回退内置 Spark GGUF；最后回退 RWKV 3B。
 pub async fn selected_local_ref() -> String {
     if let Ok(service) = ai00_x_core::service::config::get_global_config_service() {
         if let Ok(config) = service
@@ -46,6 +47,10 @@ pub async fn selected_local_ref() -> String {
                 return primary.to_string();
             }
         }
+    }
+    // 默认本地对话模型：DeskForge-Qwen3.5-4B（带 mmproj 的 agent/GUI 微调 Qwen3.5-4B）。
+    if let Some(vision_ref) = crate::dsh_manager::resolve_vision_gguf_ref() {
+        return vision_ref;
     }
     for entry in crate::llama_server_manager::builtin_gguf_models() {
         if builtin_model_path(entry).is_file() {

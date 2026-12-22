@@ -291,7 +291,7 @@ function resolveVlConfig(env = process.env) {
     ctx: asNumber(pick(env.CUA_RSI_VL_CTX, cfg.ctx, 4096), 4096),
     np: asNumber(pick(env.CUA_RSI_VL_NP, cfg.np, 1), 1),
     jinja: asBool(pick(env.CUA_RSI_VL_JINJA, cfg.jinja, true), true),
-    reasoning: String(pick(env.CUA_RSI_VL_REASONING, cfg.reasoning, 'off')).trim(),
+    reasoning: String(pick(env.CUA_RSI_VL_REASONING, cfg.reasoning, '')).trim(),
     imageMin: asNumber(pick(env.CUA_RSI_VL_IMAGE_MIN_TOKENS, cfg.image_min_tokens, 64), 64),
     imageMax: asNumber(pick(env.CUA_RSI_VL_IMAGE_MAX_TOKENS, cfg.image_max_tokens, 2048), 2048),
     mmprojOffload: asBool(pick(env.CUA_RSI_VL_MMPROJ_OFFLOAD, cfg.mmproj_offload, true), true),
@@ -751,7 +751,9 @@ async function vlGround(payload, { env = process.env } = {}) {
     const task = instruction || `点击「${targetText}」`
     prompt = `Task: ${task}\n\nActions already taken:\n(none -- this is the first step)\n\nNext action:`
     maxTokens = 128
-    disableThinking = false
+    // 服务端不再全局 --reasoning off（同模型兼作助手对话时可开思考）；
+    // grounding 按请求关思考，直出 pyautogui 动作并保持低延迟。
+    disableThinking = true
   } else {
     const instr = instruction && targetText && !instruction.includes(targetText)
       ? `${instruction}（目标控件：${targetText}）`

@@ -820,7 +820,8 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
         // 多模态视觉模型（DeskForge / Qwen3-VL 等）：
         // 投影权重上 GPU（--mmproj-offload，否则 CPU 视觉编码 ~22s/次）；
         // 图像 token 档位 64~2048 为 2080 Ti 实测甜点（~0.3~1.4s/次）；
-        // -np 1 单槽位、关闭思考链直出 grounding 动作（pyautogui 坐标）。
+        // -np 1 单槽位。不在这里全局关思考：同一模型兼作助手对话时可开思考，
+        // grounding 请求由 CUA-RSI 按请求传 chat_template_kwargs.enable_thinking=false。
         cmd.arg("--mmproj")
             .arg(mmproj_path)
             .arg("--mmproj-offload")
@@ -829,9 +830,7 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
             .arg("--image-max-tokens")
             .arg("2048")
             .arg("-np")
-            .arg("1")
-            .arg("--reasoning")
-            .arg("off");
+            .arg("1");
     }
     if cpu_experts {
         cmd.arg("--cpu-moe");
