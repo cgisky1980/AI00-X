@@ -1527,7 +1527,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
           // 实测 4B 会把上一轮的回答当成本轮答案复读（「cargo clippy」回出「已为你打开计算器」）。
           '不要复述、续写或模仿上一轮的回答；每轮只回答用户这次说的话，历史只用来理解指代。',
           // 实测问「音量调大一点」时 4B 会编造「已帮你调大音量」；明确能力边界，禁止假执行。
-          '你不能直接调节系统音量/亮度、截屏、锁屏、关机、读写本机文件、点击其他应用或代订机票/下单；用户提出这类请求时如实说明做不到并给出手动替代步骤，绝不能声称已经执行。',
+          '你不能直接调节系统音量/亮度、截屏、锁屏、关机、读写本机文件、代订机票/下单；用户提出这类请求时如实说明做不到并给出手动替代步骤，绝不能声称已经执行。用户要看或操作电脑上的应用窗口（微信、QQ、计算器等）时，系统有桌面界面代理可以处理，不要用「没有权限」「不能访问你的设备」「手机里的微信」这类理由拒绝；如果这轮仍落到普通聊天，就简短说可以帮你看电脑上的窗口，并请用户确认窗口和联系人。',
           '用户说「选中的内容/这段」但上下文没有给出选区或正文时，请让用户先选中或粘贴内容，不要调用工具。',
           chatTools
             ? [
@@ -2117,14 +2117,15 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       // 同样直接进桌面操作，不再花 ~1.7s 让决策模型二次确认（实测「Chrome当前打开的标签页名称都有哪些」
       // semantic desktop / cua_route=0.9939，此前白等决策模型 1651ms）。
       const strongCuaRoute = guess?.cua_route?.label === 'cua' && (guess?.cua_route?.confidence ?? 0) >= 0.95
-      if (!decision && !answering && !pending && hint === 'desktop'
-        && (result.reason === 'cua-route' || result.reason === 'semantic-action') && strongCuaRoute) {
+      const directDesktop = ((result.reason === 'cua-route' || result.reason === 'semantic-action') && strongCuaRoute)
+        || result.reason === 'cua-action-app-mention'
+      if (!decision && !answering && !pending && hint === 'desktop' && directDesktop) {
         decision = { kind: 'desktop', steps: [] }
         noteDecisionLatency(1)
         recordIslandIntent({
           source: 'cua-route',
           label: `desktop (${cuaHint.action ?? 'read'})`,
-          confidence: guess?.cua_route?.confidence ?? 1,
+          confidence: guess?.cua_action?.confidence ?? guess?.cua_route?.confidence ?? 1,
           latencyMs: 1,
         })
       }

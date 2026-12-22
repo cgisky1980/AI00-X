@@ -191,6 +191,16 @@ function semanticDecision(input: JevDecisionInput, guess: TextIntent, semantic: 
     const strongCua = Boolean(route && route.label === 'cua' && validDimension(route, ['other', 'cua']) &&
       confident(route.confidence, 0.95))
     if (cua && strongCua && mentionedAppAlias(input.text) && !KNOWLEDGE_QUESTION.test(input.text)) return cua
+    // CUA action 头高置信（如 read≥0.95）+ 点名桌面应用 + 非知识问法 + 语义 qa 未到高置信：
+    // 即使 cua_route 头被低置信误判成 other，也按桌面窗口任务处理。实测「看一下微信窗口 Silent
+    // 最后和我说什么」semantic=qa 0.862、cua_route=other 0.556，但 cua_action=read 0.9999，
+    // 只看 cua_route 会落进闲聊，4B 便编出「没有访问权限」「手机里的微信」。
+    const action = guess.cua_action
+    if (!confident(confidence, 0.90) && action && validDimension(action, CUA_ACTION_LABELS)
+      && confident(action.confidence, 0.95) && mentionedAppAlias(input.text)
+      && !isKnowledgeQuestion(input.text) && !/(?:是什么|是谁|什么意思|什么软件|介绍|百科)/u.test(input.text)) {
+      return { hint: 'desktop', reason: 'cua-action-app-mention' }
+    }
     return { hint: 'qa', reason: 'semantic-chat' }
   }
   if (input.hasMaterials && !input.windowAttachment && (label === 'search' || label === 'desktop')) {

@@ -284,6 +284,28 @@ describe('版本化语义头', () => {
     expect(qaRoute('Excel怎么冻结第一行', 0.99, 0.99, 'other')).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
   })
 
+  it('CUA action 头高置信且点名应用：语义 qa 未到高置信、路由头误判 other 时也归桌面', () => {
+    const action = (label: string, confidence: number) => dimension(label, confidence, ['read', 'write', 'control'])
+    const route = (confidence: number, label = 'other') => dimension(label, confidence, ['other', 'cua'])
+    const appTask = (text: string, qa: number, actionConfidence: number) => resolveJevDecision({
+      ...base,
+      text,
+      guess: {
+        ...guess, label: 'chat', semantic: dimension('qa', qa),
+        cua_route: route(0.556), cua_action: action('read', actionConfidence),
+      },
+    })
+    // 实测 JEV：semantic qa 0.862 / cua_route other 0.556 / cua_action read 0.9999，曾被当闲聊答出「没有权限」。
+    expect(appTask('看一下，呃微信。微信窗口：Silent最后和我说什么？', 0.862, 0.9999))
+      .toMatchObject({ hint: 'desktop', reason: 'cua-action-app-mention' })
+    // 未点名应用、action 头不够确定、知识问法、语义 qa 高置信或概念问法都不抢走问答。
+    expect(appTask('最后和我说什么？', 0.862, 0.9999)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
+    expect(appTask('看一下微信窗口 Silent 最后和我说什么', 0.862, 0.70)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
+    expect(appTask('微信怎么发朋友圈', 0.862, 0.9999)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
+    expect(appTask('看一下微信窗口 Silent 最后和我说什么', 0.95, 0.9999)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
+    expect(appTask('微信是什么', 0.862, 0.9999)).toMatchObject({ hint: 'qa', reason: 'semantic-chat' })
+  })
+
   it('CUA action/args 提示头只在置信足够且维度有效时输出', () => {
     const action = (label: string, confidence: number) => dimension(label, confidence, ['read', 'write', 'control'])
     const args = (label: string, confidence: number) => dimension(label, confidence, ['complete', 'missing'])
