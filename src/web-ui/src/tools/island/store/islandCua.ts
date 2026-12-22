@@ -3972,16 +3972,19 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         result: taskId ? handedResult : verifiedResult,
       }, taskId ? 'queued' : 'done')
     })
+    // 失败时优先展示界面代理自己的诊断正文（如「旧命令未按等号、新脚本调用了不允许的工具」），
+    // 没有正文才退回底层错误串，避免把「cua_driver · window_cli：Error: …」这类原始报错直接甩给用户。
+    const failureDisplay = report || failureNote
     publish(
       ticket,
-      failureNote ? '未能确认目标已完成：' + failureNote
+      failureNote ? '未能确认目标已完成：' + failureDisplay
         : softDone ? softResult
           : taskId ? handedResult : verifiedResult,
       'chat',
       elapsedSince(ticket),
     )
     narrate(
-      failureNote ? '这次没做成：' + failureNote
+      failureNote ? '这次没做成：' + failureDisplay
         : softDone ? (report ? `好啦，都看完了：${report}。你帮我核对一下对不对。` : '我这边已经操作完了，你帮我看一眼，核对一下结果')
           : taskId ? (report ? `好啦，材料已经核对过了，也交给工作台了：${report}` : '好啦，材料已经核对过了，也交给工作台了')
             : '搞定，已经核对过了：' + verifiedResult,

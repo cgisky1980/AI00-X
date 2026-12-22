@@ -182,6 +182,22 @@ function scriptRisk(_declared, script) {
   return 'read'
 }
 
+/**
+ * 保存前静态校验生成脚本调用的 cua-driver 工具名：把 UIA 动作名（如 invoke）误当工具调用时直接拒绝，
+ * 避免坏脚本覆盖上一版可用脚本、直到执行时才报「脚本不允许调用工具」。
+ */
+function assertScriptToolsAllowed(script) {
+  const allowed = [...SCRIPT_ALLOWED_TOOLS].join(', ')
+  for (const match of String(script || '').matchAll(/\.callTool\s*\(\s*(['"`])([A-Za-z_][\w]*)\1/g)) {
+    const tool = match[2]
+    if (SCRIPT_ALLOWED_TOOLS.has(tool)) continue
+    const hint = tool === 'invoke'
+      ? '「invoke」是 UIA 节点动作名，不是 cua-driver 工具；点击按钮/控件请改用 click（element_token）'
+      : `未知工具「${tool}」`
+    throw new WindowCliError(`脚本调用了不允许的工具：${hint}。可用工具：${allowed}`)
+  }
+}
+
 /** 聊天窗口「会话列表」Pane 的识别（QQ 等）；只保留会话标题，剥离消息预览避免泄露/触发上游内容检查。 */
 const CONVERSATION_PANE = /会话列表|conversation\s*list|chat\s*list/i
 
@@ -779,6 +795,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env, authorize }
     } catch (error) {
       throw new WindowCliError(`脚本加载失败：${error?.message || String(error)}`)
     }
+    assertScriptToolsAllowed(script)
     const listText = await upstreamText('list_windows', { pid })
     const windows = parseWindowLines(listText)
     const windowHit = windows.find(item => item.pid === pid && item.windowId === windowId)
@@ -1752,6 +1769,7 @@ function createWindowCli({ baseDir, callUpstream, env = process.env, authorize }
       'Script contract (CommonJS, isolated vm with no require/process/fs): module.exports = { handlerName: async (args, ctx) => { ... } } returning a compact string or {text,isError}.',
       'ctx.callTool(name, args) calls cua-driver with pid/window_id auto-injected; allowed tools: get_window_state, verify_state, list_windows, list_apps, bring_to_front, click, double_click, right_click, set_value, type_text, press_key, hotkey, scroll, drag, move_cursor. get_window_state results are sanitized (conversation-list previews removed, titles kept). If the target window is minimized/offscreen (blank tree), get_window_state automatically calls bring_to_front once and re-reads.',
       'NEVER call ctx.callTool("inspect", ...) inside a script: inspect is a window_cli command, not a cua-driver script tool and fails with "脚本不允许调用工具 inspect". To read the UI tree inside a script use ctx.readTree({query, max_elements:1600}) or ctx.callTool("get_window_state",{query,max_elements:1600,include_screenshot:false}); pass max_elements >= 1600 when looking for TabItem/status-bar rows because small limits truncate the tree before them.',
+      'NEVER call ctx.callTool("invoke", ...) or other UIA action names: node.actions like invoke/click are UIA capabilities, NOT cua-driver tools. Only the tools listed above are allowed; scripts calling unknown tools are REJECTED at save time. To press a button/control always use ctx.callTool("click", { element_token: ctx.tokenOf(node, tree.snapshotId) }).',
       'HOTKEY / FOREGROUND: ctx.callTool("hotkey", {keys:[...]}) accepts only keys plus optional delivery_mode/element_token/pid/window_id — never pass include_screenshot or read-only options. Chromium windows (windowClass Chrome_WidgetWin_1, e.g. Chrome/Edge) reject background key_combo: pass delivery_mode:"foreground" directly instead of retrying background first.',
       'Tree helpers: ctx.readTree(opts) calls get_window_state (screenshot-free, defaults max_elements 1600/max_depth 34); ctx.parseTree(text) -> {all, snapshotId, partial} nodes with fields index/role/name/value/id/selected/actions/indent. Node.value is the control current value (e.g. an editor Document body) — read node.value, do NOT regex node.name for value=...; node.actions lists supported actions like set_value/invoke. ctx.tokenOf(node, snapshotId); ctx.findPaneRange(tree, paneName); ctx.sleep(ms) waits up to 3000ms.',
       'EDITOR / TEXT-FIELD WRITE EXAMPLE (Notepad, Word, text fields): read ctx.readTree({query:"文本编辑器"}) (or without query), find the node with role "Document"/"Edit" and actions containing set_value, call ctx.callTool("set_value",{element_token:ctx.tokenOf(node,tree.snapshotId),value:text}), then read back with ctx.readTree({query:text,fresh:true}) and verify node.value===text (or the returned tree contains the text) before returning a compact confirmation. Prefer set_value over hotkey/type_text for document controls; if set_value is rejected, fall back to bring_to_front + click the editor + hotkey ctrl+a + type_text({delivery_mode:"foreground"}) and read back. Do not hardcode stale text.',

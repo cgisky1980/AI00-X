@@ -9,7 +9,7 @@
 import { isDirectLessonReadInstruction, type SkillVerifyResult } from './islandCuaSkills'
 import { normalizeSnapshotState } from './islandCuaPolicy'
 import { isKnowledgeQuestion } from './islandDispatchRules'
-import { GENERIC_INSPECT_COMMAND, type WindowCliAppInfo } from './windowCliCatalog'
+import { GENERIC_INSPECT_COMMAND, controlActionCompatible, type WindowCliAppInfo } from './windowCliCatalog'
 
 export const DECLARATIVE_SKILLS_KEY = 'ai00-x:cua-declarative-skills'
 export const DECLARATIVE_STORE_VERSION = 1
@@ -646,6 +646,10 @@ export function matchesDeclarativeSkill(instruction: string, skill: DeclarativeS
     if (!isDirectLessonReadInstruction(text)) return false
   } else if (isKnowledgeQuestion(text) || READ_QUESTION_RE.test(text)) {
     // 写/控制契约只接受变更/控制指令，避免只读问句被写契约误匹配而弹出审批。
+    return false
+  } else if (!controlActionCompatible(skill.command, text)) {
+    // 命令语义相容守卫：示范指令常是整句多步任务，关键词重合不代表同一动作；
+    // 「计算器算 789×456」不得套用 clear-calculator 这类清空契约。
     return false
   }
   let keywordSource = text

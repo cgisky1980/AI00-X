@@ -342,6 +342,36 @@ describe('声明式技能验证器与匹配', () => {
     expect(matchesDeclarativeSkill('设置里的飞行模式打开了吗', writeSkill)).toBe(false)
   })
 
+  it('控制契约按命令语义匹配：整句示范提取的 clear-calculator 不套用到算术计算指令', () => {
+    const calcApp = {
+      id: 'applicationframehost-3cc345eb',
+      commands: [
+        { name: 'clear-calculator', risk: 'navigate' as const, usage: 'clear-calculator', description: '点计算器的清除按钮并只读核验显示控件' },
+        { name: 'inspect', risk: 'read' as const, usage: 'inspect [query=显示]', description: '只读核验计算器显示控件' },
+        { name: 'calculate', risk: 'write' as const, usage: 'calculate <expression>', description: '按数字运算符和等号并核验显示值' },
+      ],
+    }
+    const clear = compileDeclarativeSkillFromLesson({
+      id: 'applicationframehost-3cc345eb|clear-calculator|',
+      appId: calcApp.id,
+      command: 'clear-calculator',
+      risk: 'navigate',
+      instruction: '在计算器窗口，先清空一下，然后按下七八九乘以四五六。',
+      args: {},
+    }, calcApp).skill as DeclarativeSkill
+    const calc = compileDeclarativeSkillFromLesson({
+      id: 'applicationframehost-3cc345eb|calculate|',
+      appId: calcApp.id,
+      command: 'calculate',
+      risk: 'write',
+      instruction: '在计算器窗口，先清空一下，然后按下七八九乘以四五六。',
+      args: { expression: '789*456' },
+    }, calcApp).skill as DeclarativeSkill
+    expect(matchesDeclarativeSkill('把计算器清空一下', clear)).toBe(true)
+    expect(matchesDeclarativeSkill('打开计算器，然后在计算器上按上七八九乘以四五六等于多少。', clear)).toBe(false)
+    expect(matchesDeclarativeSkill('打开计算器，然后在计算器上按上七八九乘以四五六等于多少。', calc)).toBe(true)
+  })
+
   it('关键词提取去除口语停用词并保留稳定二字/英文特征', () => {
     const grams = extractDeclarativeKeywords('看看 Chrome 当前打开了哪些标签页')
     expect(grams).toContain('chrome')

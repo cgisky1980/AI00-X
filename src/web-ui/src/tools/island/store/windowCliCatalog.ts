@@ -34,7 +34,7 @@ export type WindowCliIntent = 'write' | 'read' | 'unknown'
 const WRITE_INTENT_RE = /发送|发出|发条|发个|发给|发一句|回复|输入|填入|打字|提交|发布|留言|评论|上传|删除|撤回|写下|写上|写入|记下|改成|改为|替换为|覆盖|追加|末尾写|写在末尾|写到末尾/
 const READ_INTENT_RE = /查看|读取|看看|看一下|看下|找一下|找到|消息|聊天记录|未读|内容|列表|最近|最新|说了什么|聊了/
 /** 点击/滚动/切换等导航控制动作（非写文本，也不该被通用只读 inspect 课程抢走）。 */
-const CONTROL_INTENT_RE = /(?:点一下|点击|按一下|按下|单击|双击|滚动|清除|清空|清掉|擦掉|擦除|抹掉|抹除|重置|选中|展开|收起|切换|最大化|最小化|拖动|拖到|关闭|关掉|刷新|重新加载|重新载入|(?:再|新|多|额外)?开(?:一个|个)?(?:新的?)?标签页|(?:新建|创建|增加|添加|加)(?:一个|个)?(?:新的?)?标签页|打开(?:一个|个)?(?:新的?)?标签页|[Cc][Tt][Rr][Ll]\s*\+\s*[Tt])/
+const CONTROL_INTENT_RE = /(?:点一下|点击|按一下|按下|单击|双击|滚动|清除|清空|清掉|擦掉|擦除|抹掉|抹除|重置|选中|展开|收起|切换|最大化|最小化|拖动|拖到|关闭|关掉|刷新|重新加载|重新载入|(?:再|新|多|额外)?开(?:一个|个)?(?:新的?)?标签页|(?:新建|创建|增加|添加|加)(?:一个|个)?(?:新的?)?标签页|打开(?:一个|个)?(?:新的?)?标签页|[Cc][Tt][Rr][Ll]\s*\+\s*[Tt]|计算一下|计算下|算一下|算一算|算算|乘以|除以|加上|减去|等于多少|得多少)/
 
 /** 指令是否为窗口控制/导航动作（点击按钮、清空、滚动等）。 */
 export function isWindowCliControlInstruction(instruction: string): boolean {
@@ -85,6 +85,11 @@ export function controlActionCompatible(command: string, instruction: string): b
   if (/^(?:clear|reset|wipe|erase)(?:[-_]|$)/.test(name)) {
     return /清空|清除|清掉|擦掉|擦除|抹掉|抹除|重置|删除|删掉|删了|去掉|清理|归零/.test(text)
   }
+  // 计算类命令（如计算器 calculate）只接受算术/求值指令，不能拿「清空」或其它同应用控制动作套用。
+  if (/^(?:calculate|calc)(?:[-_]|$)/.test(name)) {
+    return /计算一下|计算下|算一下|算一算|算算|乘以|除以|加上|减去|等于多少|得多少|计算结果/.test(text)
+      || /[\d０-９零一二三四五六七八九十]+\s*(?:[×xX*÷/+＋\-－]|乘以|除以|加上|减去)\s*[\d０-９零一二三四五六七八九十]+/.test(text)
+  }
   if (/^(?:new|open)[-_]?(?:tab|tabs|window)$/.test(name)) {
     return /(?:再|新|多|额外)?开(?:一个|个)?(?:新的?)?标签页|(?:新建|创建|增加|添加|加)(?:一个|个)?(?:新的?)?标签页|打开(?:一个|个)?(?:新的?)?标签页|ctrl\s*\+\s*t/i.test(text)
   }
@@ -116,7 +121,13 @@ function pickWindowCliCommand(app: WindowCliAppInfo, instruction: string, intent
   let bestScore = -Infinity
   for (const command of app.commands) {
     const text = `${command.name} ${command.description} ${command.usage}`.toLowerCase()
+    const nameLower = command.name.toLowerCase()
     let score = 0
+    // 按命令名语义给同应用多命令场景定向加权（计算器 calculate / clear-calculator 这类名字不共享中文词）。
+    if (/(?:计算一下|计算下|算一下|算一算|算算|乘以|除以|加上|减去|等于多少|得多少)/.test(lower)
+      && /^(?:calculate|calc)(?:[-_]|$)/.test(nameLower)) score += 40
+    if (/清空|清除|清掉|擦掉|擦除|抹掉|抹除|重置|归零/.test(lower)
+      && /^(?:clear|reset|wipe|erase)(?:[-_]|$)/.test(nameLower)) score += 40
     if (intent === 'write') {
       if (command.risk === 'write') score += 100
       else score -= 20

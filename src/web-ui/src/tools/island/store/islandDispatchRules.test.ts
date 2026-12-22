@@ -481,6 +481,34 @@ describe('通用 inspect 教师应用', () => {
     expect(note).not.toContain('★ inspect')
   })
 
+  it('计算器多命令应用：算术指令推荐 calculate，不被只读教师命令 inspect 或 clear-calculator 抢走', () => {
+    const app = {
+      id: 'applicationframehost-3cc345eb',
+      name: '计算器显示控件只读核验',
+      processes: ['applicationframehost.exe'],
+      commands: [
+        { name: 'clear-calculator', risk: 'navigate' as const, usage: 'clear-calculator', description: '点计算器的「清除」按钮并只读核验显示控件' },
+        { name: 'inspect', risk: 'read' as const, usage: 'inspect [query=显示]', description: '只读核验计算器当前显示的结果控件' },
+        { name: 'calculate', risk: 'write' as const, usage: 'calculate <expression>', description: '依次按数字、运算符和等号，返回只读核验的显示结果' },
+      ],
+      verified: true,
+    }
+    const note = formatWindowCliNote(
+      'ApplicationFrameHost.exe',
+      'ApplicationFrameWindow',
+      6004,
+      200153496,
+      '打开计算器窗口，然后计算一下七八九乘以一二三。',
+      'inspect',
+      undefined,
+      { app },
+    )
+    expect(note).toContain('★ calculate')
+    expect(note).toContain('推荐命令：calculate')
+    expect(note).not.toContain('★ inspect')
+    expect(note).not.toContain('★ clear-calculator')
+  })
+
   it('点击/清除/滚动类指令识别为控制任务，写文本与只读不误判', () => {
     expect(isWindowCliControlInstruction('在计算器里点一下清除按钮')).toBe(true)
     expect(isWindowCliControlInstruction('把页面往下滚动')).toBe(true)
@@ -491,6 +519,10 @@ describe('通用 inspect 教师应用', () => {
     expect(isWindowCliControlInstruction('在记事本里输入这行字：你好')).toBe(false)
     expect(isWindowCliControlInstruction('看看系统设置现在显示了什么')).toBe(false)
     expect(isWindowCliControlInstruction('不要清空列表，只读查看')).toBe(false)
+    // 算术计算类指令是控制动作（要走 calculate 等控制命令），不能按只读 inspect 任务路由；单纯打开计算器不算。
+    expect(isWindowCliControlInstruction('打开计算器窗口，然后计算一下七八九乘以一二三。')).toBe(true)
+    expect(isWindowCliControlInstruction('打开计算器，然后在计算器上按上七八九乘以四五六等于多少。')).toBe(true)
+    expect(isWindowCliControlInstruction('打开计算器')).toBe(false)
   })
 
   it('写下/写入等写文本说法识别为写意图，否定约束仍按只读处理', () => {
@@ -547,6 +579,9 @@ describe('无参控制课程的语义相容守卫', () => {
     expect(controlActionCompatible('clear-document', '在记事本里点一下保存按钮')).toBe(false)
     expect(controlActionCompatible('clear-calculator', '把计算器上的结果清掉')).toBe(true)
     expect(controlActionCompatible('clear-calculator', '在计算器里点一下 5 按钮')).toBe(false)
+    expect(controlActionCompatible('clear-calculator', '打开计算器，然后在计算器上按上七八九乘以四五六等于多少。')).toBe(false)
+    expect(controlActionCompatible('calculate', '打开计算器窗口，然后计算一下七八九乘以一二三。')).toBe(true)
+    expect(controlActionCompatible('calculate', '把计算器上的结果清掉')).toBe(false)
     expect(controlActionCompatible('new-tab', '在Chrome里再开一个新标签页')).toBe(true)
     expect(controlActionCompatible('new-tab', '在Chrome里按一下Ctrl+T打开新标签页')).toBe(true)
     expect(controlActionCompatible('new-tab', '在Chrome里关闭当前标签页')).toBe(false)
