@@ -7043,7 +7043,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     }
   }
   const uiaEmptyKnown = Boolean(windowProfile?.lessons?.some(lesson => lesson.key === 'uia:empty' && (lesson.hits ?? 0) > 0))
-  const visionNote = '视觉回退通道：mcp__cua_driver__window_vision（仅空 UIA 窗口使用）——screenshot 返回截图像素尺寸与图片附件；若你能看到图片，直接按截图像素坐标执行 focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag；若你看不到图片（纯文本模型），不要盲猜坐标，改用 action:"ground"（传 instruction 如「点击搜索框」或 target_text，调用本地视觉定位模型）拿 center_px:[x,y]，再用 action:"click" 传 x/y=center_px。scroll 的 amount 是滚轮格数（默认 3、最多 20）；坐标/输入动作会自动把目标窗口置前，若仍被遮挡可先 action:"focus"。键盘：单键用 press_key {key:"Enter"}；组合键用 hotkey {keys:["ctrl","a"]}（Windows 用 ctrl，不要用 cmd；不要把 "Ctrl+A" 塞给 press_key）。输入文字前只点击一次目标输入框，输入后不要重复点击同一位置；每步操作后必须重新 screenshot 或 ground 核验；不要用视觉坐标替代正常 UIA 脚本，也不要保存视觉脚本。'
+  const visionNote = '视觉回退通道：mcp__cua_driver__window_vision（仅空 UIA 窗口使用）——screenshot 返回截图像素尺寸，并随工具结果附带截图图片（你会在工具结果里直接看到这张图）。按截图图片里的界面与像素坐标执行 focus/click/double_click/right_click/type_text/press_key/hotkey/scroll/drag；截图里控件看不清或需要精确定位时可用 action:"ground"（传 instruction 如「点击搜索框」或 target_text，调用本地视觉定位模型）拿 center_px:[x,y]，再用 action:"click" 传 x/y=center_px。scroll 的 amount 是滚轮格数（默认 3、最多 20）；坐标/输入动作会自动把目标窗口置前，若仍被遮挡可先 action:"focus"。键盘：单键用 press_key {key:"Enter"}；组合键用 hotkey {keys:["ctrl","a"]}（Windows 用 ctrl，不要用 cmd；不要把 "Ctrl+A" 塞给 press_key）。输入文字前只点击一次目标输入框，输入后不要重复点击同一位置；每步操作后必须重新 screenshot 或 ground 核验；不要用视觉坐标替代正常 UIA 脚本，也不要保存视觉脚本。'
   // 窗口 CLI 已可用时不再注入旧的手动 UIA 指南/案例（会误导本地小模型去 inspect/手写步骤）。
   const appProfileNote = windowCliNote ? '' : formatAppProfileNote(windowProfile, text)
   // 本地 inspect 复用已由 windowCliNote 的 ★ 推荐命令与固定 args 指明，重复注入教师示范（尤其同应用多条旧课程）只会干扰小模型。
@@ -7064,8 +7064,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     : `🪟 窗口专用 CLI：本会话提供 mcp__cua_driver__window_cli（inspect/已保存命令）、mcp__cua_driver__window_cli_save_script 与 window_vision；`
       + `目标窗口 pid=${context.processId}、window_id=${Number(context.windowId)}。`
       + (uiaEmptyKnown
-        ? '该窗口已知 UIA 树为空（elements=0，常见于 Qt 自定义绘制窗口如微信 4.x）：不要继续试 Pane 或保存 UIA 脚本，直接使用 window_vision：能看到截图图片就按截图像素坐标操作；看不到图片（纯文本模型）必须用 action:"ground" 定位控件拿 center_px 再 click，不要盲猜坐标；每步后重新 screenshot/ground 核验。'
-        : '需要观察界面时先调用 window_cli({ command:"inspect", args:{ query? 或 pane?, max_elements?, max_depth? }, pid, window_id }) 读取聚焦 UIA 文本（必须带 query 或 pane；会话列表只返回标题）。若 inspect 返回 elements=0 或只有空 Pane（UIA 不可用，如微信 4.x Qt 窗口），立即改用 window_vision 视觉回退：能看到截图图片就按截图像素坐标操作，看不到图片就用 action:"ground" 定位坐标，每步重新 screenshot/ground 核验；不要保存基于空 UIA 的脚本。')
+        ? '该窗口已知 UIA 树为空（elements=0，常见于 Qt 自定义绘制窗口如微信 4.x）：不要继续试 Pane 或保存 UIA 脚本，直接使用 window_vision：先 action:"screenshot" 查看工具结果里附带的截图图片，按截图像素坐标操作，每步后重新 screenshot 核验。'
+        : '需要观察界面时先调用 window_cli({ command:"inspect", args:{ query? 或 pane?, max_elements?, max_depth? }, pid, window_id }) 读取聚焦 UIA 文本（必须带 query 或 pane；会话列表只返回标题）。若 inspect 返回 elements=0 或只有空 Pane（UIA 不可用，如微信 4.x Qt 窗口），立即改用 window_vision 视觉回退：先 screenshot 查看工具结果里附带的截图图片，按截图像素坐标操作，每步重新 screenshot 核验；不要保存基于空 UIA 的脚本。')
       + `\n${visionNote}`
   const inspectTeacher = Boolean(cliApp && isGenericInspectApp(cliApp)) || matchedLesson?.command === 'inspect'
   // 本地 inspect 教师分支的参数名以教师示范为准：内置 inspect 用 query/pane，专用脚本也可能恰好叫
@@ -7149,7 +7149,7 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
           + '⑤ 自测输出必须是真实紧凑目标内容：不能为空、不能出现 [object Object]（ctx.openConversation/ctx.clickText 返回对象不能直接拼接，须 await 后用 ctx.paneMessages 取文本）、不能返回原始 UIA 树或假结果，否则保存会被拒绝；'
           + '⑥ 若本次执行过写操作（发送/输入），保存加固脚本后不要再次调用写命令，避免重复发送。'
           + '\n步骤预算（接管轮 ≤5 次工具调用）：已有命令能完成就直接调用一次完成任务，随后 1 次 window_cli_save_script 加固，再给最终答复；缺少命令时最多 1 次 inspect → 1 次保存（如创建写命令）→ 1 次调用（默认已授权）→ 1 次加固保存。'
-        : (uiaEmptyKnown ? '\n接管说明（空 UIA 窗口）：使用 mcp__cua_driver__window_vision 视觉回退完成并核验：能看到截图图片就按截图像素坐标操作；看不到图片（纯文本模型）用 action:"ground" 定位控件拿 center_px 再 click，不要盲猜坐标；每步重新 screenshot/ground 核验；不要保存 window_cli 脚本。' : '')),
+        : (uiaEmptyKnown ? '\n接管说明（空 UIA 窗口）：使用 mcp__cua_driver__window_vision 视觉回退完成并核验：先 action:"screenshot" 查看工具结果里附带的截图图片，按截图像素坐标操作；每步重新 screenshot 核验；不要保存 window_cli 脚本。' : '')),
     ] : []),
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),
     localTextOnly

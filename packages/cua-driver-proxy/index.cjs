@@ -606,7 +606,7 @@ async function handleWindowVisionMessage(msg) {
     if (action === 'screenshot' && content.some(item => item && item.type === 'image')) {
       content.push({
         type: 'text',
-        text: '（截图已附带图片附件，仅视觉模型可见；若你的模型看不到图片，不要盲猜坐标，请改用 action:"ground" 传 instruction/target_text 获取 center_px 坐标后再 action:"click"。）',
+        text: '（截图图片已作为图片内容附在本工具结果中，请直接查看截图图片并按截图像素坐标操作；截图里控件看不清或需要精确定位时，可用 action:"ground" 传 instruction/target_text 获取 center_px 坐标后再 action:"click"。）',
       })
     }
     const responseMsg = {
