@@ -6445,6 +6445,7 @@ fn serve_model(target: &ModelTarget, mut engine: Engine, s: &Serving, w: &mut Op
             ai00_engine::raon::ARCH => ai00_engine::raon::chat::serve(&g, &tok, &name)?,
             ai00_engine::nemochonk::ARCH => ai00_engine::nemochonk::chat::serve(&g, &tok, &name, engine.sampler(), engine.seed, engine.thinking_budget, engine.think_default)?,
             ai00_engine::muse_glimmer::ARCH => ai00_engine::muse_glimmer::serve(&g, &tok, &name, mmproj, engine.draft_model.clone(), engine.think_default)?,
+            ai00_engine::rwkv7::ARCH => ai00_engine::rwkv7::chat::serve(&g, &tok, &name, engine.sampler(), engine.seed)?,
             _ => ai00_engine::inkling2::chat::serve(&g, &tok, &name, ai00_engine::inkling2::chat::Inkling2Opts {
                 max_ctx: 0, sampler: engine.sampler(), seed: engine.seed, thinking_budget: engine.thinking_budget, think_default: engine.think_default,
                 mmproj, draft_model: engine.draft_model.clone(), ngram_cfg: engine.ngram_config()? })?,

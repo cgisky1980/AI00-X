@@ -1359,7 +1359,8 @@ pub(crate) mod dev {
         /// `weights` as tensors for the GEMV: a view of each matrix (the staged ones live in the buffer returned first).
         pub(crate) fn tensors(&self, p: &Part, sides: &[&[Mat]]) -> Option<(Buf, Vec<GpuTensor>)> {
             let (b, ptrs) = self.weights(p, sides)?;
-            let ts = sides.iter().flat_map(|s| s.iter()).zip(ptrs).map(|(m, a)| GpuTensor::new(m.ty, m.rows, m.cols, Buf::new(a, m.data.len(), ())).with_scale(m.scale)).collect();
+            // `Backend::upload` converts F16 to F32 on the device; use the stored type so gemv picks the right kernel.
+            let ts = sides.iter().flat_map(|s| s.iter()).zip(ptrs).map(|(m, a)| GpuTensor::new(crate::backend::upload_type(m.ty), m.rows, m.cols, Buf::new(a, m.data.len(), ())).with_scale(m.scale)).collect();
             Some((b, ts))
         }
         /// The device addresses of the matrices of `sides`, in order. The staged ones are copied into one buffer (the

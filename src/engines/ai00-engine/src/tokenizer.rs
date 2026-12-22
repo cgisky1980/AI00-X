@@ -45,8 +45,53 @@ const RAON_RE: &str = " ?[\u{4e00}-\u{9fa5}\u{3040}-\u{309f}\u{30a0}-\u{30ff}]+|
 /// llama.cpp `LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3` (Mistral Tekken, NemoChonk): case-aware words, digits in right-aligned groups of three.
 const TEKKEN_NUM3_RE: &str = r"[^\r\n\p{L}\p{N}]?((?=[\p{L}\p{M}])([^a-z]))*((?=[\p{L}\p{M}])([^A-Z]))+|[^\r\n\p{L}\p{N}]?((?=[\p{L}\p{M}])([^a-z]))+((?=[\p{L}\p{M}])([^A-Z]))*|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
+/// RWKV World vocabulary (GGUF `tokenizer.ggml.model = "rwkv"`): escaped byte tokens matched greedily
+/// longest-first, as llama.cpp's `llm_tokenizer_rwkv` (tokens store `\xNN` escapes and are unescaped to bytes).
+struct RwkvVocab {
+    bytes: Vec<Vec<u8>>,
+    ids: HashMap<Vec<u8>, u32>,
+    /// First byte → candidate token lengths, longest first.
+    lens: Vec<Vec<u16>>,
+}
+
+/// Undo a World token's Python-bytes-repr escapes (`\xNN`, `\n`, `\t`, `\r`, `\\`, `\'`, `\"`), like
+/// llama.cpp's `llama_unescape_rwkv_token`.
+fn unescape_rwkv_token(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' || i + 1 >= b.len() {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let esc = b[i + 1];
+        let hex = |c: u8| -> Option<u8> {
+            match c {
+                b'0'..=b'9' => Some(c - b'0'),
+                b'a'..=b'f' => Some(c - b'a' + 10),
+                b'A'..=b'F' => Some(c - b'A' + 10),
+                _ => None,
+            }
+        };
+        match esc {
+            b't' => { out.push(b'\t'); i += 2; }
+            b'n' => { out.push(b'\n'); i += 2; }
+            b'r' => { out.push(b'\r'); i += 2; }
+            b'x' if i + 3 < b.len() => match (hex(b[i + 2]), hex(b[i + 3])) {
+                (Some(h), Some(l)) => { out.push((h << 4) | l); i += 4; }
+                _ => { out.push(esc); i += 2; }
+            },
+            other => { out.push(other); i += 2; }
+        }
+    }
+    out
+}
+
 pub struct Tokenizer {
-    inner: tokenizers::Tokenizer,
+    inner: Option<tokenizers::Tokenizer>,
+    rwkv: Option<RwkvVocab>,
     eos: Vec<u32>,
     /// The BOS id when the GGUF asks for one at the start (`tokenizer.ggml.add_bos_token`).
     bos: Option<u32>,
@@ -107,7 +152,7 @@ impl Tokenizer {
         if crate::kazet::is(g) { return g.meta.get("kazet.tokenizer_json").and_then(|v| v.as_str()).is_some(); }
         let Some(val) = g.meta.get("tokenizer.ggml.model") else { return true };
         let Some(model) = val.as_str() else { return false };
-        if model == "gemma4" { return true; }
+        if model == "gemma4" || model == "rwkv" { return true; }
         if model != "gpt2" { return false; }
         match g.meta.get("tokenizer.ggml.pre") {
             None => true,
@@ -126,12 +171,13 @@ impl Tokenizer {
             }
             let mut eos = vec![8186, 8187];
             if g.get("kazet.variant")?.as_str() == Some("chat") { eos.extend([8183, 8184, 8185]); }
-            return Ok(Self { inner, eos, bos: None,
+            return Ok(Self { inner: Some(inner), rwkv: None, eos, bos: None,
                 special: (0..vocab).map(|id| id >= 8183).collect(), spm: false,
                 bytes: Default::default(), gbytes: Default::default() });
         }
         let model = g.get("tokenizer.ggml.model")?.as_str().unwrap_or("");
         if model == "gemma4" { return Self::gemma4(g); }
+        if model == "rwkv" { return Self::rwkv(g); }
         if model != "gpt2" { bail!("unsupported tokenizer model '{model}'"); }
         let pre = g.get("tokenizer.ggml.pre")?.as_str().unwrap_or("");
         let res = pre_regexes(pre).with_context(|| format!("unsupported pre-tokenizer '{pre}'"))?;
@@ -192,7 +238,34 @@ impl Tokenizer {
                 if let Some(id) = inner.token_to_id(t) && !eos.contains(&id) { eos.push(id); }
             }
         }
-        Ok(Tokenizer { inner, eos, bos: add_bos(g), special, spm: false, bytes: Default::default(), gbytes: Default::default() })
+        Ok(Tokenizer { inner: Some(inner), rwkv: None, eos, bos: add_bos(g), special, spm: false, bytes: Default::default(), gbytes: Default::default() })
+    }
+
+    /// RWKV World vocabulary (`tokenizer.ggml.model = "rwkv"`): unescape each token to bytes and match greedily.
+    fn rwkv(g: &Gguf) -> anyhow::Result<Tokenizer> {
+        let tokens: Vec<String> = g.get("tokenizer.ggml.tokens")?.as_arr().context("tokenizer.ggml.tokens")?
+            .iter().map(|v| v.as_str().map(str::to_string).context("tokenizer.ggml.tokens")).collect::<anyhow::Result<_>>()?;
+        let types: Vec<u64> = g.meta.get("tokenizer.ggml.token_type").and_then(|v| v.as_arr())
+            .map(|a| a.iter().map(|v| v.as_u64().unwrap_or(0)).collect()).unwrap_or_default();
+        let mut vocab = RwkvVocab { bytes: vec![Vec::new(); tokens.len()], ids: HashMap::new(), lens: vec![Vec::new(); 256] };
+        for (id, s) in tokens.iter().enumerate() {
+            let b = unescape_rwkv_token(s);
+            if !b.is_empty() && b.len() <= u16::MAX as usize {
+                vocab.lens[b[0] as usize].push(b.len() as u16);
+            }
+            vocab.ids.entry(b.clone()).or_insert(id as u32);
+            vocab.bytes[id] = b;
+        }
+        for l in &mut vocab.lens {
+            l.sort_unstable_by(|a, b| b.cmp(a));
+            l.dedup();
+        }
+        let special: Vec<bool> = (0..tokens.len())
+            .map(|i| types.get(i).map_or(i == 0, |&t| matches!(t, 3 | 4)))
+            .collect();
+        let mut eos: Vec<u32> = g.meta.get("tokenizer.ggml.eos_token_id").and_then(|v| v.as_u64()).map(|v| v as u32).into_iter().collect();
+        if eos.is_empty() { eos.push(0); }
+        Ok(Tokenizer { inner: None, rwkv: Some(vocab), eos, bos: add_bos(g), special, spm: false, bytes: Default::default(), gbytes: Default::default() })
     }
 
     /// Gemma 4: SPM-style BPE. Spaces become U+2581, merges run over each newline-free run of raw UTF-8, unknown bytes fall back to <0xXX>.
@@ -227,13 +300,37 @@ impl Tokenizer {
         for t in ["<turn|>", "<eos>"] {
             if let Some(id) = inner.token_to_id(t) && !eos.contains(&id) { eos.push(id); }
         }
-        Ok(Tokenizer { inner, eos, bos: add_bos(g), special, spm: true, bytes: Default::default(), gbytes: Default::default() })
+        Ok(Tokenizer { inner: Some(inner), rwkv: None, eos, bos: add_bos(g), special, spm: true, bytes: Default::default(), gbytes: Default::default() })
     }
 
-    pub fn token_id(&self, t: &str) -> Option<u32> { self.inner.token_to_id(t) }
+    pub fn token_id(&self, t: &str) -> Option<u32> {
+        if let Some(v) = &self.rwkv { return v.ids.get(t.as_bytes()).copied(); }
+        self.inner.as_ref()?.token_to_id(t)
+    }
 
     pub fn encode(&self, text: &str) -> anyhow::Result<Vec<u32>> {
-        Ok(self.inner.encode(text, false).map_err(|e| anyhow!("{e}"))?.get_ids().to_vec())
+        if let Some(v) = &self.rwkv {
+            let b = text.as_bytes();
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < b.len() {
+                let mut hit = None;
+                for &len in &v.lens[b[i] as usize] {
+                    let len = len as usize;
+                    if i + len <= b.len() && let Some(&id) = v.ids.get(&b[i..i + len]) {
+                        hit = Some((id, len));
+                        break;
+                    }
+                }
+                match hit {
+                    Some((id, len)) => { out.push(id); i += len; }
+                    // Complete World vocabularies cover every byte; llama.cpp emits the unknown token.
+                    None => { out.push(0); i += 1; }
+                }
+            }
+            return Ok(out);
+        }
+        Ok(self.inner.as_ref().context("tokenizer not initialized")?.encode(text, false).map_err(|e| anyhow!("{e}"))?.get_ids().to_vec())
     }
 
     /// `encode` with the BOS token in front when `add_special` and the model asks for one (llama.cpp `/tokenize`).
@@ -260,7 +357,9 @@ impl Tokenizer {
     }
 
     fn bytes_of(&self, id: u32) -> Vec<u8> {
-        let Some(t) = self.inner.id_to_token(id) else { return vec![] };
+        if let Some(v) = &self.rwkv { return v.bytes.get(id as usize).cloned().unwrap_or_default(); }
+        let Some(inner) = self.inner.as_ref() else { return vec![] };
+        let Some(t) = inner.id_to_token(id) else { return vec![] };
         if self.is_special(id) { return t.into_bytes(); }
         if self.spm {
             if let Some(h) = t.strip_prefix("<0x").and_then(|h| h.strip_suffix('>')) && let Ok(b) = u8::from_str_radix(h, 16) { return vec![b]; }
@@ -275,12 +374,22 @@ impl Tokenizer {
     }
 
     pub fn decode(&self, ids: &[u32]) -> anyhow::Result<String> {
-        self.inner.decode(ids, false).map_err(|e| anyhow!("{e}"))
+        if let Some(v) = &self.rwkv {
+            let mut out = Vec::new();
+            for &id in ids {
+                if let Some(b) = v.bytes.get(id as usize) { out.extend_from_slice(b); }
+            }
+            return Ok(String::from_utf8_lossy(&out).into_owned());
+        }
+        self.inner.as_ref().context("tokenizer not initialized")?.decode(ids, false).map_err(|e| anyhow!("{e}"))
     }
 
     pub fn eos_ids(&self) -> Vec<u32> { self.eos.clone() }
 
-    pub fn vocab_size(&self) -> usize { self.inner.get_vocab_size(true) }
+    pub fn vocab_size(&self) -> usize {
+        if let Some(v) = &self.rwkv { return v.bytes.len(); }
+        self.inner.as_ref().map_or(0, |t| t.get_vocab_size(true))
+    }
 }
 
 #[cfg(test)]
