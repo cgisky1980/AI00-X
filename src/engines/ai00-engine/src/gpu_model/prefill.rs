@@ -20,6 +20,14 @@ pub(super) struct HandOut {
     n: usize,
 }
 
+/// Embedding input of one prefill chunk: host rows (plus optional PLE input), or rows already in device memory
+/// (`emb`, byte offset `off`, contiguous `n_embd` floats a row).
+#[derive(Clone, Copy)]
+pub(super) enum PrefillInput<'a> {
+    Host { emb: &'a [f32], pe: &'a [f32] },
+    Dev { emb: &'a Buf, off: usize },
+}
+
 /// Experts staged per group when a layer routes to experts outside the cache. Staging holds three groups.
 const STAGE: usize = 16;
 
@@ -463,9 +471,9 @@ impl GpuModel<'_> {
                         let nrow = hin.n;
                         let xs: &[f32] = match hin.buf.as_mut() { Some(b) => &b.f32s()[..nrow], None => &hin.xs };
                         let go = match &tx {
-                            Some(tx) => send_chunk(|out| part.prefill_chunk_to(ch, Some((xs, &pe)), None, Some(out)), ci, free.as_ref(), tx)?,
+                            Some(tx) => send_chunk(|out| part.prefill_chunk_to(ch, Some(PrefillInput::Host { emb: xs, pe: &pe }), None, Some(out)), ci, free.as_ref(), tx)?,
                             None => {
-                                part.prefill_chunk_to(ch, Some((xs, &pe)), None, None)?;
+                                part.prefill_chunk_to(ch, Some(PrefillInput::Host { emb: xs, pe: &pe }), None, None)?;
                                 // The upload from the buffer is asynchronous: done before the buffer goes back.
                                 if hin.buf.is_some() { part.gpu.sync()?; }
                                 crate::term::prefilled(ch.len());
@@ -528,7 +536,32 @@ impl GpuModel<'_> {
             vec![]
         };
         self.pf_mrope = Some((segs, first));
-        let r = self.prefill_chunk(&ids[..n], Some((&emb, &pe)), None);
+        let r = self.prefill_chunk(&ids[..n], Some(PrefillInput::Host { emb: &emb, pe: &pe }), None);
+        self.pf_mrope = None;
+        r?;
+        crate::term::prefilled(n);
+        Ok(n)
+    }
+
+    /// `prefill_image_rows` with the embeddings already in device memory (`embs`, rows of `n_embd` floats from byte
+    /// offset `off`); no upload of the rows happens here.
+    pub(super) fn prefill_image_rows_dev(&mut self, embs: &Buf, off: usize, pos: &[[i32; 4]], ids: &[u32]) -> anyhow::Result<usize> {
+        let c = &self.m.cfg;
+        let Some(chunk) = self.pf.as_ref().map(|p| p.chunk) else { return Ok(0) };
+        if c.mrope_sections.is_none() { return Ok(0); }
+        anyhow::ensure!(c.hc_n.max(1) == 1, "prefill_image_rows_dev: hyper-connection stacks");
+        anyhow::ensure!(self.ple_ring.is_none(), "prefill_image_rows_dev: PLE input");
+        let min = self.pf_chunk_min();
+        let chunk = if min == 0 { chunk } else { min.min(chunk) }.max(1);
+        let n = ids.len().min(chunk).min(pos.len().saturating_sub(1));
+        if n < 2 { return Ok(0); }
+        anyhow::ensure!(off + n * c.n_embd * 4 <= embs.len(), "prefill_image_rows_dev: embeddings out of range");
+        let segs = crate::backend::mrope_segments(&pos[..n]);
+        let first = segs.iter().flat_map(|&(a, ..)| pos[a].map(|p| [p, 0]).concat()).collect();
+        anyhow::ensure!(self.pos + n <= self.ctx, "context full ({} tokens; raise --ctx)", self.ctx);
+        self.kv_need(self.cur, self.pos + n)?;
+        self.pf_mrope = Some((segs, first));
+        let r = self.prefill_chunk(&ids[..n], Some(PrefillInput::Dev { emb: embs, off }), None);
         self.pf_mrope = None;
         r?;
         crate::term::prefilled(n);
@@ -771,13 +804,13 @@ impl GpuModel<'_> {
     /// `rows`: the chunk is a step of a batch (`batch_rows` on a model with recurrent layers or experts): per row its
     /// slot, and the attention splits. Row r runs at the position in `Batch::step` on its own slot's state, the KV
     /// through `Batch::kvt`; the hidden rows are left in the slab, and no position moves.
-    fn prefill_chunk(&mut self, toks: &[u32], input: Option<(&[f32], &[f32])>, rows: Option<(&[usize], usize)>) -> anyhow::Result<()> {
+    fn prefill_chunk(&mut self, toks: &[u32], input: Option<PrefillInput<'_>>, rows: Option<(&[usize], usize)>) -> anyhow::Result<()> {
         self.prefill_chunk_to(toks, input, rows, None)
     }
 
     /// `prefill_chunk` on this part only. With `out`, the hidden rows and PLE input this part leaves for the next
     /// part are returned there instead of being handed to `next` (the pipelined prefill hands them on itself).
-    pub(super) fn prefill_chunk_to(&mut self, toks: &[u32], input: Option<(&[f32], &[f32])>, rows: Option<(&[usize], usize)>,
+    pub(super) fn prefill_chunk_to(&mut self, toks: &[u32], input: Option<PrefillInput<'_>>, rows: Option<(&[usize], usize)>,
                         out: Option<&mut HandOut>) -> anyhow::Result<()> {
         let chunk = match self.pf.as_ref() { Some(p) => p.chunk, None => anyhow::bail!("prefill pass without a prefill buffer") };
         anyhow::ensure!(toks.len() <= chunk, "prefill pass of {} tokens into a buffer of {chunk}", toks.len());
@@ -793,7 +826,8 @@ impl GpuModel<'_> {
         let tl1 = std::time::Instant::now();
         let owned: (Vec<f32>, Vec<f32>);
         let (emb, pe): (&[f32], &[f32]) = match input {
-            Some(v) => v,
+            Some(PrefillInput::Host { emb, pe }) => (emb, pe),
+            Some(PrefillInput::Dev { .. }) => (&[], &[]),
             None => {
                 let hcn = self.m.cfg.hc_n.max(1);
                 // Rows dequantized (and un-rotated) on the rayon pool: one thread took ~300 ms a 4096-token chunk on
@@ -820,8 +854,17 @@ impl GpuModel<'_> {
         let mut pp = Pp::new(&**g)?;
         pf_prof::lead((tl1 - tl0).as_secs_f64(), (tl2 - tl1).as_secs_f64());
         let pos0 = self.pos;
-        g.put(emb, &pf.slab, 0)?;
-        if !pe.is_empty() { g.put(pe, &pf.slab, pf.lay.emb)?; }
+        match input {
+            Some(PrefillInput::Dev { emb: dev_emb, off }) => {
+                anyhow::ensure!(self.ple_ring.is_none(), "device-embedding prefill with PLE input is not supported");
+                anyhow::ensure!(c.hc_n.max(1) == 1, "device-embedding prefill needs single-row stacks");
+                g.dtod(dev_emb, off, &pf.slab, 0, toks.len() * ne * 4)?;
+            }
+            _ => {
+                g.put(emb, &pf.slab, 0)?;
+                if !pe.is_empty() { g.put(pe, &pf.slab, pf.lay.emb)?; }
+            }
+        }
         g.put(&[self.kv_row(self.pos) as i32, 0], &self.step_buf, 0)?;
         g.put(&[self.pos as i32 + self.rope_offset, 0], &self.rope_buf, 0)?;
         let mut step = self.step_buf.addr();
@@ -1597,7 +1640,7 @@ impl GpuModel<'_> {
             // A --device split: the next part takes the rows' hidden states as its input.
             let Some(nx) = self.next.as_deref_mut() else { return Ok(()) };
             let xs = self.gpu.get::<f32>(&self.pf.as_ref().unwrap().slab, 0, t * d)?;
-            return nx.prefill_chunk(toks, Some((&xs, pe)), rows);
+            return nx.prefill_chunk(toks, Some(PrefillInput::Host { emb: &xs, pe }), rows);
         }
         if fill && is_eagle {
             g.dtod(&pf.slab, 4 * (t - 1) * d, &self.x, 0, 4 * d)?;
@@ -1686,7 +1729,7 @@ impl GpuModel<'_> {
         let xs = self.gpu.get::<f32>(&self.pf.as_ref().unwrap().slab, 0, toks.len() * d)?;
         pp.mark(&*self.gpu, pf_prof::OUT)?;
         pp.report(self.first, pos0, toks.len());
-        let r = nx.prefill_chunk(toks, Some((&xs, pe)), None);
+        let r = nx.prefill_chunk(toks, Some(PrefillInput::Host { emb: &xs, pe }), None);
         nx.pf_mrope = None;
         r
     }

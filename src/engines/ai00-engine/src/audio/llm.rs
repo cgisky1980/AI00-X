@@ -1,6 +1,7 @@
 //! The text half of an audio model: `Model` (CPU) or `GpuModel` (GPU), driven by precomputed input embeddings and
 //! returning both the logits and the last hidden state after `output_norm` (the embedding llama.cpp exposes for TTS).
 
+use crate::backend::{Backend, Buf, GpuTensor};
 use crate::config::ModelConfig;
 use crate::gguf::Gguf;
 use crate::gpu_model::{GpuModel, GpuSampler, SampleCfg};
@@ -13,6 +14,8 @@ pub struct TextLlm {
     mode: Mode,
     out_norm: Vec<f32>,
     pub cfg: ModelConfig,
+    /// Device copy of `token_embd.weight`, uploaded lazily by `token_embed_dev`.
+    tok_emb_dev: Option<GpuTensor>,
 }
 
 enum Mode {
@@ -88,7 +91,7 @@ impl TextLlm {
         } else {
             Mode::Cpu(Box::new(State::new(&model.cfg)))
         };
-        Ok(Self { model, mode, out_norm, cfg })
+        Ok(Self { model, mode, out_norm, cfg, tok_emb_dev: None })
     }
 
     fn gpu_mode(model: &'static Model<'static>, ctx: usize, chunk: usize) -> Result<Mode> {
@@ -271,6 +274,105 @@ impl TextLlm {
                     let tok = sampler.pick_cpu(&logits)?;
                     Ok((tok, if want_hidden { hidden } else { Vec::new() }))
                 }
+            }
+        }
+    }
+
+    /// Whether embeddings can stay on the device for this model (GPU forward, device sampling kernels, no PLE or
+    /// hyper-connection stacks).
+    pub fn device_embeds_ok(&self) -> bool {
+        self.sampling_on_gpu() && matches!(&self.mode, Mode::Gpu(g) if g.dev_embeds_ok())
+    }
+
+    /// Allocate a device buffer on this model's backend (`None` on the CPU path).
+    pub fn alloc_dev(&self, bytes: usize) -> Result<Option<Buf>> {
+        match &self.mode {
+            Mode::Gpu(g) => Ok(Some(g.gpu.alloc(bytes)?)),
+            Mode::Cpu(_) => Ok(None),
+        }
+    }
+
+    /// The model's backend for device-side helpers (audio assets and hidden state); `None` on the CPU path.
+    pub fn gpu_backend(&self) -> Option<&dyn Backend> {
+        match &self.mode {
+            Mode::Gpu(g) => Some(&*g.gpu),
+            Mode::Cpu(_) => None,
+        }
+    }
+
+    /// The output_norm weights (for `hidden_normed_into`).
+    pub fn out_norm(&self) -> &[f32] {
+        &self.out_norm
+    }
+
+    fn ensure_tok_emb_dev(&mut self) -> Result<()> {
+        if self.tok_emb_dev.is_some() { return Ok(()); }
+        let Mode::Gpu(g) = &self.mode else { anyhow::bail!("token_embed_dev: CPU model"); };
+        let t = super::tensor(self.model.w.g, "token_embd.weight")?;
+        anyhow::ensure!(t.cols == self.cfg.n_embd, "token_embd.weight: cols {} != {}", t.cols, self.cfg.n_embd);
+        let gt = g.gpu.upload(&t).context("upload token_embd.weight")?;
+        self.tok_emb_dev = Some(gt);
+        Ok(())
+    }
+
+    /// Upload `token_embd.weight` now instead of lazily inside the first `token_embed_dev`.
+    pub fn preload_token_emb(&mut self) -> Result<()> {
+        self.ensure_tok_emb_dev()
+    }
+
+    /// Copy the embedding row of `token` into device buffer `dst` at byte offset `off` (no host transfer).
+    pub fn token_embed_dev(&mut self, token: u32, dst: &Buf, off: usize) -> Result<()> {
+        self.ensure_tok_emb_dev()?;
+        let ne = self.cfg.n_embd;
+        anyhow::ensure!(dst.len() >= off + ne * 4, "token_embed_dev: destination too small");
+        let row = (token as usize).min(self.cfg.n_vocab.saturating_sub(1));
+        let gt = self.tok_emb_dev.as_ref().unwrap();
+        anyhow::ensure!(row < gt.rows, "token_embed_dev: token {token} out of range");
+        let view = gt.row_view(row);
+        if let Mode::Gpu(g) = &self.mode {
+            g.gpu.dequant(&view, 1, dst.addr() + off as u64)?;
+        }
+        Ok(())
+    }
+
+    /// `hidden_normed` computed on the device into `dst` (the model's last hidden state times `norm_w`).
+    pub fn hidden_normed_into(&self, norm_w: &Buf, dst: &Buf) -> Result<()> {
+        match &self.mode {
+            Mode::Gpu(g) => g.hidden_normed_into(norm_w, dst),
+            Mode::Cpu(_) => anyhow::bail!("hidden_normed_into on CPU model"),
+        }
+    }
+
+    /// Prefill from embeddings already in device memory (`emb`, rows at byte offset `off`) and sample the next token.
+    pub fn prefill_embeds_dev_next(&mut self, emb: &Buf, off: usize, ids: &[u32], sampler: &mut AudioSampler, want_hidden: bool) -> Result<(u32, Vec<f32>)> {
+        anyhow::ensure!(!ids.is_empty(), "prefill_embeds_dev: no tokens");
+        let (base, n, extra) = (sampler.base, sampler.n, sampler.extra);
+        match &mut self.mode {
+            Mode::Cpu(_) => anyhow::bail!("prefill_embeds_dev_next on CPU model"),
+            Mode::Gpu(g) => {
+                anyhow::ensure!(sampler.is_gpu(), "prefill_embeds_dev_next needs a GPU sampler");
+                let p0 = g.slot_position(0) as i32;
+                let pos: Vec<[i32; 4]> = (0..ids.len()).map(|i| [p0 + i as i32, p0 + i as i32, p0 + i as i32, 0]).collect();
+                g.prefill_embeds_dev(emb, off, &pos, ids)?;
+                let tok = sampler.sample_gpu(g, base, n, extra)?;
+                let hidden = if want_hidden { g.hidden_normed()? } else { Vec::new() };
+                Ok((tok, hidden))
+            }
+        }
+    }
+
+    /// One embedding-input step from a device embedding row (`emb` at byte offset `off`), then sample the next token.
+    pub fn step_embed_dev_next(&mut self, emb: &Buf, off: usize, id: u32, sampler: &mut AudioSampler, want_hidden: bool) -> Result<(u32, Vec<f32>)> {
+        let (base, n, extra) = (sampler.base, sampler.n, sampler.extra);
+        match &mut self.mode {
+            Mode::Cpu(_) => anyhow::bail!("step_embed_dev_next on CPU model"),
+            Mode::Gpu(g) => {
+                anyhow::ensure!(sampler.is_gpu(), "step_embed_dev_next needs a GPU sampler");
+                let p = g.slot_position(0) as i32;
+                g.step_embed_dev_run(emb, off, [p, p, p, 0], id)?;
+                let tok = sampler.sample_gpu(g, base, n, extra)?;
+                let hidden = if want_hidden { g.hidden_normed()? } else { Vec::new() };
+                Ok((tok, hidden))
             }
         }
     }

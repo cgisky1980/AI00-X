@@ -4160,6 +4160,65 @@ impl<'a> GpuModel<'a> {
         Ok(())
     }
 
+    /// Embedding-input step with the row already in device memory (`src[off .. off + n_embd]` f32); no host copy.
+    pub fn step_embed_dev_run(&mut self, src: &Buf, off: usize, pos: [i32; 4], _id: u32) -> anyhow::Result<()> {
+        if self.pos >= self.ctx { bail!("context full ({} tokens; raise --ctx)", self.ctx); }
+        self.kv_need(self.cur, self.pos + 1)?;
+        ensure!(!self.windowed(self.cur), "an image token into a sliding K/V window");
+        ensure!(self.ple_ring.is_none(), "step_embed_dev: PLE input is not supported from device embeddings");
+        let ne = self.m.cfg.n_embd;
+        let hc = self.m.cfg.hc_n.max(1);
+        ensure!(off + ne * 4 <= src.len(), "step_embed_dev: embedding out of range");
+        let seq = self.begin_seq();
+        for s in 0..hc { self.gpu.dtod(src, off, &self.x, s * ne * 4, ne * 4)?; }
+        self.gpu.put(&[self.pos as i32, seq as i32], &self.step_buf, 0)?;
+        self.gpu.put(&pos.map(|p| [p, seq as i32]).concat(), &self.mrope_buf, 0)?;
+        self.mrope = true;
+        let r = self.pass(1);
+        self.mrope = false;
+        r?;
+        if self.worker.is_some() { self.gpu.sync()?; }
+        let t = self.tail();
+        let _ = t.finish(1, gq_min(self.pos, 1), None)?;
+        self.after_forward(1)?;
+        Ok(())
+    }
+
+    /// Embedding-input prefill with rows already in device memory (`emb`, `ids.len()` contiguous rows of `n_embd`
+    /// floats from byte offset `off`): batched M-RoPE prefill where the model supports it, else one row a step.
+    pub fn prefill_embeds_dev(&mut self, emb: &Buf, off: usize, pos: &[[i32; 4]], ids: &[u32]) -> anyhow::Result<()> {
+        anyhow::ensure!(ids.len() == pos.len() && !ids.is_empty(), "prefill_embeds_dev: bad input lengths");
+        let ne = self.m.cfg.n_embd;
+        anyhow::ensure!(off + ids.len() * ne * 4 <= emb.len(), "prefill_embeds_dev: embeddings out of range");
+        anyhow::ensure!(self.m.cfg.hc_n.max(1) == 1 && self.ple_ring.is_none(), "prefill_embeds_dev: unsupported model");
+        let mut i = 0usize;
+        while i + 1 < ids.len() {
+            let n = self.prefill_image_rows_dev(emb, off + i * ne * 4, &pos[i..], &ids[i..])?;
+            if n == 0 { break; }
+            i += n;
+        }
+        for k in i..ids.len() {
+            self.step_embed_dev_run(emb, off + k * ne * 4, pos[k], ids[k])?;
+        }
+        Ok(())
+    }
+
+    /// Whether audio embeddings can stay in device memory for this model: single-row stacks, no PLE / dense Hadamard
+    /// rotation, and a backend with the device sampling kernels.
+    pub fn dev_embeds_ok(&self) -> bool {
+        self.m.cfg.hc_n.max(1) == 1 && self.ple_ring.is_none()
+            && self.m.cfg.hadamard.as_ref().is_none_or(|h| !h.dense)
+            && self.gpu.sample_supported()
+    }
+
+    /// `hidden_normed` computed on the device into `dst` (`n_embd` floats, from `tail().x`).
+    pub fn hidden_normed_into(&self, norm_w: &Buf, dst: &Buf) -> anyhow::Result<()> {
+        let t = self.tail();
+        let ne = self.m.cfg.n_embd;
+        ensure!(norm_w.len() >= ne * 4 && dst.len() >= ne * 4, "hidden_normed_into: buffer too small");
+        t.gpu.rms_norm(t.x.addr(), ne, norm_w.addr(), dst.addr(), ne, ne, 1, self.m.cfg.eps)
+    }
+
     /// Whether this model's backend runs the audio sampling kernels on the device (CUDA today).
     pub fn gpu_sampling(&self) -> bool { self.gpu.sample_supported() }
 

@@ -7,8 +7,10 @@ use super::code2wav::{C2wState, Code2Wav};
 use super::http::{read_request, respond, respond_error, respond_json};
 use super::llm::TextLlm;
 use super::f32_vec;
+use crate::backend::{Backend, Buf, GpuTensor};
 use crate::gguf::Gguf;
 use crate::ops::Sampler;
+use crate::quant::GgmlType;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::io::Write;
@@ -274,7 +276,90 @@ pub struct TtsServer {
     c2w: Code2Wav,
     c2w_state: C2wState,
     ctx: usize,
+    /// Device-resident embeddings/projection/scratch; `None` keeps the host-embedding path.
+    dev: Option<TtsDev>,
     pub name: String,
+}
+
+/// Device-resident TTS generation assets and scratch: codec embedding tables, the output projection, tts_pad and the
+/// buffers for hidden normalization, codec row gathers, predictor inputs and talker feedback. With it, per-frame
+/// embeddings and hidden states stay in VRAM (only the sampled token ids come back to the CPU).
+struct TtsDev {
+    be_t: Box<dyn Backend>,
+    be_p: Box<dyn Backend>,
+    proj: GpuTensor,
+    proj_b: Buf,
+    codec: Vec<GpuTensor>,
+    tts_pad: Buf,
+    talker_norm_w: Buf,
+    hidden_norm: Buf,
+    tmp: Buf,
+    feedback: Buf,
+    pred_in: Buf,
+}
+
+impl TtsDev {
+    fn build(talker: &TextLlm, predictor: &TextLlm, assets: &Assets) -> Result<Option<Self>> {
+        if !(talker.device_embeds_ok() && predictor.device_embeds_ok()) {
+            return Ok(None);
+        }
+        let (Some(tb), Some(pb)) = (talker.gpu_backend(), predictor.gpu_backend()) else {
+            return Ok(None);
+        };
+        let (Ok(be_t), Ok(be_p)) = (tb.share(), pb.share()) else {
+            return Ok(None);
+        };
+        fn upload(be: &dyn Backend, v: &[f32], rows: usize, cols: usize) -> Result<GpuTensor> {
+            ensure!(v.len() >= rows * cols, "tts upload: {} values < {rows}x{cols}", v.len());
+            let v = &v[..rows * cols];
+            let buf = be.alloc(rows * cols * 4)?;
+            // SAFETY: f32 has no padding; hosts are little-endian.
+            let bytes = unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), v.len() * 4) };
+            be.htod(bytes, &buf, 0)?;
+            Ok(GpuTensor::new(GgmlType::F32, rows, cols, buf))
+        }
+        fn upload_buf(be: &dyn Backend, v: &[f32]) -> Result<Buf> {
+            let buf = be.alloc(v.len() * 4)?;
+            // SAFETY: f32 has no padding; hosts are little-endian.
+            let bytes = unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), v.len() * 4) };
+            be.htod(bytes, &buf, 0)?;
+            Ok(buf)
+        }
+        let proj = upload(be_t.as_ref(), &assets.proj_w, 1024, 2048)?;
+        let proj_b = upload_buf(be_t.as_ref(), &assets.proj_b[..1024])?;
+        let mut codec = Vec::with_capacity(16);
+        codec.push(upload(be_t.as_ref(), &assets.codec[0], 3072, 2048)?);
+        for q in 1..16 {
+            codec.push(upload(be_t.as_ref(), &assets.codec[q], 2048, 2048)?);
+        }
+        let tts_pad = upload_buf(be_t.as_ref(), &assets.tts_pad[..2048])?;
+        let talker_norm_w = upload_buf(be_t.as_ref(), talker.out_norm())?;
+        let hidden_norm = be_t.alloc(2048 * 4)?;
+        let tmp = be_t.alloc(2048 * 4)?;
+        let feedback = be_t.alloc(2048 * 4)?;
+        let pred_in = be_t.alloc(2 * 1024 * 4)?;
+        be_t.sync()?;
+        let codec_mib = (3072 + 15 * 2048) * 2048 * 4 / (1 << 20);
+        crate::say!("TTS device assets uploaded: codec={codec_mib} MiB, proj={} MiB", 1024 * 2048 * 4 / (1 << 20));
+        Ok(Some(Self { be_t, be_p, proj, proj_b, codec, tts_pad, talker_norm_w, hidden_norm, tmp, feedback, pred_in }))
+    }
+
+    /// Gather codec row `code` of codebook `q` into `dst[..2048]` (zeros when out of range, like `Assets::codec_emb`).
+    fn gather_codec(&self, be: &dyn Backend, q: usize, code: i32, dst: &Buf) -> Result<()> {
+        let table = &self.codec[q];
+        if code >= 0 && (code as usize) < table.rows {
+            be.dequant(&table.row_view(code as usize), 1, dst.addr())?;
+        } else {
+            be.memset(dst)?;
+        }
+        Ok(())
+    }
+
+    /// `dst[..1024] = proj * src + proj_b` (all buffers on the device).
+    fn project(&self, be: &dyn Backend, src: &Buf, dst_addr: u64) -> Result<()> {
+        be.gemv(&self.proj, src.addr(), dst_addr)?;
+        be.bias_add(dst_addr, self.proj_b.addr(), 1, 1024)
+    }
 }
 
 impl TtsServer {
@@ -314,6 +399,14 @@ impl TtsServer {
         let c2w = Code2Wav::open(&mmproj_path)?;
         let c2w_state = C2wState::new(&c2w);
         crate::say!("TTS code2wav loaded");
+        let dev = match TtsDev::build(&talker, &predictor, &assets) {
+            Ok(d) => d,
+            Err(e) => {
+                crate::say!("TTS device assets unavailable ({e:#}); keeping host embeddings");
+                None
+            }
+        };
+        crate::say!("TTS on-GPU embeddings/hidden: {}", dev.is_some());
         Ok(Self {
             assets,
             tokenizer,
@@ -322,6 +415,7 @@ impl TtsServer {
             c2w,
             c2w_state,
             ctx,
+            dev,
             name: "qwen3-tts".to_string(),
         })
     }
@@ -376,8 +470,9 @@ impl TtsServer {
         let mut talk_smp = self.talker.audio_sampler(ts, 0, 2048, -1)?;
         let mut pred_smp = self.predictor.audio_sampler(ps, 0, 2048, -1)?;
 
+        let dev_mode = self.dev.is_some();
         self.talker.reset()?;
-        let (mut next_code, mut hidden) = self.talker.prefill_embeds_next(&prompt, &ids, &mut talk_smp, true)?;
+        let (mut next_code, mut hidden) = self.talker.prefill_embeds_next(&prompt, &ids, &mut talk_smp, !dev_mode)?;
         self.c2w_state.reset(&self.c2w);
         let mut all_codes: Vec<i32> = Vec::new();
         let mut talker_history: Vec<i32> = Vec::new();
@@ -417,25 +512,53 @@ impl TtsServer {
             all_codes.push(code0);
 
             // Predictor: [proj(talker hidden), codec(0, code0)] -> 15 acoustic codebooks.
-            let m_hidden = hidden.clone();
-            let m_h_1024 = self.assets.project(&m_hidden);
-            let c0_1024 = self.assets.codec_emb_1024(0, code0);
-            self.predictor.reset()?;
-            pred_smp.set_window(0, 2048, -1);
-            let (mut code_q, _) = self.predictor.prefill_embeds_next(&[m_h_1024, c0_1024], &[0, 0], &mut pred_smp, false)?;
-            let mut step_embeds: Vec<Vec<f32>> = vec![self.assets.codec_emb(0, code0)];
+            let mut code_q;
+            let mut step_embeds: Vec<Vec<f32>> = Vec::new();
+            if let Some(dev) = self.dev.as_ref() {
+                // Hidden stays in VRAM: normalize and project there, gather codec(0, code0) there, and start the
+                // device talker feedback buffer with tts_pad + codec(0, code0).
+                self.talker.hidden_normed_into(&dev.talker_norm_w, &dev.hidden_norm)?;
+                dev.be_t.gemv(&dev.proj, dev.hidden_norm.addr(), dev.pred_in.addr())?;
+                dev.be_t.bias_add(dev.pred_in.addr(), dev.proj_b.addr(), 1, 1024)?;
+                dev.gather_codec(dev.be_t.as_ref(), 0, code0, &dev.tmp)?;
+                dev.project(dev.be_t.as_ref(), &dev.tmp, dev.pred_in.addr() + 1024 * 4)?;
+                dev.be_t.dtod(&dev.tts_pad, 0, &dev.feedback, 0, 2048 * 4)?;
+                dev.be_t.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
+                dev.be_t.sync()?; // `pred_in` is read on the predictor's stream
+                self.predictor.reset()?;
+                pred_smp.set_window(0, 2048, -1);
+                code_q = self.predictor.prefill_embeds_dev_next(&dev.pred_in, 0, &[0, 0], &mut pred_smp, false)?.0;
+            } else {
+                let m_hidden = hidden.clone();
+                let m_h_1024 = self.assets.project(&m_hidden);
+                let c0_1024 = self.assets.codec_emb_1024(0, code0);
+                self.predictor.reset()?;
+                pred_smp.set_window(0, 2048, -1);
+                code_q = self.predictor.prefill_embeds_next(&[m_h_1024, c0_1024], &[0, 0], &mut pred_smp, false)?.0;
+                step_embeds.push(self.assets.codec_emb(0, code0));
+            }
             let mut acoustic: Vec<i32> = Vec::with_capacity(15);
             for q in 1..16 {
                 let code_qi = code_q as i32;
                 all_codes.push(code_qi);
                 acoustic.push(code_qi);
-                let emb = self.assets.codec_emb(q, code_qi);
-                step_embeds.push(emb);
-                if q < 15 {
-                    let e1024 = self.assets.codec_emb_1024(q, code_qi);
-                    pred_smp.set_window(q * 2048, 2048, -1);
-                    let (next_q, _) = self.predictor.step_embed_next(&e1024, 0, &mut pred_smp, false)?;
-                    code_q = next_q;
+                if let Some(dev) = self.dev.as_ref() {
+                    dev.gather_codec(dev.be_p.as_ref(), q, code_qi, &dev.tmp)?;
+                    dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
+                    if q < 15 {
+                        dev.project(dev.be_p.as_ref(), &dev.tmp, dev.pred_in.addr())?;
+                        pred_smp.set_window(q * 2048, 2048, -1);
+                        code_q = self.predictor.step_embed_dev_next(&dev.pred_in, 0, 0, &mut pred_smp, false)?.0;
+                    }
+                } else {
+                    let emb = self.assets.codec_emb(q, code_qi);
+                    step_embeds.push(emb);
+                    if q < 15 {
+                        let e1024 = self.assets.codec_emb_1024(q, code_qi);
+                        pred_smp.set_window(q * 2048, 2048, -1);
+                        let (next_q, _) = self.predictor.step_embed_next(&e1024, 0, &mut pred_smp, false)?;
+                        code_q = next_q;
+                    }
                 }
             }
             let is_repeated = previous_acoustic.as_ref() == Some(&acoustic);
@@ -464,20 +587,25 @@ impl TtsServer {
             self.decode_windows(&all_codes, &mut decoded_frames, false, &mut out_audio, &mut emit)?;
 
             // Feedback embedding for the talker: sum of 16 codec embeddings + tts_pad.
-            let mut feedback = vec![0f32; 2048];
-            for emb in &step_embeds {
-                for (i, v) in emb.iter().enumerate() {
-                    feedback[i] += *v;
-                }
-            }
-            for (i, v) in self.assets.tts_pad.iter().enumerate() {
-                feedback[i] += *v;
-            }
             let next_allow_eos = step + 1 >= MIN_NEW_TOKENS;
             talk_smp.set_window(0, 2048, if next_allow_eos { EOS } else { -1 });
-            let (next0, h) = self.talker.step_embed_next(&feedback, 0, &mut talk_smp, true)?;
-            next_code = next0;
-            hidden = h;
+            if let Some(dev) = self.dev.as_ref() {
+                dev.be_p.sync()?; // the feedback written on the predictor's stream is read on the talker's
+                next_code = self.talker.step_embed_dev_next(&dev.feedback, 0, 0, &mut talk_smp, false)?.0;
+            } else {
+                let mut feedback = vec![0f32; 2048];
+                for emb in &step_embeds {
+                    for (i, v) in emb.iter().enumerate() {
+                        feedback[i] += *v;
+                    }
+                }
+                for (i, v) in self.assets.tts_pad.iter().enumerate() {
+                    feedback[i] += *v;
+                }
+                let (next0, h) = self.talker.step_embed_next(&feedback, 0, &mut talk_smp, true)?;
+                next_code = next0;
+                hidden = h;
+            }
         }
         self.decode_windows(&all_codes, &mut decoded_frames, true, &mut out_audio, &mut emit)?;
         Ok(out_audio)

@@ -1037,7 +1037,8 @@ impl Gpu {
             "nemo_l2".to_string(), "nemo_scan".to_string(), "nemo_norm".to_string(), "nemo_relu_sqr".to_string(), "minicpm5_moe_route".to_string(), "minicpm5_router_topk".to_string(), "minicpm5_sigmoid_mul".to_string(),
             "qwen3a_ln".to_string(), "qwen3a_conv_bias_pos".to_string(), "qwen3a_gelu_bias".to_string(), "qwen3a_attn".to_string(),
             "qwen3a_mel_im2col".to_string(), "qwen3a_conv_im2col".to_string(), "qwen3a_features".to_string(),
-            "sample_apply_penalty".to_string(), "sample_commit".to_string(), "sample_full".to_string(), "sample_candidates".to_string()]) {
+            "sample_apply_penalty".to_string(), "sample_commit".to_string(), "sample_full".to_string(), "sample_candidates".to_string(),
+            "bias_add".to_string()]) {
             let f = module.load_function(&n).with_context(|| format!("kernel {n}"))?;
             let stat = f.shared_size_bytes().with_context(|| format!("static shared memory of {n}"))?.max(0) as usize;
             let need = dyn_shmem_need(&n);
@@ -2286,6 +2287,13 @@ impl Backend for Gpu {
 
     fn rms_norm(&self, x: u64, x_stride: usize, w: u64, out: u64, out_stride: usize, n: usize, rows: usize, eps: f32) -> anyhow::Result<()> {
         self.rms_norm_q(x, x_stride, w, out, out_stride, n, rows, eps, 0, 0)
+    }
+
+    fn bias_add(&self, y: u64, bias: u64, rows: usize, n: usize) -> anyhow::Result<()> {
+        let total = rows * n;
+        if total == 0 { return Ok(()); }
+        launch!(self, "bias_add", Self::grid(total), y, bias, rows as i32, n as i32);
+        Ok(())
     }
 
     fn rms_norm_q(&self, x: u64, x_stride: usize, w: u64, out: u64, out_stride: usize, n: usize, rows: usize, eps: f32, xq: u64, res: u64) -> anyhow::Result<()> {

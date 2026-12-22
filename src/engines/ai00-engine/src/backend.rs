@@ -78,6 +78,11 @@ impl GpuTensor {
     pub fn new(ty: GgmlType, rows: usize, cols: usize, buf: Buf) -> GpuTensor { GpuTensor { ty, rows, cols, ptr: buf.addr, scale: 1.0, _buf: buf } }
     pub fn with_scale(mut self, scale: f32) -> GpuTensor { self.scale = scale; self }
     pub fn bytes(&self) -> usize { self.ty.row_bytes(self.cols as u64) * self.rows }
+    /// A view starting at row `row` of the same buffer (for `Backend::dequant` of a single row).
+    pub fn row_view(&self, row: usize) -> GpuTensor {
+        let off = row.min(self.rows) * self.ty.row_bytes(self.cols as u64);
+        GpuTensor { ty: self.ty, rows: self.rows.saturating_sub(row), cols: self.cols, ptr: self.ptr + off as u64, scale: self.scale, _buf: self._buf.clone() }
+    }
 }
 
 /// Values copied to and from device memory as raw bytes.
@@ -490,6 +495,10 @@ pub trait Backend: Send {
     fn quant_xq(&self, x: u64, x_stride: usize, n: usize, nt: usize, out: u64) -> anyhow::Result<()>;
     /// `rows` rows: out[r] = rmsnorm(x[r]) * w.
     fn rms_norm(&self, x: u64, x_stride: usize, w: u64, out: u64, out_stride: usize, n: usize, rows: usize, eps: f32) -> anyhow::Result<()>;
+    /// In-place row-wise bias add: `y[r][c] += bias[c]` for `rows` rows of `n` floats.
+    fn bias_add(&self, _y: u64, _bias: u64, _rows: usize, _n: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: bias_add not implemented", self.name())
+    }
     /// `rms_norm` that also writes its output quantized as `quant_xq` does to `xq` (when not 0), and first adds `res`
     /// (rows `x_stride` apart, when not 0) into x in place.
     fn rms_norm_q(&self, x: u64, x_stride: usize, w: u64, out: u64, out_stride: usize, n: usize, rows: usize, eps: f32, xq: u64, res: u64) -> anyhow::Result<()>;

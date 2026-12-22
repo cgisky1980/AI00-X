@@ -50,6 +50,9 @@ pub struct AsrServer {
     enc: Qwen3a,
     sp: Specials,
     ctx: usize,
+    /// Encoder embeddings are written straight into a device prompt buffer and token embeddings come from a device
+    /// copy of `token_embd.weight` (no host round trips during prefill/decode).
+    dev_embeds: bool,
     pub name: String,
 }
 
@@ -71,12 +74,19 @@ impl AsrServer {
             asr_text: find("<asr_text>").or_else(|_| find("<|asr_text|>")).unwrap_or(u32::MAX),
         };
         let ctx = opts.ctx.max(2048);
-        let llm = TextLlm::load(g, opts.gpu, ctx, 2048)?;
+        let mut llm = TextLlm::load(g, opts.gpu, ctx, 2048)?;
         crate::say!("ASR text model loaded (gpu={}, sampling={})", llm.is_gpu(), if llm.sampling_on_gpu() { "gpu" } else { "cpu" });
         let enc = Qwen3a::open(&mmproj_path, opts.gpu)?;
-        crate::say!("ASR audio encoder loaded: {} layers, {} dim, {} heads", enc.n_layer, enc.n_embd, enc.n_head);
+        let dev_embeds = llm.device_embeds_ok() && enc.gpu_device_output() && enc.output_dim() == llm.n_embd();
+        if dev_embeds {
+            llm.preload_token_emb().context("ASR: upload token embeddings")?;
+        }
+        crate::say!(
+            "ASR audio encoder loaded: {} layers, {} dim, {} heads (device_embeds={})",
+            enc.n_layer, enc.n_embd, enc.n_head, dev_embeds
+        );
         let name = text_path.file_stem().and_then(|s| s.to_str()).unwrap_or("qwen3-asr").to_string();
-        Ok(Self { llm, tok, enc, sp, ctx, name })
+        Ok(Self { llm, tok, enc, sp, ctx, dev_embeds, name })
     }
 
     /// Tokenize `s`, turning the ASR special markers into their ids.
@@ -128,18 +138,45 @@ impl AsrServer {
         let t_all = std::time::Instant::now();
         let wins = mel::qwen3a_windows(pcm);
         let t_mel = t_all.elapsed().as_secs_f64();
-        let mut audio_embs: Vec<Vec<f32>> = Vec::new();
-        for w in &wins {
-            audio_embs.extend(self.enc.encode_window(w)?);
-        }
+        let n_audio_total: usize = wins
+            .iter()
+            .map(|w| mel::qwen3a_tokens_for_frames(w.n_frames).min(w.n_frames.div_ceil(100) * 13))
+            .sum();
+        let (ids, audio_start, prompt_dev, tok_dev, audio_embs) = if self.dev_embeds {
+            let (ids, audio_start) = self.prompt_ids(n_audio_total, language)?;
+            let ne = self.llm.n_embd();
+            let prompt = self.llm.alloc_dev(ids.len() * ne * 4)?.context("ASR: device prompt buffer")?;
+            for (i, &id) in ids.iter().enumerate() {
+                if i >= audio_start && i < audio_start + n_audio_total {
+                    continue;
+                }
+                self.llm.token_embed_dev(id, &prompt, i * ne * 4)?;
+            }
+            let mut done = 0usize;
+            for w in &wins {
+                done += self.enc.encode_window_dev(w, &prompt, (audio_start + done) * ne * 4)?;
+            }
+            ensure!(done == n_audio_total, "ASR: encoder produced {done} audio tokens, expected {n_audio_total}");
+            let tok = self.llm.alloc_dev(ne * 4)?.context("ASR: device token buffer")?;
+            (ids, audio_start, Some(prompt), Some(tok), Vec::new())
+        } else {
+            let mut audio_embs: Vec<Vec<f32>> = Vec::new();
+            for w in &wins {
+                audio_embs.extend(self.enc.encode_window(w)?);
+            }
+            let (ids, audio_start) = self.prompt_ids(audio_embs.len(), language)?;
+            (ids, audio_start, None, None, audio_embs)
+        };
         let t_enc = t_all.elapsed().as_secs_f64();
-        let (ids, audio_start) = self.prompt_ids(audio_embs.len(), language)?;
-        let mut embs = Vec::with_capacity(ids.len());
-        for (i, &id) in ids.iter().enumerate() {
-            if i >= audio_start && i < audio_start + audio_embs.len() {
-                embs.push(audio_embs[i - audio_start].clone());
-            } else {
-                embs.push(self.llm.embed_token(id));
+        let mut embs = Vec::new();
+        if prompt_dev.is_none() {
+            embs.reserve(ids.len());
+            for (i, &id) in ids.iter().enumerate() {
+                if i >= audio_start && i < audio_start + audio_embs.len() {
+                    embs.push(audio_embs[i - audio_start].clone());
+                } else {
+                    embs.push(self.llm.embed_token(id));
+                }
             }
         }
         let eos = self.tok.eos_ids();
@@ -155,7 +192,11 @@ impl AsrServer {
             let mut sampler = self.llm.audio_sampler(smp, 0, self.llm.n_vocab(), -1)?;
             self.llm.reset()?;
             let t_pre = std::time::Instant::now();
-            let (mut next, _) = self.llm.prefill_embeds_next(&embs, &ids, &mut sampler, false)?;
+            let mut next = if let Some(prompt) = &prompt_dev {
+                self.llm.prefill_embeds_dev_next(prompt, 0, &ids, &mut sampler, false)?.0
+            } else {
+                self.llm.prefill_embeds_next(&embs, &ids, &mut sampler, false)?.0
+            };
             let pre_s = t_pre.elapsed().as_secs_f64();
             let mut tokens: Vec<u32> = Vec::new();
             let mut last_token = u32::MAX;
@@ -183,9 +224,13 @@ impl AsrServer {
                     loop_detected = true;
                     break;
                 }
-                let emb = self.llm.embed_token(next);
-                let (n2, _) = self.llm.step_embed_next(&emb, next, &mut sampler, false)?;
-                next = n2;
+                next = if let Some(tok) = &tok_dev {
+                    self.llm.token_embed_dev(next, tok, 0)?;
+                    self.llm.step_embed_dev_next(tok, 0, next, &mut sampler, false)?.0
+                } else {
+                    let emb = self.llm.embed_token(next);
+                    self.llm.step_embed_next(&emb, next, &mut sampler, false)?.0
+                };
             }
             crate::say!(
                 "ASR timing: mel={:.0}ms encode={:.0}ms prefill={:.0}ms decode={:.0}ms tokens={}",

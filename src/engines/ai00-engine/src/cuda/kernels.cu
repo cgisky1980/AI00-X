@@ -10066,6 +10066,14 @@ extern "C" __global__ void qwen3a_features(const float* src, float* feat, int ch
     feat[(size_t)p * per + k] = src[(((size_t)lc * p3 + f * t3 + tl) * oc) + o];
 }
 
+// In-place row-wise bias add: y[r][c] += bias[c] over rows x n (audio asset projections and encoder output MLP).
+extern "C" __global__ void bias_add(float* y, const float* bias, int rows, int n) {
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    long long total = (long long)rows * n;
+    if (idx >= total) return;
+    y[idx] += bias[(int)(idx % n)];
+}
+
 // ---- Audio model sampling: logits stay on the device, only the 4-byte token id is read back ----
 
 // Apply repeat/presence/frequency penalties in place to the unique tokens of the last `last_n` entries of `hist`

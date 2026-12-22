@@ -6,7 +6,7 @@
 //! answers HELLO, LOAD, STEP and PREFILL; RESET, SAVE_STATE, RESTORE_STATE and ROLLBACK have no answer. An error is
 //! answered with ERR, in place of the next answer for a message without one, and the connection stays.
 
-use super::{gq_min, prefill::HandOut, GpuModel};
+use super::{gq_min, prefill::{HandOut, PrefillInput}, GpuModel};
 use crate::backend::Backend;
 use crate::model::Model;
 use anyhow::{bail, ensure, Context};
@@ -394,7 +394,7 @@ impl GpuModel<'_> {
         self.rpc_check(pos, toks.len(), rows.len())?;
         self.kv_room(toks.len())?;
         let mut o = HandOut::default();
-        self.prefill_chunk_to(toks, Some((rows, &[])), None, Some(&mut o))?;
+        self.prefill_chunk_to(toks, Some(PrefillInput::Host { emb: rows, pe: &[] }), None, Some(&mut o))?;
         Ok(o.xs)
     }
 }
