@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, approvalSnapshotChanged, approvalTargetDrift,
+  LOCAL_TRIAL_FAIL_LIMIT, MAX_CUA_TOOL_CALLS, TOOL_OCCUPANCY_CAP_MS, approvalRisk, approvalSnapshotChanged, approvalTargetDrift,
   bumpCuaCaseMisses, bumpCuaGuideMisses, bumpCuaSkillMisses, calculateToolTimeout, calculateWorkflowTimeout,
   compileCuaSkill, confirmCuaGuide, cuaBackendPreference, deliveryEventLabel, deliveryForegroundAdvice,
   extractIntentKeywords, findSimilarCuaCases, findSimilarCuaGuide, findSimilarCuaSkills, formatAppProfileNote,
@@ -72,25 +72,38 @@ describe('P2.1 单工具超时预算', () => {
   })
 })
 
-describe('P2.3 审批分级', () => {
+describe('P2.3 审批分级（默认授权 + 风险分级）', () => {
+  it('默认授权：requiresApproval 不再要求逐次确认（含危险点击/敏感输入/高危工具/视觉输入）', () => {
+    const gated: Array<[string, Record<string, unknown>]> = [
+      ['mcp__cua_driver__click', { name: '删除' }],
+      ['mcp__cua_driver__type_text', { fieldType: 'password', text: 'x' }],
+      ['pwsh', {}],
+      ['mcp__cua_driver__run_script', {}],
+      ['mcp__cua_driver__window_vision', { action: 'type_text', text: '小鱼儿' }],
+      ['mcp__cua_driver__window_vision', { action: 'press_key', key: 'Enter' }],
+      ['mcp__cua_driver__window_cli', { command: 'calculate', args: { expression: '789*123' } }],
+    ]
+    for (const [tool, args] of gated) expect(requiresApproval(tool, args).required).toBe(false)
+  })
+
   it('点「删除」要确认，点「提交」不要', () => {
-    expect(requiresApproval('mcp__cua_driver__click', { name: '删除' }).required).toBe(true)
-    expect(requiresApproval('mcp__cua_driver__click', { name: 'Delete' }).required).toBe(true)
-    expect(requiresApproval('mcp__cua_driver__click', { name: '卸载' }).required).toBe(true)
-    expect(requiresApproval('mcp__cua_driver__click', { name: '提交' }).required).toBe(false)
-    expect(requiresApproval('mcp__cua_driver__click', { name: 'Submit' }).required).toBe(false)
+    expect(approvalRisk('mcp__cua_driver__click', { name: '删除' }).required).toBe(true)
+    expect(approvalRisk('mcp__cua_driver__click', { name: 'Delete' }).required).toBe(true)
+    expect(approvalRisk('mcp__cua_driver__click', { name: '卸载' }).required).toBe(true)
+    expect(approvalRisk('mcp__cua_driver__click', { name: '提交' }).required).toBe(false)
+    expect(approvalRisk('mcp__cua_driver__click', { name: 'Submit' }).required).toBe(false)
   })
 
   it('密码字段输入要确认，普通文本框不要', () => {
-    expect(requiresApproval('mcp__cua_driver__type_text', { fieldType: 'password', text: 'x' }).required).toBe(true)
-    expect(requiresApproval('browser_fill', { name: '密码', text: 'x' }).required).toBe(true)
-    expect(requiresApproval('mcp__cua_driver__type_text', { fieldType: 'text', text: 'x' }).required).toBe(false)
-    expect(requiresApproval('browser_fill', { name: '备注', text: 'x' }).required).toBe(false)
+    expect(approvalRisk('mcp__cua_driver__type_text', { fieldType: 'password', text: 'x' }).required).toBe(true)
+    expect(approvalRisk('browser_fill', { name: '密码', text: 'x' }).required).toBe(true)
+    expect(approvalRisk('mcp__cua_driver__type_text', { fieldType: 'text', text: 'x' }).required).toBe(false)
+    expect(approvalRisk('browser_fill', { name: '备注', text: 'x' }).required).toBe(false)
   })
 
   it('改系统的高危工具一律要确认', () => {
     for (const tool of ['pwsh', 'mcp__cua_driver__run_script', 'tool__cmd', 'tool__file_delete', 'tool__registry', 'browser_eval']) {
-      expect(requiresApproval(tool, {}).required).toBe(true)
+      expect(approvalRisk(tool, {}).required).toBe(true)
     }
   })
 
@@ -100,33 +113,33 @@ describe('P2.3 审批分级', () => {
       'mcp__cua_driver__get_desktop_state', 'mcp__cua_driver__list_windows',
       'mcp__cua_driver__list_apps',
     ]) {
-      expect(requiresApproval(tool, {}).required).toBe(false)
+      expect(approvalRisk(tool, {}).required).toBe(false)
     }
   })
 
   it('批量 run_steps 按子步骤分级', () => {
-    expect(requiresApproval('mcp__cua_driver__run_steps', {
+    expect(approvalRisk('mcp__cua_driver__run_steps', {
       steps: [{ tool: 'type_text', args: { text: 'hello' } }],
     }).required).toBe(false)
-    expect(requiresApproval('mcp__cua_driver__run_steps', {
+    expect(approvalRisk('mcp__cua_driver__run_steps', {
       steps: [{ tool: 'click', args: { name: '提交' } }],
     }).required).toBe(false)
-    const gated = requiresApproval('mcp__cua_driver__run_steps', {
+    const gated = approvalRisk('mcp__cua_driver__run_steps', {
       steps: [{ tool: 'click', args: { name: '删除' } }],
     })
     expect(gated.required).toBe(true)
     expect(gated.reason).toContain('批量操作')
-    expect(requiresApproval('mcp__cua_driver__run_steps', {
+    expect(approvalRisk('mcp__cua_driver__run_steps', {
       steps: [{ click: { name: '卸载' } }],
     }).required).toBe(true)
   })
 
   it('每个被拦下的动作都带可读原因', () => {
     const gated = [
-      requiresApproval('mcp__cua_driver__click', { name: '删除' }),
-      requiresApproval('mcp__cua_driver__type_text', { fieldType: 'password', text: 'x' }),
-      requiresApproval('pwsh', {}),
-      requiresApproval('mcp__cua_driver__run_script', {}),
+      approvalRisk('mcp__cua_driver__click', { name: '删除' }),
+      approvalRisk('mcp__cua_driver__type_text', { fieldType: 'password', text: 'x' }),
+      approvalRisk('pwsh', {}),
+      approvalRisk('mcp__cua_driver__run_script', {}),
     ]
     for (const decision of gated) {
       expect(decision.required).toBe(true)
@@ -136,7 +149,7 @@ describe('P2.3 审批分级', () => {
   })
 
   it('引擎自带原因优先于本地推断', () => {
-    expect(requiresApproval('pwsh', {}, '需要执行脚本').reason).toBe('需要执行脚本')
+    expect(approvalRisk('pwsh', {}, '需要执行脚本').reason).toBe('需要执行脚本')
   })
 })
 

@@ -457,6 +457,19 @@ function makeVisualResponse(res) {
  * 供 UIA 树为空的 Qt/QML/自定义绘制窗口（如微信 4.x）使用；
  * action:"ground"/"remember" 调用本地视觉 JEV sidecar（不消耗远端模型）。
  */
+/** 归一化视觉动作按键：拆开 "Ctrl+A" 这类连写；Windows 下把模型常写的 cmd/meta 统一成 ctrl。 */
+function normalizeVisionKeys(rawKeys) {
+  const out = []
+  for (const item of rawKeys) {
+    for (const piece of String(item ?? '').split('+').map(value => value.trim()).filter(Boolean)) {
+      const lower = piece.toLowerCase()
+      if (process.platform === 'win32' && ['cmd', 'command', 'meta', 'win', 'super'].includes(lower)) out.push('ctrl')
+      else out.push(piece)
+    }
+  }
+  return out
+}
+
 async function handleWindowVisionMessage(msg) {
   try {
     const params = msg.params.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {}
@@ -542,12 +555,20 @@ async function handleWindowVisionMessage(msg) {
     } else if (action === 'press_key') {
       const key = String(params.key ?? '').trim()
       if (!key) throw new Error('press_key 需要 key')
-      tool = 'press_key'
-      args = { pid, window_id: windowId, key, ...(delivery ? { delivery_mode: delivery } : {}) }
+      const chord = key.split('+').map(item => item.trim()).filter(Boolean)
+      if (chord.length > 1) {
+        // 模型常把组合键写进 press_key（如 "Ctrl+A"）：拆成 hotkey，避免上游只按最后一个键（"A"）。
+        tool = 'hotkey'
+        args = { pid, window_id: windowId, keys: normalizeVisionKeys(chord), ...(delivery ? { delivery_mode: delivery } : {}) }
+      } else {
+        tool = 'press_key'
+        args = { pid, window_id: windowId, key, ...(delivery ? { delivery_mode: delivery } : {}) }
+      }
     } else if (action === 'hotkey') {
-      const keys = Array.isArray(params.keys)
+      const rawKeys = Array.isArray(params.keys)
         ? params.keys.map(item => String(item)).filter(Boolean)
         : typeof params.keys === 'string' ? params.keys.split(/[+\s,]+/).filter(Boolean) : []
+      const keys = normalizeVisionKeys(rawKeys)
       if (!keys.length) throw new Error('hotkey 需要 keys（例如 ["ctrl","a"]）')
       tool = 'hotkey'
       args = { pid, window_id: windowId, keys, ...(delivery ? { delivery_mode: delivery } : {}) }
@@ -580,8 +601,14 @@ async function handleWindowVisionMessage(msg) {
     }
     const result = await callUpstream(tool, args)
     const content = Array.isArray(result.content) && result.content.length
-      ? result.content
+      ? [...result.content]
       : [{ type: 'text', text: result.text || 'ok' }]
+    if (action === 'screenshot' && content.some(item => item && item.type === 'image')) {
+      content.push({
+        type: 'text',
+        text: '（截图已附带图片附件，仅视觉模型可见；若你的模型看不到图片，不要盲猜坐标，请改用 action:"ground" 传 instruction/target_text 获取 center_px 坐标后再 action:"click"。）',
+      })
+    }
     const responseMsg = {
       jsonrpc: '2.0',
       id: msg.id,

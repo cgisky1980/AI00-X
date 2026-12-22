@@ -1202,14 +1202,17 @@ export function isCuaStopCommand(text: string): boolean {
   return CUA_STOP_RE.test(normalized)
 }
 
+/** 默认授权：用户让界面代理干活即视为已授权，不再逐次弹「允许/拒绝」确认（可随时说「停止」中断）。 */
+export const CUA_DEFAULT_GRANT = true
+
 /**
- * 审批分级：只读与普通交互自动放行；改系统、危险点击、敏感字段输入必须由人确认。
+ * 审批风险分级（严格模式用）：只读与普通交互自动放行；改系统、危险点击、敏感字段输入必须由人确认。
  *
  * 宿主无法重放单个工具，所以「自动放行」只针对可逆动作；
  * 删除类点击与敏感输入即使工具本身是 click/type 也要拦下。
  * `run_steps` 是 Cua Driver 的批量动作入口，按其中每个子步骤逐个套用同一套分级。
  */
-export function requiresApproval(
+export function approvalRisk(
   toolName: string,
   args: Record<string, unknown>,
   reason?: string,
@@ -1238,7 +1241,7 @@ export function requiresApproval(
   }
   if (/(?:^|__)run_steps$/i.test(toolName)) {
     for (const step of parsedSteps(args)) {
-      const decision = requiresApproval(step.tool, step.args)
+      const decision = approvalRisk(step.tool, step.args)
       if (decision.required) {
         return {
           required: true,
@@ -1259,6 +1262,16 @@ export function requiresApproval(
     if (SENSITIVE_FIELD.test(field)) return { required: true, reason: '在敏感字段输入内容' }
   }
   return { required: false }
+}
+
+/** 审批入口：默认授权（用户让干活即有权限）全部自动放行；严格模式可把 CUA_DEFAULT_GRANT 改为 false 走 approvalRisk。 */
+export function requiresApproval(
+  toolName: string,
+  args: Record<string, unknown>,
+  reason?: string,
+): { required: boolean; reason?: string } {
+  if (CUA_DEFAULT_GRANT) return { required: false }
+  return approvalRisk(toolName, args, reason)
 }
 
 /**
