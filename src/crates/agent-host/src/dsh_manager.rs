@@ -1639,17 +1639,17 @@ fn build_workbench_preset_row_from_standard(
                 if node.is_empty() {
                     log::warn!("[DshManager] node not found; island CUA cua-driver proxy disabled");
                 } else {
-                    let env: &[(&str, &str)] = if spec.flavor == WorkbenchFlavor::IslandCuaLocal {
-                        &[("AI00_CUA_LOCAL_ONLY", "1")]
-                    } else {
-                        &[]
-                    };
+                    let mut env: Vec<(String, String)> = Vec::new();
+                    if spec.flavor == WorkbenchFlavor::IslandCuaLocal {
+                        env.push(("AI00_CUA_LOCAL_ONLY".to_string(), "1".to_string()));
+                    }
+                    env.extend(cua_visual_env());
                     plugins.push(mcp_preset_row(
                         "mcp-bridge-cua-driver",
                         "cua_driver",
                         &node,
                         &[proxy, command, "mcp".to_string()],
-                        env,
+                        &env,
                     ));
                 }
             } else {
@@ -1749,7 +1749,7 @@ fn mcp_preset_row(
     server_name: &str,
     command: &str,
     args: &[String],
-    env: &[(&str, &str)],
+    env: &[(String, String)],
 ) -> serde_yaml::Value {
     let mut config = serde_yaml::Mapping::new();
     config.insert("serverName".into(), server_name.into());
@@ -1765,7 +1765,7 @@ fn mcp_preset_row(
     if !env.is_empty() {
         let mut map = serde_yaml::Mapping::new();
         for (key, value) in env {
-            map.insert((*key).into(), (*value).into());
+            map.insert(key.as_str().into(), value.as_str().into());
         }
         config.insert("env".into(), serde_yaml::Value::Mapping(map));
     }
@@ -1862,6 +1862,121 @@ fn cua_proxy_script() -> Option<String> {
     script
         .is_file()
         .then(|| script.to_string_lossy().to_string())
+}
+
+/// 岛内 CUA 本地视觉（`window_vision action:"ground"`）环境变量：
+/// 走桌面 AI 网关 + `llama_server_manager` 加载多模态 GGUF（不再启动 Python sidecar）。
+/// 显式 `CUA_RSI_VL_MODEL` 优先，不覆盖；否则从 `vl_config.json` / 自定义模型目录解析。
+pub fn cua_visual_env() -> Vec<(String, String)> {
+    let port = ai00_x_core::service::config::server_endpoints::LOCAL_EMBEDDED_SERVER_PORT;
+    let mut env = vec![
+        (
+            "CUA_RSI_VL_GATEWAY".to_string(),
+            format!("http://127.0.0.1:{port}/ai00-internal/llm/v1/chat/completions"),
+        ),
+        (
+            "CUA_RSI_VL_GATEWAY_TOKEN".to_string(),
+            ai00_x_core::infrastructure::ai00_s_internal_token(),
+        ),
+    ];
+    let explicit = std::env::var("CUA_RSI_VL_MODEL")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty());
+    if !explicit {
+        if let Some(model_ref) = resolve_vision_gguf_ref() {
+            env.push(("CUA_RSI_VL_MODEL".to_string(), model_ref));
+        }
+    }
+    env
+}
+
+/// 扫描目录内「同目录带 mmproj*.gguf」的多模态 GGUF 模型（非 mmproj 自身）。
+fn scan_vision_models(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 3 || out.len() >= 16 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    let has_mmproj = paths.iter().any(|path| {
+        path.is_file()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    let lower = name.to_ascii_lowercase();
+                    lower.starts_with("mmproj") && lower.ends_with(".gguf")
+                })
+    });
+    for path in &paths {
+        if path.is_dir() {
+            scan_vision_models(path, depth + 1, out);
+        } else if has_mmproj && path.is_file() {
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".gguf") && !lower.starts_with("mmproj") {
+                out.push(path.clone());
+            }
+        }
+    }
+}
+
+/// 解析视觉 grounding 默认模型引用（`gguf-local:<abs path>`）：
+/// 1. `~/.cua/visual/vl_config.json` 的 `model`（用户显式选择）
+/// 2. 桌面端自定义模型目录（`gguf-model-dirs.json`）中同目录带 `mmproj*.gguf` 的 GGUF，
+///    优先 DeskForge Q4_K_M，其次任意 DeskForge，最后按路径排序第一个。
+pub fn resolve_vision_gguf_ref() -> Option<String> {
+    let normalize = |raw: &str| -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let path = trimmed.strip_prefix("gguf-local:").unwrap_or(trimmed);
+        Path::new(path)
+            .is_file()
+            .then(|| format!("gguf-local:{path}"))
+    };
+    if let Some(home) = dirs::home_dir() {
+        let cfg = home.join(".cua").join("visual").join("vl_config.json");
+        if let Ok(text) = std::fs::read_to_string(cfg) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(model) = value.get("model").and_then(|m| m.as_str()) {
+                    if let Some(found) = normalize(model) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(data_dir) = dirs::data_dir() {
+        let file = data_dir.join("Ai00-X").join("gguf-model-dirs.json");
+        if let Ok(text) = std::fs::read_to_string(file) {
+            if let Ok(dirs) = serde_json::from_str::<Vec<String>>(&text) {
+                for dir in dirs {
+                    scan_vision_models(Path::new(&dir), 0, &mut candidates);
+                }
+            }
+        }
+    }
+    candidates.sort();
+    let lower = |path: &PathBuf| path.to_string_lossy().to_ascii_lowercase();
+    let chosen = candidates
+        .iter()
+        .find(|path| {
+            let text = lower(path);
+            text.contains("deskforge") && text.contains("q4_k_m")
+        })
+        .or_else(|| {
+            candidates
+                .iter()
+                .find(|path| lower(path).contains("deskforge"))
+        })
+        .or_else(|| candidates.first())?;
+    Some(format!("gguf-local:{}", chosen.to_string_lossy()))
 }
 
 /// 窗口 CLI 只读确定性直连启动参数：(node 可执行文件, 参数列表, 内置 window-cli 目录)。

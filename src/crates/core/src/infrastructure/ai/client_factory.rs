@@ -36,25 +36,47 @@ pub fn set_ai00s_auth_token(token: String) {
     *guard = token;
 }
 
-/// gguf-local llama-server base URL（如 http://127.0.0.1:PORT/v1）。
+/// gguf-local llama-server base URL 映射（gguf 路径 → `http://127.0.0.1:PORT/v1`）。
 ///
-/// 由桌面端 `ensure_llama_server` 在每次模型引用解析前写入（懒启动 +
-/// 空闲自动退出 → URL 随进程生灭，不能持久化在配置里）。core 不依赖桌面端，
-/// 仅通过此全局槽位取值；未设置时 gguf-local 模型引用解析报错。
-static GGUF_LOCAL_BASE_URL: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+/// 由桌面端 `ensure_llama_server` 在每次模型启动/就绪后写入、进程停止时移除
+/// （懒启动 + 空闲自动退出 → URL 随进程生灭，不能持久化在配置里）。
+/// 按模型路径分槽（对话与视觉可同时常驻各自的 llama-server）；core 不依赖
+/// 桌面端，仅通过此全局映射取值；未设置时 gguf-local 模型引用解析报错。
+static GGUF_LOCAL_BASE_URLS: std::sync::LazyLock<
+    std::sync::RwLock<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(|| std::sync::RwLock::new(std::collections::HashMap::new()));
 
-pub fn set_gguf_local_base_url(url: Option<String>) {
-    let mut guard = GGUF_LOCAL_BASE_URL
-        .write()
-        .unwrap_or_else(|e| e.into_inner());
-    *guard = url;
+/// 归一化模型路径键：Windows 下大小写与斜杠分隔符等价。
+fn gguf_local_model_key(model_path: &str) -> String {
+    let trimmed = model_path.trim();
+    if cfg!(windows) {
+        trimmed.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
 }
 
-pub fn get_gguf_local_base_url() -> Option<String> {
-    GGUF_LOCAL_BASE_URL
+pub fn set_gguf_local_base_url(model_path: &str, url: Option<String>) {
+    let mut guard = GGUF_LOCAL_BASE_URLS
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    let key = gguf_local_model_key(model_path);
+    match url {
+        Some(url) => {
+            guard.insert(key, url);
+        }
+        None => {
+            guard.remove(&key);
+        }
+    }
+}
+
+pub fn get_gguf_local_base_url(model_path: &str) -> Option<String> {
+    GGUF_LOCAL_BASE_URLS
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .clone()
+        .get(&gguf_local_model_key(model_path))
+        .cloned()
 }
 
 pub struct AIClientFactory {
@@ -150,7 +172,7 @@ impl AIClientFactory {
         // base_url 由桌面端在解析模型引用前经 ensure_llama_server 写入。
         let model_config = if let Some(gguf_path) = normalized_model_id.strip_prefix("gguf-local:")
         {
-            let base_url = get_gguf_local_base_url()
+            let base_url = get_gguf_local_base_url(gguf_path)
                 .ok_or_else(|| anyhow!("gguf-local server not started (model not ensured)"))?;
             crate::service::config::providers::get_default_gguf_local_model_config(
                 &normalized_model_id,

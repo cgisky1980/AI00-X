@@ -586,11 +586,14 @@ pub async fn activate(reference: &str) -> Result<String, String> {
 }
 
 async fn activate_gguf(path: &str) -> Result<String, String> {
-    let url = crate::llama_server_manager::ensure_llama_server(path).await?;
-    ai00_x_core::infrastructure::ai::client_factory::set_gguf_local_base_url(Some(url));
-    // 切到 GGUF 本地模型后，RWKV 3B 不再参与聊天；若仍常驻则主动释放显存
+    // ensure_llama_server 负责写入 `gguf路径 -> base URL` 映射（按槽位区分对话/视觉）。
+    crate::llama_server_manager::ensure_llama_server(path).await?;
+    // 切到 GGUF 对话模型后，RWKV 3B 不再参与聊天；若仍常驻则主动释放显存
     //（忙碌时 evict 会返回错误，忽略即可，由 VRAM 协调器后续处理）。
-    if crate::rwkv_llm::is_llm_initialized() {
+    // 视觉模型走独立常驻槽位，不应把 RWKV 语音/对话引擎一并驱逐。
+    if !crate::llama_server_manager::is_vision_model(Path::new(path))
+        && crate::rwkv_llm::is_llm_initialized()
+    {
         let _ = crate::vram_manager::vram_evict_engine("rwkv-llm".to_string()).await;
     }
     Ok(format!("gguf-local:{path}"))

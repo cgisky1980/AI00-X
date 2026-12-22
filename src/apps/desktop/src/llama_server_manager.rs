@@ -198,6 +198,10 @@ fn walk_gguf_files(dir: &Path, depth: usize, out: &mut Vec<ScannedFile>) {
             }
             walk_gguf_files(&path, depth + 1, out);
         } else if name.to_lowercase().ends_with(".gguf") {
+            // mmproj 系多模态投影权重（视觉/音频编码器），不是独立可加载的对话模型
+            if name.to_ascii_lowercase().starts_with("mmproj") {
+                continue;
+            }
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
             let stem = name.trim_end_matches(".gguf").trim_end_matches(".GGUF");
             let shard_prefix = shard_first_of(stem).map(|(p, _)| p);
@@ -245,6 +249,46 @@ fn model_has_mtp_layers(path: &Path) -> bool {
     let arch = r.architecture().unwrap_or("unknown");
     r.meta_u32(&format!("{arch}.nextn_predict_layers"))
         .is_some_and(|n| n > 0)
+}
+
+/// 同目录下的多模态投影权重（`mmproj*.gguf`）。
+///
+/// 多个候选取 F16/BF16（视觉编码精度损耗小），否则按文件名取第一个；
+/// 排除主模型自身。找不到表示纯文本 GGUF。
+pub(crate) fn find_mmproj(gguf_path: &Path) -> Option<PathBuf> {
+    let dir = gguf_path.parent()?;
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && path.as_path() != gguf_path)
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    let lower = name.to_ascii_lowercase();
+                    lower.starts_with("mmproj") && lower.ends_with(".gguf")
+                })
+        })
+        .collect();
+    candidates.sort();
+    candidates
+        .iter()
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    let lower = name.to_ascii_lowercase();
+                    lower.contains("f16") || lower.contains("bf16")
+                })
+        })
+        .or_else(|| candidates.first())
+        .cloned()
+}
+
+/// 是否为多模态视觉模型（同目录带 mmproj 投影权重）。
+pub(crate) fn is_vision_model(gguf_path: &Path) -> bool {
+    find_mmproj(gguf_path).is_some()
 }
 
 fn build_gguf_model_info(
@@ -364,6 +408,9 @@ pub fn gguf_list_custom_dirs() -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 struct LlamaServerManager {
+    /// VRAM manager engine id（对话 / 视觉两个独立槽位分别治理）。
+    engine_id: &'static str,
+    display_name: &'static str,
     child: tokio::sync::Mutex<Option<Child>>,
     /// 当前加载的 GGUF 路径（模型切换判定）。
     model_path: std::sync::Mutex<Option<String>>,
@@ -376,7 +423,11 @@ struct LlamaServerManager {
     server_job: std::sync::Mutex<Option<win32job::Job>>,
 }
 
+/// 对话 GGUF 槽位（纯文本模型）。
 static LLAMA_SERVER: std::sync::OnceLock<&'static LlamaServerManager> = std::sync::OnceLock::new();
+/// 视觉 GGUF 槽位（带 mmproj 的多模态模型）：独立常驻，不被对话模型切换/驱逐。
+static LLAMA_VISION_SERVER: std::sync::OnceLock<&'static LlamaServerManager> =
+    std::sync::OnceLock::new();
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -385,9 +436,15 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn manager() -> &'static LlamaServerManager {
-    LLAMA_SERVER.get_or_init(|| {
+fn init_manager(
+    cell: &'static std::sync::OnceLock<&'static LlamaServerManager>,
+    engine_id: &'static str,
+    display_name: &'static str,
+) -> &'static LlamaServerManager {
+    let m = *cell.get_or_init(|| {
         let m = Box::leak(Box::new(LlamaServerManager {
+            engine_id,
+            display_name,
             child: tokio::sync::Mutex::new(None),
             model_path: std::sync::Mutex::new(None),
             port: AtomicU16::new(0),
@@ -396,23 +453,40 @@ fn manager() -> &'static LlamaServerManager {
             #[cfg(windows)]
             server_job: std::sync::Mutex::new(None),
         }));
-        spawn_idle_monitor();
+        spawn_idle_monitor(m);
         m
-    })
+    });
+    m
+}
+
+fn manager() -> &'static LlamaServerManager {
+    init_manager(&LLAMA_SERVER, "llama-gguf", "GGUF 对话")
+}
+
+fn vision_manager() -> &'static LlamaServerManager {
+    init_manager(&LLAMA_VISION_SERVER, "llama-gguf-vision", "GGUF 视觉")
+}
+
+/// 按模型类型选槽位：同目录带 mmproj 的视觉模型走独立视觉槽位。
+fn manager_for_path(gguf_path: &str) -> &'static LlamaServerManager {
+    if is_vision_model(Path::new(gguf_path)) {
+        vision_manager()
+    } else {
+        manager()
+    }
 }
 
 /// 空闲监视 + MTP 接受率看门狗：每 30s 检查一次。
-/// - 空闲超 keep_alive（`resolve_policy("llama-gguf")`，默认 300s；-1 常驻）→ kill 释放显存；
+/// - 空闲超 keep_alive（`resolve_policy(engine_id)`，默认 300s；-1 常驻）→ kill 释放显存；
 /// - 有推理进行中（/metrics requests_processing > 0）→ 跳过本次检查（防掐断长生成）；
 /// - MTP draft 接受率崩塌（上游 llama.cpp #27151，偶发，重启恢复）→
 ///   增量接受率 < 5% 且 draft 增量 ≥ 200 时自动重启，下次请求懒启动恢复。
-fn spawn_idle_monitor() {
+fn spawn_idle_monitor(m: &'static LlamaServerManager) {
     tokio::spawn(async move {
         let mut last_accepted: Option<u64> = None;
         let mut last_draft: Option<u64> = None;
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
-            let m = manager();
             let running = m.child.lock().await.is_some();
             if !running {
                 last_accepted = None;
@@ -421,7 +495,7 @@ fn spawn_idle_monitor() {
             }
             let last = m.last_used_ms.load(Ordering::SeqCst);
             let idle_secs = now_ms().saturating_sub(last) / 1000;
-            let keep_alive = crate::vram_manager::resolve_policy("llama-gguf", 0).keep_alive_secs;
+            let keep_alive = crate::vram_manager::resolve_policy(m.engine_id, 0).keep_alive_secs;
             let expired = match keep_alive {
                 -1 => false,                       // 常驻
                 0 => last != 0 && idle_secs >= 30, // 用后尽快卸（下一轮询）
@@ -489,19 +563,19 @@ async fn stop_internal(m: &LlamaServerManager) {
     if let Some(mut child) = m.child.lock().await.take() {
         let _ = child.kill().await;
     }
-    if let Ok(mut mp) = m.model_path.lock() {
-        *mp = None;
-    }
+    let old_path = m.model_path.lock().ok().and_then(|mut guard| guard.take());
     m.port.store(0, Ordering::SeqCst);
     #[cfg(windows)]
     if let Ok(mut job) = m.server_job.lock() {
         *job = None; // drop Job 句柄触发 kill-on-close
     }
-    if was_running {
-        // 清空全局 base URL 槽，防止后续请求打到已死端口；
+    if let Some(path) = old_path {
+        // 清空该模型的 base URL 槽，防止后续请求打到已死端口；
         // 下次 gguf-local 请求会重新 ensure 懒启动。
-        ai00_x_core::infrastructure::ai::client_factory::set_gguf_local_base_url(None);
-        crate::vram_manager::notify_state("llama-gguf", "GGUF 对话", false, "stopped");
+        ai00_x_core::infrastructure::ai::client_factory::set_gguf_local_base_url(&path, None);
+    }
+    if was_running {
+        crate::vram_manager::notify_state(m.engine_id, m.display_name, false, "stopped");
     }
 }
 
@@ -597,12 +671,13 @@ fn compute_partial_ngl(
 /// 加载失败（OOM / 就绪超时）且无其他活跃推理时，驱逐 LRU 引擎后重试一次。
 pub async fn ensure_llama_server(gguf_path: &str) -> Result<String, String> {
     register_with_vram_manager();
-    match ensure_once(gguf_path).await {
+    let result = match ensure_once(gguf_path).await {
         Ok(url) => Ok(url),
         Err(first_err) => {
             // 加载失败驱逐重试（llama.cpp server PR #25326 模式）：至多重试一次。
             let cfg_enabled = crate::vram_manager::config_enabled();
-            if cfg_enabled && crate::vram_manager::evict_lru(Some("llama-gguf")).is_some() {
+            let engine_id = manager_for_path(gguf_path).engine_id;
+            if cfg_enabled && crate::vram_manager::evict_lru(Some(engine_id)).is_some() {
                 log::info!(
                     "[LlamaServer] load failed ({first_err}); evicted LRU engine, retrying once"
                 );
@@ -613,11 +688,18 @@ pub async fn ensure_llama_server(gguf_path: &str) -> Result<String, String> {
                 Err(first_err)
             }
         }
+    };
+    if let Ok(url) = &result {
+        ai00_x_core::infrastructure::ai::client_factory::set_gguf_local_base_url(
+            gguf_path,
+            Some(url.clone()),
+        );
     }
+    result
 }
 
 async fn ensure_once(gguf_path: &str) -> Result<String, String> {
-    let m = manager();
+    let m = manager_for_path(gguf_path);
     let _guard = m.ensure_lock.lock().await;
 
     // 相同模型且在跑 → 刷新空闲计时，直接返回
@@ -668,11 +750,18 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
     }
     let file_bytes = crate::local_models::installed_gguf_bytes(Path::new(gguf_path))
         .unwrap_or_else(|| std::fs::metadata(gguf_path).map(|md| md.len()).unwrap_or(0));
+    // 多模态投影权重（mmproj）与主模型一起驻留显存，预算/估算都要计入。
+    let mmproj = find_mmproj(Path::new(gguf_path));
+    let mmproj_bytes = mmproj
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|md| md.len())
+        .unwrap_or(0);
     let kv_estimate = context_resolution
         .as_ref()
         .map(|r| r.kv_bytes)
         .unwrap_or(1024 * 1024 * 1024);
-    let estimate = file_bytes + file_bytes / 7 + kv_estimate;
+    let estimate = file_bytes + mmproj_bytes + file_bytes / 7 + kv_estimate;
     let budget = if cpu_experts {
         Ok(())
     } else {
@@ -727,6 +816,23 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
         // legacy 简化转换会静默丢 reasoning 标签处理；简单模板无副作用。
         // think 内容由 llama-server 提取到 reasoning_content（stream_processor 已支持）
         .arg("--jinja");
+    if let Some(mmproj_path) = &mmproj {
+        // 多模态视觉模型（DeskForge / Qwen3-VL 等）：
+        // 投影权重上 GPU（--mmproj-offload，否则 CPU 视觉编码 ~22s/次）；
+        // 图像 token 档位 64~2048 为 2080 Ti 实测甜点（~0.3~1.4s/次）；
+        // -np 1 单槽位、关闭思考链直出 grounding 动作（pyautogui 坐标）。
+        cmd.arg("--mmproj")
+            .arg(mmproj_path)
+            .arg("--mmproj-offload")
+            .arg("--image-min-tokens")
+            .arg("64")
+            .arg("--image-max-tokens")
+            .arg("2048")
+            .arg("-np")
+            .arg("1")
+            .arg("--reasoning")
+            .arg("off");
+    }
     if cpu_experts {
         cmd.arg("--cpu-moe");
     }
@@ -734,8 +840,8 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
     // n_max=8 + KV q8_0 为 2080 Ti 22GB 实测甜点（23.3 tok/s @ IQ4_XS）；
     // 默认 n_max=3 仅 8.4，n_max=12 接受率崩塌（2.3）。
     // 仅对含 nextn 层的模型启用：b10837 起非 MTP 模型带 draft-mtp
-    // 会加载失败退出（Spark-X2.5 等）。
-    if model_has_mtp_layers(Path::new(gguf_path)) {
+    // 会加载失败退出（Spark-X2.5 等）；视觉模型按 grounding 实测参数不挂 MTP。
+    if mmproj.is_none() && model_has_mtp_layers(Path::new(gguf_path)) {
         cmd.arg("--spec-type")
             .arg("draft-mtp")
             .arg("--spec-draft-n-max")
@@ -818,10 +924,12 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
     }
     m.port.store(port, Ordering::SeqCst);
     m.last_used_ms.store(now_ms(), Ordering::SeqCst);
-    crate::vram_manager::notify_state("llama-gguf", "GGUF 对话", true, "loaded");
+    crate::vram_manager::notify_state(m.engine_id, m.display_name, true, "loaded");
     log::info!(
-        "[LlamaServer] ready: model={} port={} ctx={}",
+        "[LlamaServer] ready: engine={} model={} mmproj={:?} port={} ctx={}",
+        m.engine_id,
         gguf_path,
+        mmproj.as_deref(),
         port,
         context_window
     );
@@ -830,63 +938,64 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
 
 /// 请求前后调用：刷新空闲计时（由 openai provider 对接层调用）。
 pub fn touch_llama_server() {
-    manager().last_used_ms.store(now_ms(), Ordering::SeqCst);
+    let now = now_ms();
+    for cell in [&LLAMA_SERVER, &LLAMA_VISION_SERVER] {
+        if let Some(m) = cell.get() {
+            m.last_used_ms.store(now, Ordering::SeqCst);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // VRAM manager integration
 // ---------------------------------------------------------------------------
 
-/// GGUF llama-server governed-engine adapter (priority 0, default 300s).
-struct LlamaGgufGoverned;
-
-/// 只读访问已初始化的 manager（不触发初始化——那需要 tokio 上下文）。
-fn try_manager() -> Option<&'static LlamaServerManager> {
-    LLAMA_SERVER.get().copied()
+/// GGUF llama-server governed-engine adapter（对话 / 视觉各注册一个实例）。
+struct LlamaGgufGoverned {
+    manager: &'static LlamaServerManager,
+    engine_id: &'static str,
+    display_name: &'static str,
+    priority: i32,
 }
 
 impl crate::vram_manager::ManagedEngine for LlamaGgufGoverned {
     fn id(&self) -> &str {
-        "llama-gguf"
+        self.engine_id
     }
     fn display_name(&self) -> String {
-        "GGUF 对话".to_string()
+        self.display_name.to_string()
     }
     fn priority(&self) -> i32 {
-        0
+        self.priority
     }
     fn is_resident(&self) -> bool {
-        try_manager().is_some_and(|m| m.port.load(Ordering::SeqCst) != 0)
+        self.manager.port.load(Ordering::SeqCst) != 0
     }
     fn is_busy(&self) -> bool {
         // 近似：最近一次 ensure/使用在 BUSY_WINDOW 内视为可能活跃，
         // 防止刚拉起/刚请求即被预算驱逐掐断流式输出。
-        try_manager()
-            .map(|m| {
-                let last = m.last_used_ms.load(Ordering::SeqCst);
-                last != 0 && now_ms().saturating_sub(last) < BUSY_WINDOW_MS
-            })
-            .unwrap_or(false)
+        let last = self.manager.last_used_ms.load(Ordering::SeqCst);
+        last != 0 && now_ms().saturating_sub(last) < BUSY_WINDOW_MS
     }
     fn estimate_vram_bytes(&self) -> Option<u64> {
-        let m = try_manager()?;
-        let path = m.model_path.lock().ok()?.clone()?;
+        let path = self.manager.model_path.lock().ok()?.clone()?;
         let bytes = std::fs::metadata(&path).ok()?.len();
-        Some(bytes + bytes / 7 + 1024 * 1024 * 1024)
+        let mmproj_bytes = find_mmproj(Path::new(&path))
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|md| md.len())
+            .unwrap_or(0);
+        Some(bytes + mmproj_bytes + bytes / 7 + 1024 * 1024 * 1024)
     }
     fn last_used_ms(&self) -> u64 {
-        try_manager()
-            .map(|m| m.last_used_ms.load(Ordering::SeqCst))
-            .unwrap_or(0)
+        self.manager.last_used_ms.load(Ordering::SeqCst)
     }
     fn evict(&self) -> Result<(), String> {
-        let m = try_manager().ok_or("llama-server never started")?;
         // 同步等待确认：临时 current_thread runtime 执行 stop_internal。
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| format!("evict runtime: {e}"))?;
-        rt.block_on(stop_internal(m));
+        rt.block_on(stop_internal(self.manager));
         Ok(())
     }
 }
@@ -895,7 +1004,18 @@ impl crate::vram_manager::ManagedEngine for LlamaGgufGoverned {
 pub fn register_with_vram_manager() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        crate::vram_manager::register_engine(std::sync::Arc::new(LlamaGgufGoverned));
+        crate::vram_manager::register_engine(std::sync::Arc::new(LlamaGgufGoverned {
+            manager: manager(),
+            engine_id: "llama-gguf",
+            display_name: "GGUF 对话",
+            priority: 0,
+        }));
+        crate::vram_manager::register_engine(std::sync::Arc::new(LlamaGgufGoverned {
+            manager: vision_manager(),
+            engine_id: "llama-gguf-vision",
+            display_name: "GGUF 视觉",
+            priority: 1,
+        }));
     });
 }
 
@@ -903,6 +1023,7 @@ pub fn register_with_vram_manager() {
 #[tauri::command]
 pub async fn gguf_local_stop() -> Result<(), String> {
     stop_internal(manager()).await;
+    stop_internal(vision_manager()).await;
     Ok(())
 }
 
@@ -915,9 +1036,7 @@ pub struct LlamaServerStatus {
     pub idle_secs: u64,
 }
 
-#[tauri::command]
-pub async fn gguf_local_status() -> LlamaServerStatus {
-    let m = manager();
+async fn manager_status(m: &LlamaServerManager) -> LlamaServerStatus {
     let running = m.child.lock().await.is_some();
     let model_path = m.model_path.lock().ok().and_then(|g| g.clone());
     let port = m.port.load(Ordering::SeqCst);
@@ -933,6 +1052,19 @@ pub async fn gguf_local_status() -> LlamaServerStatus {
         port,
         idle_secs,
     }
+}
+
+#[tauri::command]
+pub async fn gguf_local_status() -> LlamaServerStatus {
+    let chat = manager_status(manager()).await;
+    if chat.running {
+        return chat;
+    }
+    let vision = manager_status(vision_manager()).await;
+    if vision.running {
+        return vision;
+    }
+    chat
 }
 
 // ---------------------------------------------------------------------------

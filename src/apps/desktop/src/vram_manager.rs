@@ -145,6 +145,9 @@ fn default_policy(engine_id: &str) -> (i32, i64) {
     match engine_id {
         "rwkv-llm" => (0, -1),
         "llama-gguf" => (0, 300),
+        // 视觉 grounding 槽位（mmproj 多模态模型）：独立常驻 10 分钟，
+        // 避免每次 grounding 重新加载 DeskForge/Qwen3-VL。
+        "llama-gguf-vision" => (1, 600),
         "tts" => (1, 180),
         "asr" => (1, 600),
         "acestep" => (2, 600),
