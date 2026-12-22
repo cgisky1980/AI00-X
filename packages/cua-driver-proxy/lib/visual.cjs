@@ -3,10 +3,13 @@
 /**
  * 视觉 sidecar 客户端：把本地视觉定位能力接入 CUA-RSI。
  *
- * 两个后端（CUA_RSI_VISUAL_BACKEND，默认 jev）：
- *   jev  SigLIP2 + 视觉样例记忆 + OCR + 几何融合头（client/scripts/jev/vision_probe/visual_jev_runtime.py）
- *   vl   Qwen3.5-2B/0.8B 或 Qwen3-VL-4B 等 llama.cpp GGUF（llama-server OpenAI 兼容端点，直接输出
- *        0-1000 边界框；client/scripts/jev/vision_probe/visual_vl_runtime.py）
+ * 两个后端（CUA_RSI_VISUAL_BACKEND，默认 vl）：
+ *   vl   DeskForge-Qwen3.5-4B Q4_K_M（默认配置，桌面 GUI grounding，输出 pyautogui 0~1 坐标）
+ *        等 llama.cpp GGUF（llama-server OpenAI 兼容端点；client/scripts/jev/vision_probe/visual_vl_runtime.py）
+ *        模型/启动参数在 ~/.cua/visual/vl_config.json 中配置（可用 CUA_RSI_VL_CONFIG 覆盖），
+ *        也可用环境变量覆盖（见下）
+ *   jev  SigLIP2 + 视觉样例记忆 + OCR + 几何融合头（client/scripts/jev/vision_probe/visual_jev_runtime.py；
+ *        CUA_RSI_VISUAL_BACKEND=jev 时启用）
  *
  * 入口命令解析优先级：
  *   1. CUA_RSI_VISUAL_CMD（完整命令字符串，支持引号；例如 "uv run ... python visual_jev_runtime.py --serve"）
@@ -16,9 +19,12 @@
  * 环境变量透传给 Python 运行时：
  *   jev: CUA_RSI_VISUAL_VISION_DIR / CUA_RSI_VISUAL_CHECKPOINT / CUA_RSI_VISUAL_MEMORY /
  *        CUA_RSI_VISUAL_DEVICE / CUA_RSI_VISUAL_THRESHOLD
- *   vl:  CUA_RSI_VL_URL（默认 http://127.0.0.1:18080）/ CUA_RSI_VL_LLAMA_SERVER / CUA_RSI_VL_MODEL /
- *        CUA_RSI_VL_MMPROJ / CUA_RSI_VL_PORT / CUA_RSI_VL_NGL / CUA_RSI_VL_CTX /
- *        CUA_RSI_VL_IMAGE_MIN_TOKENS / CUA_RSI_VL_CONFIDENCE / CUA_RSI_VISUAL_THRESHOLD
+ *   vl:  CUA_RSI_VL_CONFIG（默认 ~/.cua/visual/vl_config.json）/ CUA_RSI_VL_URL /
+ *        CUA_RSI_VL_LLAMA_SERVER / CUA_RSI_VL_MODEL / CUA_RSI_VL_MMPROJ / CUA_RSI_VL_PROFILE /
+ *        CUA_RSI_VL_SYSTEM_PROMPT / CUA_RSI_VL_PORT / CUA_RSI_VL_NGL / CUA_RSI_VL_CTX / CUA_RSI_VL_NP /
+ *        CUA_RSI_VL_JINJA / CUA_RSI_VL_REASONING / CUA_RSI_VL_IMAGE_MIN_TOKENS /
+ *        CUA_RSI_VL_IMAGE_MAX_TOKENS / CUA_RSI_VL_MMPROJ_OFFLOAD / CUA_RSI_VL_CONFIDENCE /
+ *        CUA_RSI_VISUAL_THRESHOLD
  */
 const fs = require('node:fs')
 const os = require('node:os')
@@ -29,9 +35,9 @@ const PKG_ROOT = path.resolve(__dirname, '..')
 
 const VISUAL_ACTION_DESCRIPTION = [
   'Vision fallback for a window whose UIA tree is empty/unusable (Qt/QML/custom-rendered windows such as Weixin 4.x; window_cli inspect shows elements=0 or only empty Panes).',
-  'Call with { pid, window_id, action, ... }. Always start with action:"screenshot" (for image-capable models) or action:"ground" (local visual JEV) and use screenshot pixel coordinates for click x/y; re-screenshot/re-ground after actions and verify each step.',
+  'Call with { pid, window_id, action, ... }. Always start with action:"screenshot" (for image-capable models) or action:"ground" (local visual grounding) and use screenshot pixel coordinates for click x/y; re-screenshot/re-ground after actions and verify each step.',
   'Actions: screenshot {}; focus {}; click {x,y, delivery_mode?}; double_click {x,y}; right_click {x,y}; type_text {text, delivery_mode?}; press_key {key}; hotkey {keys:["ctrl","c"]}; scroll {direction, amount?, x?, y?}; drag {from_x,from_y,to_x,to_y}; wait {ms};',
-  'ground {instruction, target_text?, candidates?, threshold?, max_candidates?} — LOCAL visual grounding (no remote model), backend selected by CUA_RSI_VISUAL_BACKEND: (default jev) memory+OCR+SigLIP fusion ranks candidate controls (or OCR text boxes filtered+line-merged if candidates omitted; candidates > max_candidates default 8 are narrowed by target-text relevance) and returns selected bbox/center_px/bbox_px/confidence/needs_teacher; (vl) Qwen3.5-2B/0.8B Q8 via llama.cpp directly outputs a 0-1000 bbox from the full screenshot (snapped to candidates if provided). Use when UIA lacks the target; for jev, if needs_teacher is true, take over (vision model clicks, or ask user) and then teach via remember.',
+  'ground {instruction, target_text?, candidates?, threshold?, max_candidates?} — LOCAL visual grounding (no remote model), backend selected by CUA_RSI_VISUAL_BACKEND: (default vl) DeskForge-Qwen3.5-4B Q4_K_M via llama.cpp reads the full screenshot and outputs a pyautogui click (0~1 coordinates converted to bbox/center_px/bbox_px; optional candidates are snapped); (jev) memory+OCR+SigLIP fusion ranks candidate controls (OCR text boxes filtered+line-merged if candidates omitted; candidates > max_candidates default 8 narrowed by target-text relevance) with confidence/needs_teacher. Use when UIA lacks the target; for jev, if needs_teacher is true, take over (vision model clicks, or ask user) and then teach via remember.',
   'remember {target_text, instruction?, bbox? (normalized x0,y0,x1,y1) | box_px? | x,y[,width,height], source?} — store a verified target crop as a visual exemplar for target_text so the local visual JEV recognizes it next time (no script saved, no retrain).',
   'Background delivery is the default; if the driver returns background_unavailable or a verified no-op, retry the same action once with delivery_mode:"foreground". Mutating actions auto-raise the target window first to avoid clicks landing on an overlapping window. Never save a vision flow as a window_cli script.',
 ].join('\n')
@@ -107,7 +113,7 @@ function findOnPath(command, env) {
 }
 
 function visualBackend(env = process.env) {
-  return String(env.CUA_RSI_VISUAL_BACKEND || 'jev').trim().toLowerCase() === 'vl' ? 'vl' : 'jev'
+  return String(env.CUA_RSI_VISUAL_BACKEND || 'vl').trim().toLowerCase() === 'jev' ? 'jev' : 'vl'
 }
 
 function resolveVisualCommand(env = process.env) {
@@ -161,8 +167,10 @@ function envKey(env) {
     'CUA_RSI_VISUAL_BACKEND', 'CUA_RSI_VISUAL_CMD', 'CUA_RSI_VISUAL_PYTHON', 'CUA_RSI_VISUAL_SCRIPT',
     'CUA_RSI_VISUAL_VL_SCRIPT', 'CUA_RSI_VISUAL_VISION_DIR', 'CUA_RSI_VISUAL_CHECKPOINT',
     'CUA_RSI_VISUAL_MEMORY', 'CUA_RSI_VISUAL_DEVICE', 'CUA_RSI_VISUAL_THRESHOLD',
-    'CUA_RSI_VL_URL', 'CUA_RSI_VL_LLAMA_SERVER', 'CUA_RSI_VL_MODEL', 'CUA_RSI_VL_MMPROJ',
-    'CUA_RSI_VL_PORT', 'CUA_RSI_VL_NGL', 'CUA_RSI_VL_CTX', 'CUA_RSI_VL_IMAGE_MIN_TOKENS',
+    'CUA_RSI_VL_CONFIG', 'CUA_RSI_VL_URL', 'CUA_RSI_VL_LLAMA_SERVER', 'CUA_RSI_VL_MODEL',
+    'CUA_RSI_VL_MMPROJ', 'CUA_RSI_VL_PROFILE', 'CUA_RSI_VL_SYSTEM_PROMPT', 'CUA_RSI_VL_PORT',
+    'CUA_RSI_VL_NGL', 'CUA_RSI_VL_CTX', 'CUA_RSI_VL_NP', 'CUA_RSI_VL_JINJA', 'CUA_RSI_VL_REASONING',
+    'CUA_RSI_VL_IMAGE_MIN_TOKENS', 'CUA_RSI_VL_IMAGE_MAX_TOKENS', 'CUA_RSI_VL_MMPROJ_OFFLOAD',
     'CUA_RSI_VL_CONFIDENCE', 'CUA_RSI_VL_TIMEOUT',
   ].map(key => `${key}=${env[key] || ''}`).join('|')
 }
