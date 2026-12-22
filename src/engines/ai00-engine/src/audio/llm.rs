@@ -398,6 +398,40 @@ impl TextLlm {
         }
     }
 
+    /// Queue the two-row device-embedding forward (positions pos, pos+1) without sampling; the sliced head writes
+    /// row 1's logits at float offset `slice_len`.
+    pub fn forward_dev2(&mut self, emb: &Buf, off: usize) -> Result<()> {
+        match &mut self.mode {
+            Mode::Cpu(_) => anyhow::bail!("forward_dev2 on CPU model"),
+            Mode::Gpu(g) => g.step_embed_dev2_run(emb, off),
+        }
+    }
+
+    /// Queue one embedding-input forward step from device memory without sampling (async chain).
+    pub fn forward_dev_step(&mut self, emb: &Buf, off: usize, id: u32) -> Result<()> {
+        match &mut self.mode {
+            Mode::Cpu(_) => anyhow::bail!("forward_dev_step on CPU model"),
+            Mode::Gpu(g) => {
+                let p = g.slot_position(0) as i32;
+                g.step_embed_dev_run(emb, off, [p, p, p, 0], id)
+            }
+        }
+    }
+
+    /// Queue a device sample from the current logits window into `out` at byte offset `out_off`; no host wait.
+    pub fn sample_dev_into(&mut self, sampler: &mut AudioSampler, base: usize, n: usize, extra: i32, out: &Buf, out_off: usize) -> Result<()> {
+        anyhow::ensure!(out_off + 4 <= out.len(), "sample_dev_into: destination too small");
+        let addr = out.addr() + out_off as u64;
+        let (base, n, extra) = (base, n, extra);
+        match &mut self.mode {
+            Mode::Cpu(_) => anyhow::bail!("sample_dev_into on CPU model"),
+            Mode::Gpu(g) => match &mut sampler.kind {
+                SamplerKind::Gpu { dev, cfg } => g.launch_sample_at(dev, cfg, base, n, extra, addr),
+                SamplerKind::Cpu(_) => anyhow::bail!("sample_dev_into needs a GPU sampler"),
+            },
+        }
+    }
+
     /// One embedding-input step from a device embedding row (`emb` at byte offset `off`), then sample the next token.
     pub fn step_embed_dev_next(&mut self, emb: &Buf, off: usize, id: u32, sampler: &mut AudioSampler, want_hidden: bool) -> Result<(u32, Vec<f32>)> {
         let (base, n, extra) = (sampler.base, sampler.n, sampler.extra);

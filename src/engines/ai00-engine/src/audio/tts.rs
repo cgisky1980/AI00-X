@@ -303,6 +303,8 @@ struct TtsDev {
     tmp: Buf,
     feedback: Buf,
     pred_in: Buf,
+    /// Device token ids of the predictor's 15 codebooks, written by the GPU sampling chain without host waits.
+    pred_codes: Buf,
 }
 
 impl TtsDev {
@@ -345,10 +347,18 @@ impl TtsDev {
         let tmp = be_t.alloc(2048 * 4)?;
         let feedback = be_t.alloc(2048 * 4)?;
         let pred_in = be_t.alloc(2 * 1024 * 4)?;
+        let pred_codes = be_t.alloc(16 * 4)?;
         be_t.sync()?;
         let codec_mib = (3072 + 15 * 2048) * 2048 * 4 / (1 << 20);
         crate::say!("TTS device assets uploaded: codec={codec_mib} MiB, proj={} MiB", 1024 * 2048 * 4 / (1 << 20));
-        Ok(Some(Self { be_t, be_p, proj, proj_b, codec, tts_pad, talker_norm_w, hidden_norm, tmp, feedback, pred_in }))
+        Ok(Some(Self { be_t, be_p, proj, proj_b, codec, tts_pad, talker_norm_w, hidden_norm, tmp, feedback, pred_in, pred_codes }))
+    }
+
+    /// Gather codec row for codebook `q` using a token id stored in device buffer `codes` at byte offset `code_off`
+    /// (out-of-range codes give zeros, like `Assets::codec_emb`); no host round trip.
+    fn gather_codec_codeid(&self, be: &dyn Backend, q: usize, codes: &Buf, code_off: usize, dst: &Buf) -> Result<()> {
+        let table = &self.codec[q];
+        be.gather_row_by_code(table.ptr, table.rows, codes.addr() + code_off as u64, dst.addr(), table.cols)
     }
 
     /// Gather codec row `code` of codebook `q` into `dst[..2048]` (zeros when out of range, like `Assets::codec_emb`).
@@ -567,9 +577,11 @@ impl TtsServer {
 
             // Predictor: [proj(talker hidden), codec(0, code0)] -> 15 acoustic codebooks.
             let t_pred = std::time::Instant::now();
-            let mut code_q;
             let mut step_embeds: Vec<Vec<f32>> = Vec::new();
-            if let Some(dev) = self.dev.as_ref() {
+            let mut acoustic: Vec<i32> = Vec::with_capacity(15);
+            let chain = self.dev.is_some() && self.predictor.head_sliced() && batch_pred;
+            if chain {
+                let dev = self.dev.as_ref().unwrap();
                 // Hidden stays in VRAM: normalize and project there, gather codec(0, code0) there, and start the
                 // device talker feedback buffer with tts_pad + codec(0, code0).
                 self.talker.hidden_normed_into(&dev.talker_norm_w, &dev.hidden_norm)?;
@@ -581,56 +593,82 @@ impl TtsServer {
                 dev.be_t.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
                 dev.be_t.sync()?; // `pred_in` is read on the predictor's stream
                 self.predictor.reset()?;
-                if self.predictor.head_sliced() {
-                    self.predictor.set_head_slice(0)?;
-                }
-                // Both prefill rows run in one decode forward (each weight read once) when the head is sliced: row 1's
-                // logits start at float offset 2048, so sample with window base 2048 for this one call.
-                code_q = if batch_pred && self.predictor.head_sliced() {
-                    pred_smp.set_window(2048, 2048, -1);
-                    let q0 = self.predictor.step_embed_dev2_next(&dev.pred_in, 0, &mut pred_smp, false)?.0;
-                    pred_smp.set_window(0, 2048, -1);
-                    q0
-                } else {
-                    pred_smp.set_window(0, 2048, -1);
-                    self.predictor.prefill_embeds_dev_next(&dev.pred_in, 0, &[0, 0], &mut pred_smp, false)?.0
-                };
-            } else {
-                let m_hidden = hidden.clone();
-                let m_h_1024 = self.assets.project(&m_hidden);
-                let c0_1024 = self.assets.codec_emb_1024(0, code0);
-                self.predictor.reset()?;
+                self.predictor.set_head_slice(0)?;
+                // Whole codebook chain queued on the predictor stream: the 2-row prefill samples row 1 into
+                // pred_codes[0], then each step gathers codec row by the device code id, projects, runs one forward
+                // and samples into pred_codes[q-1]. No host wait or host embedding/hidden copy between steps.
+                pred_smp.set_window(2048, 2048, -1);
+                self.predictor.forward_dev2(&dev.pred_in, 0)?;
+                self.predictor.sample_dev_into(&mut pred_smp, 2048, 2048, -1, &dev.pred_codes, 0)?;
                 pred_smp.set_window(0, 2048, -1);
-                code_q = self.predictor.prefill_embeds_next(&[m_h_1024, c0_1024], &[0, 0], &mut pred_smp, false)?.0;
-                step_embeds.push(self.assets.codec_emb(0, code0));
-            }
-            let mut acoustic: Vec<i32> = Vec::with_capacity(15);
-            for q in 1..16 {
-                let code_qi = code_q as i32;
-                all_codes.push(code_qi);
-                acoustic.push(code_qi);
-                if let Some(dev) = self.dev.as_ref() {
-                    dev.gather_codec(dev.be_p.as_ref(), q, code_qi, &dev.tmp)?;
+                for q in 1..15 {
+                    dev.gather_codec_codeid(dev.be_p.as_ref(), q, &dev.pred_codes, (q - 1) * 4, &dev.tmp)?;
                     dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
-                    if q < 15 {
-                        dev.project(dev.be_p.as_ref(), &dev.tmp, dev.pred_in.addr())?;
-                        if self.predictor.head_sliced() {
-                            // The sliced head writes this codebook's logits at offset 0.
-                            self.predictor.set_head_slice(q * 2048)?;
-                            pred_smp.set_window(0, 2048, -1);
-                        } else {
-                            pred_smp.set_window(q * 2048, 2048, -1);
-                        }
-                        code_q = self.predictor.step_embed_dev_next(&dev.pred_in, 0, 0, &mut pred_smp, false)?.0;
+                    dev.project(dev.be_p.as_ref(), &dev.tmp, dev.pred_in.addr())?;
+                    self.predictor.set_head_slice(q * 2048)?;
+                    self.predictor.forward_dev_step(&dev.pred_in, 0, 0)?;
+                    self.predictor.sample_dev_into(&mut pred_smp, 0, 2048, -1, &dev.pred_codes, q * 4)?;
+                }
+                dev.gather_codec_codeid(dev.be_p.as_ref(), 15, &dev.pred_codes, 14 * 4, &dev.tmp)?;
+                dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
+                dev.be_p.sync()?;
+                let codes: Vec<i32> = dev.be_p.get::<i32>(&dev.pred_codes, 0, 15)?;
+                for &c in &codes {
+                    all_codes.push(c);
+                    acoustic.push(c);
+                }
+            } else {
+                let mut code_q;
+                if let Some(dev) = self.dev.as_ref() {
+                    self.talker.hidden_normed_into(&dev.talker_norm_w, &dev.hidden_norm)?;
+                    dev.be_t.gemv(&dev.proj, dev.hidden_norm.addr(), dev.pred_in.addr())?;
+                    dev.be_t.bias_add(dev.pred_in.addr(), dev.proj_b.addr(), 1, 1024)?;
+                    dev.gather_codec(dev.be_t.as_ref(), 0, code0, &dev.tmp)?;
+                    dev.project(dev.be_t.as_ref(), &dev.tmp, dev.pred_in.addr() + 1024 * 4)?;
+                    dev.be_t.dtod(&dev.tts_pad, 0, &dev.feedback, 0, 2048 * 4)?;
+                    dev.be_t.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
+                    dev.be_t.sync()?;
+                    self.predictor.reset()?;
+                    if self.predictor.head_sliced() {
+                        self.predictor.set_head_slice(0)?;
                     }
+                    pred_smp.set_window(0, 2048, -1);
+                    code_q = self.predictor.prefill_embeds_dev_next(&dev.pred_in, 0, &[0, 0], &mut pred_smp, false)?.0;
                 } else {
-                    let emb = self.assets.codec_emb(q, code_qi);
-                    step_embeds.push(emb);
-                    if q < 15 {
-                        let e1024 = self.assets.codec_emb_1024(q, code_qi);
-                        pred_smp.set_window(q * 2048, 2048, -1);
-                        let (next_q, _) = self.predictor.step_embed_next(&e1024, 0, &mut pred_smp, false)?;
-                        code_q = next_q;
+                    let m_hidden = hidden.clone();
+                    let m_h_1024 = self.assets.project(&m_hidden);
+                    let c0_1024 = self.assets.codec_emb_1024(0, code0);
+                    self.predictor.reset()?;
+                    pred_smp.set_window(0, 2048, -1);
+                    code_q = self.predictor.prefill_embeds_next(&[m_h_1024, c0_1024], &[0, 0], &mut pred_smp, false)?.0;
+                    step_embeds.push(self.assets.codec_emb(0, code0));
+                }
+                for q in 1..16 {
+                    let code_qi = code_q as i32;
+                    all_codes.push(code_qi);
+                    acoustic.push(code_qi);
+                    if let Some(dev) = self.dev.as_ref() {
+                        dev.gather_codec(dev.be_p.as_ref(), q, code_qi, &dev.tmp)?;
+                        dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
+                        if q < 15 {
+                            dev.project(dev.be_p.as_ref(), &dev.tmp, dev.pred_in.addr())?;
+                            if self.predictor.head_sliced() {
+                                self.predictor.set_head_slice(q * 2048)?;
+                                pred_smp.set_window(0, 2048, -1);
+                            } else {
+                                pred_smp.set_window(q * 2048, 2048, -1);
+                            }
+                            code_q = self.predictor.step_embed_dev_next(&dev.pred_in, 0, 0, &mut pred_smp, false)?.0;
+                        }
+                    } else {
+                        let emb = self.assets.codec_emb(q, code_qi);
+                        step_embeds.push(emb);
+                        if q < 15 {
+                            let e1024 = self.assets.codec_emb_1024(q, code_qi);
+                            pred_smp.set_window(q * 2048, 2048, -1);
+                            let (next_q, _) = self.predictor.step_embed_next(&e1024, 0, &mut pred_smp, false)?;
+                            code_q = next_q;
+                        }
                     }
                 }
             }

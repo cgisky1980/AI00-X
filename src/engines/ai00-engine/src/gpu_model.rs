@@ -3994,6 +3994,9 @@ impl<'a> GpuModel<'a> {
         }
         if let Some(hids) = head_slice {
             let n = hids.len() / 4;
+            if let Some(baseb) = self.bufs.get("head_base") {
+                g.fill_range_ids(hids.addr(), baseb.addr(), n)?;
+            }
             g.gemv_rows_n(out_w, p("h"), ne, p("hq"), hids.addr(), n, self.logits.addr(), nt)
         } else if out_gemm {
             g.gemm_dense(out_w, nt, p("h"), ne, self.logits.addr(), c.n_vocab, 0)
@@ -4261,19 +4264,20 @@ impl<'a> GpuModel<'a> {
     pub fn enable_head_slice(&mut self, n: usize) -> anyhow::Result<()> {
         anyhow::ensure!(self.next.is_none() && self.output.is_some(), "head slice needs a single-part model with a head");
         let b = self.gpu.alloc(n * 4)?;
+        let baseb = self.gpu.alloc(4)?;
         self.bufs.insert("head_ids", b);
+        self.bufs.insert("head_base", baseb);
         Ok(())
     }
 
     /// Whether the output head is restricted to a row slice.
     pub fn has_head_slice(&self) -> bool { self.bufs.contains_key("head_ids") }
 
-    /// Fill the head-slice row ids with `base .. base + n` (the buffer's length is the slice size).
+    /// Set the head-slice row base (`ids[i] = base + i` is filled on the device from a 4-byte scalar, so only the
+    /// base crosses the bus; the fixed device buffers are what a captured graph uses).
     pub fn set_head_ids(&self, base: usize) -> anyhow::Result<()> {
-        let Some(b) = self.bufs.get("head_ids") else { return Ok(()); };
-        let n = b.len() / 4;
-        let ids: Vec<i32> = (0..n).map(|i| (base + i) as i32).collect();
-        self.gpu.put(&ids, b, 0)?;
+        let Some(b) = self.bufs.get("head_base") else { return Ok(()); };
+        self.gpu.put(&[base as i32], b, 0)?;
         Ok(())
     }
 
@@ -4287,9 +4291,10 @@ impl<'a> GpuModel<'a> {
         Ok(GpuSampler { hist, rng: rng_buf, out, len: 0 })
     }
 
-    /// Sample the next audio token on the device from this forward's logits window (`logits[base..base+n]` plus
-    /// optional `extra` token id). The penalty history and RNG stay on the device; only the token id comes back.
-    pub fn sample_gpu(&self, smp: &mut GpuSampler, cfg: &SampleCfg, base: usize, n: usize, extra: i32) -> anyhow::Result<u32> {
+    /// Queue a device sample from this forward's logits window (`logits[base..base+n]` plus optional `extra` token id)
+    /// and write the chosen token id to device memory at `out_addr`, without waiting for the GPU. The token is also
+    /// appended to the device penalty history when the sampler tracks one.
+    pub fn launch_sample_at(&self, smp: &mut GpuSampler, cfg: &SampleCfg, base: usize, n: usize, extra: i32, out_addr: u64) -> anyhow::Result<()> {
         let nvoc = self.m.cfg.n_vocab;
         let track = cfg.tracks_hist();
         let slot = if track { smp.len } else { 0 };
@@ -4310,7 +4315,7 @@ impl<'a> GpuModel<'a> {
             top_p: cfg.top_p,
             min_p: cfg.min_p,
             rng: smp.rng.addr(),
-            out: smp.out.addr(),
+            out: out_addr,
             track,
         };
         let g = self.gpu.as_ref();
@@ -4328,9 +4333,16 @@ impl<'a> GpuModel<'a> {
             }
         };
         ensure!(ok, "GPU sampling kernels are not available on backend {}", g.name());
-        let id = g.get::<i32>(&smp.out, 0, 1)?[0];
-        ensure!(id >= 0, "sampling produced no valid token (non-finite logits?)");
         if track { smp.len += 1; }
+        Ok(())
+    }
+
+    /// Sample the next audio token on the device from this forward's logits window (`logits[base..base+n]` plus
+    /// optional `extra` token id). The penalty history and RNG stay on the device; only the token id comes back.
+    pub fn sample_gpu(&self, smp: &mut GpuSampler, cfg: &SampleCfg, base: usize, n: usize, extra: i32) -> anyhow::Result<u32> {
+        self.launch_sample_at(smp, cfg, base, n, extra, smp.out.addr())?;
+        let id = self.gpu.get::<i32>(&smp.out, 0, 1)?[0];
+        ensure!(id >= 0, "sampling produced no valid token (non-finite logits?)");
         Ok(id as u32)
     }
 

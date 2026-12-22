@@ -10066,6 +10066,21 @@ extern "C" __global__ void qwen3a_features(const float* src, float* feat, int ch
     feat[(size_t)p * per + k] = src[(((size_t)lc * p3 + f * t3 + tl) * oc) + o];
 }
 
+// ids[i] = base[0] + i for i < n (head row slice list; only the 4-byte base crosses the bus per step).
+extern "C" __global__ void fill_range_ids(int* ids, const int* base, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) ids[i] = base[0] + i;
+}
+
+// Copy row `code[0]` of an F32 table `[rows][cols]` into `dst` (zeros when out of range), like Assets::codec_emb.
+// The row index stays in device memory, so an autoregressive audio step needs no host round trip.
+extern "C" __global__ void tts_row_by_code(const float* table, int rows, const int* code, float* dst, int cols) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= cols) return;
+    int c = code[0];
+    dst[i] = (c >= 0 && c < rows) ? table[(size_t)c * cols + i] : 0.0f;
+}
+
 // In-place row-wise bias add: y[r][c] += bias[c] over rows x n (audio asset projections and encoder output MLP).
 extern "C" __global__ void bias_add(float* y, const float* bias, int rows, int n) {
     long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;

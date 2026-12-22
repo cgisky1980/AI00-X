@@ -499,6 +499,14 @@ pub trait Backend: Send {
     fn bias_add(&self, _y: u64, _bias: u64, _rows: usize, _n: usize) -> anyhow::Result<()> {
         anyhow::bail!("{}: bias_add not implemented", self.name())
     }
+    /// `ids[i] = base[0] + i` for `i < n` (head row slices from a 4-byte device base).
+    fn fill_range_ids(&self, _ids: u64, _base: u64, _n: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: fill_range_ids not implemented", self.name())
+    }
+    /// Copy row `code[0]` (device i32) of an F32 table `[rows][cols]` into `dst`; zeros when out of range.
+    fn gather_row_by_code(&self, _table: u64, _rows: usize, _code: u64, _dst: u64, _cols: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: gather_row_by_code not implemented", self.name())
+    }
     /// `rms_norm` that also writes its output quantized as `quant_xq` does to `xq` (when not 0), and first adds `res`
     /// (rows `x_stride` apart, when not 0) into x in place.
     fn rms_norm_q(&self, x: u64, x_stride: usize, w: u64, out: u64, out_stride: usize, n: usize, rows: usize, eps: f32, xq: u64, res: u64) -> anyhow::Result<()>;
