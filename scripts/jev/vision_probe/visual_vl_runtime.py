@@ -2,8 +2,10 @@
 
 与 visual_jev_runtime.py 使用相同的 JSON-lines 协议（stdin 一行 JSON，stdout 一行 JSON），
 后端为 llama.cpp 的 OpenAI 兼容 llama-server（/v1/chat/completions），已验证模型：
-  Qwen3.5-2B / 0.8B Q8 GGUF + F16 mmproj（需 enable_thinking=false）
+  Qwen3.5-2B / 0.8B / 4B Q8 GGUF + F16 mmproj（需 enable_thinking=false）
   Qwen3-VL-4B-Instruct Q4_K_M + Q8 mmproj（本地 E:\\models\\flux3-klein\\text_encoders）
+  Qwen4-35B-A3B UD-Q3_K_XL 分片 + mmproj（E:\\models\\qwen4-35b-a3b-gguf；engram PLE 10.7GB 张量
+  默认 lazy mmap 逐 token 读盘极慢，启动需 --load-mode none --lazy-mode off 常驻内存）
 模型输出 0-1000 归一化 bbox（或点），运行时折算像素坐标；带 candidates 时吸附到覆盖预测中心的候选。
 
 行为：
@@ -164,7 +166,8 @@ class VisualVlRuntime:
     @staticmethod
     def _parse_box_or_point(resp: str) -> tuple[list[float] | None, str]:
         """解析模型输出的 0-1000 坐标（bbox 或点），返回归一化 bbox 与解析模式。"""
-        nums = [float(v) for v in re.findall(r"\d+(?:\.\d+)?", resp)]
+        # 忽略紧贴字母/下划线的数字（如 Qwen4 返回 {"bbox_2d": [..]} 里的 2）
+        nums = [float(v) for v in re.findall(r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?", resp)]
         if len(nums) < 2:
             return None, "unparsed"
         scale = 1.0 if max(nums[:4]) <= 1.5 else 1000.0
