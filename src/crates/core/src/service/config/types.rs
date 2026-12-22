@@ -1131,22 +1131,20 @@ impl AIConfig {
     /// 解析逻辑本地引用 `local` 的物理后端：优先 `local_model`，否则沿用 primary 的
     /// 物理本地引用，最后回退内置 Spark 4B（缺文件时由桌面激活层回退 RWKV）。
     pub fn resolved_local_model(&self) -> String {
-        if let Some(selected) = self
-            .local_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && *value != MODEL_LOCAL)
-        {
-            return selected.to_string();
+        let usable = |value: &str| {
+            let value = value.trim();
+            !value.is_empty() && value != MODEL_LOCAL && value != "rwkv-local"
+        };
+        if let Some(selected) = self.local_model.as_deref().filter(|value| usable(value)) {
+            return selected.trim().to_string();
         }
         if let Some(primary) = self
             .default_models
             .primary
             .as_deref()
-            .map(str::trim)
-            .filter(|value| is_physical_local_ref(value))
+            .filter(|value| is_physical_local_ref(value) && usable(value))
         {
-            return primary.to_string();
+            return primary.trim().to_string();
         }
         "local-model:spark-x2.6-4b-q8".to_string()
     }
@@ -1162,7 +1160,7 @@ impl AIConfig {
             return Some(self.resolved_local_model());
         }
         if model_ref == "rwkv-local" {
-            return Some("rwkv-local".to_string());
+            return Some(self.resolved_local_model());
         }
         // 网关入口别名：`ai00-api`（及旧名 `ai00-salvo`）代表「AI00-API 主模型」
         // 槽位，解析为当前 primary 绑定（通常是 `ai00s:<子模型>`）。网关分流、

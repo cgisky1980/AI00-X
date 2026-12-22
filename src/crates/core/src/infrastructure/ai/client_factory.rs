@@ -1,7 +1,6 @@
 //! AI client factory - centrally manages client instances for all models
 
 use crate::infrastructure::ai::AIClient;
-use crate::service::config::providers::get_default_rwkv_model_config;
 use crate::service::config::{get_global_config_service, ConfigService};
 use crate::util::errors::{Ai00XError, Ai00XResult};
 use crate::util::types::AIConfig;
@@ -40,7 +39,7 @@ pub fn set_ai00s_auth_token(token: String) {
 ///
 /// 由桌面端 `ensure_llama_server` 在每次模型启动/就绪后写入、进程停止时移除
 /// （懒启动 + 空闲自动退出 → URL 随进程生灭，不能持久化在配置里）。
-/// 按模型路径分槽（对话与视觉可同时常驻各自的 llama-server）；core 不依赖
+/// 按模型路径分槽（对话与视觉可同时常驻各自的引擎槽位）；core 不依赖
 /// 桌面端，仅通过此全局映射取值；未设置时 gguf-local 模型引用解析报错。
 static GGUF_LOCAL_BASE_URLS: std::sync::LazyLock<
     std::sync::RwLock<std::collections::HashMap<String, String>>,
@@ -168,7 +167,7 @@ impl AIClientFactory {
                 .unwrap_or_else(|| model_id.to_string()),
         };
 
-        // gguf-local:<gguf_path> → llama-server 子进程（OpenAI 兼容）。
+        // gguf-local:<gguf_path> → ai00-engine serve 子进程（OpenAI 兼容）。
         // base_url 由桌面端在解析模型引用前经 ensure_llama_server 写入。
         let model_config = if let Some(gguf_path) = normalized_model_id.strip_prefix("gguf-local:")
         {
@@ -179,19 +178,19 @@ impl AIClientFactory {
                 gguf_path,
                 &base_url,
             )
-        } else if normalized_model_id == "rwkv-local" {
-            global_config
-                .ai
-                .models
-                .iter()
-                .find(|m| {
-                    m.id == "rwkv-local" || m.name == "rwkv-local" || m.model_name == "rwkv-local"
-                })
-                .cloned()
-                .unwrap_or_else(|| {
-                    info!("rwkv-local not in user models list, using built-in default config");
-                    get_default_rwkv_model_config()
-                })
+        } else if normalized_model_id == "rwkv-local"
+            || normalized_model_id.starts_with("rwkv-local:")
+        {
+            // 旧 `rwkv-local`（RWKV 3B / rwkv-rsv）已退场：统一解析到当前本地 GGUF 引擎。
+            let local = global_config.ai.resolved_local_model();
+            let gguf_path = local.strip_prefix("gguf-local:").ok_or_else(|| {
+                anyhow!("rwkv-local retired; select an ai00-engine GGUF as the local model")
+            })?;
+            let base_url = get_gguf_local_base_url(gguf_path)
+                .ok_or_else(|| anyhow!("gguf-local server not started (model not ensured)"))?;
+            crate::service::config::providers::get_default_gguf_local_model_config(
+                &local, gguf_path, &base_url,
+            )
         } else if let Some(sub_model) = normalized_model_id.strip_prefix("ai00s:") {
             // Ai00-API 复合引用 ai00s:<sub_model>：以 ai00s 条目为基底、覆写 model_name，
             // 让 primary/fast（及会话）各自独立绑定 Ai00-API 子模型，不共享 ai00s.model_name。

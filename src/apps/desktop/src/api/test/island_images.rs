@@ -1,11 +1,11 @@
 use super::*;
 
 #[tokio::test]
-#[ignore = "requires precompiled b12977 CPU and the EG2 text GGUF"]
+#[ignore = "requires ai00-engine and the EG2 text GGUF"]
 async fn local_text_retrieval() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/release");
     let dir = root.join("models/embedding/embeddinggemma-2-031f0d4b");
-    let exe = root.join("runtime/llama/b12977-cpu/llama-server.exe");
+    let exe = root.join("ai00-engine.exe");
     let run = |q: &str, doc| encode_input(dir.clone(), exe.clone(), q.to_owned(), None, false, doc);
     let mut docs = Vec::new();
     let start = std::time::Instant::now();
@@ -121,11 +121,11 @@ fn rejects_invalid_media_and_vectors() {
 }
 
 #[tokio::test]
-#[ignore = "requires b12977 CPU and the pinned GGUF pair"]
+#[ignore = "requires ai00-engine and the pinned GGUF pair"]
 async fn local_image_retrieval() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../target/release");
     let dir = root.join("models/embedding/embeddinggemma-2-031f0d4b");
-    let exe = root.join("runtime/llama/b12977-cpu/llama-server.exe");
+    let exe = root.join("ai00-engine.exe");
     let run = |q: &str, img| encode(dir.clone(), exe.clone(), q.to_owned(), img);
     let original = sample(false);
     let mut crop = std::io::Cursor::new(Vec::new());

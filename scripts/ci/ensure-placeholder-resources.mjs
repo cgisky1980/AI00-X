@@ -4,10 +4,10 @@
  *
  * CI-only helper. `cargo check --workspace` triggers tauri-build, which
  * validates the resources listed in `src/apps/desktop/tauri.conf.json`
- * (dist/loader.zip, target/release/runtime-staging) and aborts if
- * any of them are missing. A full packaging build is deliberately NOT part of
- * CI (GitHub Actions only does syntax checks here), so we synthesize minimal
- * placeholder resources that let tauri-build's existence check pass.
+ * (dist/loader.zip) and aborts if any of them are missing. A full packaging
+ * build is deliberately NOT part of CI (GitHub Actions only does syntax checks
+ * here), so we synthesize minimal placeholder resources that let tauri-build's
+ * existence check pass.
  *
  * The zips are valid empty archives (created via scripts/zip-dir.mjs from an
  * empty staged dir), so nothing downstream that merely checks for the file
@@ -67,11 +67,5 @@ if (!existsSync(loaderDir)) {
   writeFileSync(join(loaderDir, 'index.html'), '<!doctype html><title>ci-placeholder</title>\n');
   console.log('[ci] placeholder frontendDist created: dist/loader');
 }
-
-// tauri.conf.json also lists ../../../target/release/runtime-staging as a
-// bundle resource (maps to the bundled `runtime` dir). It must exist for
-// tauri-build's resource validation; the actual runtime DLLs are staged there
-// at bundle time (scripts/runtime-staging.mjs --stage).
-ensureDir(join(ROOT, 'target', 'release', 'runtime-staging'));
 
 console.log('[ci] placeholder resources ensured.');

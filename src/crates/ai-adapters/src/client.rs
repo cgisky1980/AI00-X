@@ -12,7 +12,7 @@ pub(crate) mod response_aggregator;
 pub(crate) mod sse;
 pub(crate) mod utils;
 
-use crate::providers::{ai00s, anthropic, gemini, openai, rwkv};
+use crate::providers::{ai00s, anthropic, gemini, openai};
 use crate::types::ProxyConfig;
 use crate::types::*;
 use anyhow::Result;
@@ -131,9 +131,6 @@ impl AIClient {
             ApiFormat::OpenAIChat => {
                 openai::chat::send_stream(self, messages, tools, extra_body, max_tries).await
             }
-            ApiFormat::Rwkv => {
-                rwkv::request::send_stream(self, messages, tools, extra_body, max_tries).await
-            }
             ApiFormat::OpenAIResponses => {
                 openai::responses::send_stream(self, messages, tools, extra_body, max_tries).await
             }
@@ -182,7 +179,6 @@ impl AIClient {
             ApiFormat::OpenAIChat | ApiFormat::OpenAIResponses => {
                 openai::common::list_models(self).await
             }
-            ApiFormat::Rwkv => Ok(Vec::new()),
             ApiFormat::Anthropic => anthropic::discovery::list_models(self).await,
             ApiFormat::Gemini => gemini::discovery::list_models(self).await,
         }

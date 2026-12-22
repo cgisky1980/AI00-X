@@ -45,7 +45,6 @@ async fn local_memory_roundtrip() {
         relations::pause(true);
         let task = tokio::spawn(relations::run());
         tokio::time::sleep(Duration::from_secs(6)).await;
-        assert!(!crate::rwkv_llm::is_llm_initialized());
         relations::pause(false);
         tokio::time::timeout(Duration::from_secs(100), async {
             loop {
@@ -62,7 +61,6 @@ async fn local_memory_roundtrip() {
         })
         .await
         .unwrap();
-        assert!(crate::rwkv_llm::is_llm_initialized());
         task.abort();
         return;
     }

@@ -67,18 +67,6 @@ const SUMMARIZE_MERGE_INPUT_CHARS: usize = 2000;
 const SUMMARIZE_MERGE_GROUP: usize = 6;
 const SUMMARIZE_DEFAULT_MAX_LENGTH: usize = 500;
 
-/// 「not initialized」错误时后台触发 lazy-init（与 ai_gateway 同策略）：
-/// 本请求已按降级处理，下一次调用恢复正常路径。
-fn maybe_lazy_init(err: &str) {
-    if err.contains("not initialized") {
-        tokio::spawn(async move {
-            if let Err(e) = crate::rwkv_llm::init_engine_internal(None, None, None).await {
-                log::warn!("[web-extract] RWKV lazy-init failed: {e}");
-            }
-        });
-    }
-}
-
 /// 按查询脚本判定搜索语言（**不再作为第一跳**）：AnySearch 在 `zh-CN` / `zh` 下
 /// 对中英文查询都只回 cqvip 中文期刊页（非空但无关，零结果回退永不触发）。
 fn detect_search_language(query: &str) -> &'static str {
@@ -1031,24 +1019,11 @@ async fn screen_page(query: &str, page: &FetchedPage, markdown: &str) -> Option<
         turn("RWKV 是什么", "RWKV 是一种结合了 RNN 和 Transformer 优点的大模型架构，推理快速、节省显存，支持无限上下文。"),
         turn(&query_clean, &content),
     );
-    let started = std::time::Instant::now();
-    let infer = async {
-        let text = local_model_complete(prompt, SCREEN_MAX_TOKENS).await?;
-        crate::rwkv_llm::record_local_usage(
-            "local-direct-extract",
-            "local",
-            0,
-            0,
-            started.elapsed().as_millis() as u64,
-        )
-        .await;
-        Ok::<String, String>(text)
-    };
+    let infer = async { local_model_complete(prompt, SCREEN_MAX_TOKENS).await };
     let text = match tokio::time::timeout(Duration::from_secs(SCREEN_TIMEOUT_SECS), infer).await {
         Ok(Ok(t)) => t,
         Ok(Err(e)) => {
             log::warn!("[web-extract] screen infer failed for {}: {e}", page.url);
-            maybe_lazy_init(&e);
             return degraded();
         }
         Err(_) => {
@@ -1128,18 +1103,7 @@ async fn summarize_once(
     max_tokens: usize,
     _top_p: f32,
 ) -> Result<(String, bool), String> {
-    let started = std::time::Instant::now();
-    let text = local_model_complete(prompt, max_tokens)
-        .await
-        .inspect_err(|e| maybe_lazy_init(e))?;
-    crate::rwkv_llm::record_local_usage(
-        "local-direct-summarize",
-        "local",
-        0,
-        0,
-        started.elapsed().as_millis() as u64,
-    )
-    .await;
+    let text = local_model_complete(prompt, max_tokens).await?;
     Ok((text.trim().to_string(), false))
 }
 
@@ -1223,8 +1187,6 @@ async fn summarize_chunk(
                 return (summary, false);
             }
             log::warn!("[text-summarize] chunk {idx}/{total} failed quality gate (top_p={top_p})");
-        } else if let Ok(Err(ref e)) = attempt {
-            maybe_lazy_init(e);
         }
     }
     log::warn!("[text-summarize] chunk {idx}/{total} degraded to raw truncation");
@@ -2126,24 +2088,6 @@ mod tests {
         assert!(!out.contains('\u{0007}'), "{out}");
         // 与网关 sanitize 对齐：正文不得残留空行（`\n\n` 只留给块分隔符）。
         assert!(!out.contains("\n\n"), "{out}");
-    }
-
-    /// 摘要提示词必须通过 `pool_infer` 出口的格式自检：未清洗的正文空行会被
-    /// 判成块分隔符（NO_ROLE_LABEL），清洗后只留 `Instruction/Input/Response`。
-    #[test]
-    fn summarize_prompt_passes_format_audit() {
-        let raw = "# 标题\n\n第一段。\n\n第二段。\n\n| a | b |\n|---|---|\n| 1 | 2 |";
-        let bad = format!("Instruction: 请总结以下文本。\n\nInput: {raw}\n\nResponse: ");
-        assert!(
-            !rwkv_rsv::prompt_format::scan_violations(&bad).is_empty(),
-            "uncleaned blank lines must be flagged"
-        );
-        let input = sanitize_prompt_text(raw);
-        let good = format!("Instruction: 请总结以下文本。\n\nInput: {input}\n\nResponse: ");
-        assert!(
-            rwkv_rsv::prompt_format::scan_violations(&good).is_empty(),
-            "{good}"
-        );
     }
 
     /// 降级摘录按 focus 关键词选句：问句不再落空，返回回答问题的列表项。

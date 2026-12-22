@@ -7,7 +7,6 @@ pub(crate) enum ApiFormat {
     OpenAIResponses,
     Anthropic,
     Gemini,
-    Rwkv,
 }
 
 impl ApiFormat {
@@ -19,7 +18,6 @@ impl ApiFormat {
             "response" | "responses" => Ok(Self::OpenAIResponses),
             "anthropic" => Ok(Self::Anthropic),
             "gemini" | "google" => Ok(Self::Gemini),
-            "rwkv" => Ok(Self::Rwkv),
             _ => Err(anyhow!("Unknown API format: {}", value)),
         }
     }

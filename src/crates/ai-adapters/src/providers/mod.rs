@@ -6,7 +6,6 @@ pub mod ai00s;
 pub mod anthropic;
 pub mod gemini;
 pub mod openai;
-pub mod rwkv;
 pub(crate) mod shared;
 
 pub use anthropic::AnthropicMessageConverter;

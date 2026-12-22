@@ -384,8 +384,10 @@ export async function readWorkerModels(): Promise<Record<string, string>> {
 /** 本地模型目录是否就绪（用于组合里提示本地执行是否真能用）。 */
 export async function isLocalModelReady(): Promise<boolean> {
   try {
-    const catalog = await invoke<Array<{ key: string; downloaded: boolean }>>('rwkv_builtin_catalog');
-    return catalog.some(entry => entry.key === 'rwkv-3b' && entry.downloaded);
+    const catalog = await invoke<Array<{ key: string; downloaded: boolean; resolved_path?: string | null }>>(
+      'gguf_builtin_catalog',
+    );
+    return catalog.some(entry => entry.downloaded && !!entry.resolved_path);
   } catch {
     return false;
   }

@@ -4,7 +4,7 @@
   "identifier": "com.ai00-x.desktop",
   "build": {
     "beforeDevCommand": {
-      "script": "node scripts/runtime-staging.mjs --clear && npx pnpm run build:loader && npx pnpm run build:loader-zip",
+      "script": "npx pnpm run build:loader && npx pnpm run build:loader-zip",
       "cwd": "../../../"
     },
     "beforeBuildCommand": {

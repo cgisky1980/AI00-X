@@ -347,8 +347,6 @@ export function useIslandVoice(
   }
   function stopSpeaking() {
     cancel()
-    // 生成还在跑就一起停，避免后台继续推理。
-    if (streaming.current) void invoke('rwkv_chat_stream_cancel').catch(() => {})
   }
   return { mode, level, emotion, error, recordingStatus, transcript, spokenLine, listen, release, cancel, stopSpeaking, speak, speakStream, announce }
 }

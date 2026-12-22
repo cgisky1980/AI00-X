@@ -338,19 +338,12 @@ pub async fn init_all_runtimes_cmd() -> Result<(), String> {
         std::fs::create_dir_all(&runtime_dir).map_err(|e| e.to_string())?;
     }
 
-    let backend = runtime::get_active_backend().to_string();
-    log::info!("[model_init] Detected llama backend: {}", backend);
-    runtime::set_active_backend(&backend);
-
     tokio::task::spawn_blocking(runtime::init_all_runtimes)
         .await
         .map_err(|e| format!("Runtime init task failed: {}", e))?
         .map_err(|e| format!("Runtime init failed: {}", e))?;
 
-    log::info!(
-        "[model_init] All runtimes initialized successfully (backend: {})",
-        backend
-    );
+    log::info!("[model_init] All runtimes initialized successfully");
     Ok(())
 }
 
@@ -994,23 +987,6 @@ pub async fn init_tts_engine(
         }
     }
     Err(format!("TTS init failed after 2 attempts: {}", last_err))
-}
-
-#[tauri::command]
-pub async fn init_llm_engine(
-    app: tauri::AppHandle,
-    model_path: Option<String>,
-    vocab_path: Option<String>,
-) -> Result<bool, String> {
-    log::info!(
-        "[model_init] init_llm_engine called: model_path={:?}, vocab_path={:?}",
-        model_path,
-        vocab_path
-    );
-    // 路径感知 gate 在 rwkv_llm::init_engine_internal 内处理：
-    // 相同路径直接返回；不同路径触发热切换（推理中返回忙错误）。
-    let result = crate::rwkv_llm::rwkv_init_webrwkv(app, model_path, vocab_path, None).await?;
-    Ok(result)
 }
 
 #[tauri::command]

@@ -1,6 +1,5 @@
 //! Idle-only local extraction. Never feed model prose to a prompt or graph.
 use super::{current, relation, GENERATION};
-use crate::rwkv_llm::{self, InferenceEvent, StateMode};
 use ai00_x_core::service::ai_memory::{AIMemory, AIMemoryManager};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -122,40 +121,18 @@ pub(super) fn grounded(card: &AIMemory, output: &str) -> Option<(String, String,
 }
 
 async fn infer(text: &str) -> Option<String> {
-    if !rwkv_llm::memory_worker_available() {
+    if !memory_worker_available() {
         return None;
     }
-    let prompt = format!("User: {TASK}\n句子：{text}\n\nAssistant:");
-    let mut rx = rwkv_llm::pool_infer(
-        prompt,
-        48,
-        0.95,
-        50,
-        0.,
-        0.5,
-        0.99654026,
-        Some(vec!["\n\n".into()]),
-        None,
-        false,
-        false,
-        String::new(),
-        Some(StateMode::Chat),
-    )
-    .await
-    .ok()?;
-    while let Some(event) = rx.recv().await {
-        match event {
-            InferenceEvent::Done {
-                text,
-                state_mode: Some(StateMode::Chat),
-                state_sha256: Some(_),
-                ..
-            } => return Some(text),
-            InferenceEvent::Token(_) => (),
-            _ => return None,
-        }
-    }
-    None
+    crate::local_models::local_chat_complete(Some(TASK), &format!("句子：{text}"), 48)
+        .await
+        .ok()
+        .filter(|reply| !reply.is_empty())
+}
+
+/// 记忆抽取仅在未开提示词调试时运行；本地模型不可用时调用自然失败并降级。
+fn memory_worker_available() -> bool {
+    std::env::var_os("AI00X_RWKV_PROMPT_DEBUG").is_none()
 }
 
 pub(crate) fn wake() {
@@ -176,13 +153,7 @@ fn active(generation: u64) -> bool {
 }
 
 async fn idle(generation: u64) -> bool {
-    while active(generation) {
-        if rwkv_llm::memory_idle() {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
-    false
+    active(generation)
 }
 
 // A single consumer coalesces writes. SQLite is the durable pending queue.
@@ -193,20 +164,6 @@ pub(crate) async fn run() {
         WAKE.notified().await;
         let generation = GENERATION.load(Ordering::SeqCst);
         if !idle(generation).await {
-            continue;
-        }
-        if !rwkv_llm::is_llm_initialized()
-            && !tokio::task::spawn_blocking(move || {
-                active(generation) && rwkv_llm::preload_idle_model()
-            })
-            .await
-            .unwrap_or(false)
-        {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            wake();
-            continue;
-        }
-        if !active(generation) {
             continue;
         }
         let Ok(db) =

@@ -52,7 +52,7 @@ Ai00-X is built around **saving you money**: it adopts a **RWKV local inference 
 | ONNX Runtime | — | TTS ONNX inference | Pre-downloaded official artifacts bundled with the app |
 | MNN | — | SA3 audio generation | Pre-downloaded upstream artifacts bundled with the app |
 
-> **Runtime packaging principle**: components that can be compiled from source are built and shipped with the installer; large dependencies that cannot be compiled easily are pre-downloaded from official/upstream artifacts and bundled — **no runtime online download**. See `scripts/pack-runtime.mjs`.
+> **Runtime packaging principle**: components that can be compiled from source are built and shipped with the installer; large dependencies that cannot be compiled easily are pre-downloaded from official/upstream artifacts and bundled — **no runtime online download**.
 
 ### Ecosystem
 

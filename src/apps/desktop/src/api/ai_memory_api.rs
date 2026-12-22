@@ -149,27 +149,15 @@ pub fn resume_memory_worker() {
     crate::embedding::relations::pause(false);
 }
 
-/// Bypass routing, cloud fallback, session state and prompt dumps.
+/// Bypass routing, cloud fallback and session state: always use the local GGUF engine.
 #[tauri::command]
 pub async fn island_private_chat(prompt: String) -> Result<String, String> {
     if std::env::var_os("AI00X_RWKV_PROMPT_DEBUG").is_some() {
         return Err("prompt debugging enabled".into());
     }
-    crate::rwkv_llm::rwkv_chat(
-        format!("User: {prompt}\n\nAssistant: "),
-        512,
-        1.0,
-        0.85,
-        40,
-        0.2,
-        0.2,
-        0.996,
-        None,
-        Some("chat".into()),
-    )
-    .await
-    .map(|reply| reply.text)
-    .map_err(|_| "local inference unavailable".into())
+    crate::local_models::local_chat_complete(None, &prompt, 512)
+        .await
+        .map_err(|_| "local inference unavailable".into())
 }
 
 #[tauri::command]

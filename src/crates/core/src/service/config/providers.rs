@@ -9,29 +9,6 @@ use async_trait::async_trait;
 use log::{error, info};
 use std::collections::HashMap;
 
-const RWKV_LOCAL_MODEL_ID: &str = "rwkv-local";
-
-pub fn get_default_rwkv_model_config() -> AIModelConfig {
-    AIModelConfig {
-        id: "rwkv-local".to_string(),
-        name: "RWKV Local".to_string(),
-        provider: "rwkv".to_string(),
-        model_name: "rwkv7-local".to_string(),
-        base_url: String::new(),
-        request_url: None,
-        api_key: String::new(),
-        context_window: Some(32768),
-        max_tokens: Some(4096),
-        temperature: Some(0.3),
-        top_p: Some(0.95),
-        enabled: true,
-        category: ModelCategory::GeneralChat,
-        capabilities: vec![ModelCapability::TextChat],
-        recommended_for: vec!["rwkv-local".to_string()],
-        ..Default::default()
-    }
-}
-
 /// Ai00-API（Ai00-S 中转）默认模型条目构造。
 ///
 /// 供 `ai00s:<sub_model>` 复合引用在配置中缺失 ai00s 条目时兜底。
@@ -55,7 +32,7 @@ pub fn get_default_ai00s_model_config(base_url: &str) -> AIModelConfig {
     }
 }
 
-/// gguf-local 本地 GGUF 模型配置（llama-server 子进程，OpenAI 兼容）。
+/// gguf-local 本地 GGUF 模型配置（ai00-engine serve 子进程，OpenAI 兼容）。
 /// `model_ref` 形如 `gguf-local:<gguf绝对路径>`；llama-server 单模型服务，
 /// OpenAI 请求体中的 model 字段值不影响路由（服务端只跑已加载模型），
 /// 这里填 gguf 路径便于日志辨认。base_url 由桌面端按进程动态写入。
@@ -113,13 +90,8 @@ impl ConfigProvider for AIConfigProvider {
 
     fn get_default_config(&self) -> serde_json::Value {
         let mut default = AIConfig::default();
-
-        let rwkv_model = get_default_rwkv_model_config();
-
-        default.models.push(rwkv_model);
-        // 默认启动模型 = 本地 RWKV 3B（启动期自动下载）；用户可随时在模型选择器切换。
-        default.default_models.primary = Some(RWKV_LOCAL_MODEL_ID.to_string());
-
+        // 默认启动模型 = 逻辑本地（当前选中的自研引擎 GGUF；用户可在模型选择器切换）。
+        default.default_models.primary = Some(MODEL_LOCAL.to_string());
         serialize_default_config("ai", default)
     }
 
@@ -174,7 +146,8 @@ impl ConfigProvider for AIConfigProvider {
                     && model_id != "auto"
                     && model_id != "primary"
                     && model_id != "fast"
-                    && model_id != RWKV_LOCAL_MODEL_ID
+                    && model_id != MODEL_LOCAL
+                    && model_id != "rwkv-local"
                     && !model_id.starts_with("ai00s:")
                 {
                     return Err(Ai00XError::validation(format!(
@@ -187,7 +160,8 @@ impl ConfigProvider for AIConfigProvider {
                 if !ai_config.models.iter().any(|m| m.id == *model_id)
                     && model_id != "primary"
                     && model_id != "fast"
-                    && model_id != RWKV_LOCAL_MODEL_ID
+                    && model_id != MODEL_LOCAL
+                    && model_id != "rwkv-local"
                     && !model_id.starts_with("ai00s:")
                 {
                     return Err(Ai00XError::validation(format!(

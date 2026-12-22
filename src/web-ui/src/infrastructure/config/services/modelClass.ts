@@ -1,7 +1,7 @@
 /**
  * modelClass — AI 模型三概念分类（Local / Ai00-API / 自定义远程 API）。
  *
- * - local: 本地推理模型（RWKV 本地 + llama.cpp GGUF 本地）
+ * - local: 本地推理模型（自研 `ai00-engine` 承载的 GGUF）
  * - ai00-api: 官方收费 API 服务（ai00s fake 入口，子模型列表由远程服务器下发）
  * - custom: 用户自填的远程 API 配置
  *
@@ -13,7 +13,7 @@ import { configManager } from './ConfigManager';
 
 export type ModelClass = 'local' | 'ai00-api' | 'custom';
 
-/** 本地模型：RWKV 本地推理 + llama.cpp GGUF 本地模型 */
+/** 本地模型：自研引擎 GGUF（含旧 rwkv-local 条目兼容） */
 export const isLocalModelConfig = (m: AIModelConfig): boolean => {
   const provider = (m.provider || '').trim().toLowerCase();
   const id = (m.id || '').trim().toLowerCase();
@@ -48,21 +48,22 @@ export const isLocalModelRef = (ref: string | null | undefined): ref is string =
  * 优先级：
  * 1. `ai.local_model`（唯一本地后端选择，物理引用）；
  * 2. primary 若仍是物理本地引用 → 沿用；
- * 3. 默认用已就绪的 GGUF 本地模型（Spark-X2.6）；
- * 4. 都没有 → 回落到 RWKV，保持旧机器可用。
+ * 3. 默认用已就绪的自研引擎 GGUF；
+ * 4. 都没有 → 空串（调用方回落到远端）。
  */
 export const resolveLocalChatRef = async (): Promise<string> => {
+  const legacyAlias = (ref: string) => ref === 'rwkv-local' || ref.startsWith('rwkv-local:');
   try {
     const selected = await configManager.getConfig<string>('ai.local_model');
     const selectedRef = (selected ?? '').trim();
-    if (isLocalModelRef(selectedRef) && selectedRef !== 'local') return selectedRef;
+    if (isLocalModelRef(selectedRef) && selectedRef !== 'local' && !legacyAlias(selectedRef)) return selectedRef;
   } catch {
     // 配置尚未就绪：继续走默认本地模型
   }
   try {
     const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models');
     const ref = (defaults?.primary ?? '').trim();
-    if (isLocalModelRef(ref) && ref !== 'local') return ref;
+    if (isLocalModelRef(ref) && ref !== 'local' && !legacyAlias(ref)) return ref;
   } catch {
     // 配置尚未就绪：继续走默认本地模型
   }
@@ -71,9 +72,9 @@ export const resolveLocalChatRef = async (): Promise<string> => {
       'gguf_builtin_catalog',
     );
     const ready = catalog.find(entry => entry.downloaded && entry.resolved_path);
-    if (ready) return `local-model:${ready.key}`;
+    if (ready?.resolved_path) return `gguf-local:${ready.resolved_path}`;
   } catch {
-    // 非 Tauri 环境或目录不可用：仍优先 Spark 虚拟引用，Rust 侧缺失时回退 RWKV
+    // 非 Tauri 环境或目录不可用
   }
-  return 'local-model:spark-x2.6-4b-q8';
+  return '';
 };

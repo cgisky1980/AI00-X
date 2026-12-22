@@ -348,7 +348,6 @@ dependencies = [
  "rubato",
  "rusqlite",
  "rustfft",
- "rwkv-rsv",
  "safetensors",
  "salvo",
  "screenshots",
@@ -9015,7 +9014,6 @@ version = "8.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5bcdef0be6fe7f6fa333b1073c949729274b05f123a0ad7efcb8efd878e5c3b1"
 dependencies = [
- "globset",
  "sha2 0.10.9",
  "walkdir",
 ]
@@ -9209,30 +9207,6 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "rwkv-rsv"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "chrono",
- "clap",
- "derive_more 2.1.1",
- "fastrand",
- "half",
- "itertools",
- "libloading 0.8.9",
- "log",
- "memmap2 0.9.10",
- "rust-embed",
- "safetensors",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "simplelog",
- "thiserror 2.0.18",
- "vulkanalia",
 ]
 
 [[package]]
@@ -10076,17 +10050,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
 dependencies = [
  "log",
-]
-
-[[package]]
-name = "simplelog"
-version = "0.12.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16257adbfaef1ee58b1363bdc0664c9b8e1e30aed86049635fb5f147d065a9c0"
-dependencies = [
- "log",
- "termcolor",
- "time",
 ]
 
 [[package]]
@@ -11320,15 +11283,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "termcolor"
-version = "1.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
-dependencies = [
- "winapi-util",
-]
-
-[[package]]
 name = "terminal-core"
 version = "0.1.2"
 dependencies = [
@@ -12501,25 +12455,6 @@ checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
 dependencies = [
  "cc",
  "libc",
-]
-
-[[package]]
-name = "vulkanalia"
-version = "0.34.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75351a0781724c33312f995ca539918cd727d5aab02852f6288da118aaace822"
-dependencies = [
- "libloading 0.8.9",
- "vulkanalia-sys",
-]
-
-[[package]]
-name = "vulkanalia-sys"
-version = "0.34.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e09d7a84fabf69939d58b472eac8dfff624b8ce408c82de0f9fa60be401930e"
-dependencies = [
- "bitflags 1.3.2",
 ]
 
 [[package]]

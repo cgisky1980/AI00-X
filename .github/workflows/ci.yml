@@ -69,9 +69,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
 
-      - name: Clone rwkv-rsv engine
-        shell: bash
-        run: git clone --depth 1 https://github.com/cgisky1980/rwkv-rsv ../rwkv-rsv
 
       - name: Setup OpenSSL (Windows, prebuilt)
         if: runner.os == 'Windows'
@@ -151,7 +148,7 @@ jobs:
 
       # tauri-build validates the resources in tauri.conf.json during cargo
       # check; CI only does syntax checks, so synthesize minimal placeholders.
-      - name: Ensure placeholder resources (main.zip / underlay.zip / runtime)
+      - name: Ensure placeholder resources (loader.zip / placeholder frontend)
         shell: bash
         run: node scripts/ci/ensure-placeholder-resources.mjs
 

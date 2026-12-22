@@ -4,8 +4,6 @@ import { api } from './ApiClient';
 import { createTauriCommandError } from '../errors/TauriCommandError';
 import type { SendMessageRequest } from './tauri-commands';
 import type { ConnectionTestMessageCode } from '@/shared/utils/aiConnectionTestMessages';
-import { isTauri } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
 import { getStoredReasoningEffort } from '@/infrastructure/config/services/reasoningPreferences';
 
 export interface CreateAISessionRequest {
@@ -104,65 +102,7 @@ export interface AiCompleteOnceResponse {
   toolCalls?: AiToolCall[];
 }
 
-export interface AiCompleteOnceStreamRequest extends AiCompleteOnceRequest {
-  /** 生成上限 token 数（默认 512，与本地聊天一致）。 */
-  maxTokens?: number;
-  /** 停止串；缺省用本地聊天默认集合。 */
-  stop?: string[];
-}
-
-export interface AiCompleteOnceStream {
-  /** 按到达顺序排好的 token 流；没人消费时先排队。 */
-  tokens: AsyncIterable<string>;
-  /** 生成结束后的完整文本（被取消时是已生成的部分）。 */
-  text: Promise<AiCompleteOnceResponse>;
-}
-
-/** 本地 RWKV 聊天默认停止串，与 `ai_complete_once` 的本地路径同源。 */
-const RWKV_CHAT_STOP = [
-  '\n\nUser:', '\n\nSystem:', '\n\nInstruction:', '\n\nInput:',
-  '\n\n', '\nUser:', '</tool_call>'
-];
-
-/**
- * 复刻本地 RWKV 客户端的 ChatML 渲染（`messages_to_prompt_ex`）：
- * 分模式 state 请求固定 `System/User/Assistant` 块，生成点 `Assistant: `。
- */
-function rwkvChatPrompt(request: AiCompleteOnceRequest) {
-  // 与 Rust `sanitize_rwkv_content` 同口径：CRLF 归一、连续空行折叠、去掉尾部换行。
-  const block = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\n{2,}/g, '\n').replace(/\n+$/, '');
-  const parts: string[] = [];
-  const system = request.systemPrompt?.trim();
-  if (system) parts.push(`System: ${block(system)}`);
-  for (const message of request.history ?? []) {
-    parts.push(`${message.role === 'user' ? 'User' : 'Assistant'}: ${block(message.content)}`);
-  }
-  parts.push(`User: ${block(request.userPrompt.trim())}`);
-  return `${parts.join('\n\n')}\n\nAssistant: `;
-}
-
-/** 把事件回调式的 token 转成可 `for await` 的流，等待播报侧按顺序消费。 */
-function tokenQueue() {
-  const pending: string[] = [];
-  let wake: (() => void) | undefined;
-  let closed = false;
-  function notify() { const resume = wake; wake = undefined; resume?.(); }
-  return {
-    push(token: string) { pending.push(token); notify(); },
-    close() { closed = true; notify(); },
-    [Symbol.asyncIterator](): AsyncIterator<string> {
-      return {
-        async next() {
-          for (;;) {
-            if (pending.length) return { value: pending.shift()!, done: false };
-            if (closed) return { value: undefined, done: true };
-            await new Promise<void>(resolve => { wake = resolve; });
-          }
-        },
-      };
-    },
-  } satisfies AsyncIterable<string> & { push(token: string): void; close(): void };
-}
+/** 旧的本地 RWKV 流式补全接口（rwkv-rsv / RWKV 3B 已退场）已移除。 */
 
 export interface RemoteModelInfo {
   id: string;
@@ -307,52 +247,6 @@ export class AIApi {
     }
   }
 
-  /**
-   * 本地 RWKV 流式补全：边推理边发 `rwkv://token`，返回 token 流和完整文本。
-   *
-   * 只有本地 RWKV 支持；调用方仍可用 `text` 拿最终结果（与 completeOnce 同形）。
-   * 先注册监听再发命令，避免丢掉开头几个 token。
-   */
-  async completeOnceStream(request: AiCompleteOnceStreamRequest): Promise<AiCompleteOnceStream> {
-    if (!isTauri()) throw new Error('流式生成仅在桌面端可用');
-    // 上一轮没结束的推理先停掉，它的残余 token 不能灌进本轮字幕。
-    await api.invoke('rwkv_chat_stream_cancel').catch(() => {});
-    const tokens = tokenQueue();
-    const unlisten = await listen<string>('rwkv://token', event => {
-      if (typeof event.payload === 'string' && event.payload) tokens.push(event.payload);
-    });
-    const text = (async () => {
-      try {
-        const value = await api.invoke<string>('rwkv_chat_stream', {
-          prompt: rwkvChatPrompt(request),
-          maxTokens: request.maxTokens ?? 512,
-          stop: request.stop ?? RWKV_CHAT_STOP,
-          // 分模式 chat 的采样由 Rust 侧 chat_sampling 覆盖，这里只保证参数齐全。
-          temperature: 0.3,
-          topP: 0.6,
-          topK: 50,
-          presencePenalty: 0,
-          frequencyPenalty: 0.5,
-          penaltyDecay: 0.99654026,
-          sessionId: null,
-          modelText: null,
-          stateMode: request.stateMode ?? 'chat',
-        });
-        return {
-          text: value.trim(),
-          model: 'rwkv-local',
-          stateMode: request.stateMode ?? 'chat',
-        } satisfies AiCompleteOnceResponse;
-      } catch (error) {
-        throw createTauriCommandError('rwkv_chat_stream', error, { stateMode: request.stateMode });
-      } finally {
-        tokens.close();
-        unlisten();
-      }
-    })();
-    return { tokens, text };
-  }
 }
-
 
 export const aiApi = new AIApi();

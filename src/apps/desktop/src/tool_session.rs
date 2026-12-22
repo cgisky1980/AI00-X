@@ -206,7 +206,7 @@ fn truncate_chars(s: &str, max: usize) -> String {
 ///
 /// 段 = assistant(含 tool_calls) + 紧随的若干 tool 消息。
 /// `fold_active = false`：延伸到 messages 末尾的进行中段**原样保留**
-/// （远端 llama-server 需要原始 tool 消息续接循环），其余已闭合段折叠为
+/// （远端引擎需要原始 tool 消息续接循环），其余已闭合段折叠为
 /// 一条 assistant 文本消息；`fold_active = true`：全部折叠（终答合成用，
 /// tools 已摘除，不再需要续接）。对已折叠输入幂等。
 pub fn fold_tool_segments(messages: &[Value], fold_active: bool) -> Vec<Value> {

@@ -64,7 +64,6 @@ pub fn resolve_request_url(base_url: &str, provider: &str, model_name: &str) -> 
         // Ai00-Salvo: chat 走 Rust handler `/api/v1/ai/chat`（脚本引擎不支持 SSE 流式）
         // 其他端点（me/models 等）仍走 `/ai00-s/api/*` 脚本
         "ai00s" => append_endpoint(&trimmed, "api/v1/ai/chat"),
-        "rwkv" => String::new(),
         _ => trimmed,
     }
 }

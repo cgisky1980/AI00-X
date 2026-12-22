@@ -54,15 +54,6 @@ async function main() {
   // reproducible installer builds.
   process.env.CARGO_INCREMENTAL = '0';
 
-  // Stage the upstream libraries before Tauri validates installer resources.
-  console.log('[runtime] Preparing precompiled runtime archive...');
-  try {
-    execSync('node scripts/pack-runtime.mjs --pack-zip', { cwd: ROOT, stdio: 'inherit' });
-  } catch (e) {
-    console.error('[runtime] pack-runtime failed:', e.message);
-    process.exit(1);
-  }
-
   const tauriConfig = join(desktopDir, 'tauri.conf.json');
   const updaterConfig = join(desktopDir, 'tauri.updater.json');
   const tauriBin = join(ROOT, 'node_modules', '.bin', 'tauri');
@@ -128,10 +119,12 @@ async function main() {
 
 // ── split-installer resource artifacts ─────────────────────────────
 // The installer ships only exe + loader.zip; main.zip / underlay.zip /
-// sounds.zip / runtime-*.zip are published as release assets and fetched on
-// first run via dist/resources-manifest-<os>-<arch>.json (content-addressed
-// by sha256). The manifest and updater latest.json are suffixed with the
-// platform because release assets share one flat namespace.
+// dsh-plugins.zip / cua-driver.zip / sounds.zip are published as release assets
+// and fetched on first run via dist/resources-manifest-<os>-<arch>.json
+// (content-addressed by sha256). The manifest and updater latest.json are
+// suffixed with the platform because release assets share one flat namespace.
+// Inference runtimes are self-developed `ai00-engine` sidecars, so the old
+// llama runtime zips / runtimeVariants manifest entries are gone.
 
 // Tauri-style platform id: windows-x86_64 / linux-x86_64 / darwin-aarch64 …
 // (matches std::env::consts::{OS, ARCH} used by resource_manager.rs).
@@ -231,10 +224,6 @@ async function buildResourceArtifacts() {
       console.log('[resources] packed sounds.zip');
     }
 
-    const llamaVersion = readFileSync(join(ROOT, 'llama-version.txt'), 'utf8').trim();
-    const prefix = `runtime-${platformId()}-${llamaVersion}`;
-    const runtimeZips = readdirSync(dist).filter(file => file === `${prefix}.zip` || (file.startsWith(`${prefix}-`) && file.endsWith('.zip')));
-
     // 3. build the content-addressed manifest (per-platform filename)
     const entries = [
       { key: 'main', file: 'main.zip', kind: 'zip', version: pkg.version },
@@ -244,10 +233,6 @@ async function buildResourceArtifacts() {
     ];
     if (existsSync(join(dist, 'sounds.zip'))) {
       entries.push({ key: 'sounds', file: 'sounds.zip', kind: 'extract:sounds', version: pkg.version });
-    }
-    for (const file of runtimeZips) {
-      const backend = file === `${prefix}.zip` ? 'metal' : file.slice(prefix.length + 1, -4);
-      entries.push({ key: `runtime:${llamaVersion}:${backend}`, file, kind: 'extract:runtime', version: llamaVersion });
     }
 
     // P2P: with AI00_X_TRACKER_URL set, build a .torrent + magnet per zip so
@@ -278,16 +263,13 @@ async function buildResourceArtifacts() {
     }
 
     const resources = {};
-    const runtimeVariants = {};
     for (const e of entries) {
       const p = join(dist, e.file);
       if (!existsSync(p)) {
         console.warn(`[resources] ${e.file} missing — skipping manifest entry`);
         continue;
       }
-      const variant = e.key.startsWith('runtime:');
-      const destination = variant ? runtimeVariants : resources;
-      destination[variant ? e.key.slice(8) : e.key] = {
+      resources[e.key] = {
         file: e.file,
         version: e.version,
         kind: e.kind,
@@ -300,13 +282,8 @@ async function buildResourceArtifacts() {
     const manifest = {
       manifestVersion: new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12),
       resources,
-      runtimeVariants,
     };
     const manifestPath = join(dist, `resources-manifest-${platformId()}.json`);
-    const versionedManifestPath = join(dist, `resources-manifest-${platformId()}-${llamaVersion}.json`);
-    writeFileSync(versionedManifestPath, JSON.stringify(manifest, null, 2));
-    const legacyRuntime = runtimeVariants[`${llamaVersion}:cpu`] ?? runtimeVariants[`${llamaVersion}:metal`] ?? Object.values(runtimeVariants)[0];
-    if (legacyRuntime) resources.runtime = legacyRuntime;
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
     console.log(`[resources] wrote ${manifestPath} (${Object.keys(resources).length} entries)`);
 

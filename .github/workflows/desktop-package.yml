@@ -91,27 +91,22 @@ jobs:
           - os: ubuntu-latest
             name: linux-x64
             target: x86_64-unknown-linux-gnu
-            llama_backend: vulkan
             build_command: pnpm run desktop:build:linux -- --target x86_64-unknown-linux-gnu --bundles deb,rpm,appimage
           - os: ubuntu-24.04-arm
             name: linux-arm64
             target: aarch64-unknown-linux-gnu
-            llama_backend: vulkan
             build_command: pnpm run desktop:build:linux -- --target aarch64-unknown-linux-gnu --bundles deb,rpm,appimage
           - os: macos-15
             name: macos-arm64
             target: aarch64-apple-darwin
-            llama_backend: metal
             build_command: pnpm run desktop:build:arm64
           - os: macos-15-intel
             name: macos-x64
             target: x86_64-apple-darwin
-            llama_backend: metal
             build_command: pnpm run desktop:build:x86_64
           - os: windows-latest
             name: windows-x64
             target: x86_64-pc-windows-msvc
-            llama_backend: cuda-12.4
             build_command: pnpm run desktop:build:nsis
 
     steps:
@@ -119,10 +114,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
-
-      - name: Clone rwkv-rsv engine
-        shell: bash
-        run: git clone --depth 1 https://github.com/cgisky1980/rwkv-rsv ../rwkv-rsv
 
       # The release build of the full Rust workspace + llama.cpp/ace-step C++
       # builds + rust-cache restore needs well over 10 GB. Remove unused
@@ -252,7 +243,6 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         env:
-          LLAMA_BACKEND: ${{ matrix.platform.llama_backend }}
           CMAKE_BUILD_PARALLEL_LEVEL: "3"
           CARGO_BUILD_JOBS: "3"
           CARGO_INCREMENTAL: "0"
@@ -279,7 +269,6 @@ jobs:
           # 10.15+ deployment target; clang's x86_64-apple-darwin default is
           # 10.13. CMake picks this env var up as CMAKE_OSX_DEPLOYMENT_TARGET.
           MACOSX_DEPLOYMENT_TARGET: "10.15"
-          LLAMA_BACKEND: ${{ matrix.platform.llama_backend }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # P2P: when set, the build also emits {zip}.torrent + magnet fields
@@ -311,7 +300,6 @@ jobs:
             dist/sounds.zip
             dist/cua-driver-*.zip
             dist/dsh-plugins.zip
-            dist/runtime-*.zip
             dist/resources-manifest-*.json
             dist/latest-*.json
             dist/*.torrent

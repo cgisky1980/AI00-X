@@ -1398,7 +1398,6 @@ fn plugin_ai_with_overrides(
 /// 用时回退主模型).
 #[tauri::command]
 pub async fn plugin_ai_complete(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
     request: PluginAiCompleteRequest,
 ) -> Result<PluginAiCompleteResponse, String> {
@@ -1428,21 +1427,9 @@ pub async fn plugin_ai_complete(
             Err(_) => "local".to_string(),
         },
     };
-    // 本地模型引用预处理：
-    // - rwkv-local:<模型路径> → 路径感知引擎加载/热切换，引用改写为标准 rwkv-local
-    // - 逻辑 local / local-model: / gguf-local: → 激活当前选择的本地后端
-    let effective_model = if let Some(model_path) = requested.strip_prefix("rwkv-local:") {
-        let vocab = std::path::Path::new(model_path)
-            .parent()
-            .map(|d| d.join("vocab.json"))
-            .filter(|v| v.exists())
-            .map(|v| v.to_string_lossy().into_owned());
-        crate::model_init::init_llm_engine(app.clone(), Some(model_path.to_string()), vocab)
-            .await?;
-        "rwkv-local".to_string()
-    } else {
-        crate::local_models::resolve_local_slot(&requested).await?
-    };
+    // 本地模型引用预处理：逻辑 local / local-model: / gguf-local:（含旧 rwkv-local 别名）
+    // 统一激活当前选择的本地 GGUF 引擎后端。
+    let effective_model = crate::local_models::resolve_local_slot(&requested).await?;
     let ai_client = state
         .ai_client_factory
         .get_client_resolved(&effective_model)

@@ -98,9 +98,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
 
-      - name: Clone rwkv-rsv engine
-        shell: bash
-        run: git clone --depth 1 https://github.com/cgisky1980/rwkv-rsv ../rwkv-rsv
 
       # Release build of the full workspace + llama.cpp/ace-step C++ builds
       # needs well over 10 GB disk. Remove unused preinstalled toolchains to
@@ -310,7 +307,6 @@ jobs:
             dist/sounds.zip
             dist/cua-driver-*.zip
             dist/dsh-plugins.zip
-            dist/runtime-*.zip
             dist/resources-manifest-*.json
             dist/latest-*.json
             dist/*.torrent

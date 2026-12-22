@@ -10,17 +10,15 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 const BUNDLED: &str = include_str!("../../../../local-models-manifest.json");
-/// 旧内置 4B 的稳定 key：文件缺失时回退 RWKV，保证未放模型的环境仍可用。
-const BUILTIN_SPARK_FALLBACK_KEY: &str = "spark-x2.6-4b-q8";
 
-/// 内置 GGUF 模型（4B / 1.7B）在 `models/llm/` 的就绪路径。
+/// 内置 GGUF 模型在 `models/llm/` 的就绪路径。
 fn builtin_model_path(entry: &crate::llama_server_manager::BuiltinCatalogModel) -> PathBuf {
     crate::llama_server_manager::builtin_path(entry)
 }
 
 /// 当前逻辑 `local` 指向的物理后端：优先 `ai.local_model`；否则沿用 primary 的物理
 /// 本地引用；否则默认使用 agent/GUI 微调的 Qwen3.5-4B（视觉槽位同款，一个模型
-/// 双用对话与 grounding）；再回退内置 Spark GGUF；最后回退 RWKV 3B。
+/// 双用对话与 grounding）；再回退内置 GGUF 目录。没有可用本地模型时返回空串。
 pub async fn selected_local_ref() -> String {
     if let Ok(service) = ai00_x_core::service::config::get_global_config_service() {
         if let Ok(config) = service
@@ -59,12 +57,15 @@ pub async fn selected_local_ref() -> String {
             return format!("local-model:{}", entry.key);
         }
     }
-    "rwkv-local".to_string()
+    String::new()
 }
 
-/// 旧配置（如已下线的 `local-model:spark-x2.6-1.7b-q5`）或已移走的模型文件不算可用，
+/// 旧配置（如已下线的 `local-model:spark-*` / `rwkv-local`）或已移走的模型文件不算可用，
 /// 让 `selected_local_ref` 自动回落到当前默认（DeskForge Qwen3.5-4B）。
 fn local_ref_available(reference: &str) -> bool {
+    if reference == "rwkv-local" || reference.starts_with("rwkv-local:") {
+        return false;
+    }
     if let Some(key) = reference.strip_prefix("local-model:") {
         return crate::llama_server_manager::builtin_gguf_entry(key).is_some();
     }
@@ -98,8 +99,8 @@ pub async fn selected_local_info() -> (String, String, Option<u32>) {
         let cw = crate::gguf_context::effective_context_window(path).await;
         return (reference, display, cw);
     }
-    if reference == "rwkv-local" {
-        return (reference, "RWKV 3B".to_string(), Some(65536));
+    if reference.is_empty() {
+        return (reference.clone(), "未安装本地模型".to_string(), None);
     }
     (reference.clone(), reference, None)
 }
@@ -113,7 +114,6 @@ const SOURCES: &[&str] = &[
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Backend {
-    Rwkv,
     Gguf,
 }
 
@@ -190,13 +190,9 @@ fn parse_catalog(bytes: &[u8]) -> Result<Vec<ModelRelease>, String> {
                 && file.urls.iter().all(|url| url.starts_with("https://"))
         });
         let layout = match (release.backend, release.files.as_slice()) {
-            (Backend::Rwkv, [model, vocab]) => {
-                model.name.ends_with(".st") && vocab.name == "vocab.json"
-            }
             (Backend::Gguf, files) => {
                 !files.is_empty() && files.iter().all(|file| file.name.ends_with(".gguf"))
             }
-            _ => false,
         };
         if !valid_id(&release.id)
             || !ids.insert(&release.id)
@@ -291,12 +287,8 @@ async fn refresh_catalog() -> Vec<ModelRelease> {
     releases
 }
 
-fn compatible(release: &ModelRelease) -> bool {
-    let build = ai00_x_inference::runtime::LLAMA_CPP_VERSION
-        .strip_prefix('b')
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0);
-    build >= release.min_llama_build
+fn compatible(_release: &ModelRelease) -> bool {
+    true
 }
 
 fn installed(id: &str) -> Option<(ModelRelease, PathBuf)> {
@@ -394,7 +386,7 @@ pub async fn install_local_model(id: String, version: u32) -> Result<(), String>
 
 /// 预热本地模型（灵动岛打开时调用）：只确保引擎已启动并加载权重，不产生推理。
 ///
-/// llama-server 首次加载 GGUF 要 6~8s，原先这笔开销压在用户第一条消息的 facets
+/// 引擎首次加载 GGUF 要 6~8s，原先这笔开销压在用户第一条消息的 facets
 /// 上（实测冷 8.4s、热 1.7s）；在岛打开时提前触发，第一条消息也能走热路径。
 #[tauri::command]
 pub async fn local_model_warmup(reference: String) -> Result<String, String> {
@@ -415,15 +407,19 @@ pub async fn resolve_local_slot(model_ref: &str) -> Result<String, String> {
     let original = model_ref.trim().to_string();
     let mut current = original.clone();
     for _ in 0..4 {
-        if current == "local" {
-            current = selected_local_ref().await;
+        if current == "local" || current == "rwkv-local" || current.starts_with("rwkv-local:") {
+            current = if current == "local" {
+                selected_local_ref().await
+            } else {
+                "local".to_string()
+            };
             continue;
+        }
+        if current.is_empty() {
+            return Err("No local model installed (select an ai00-engine GGUF)".to_string());
         }
         if current.starts_with("local-model:") || current.starts_with("gguf-local:") {
             return activate(&current).await;
-        }
-        if current == "rwkv-local" || current.starts_with("rwkv-local:") {
-            return Ok(current);
         }
         let slot_name = match current.as_str() {
             "primary" | "ai00-api" | "ai00-salvo" => "primary",
@@ -501,12 +497,8 @@ async fn install(release: &ModelRelease) -> Result<(), String> {
                     .await
                     .map_err(|e| e.to_string())?;
             }
-            let legacy_dir = match release.backend {
-                Backend::Rwkv => "rwkv",
-                Backend::Gguf => "llm",
-            };
             let legacy = crate::runtime::get_models_dir()
-                .join(legacy_dir)
+                .join("llm")
                 .join(&file.name);
             if verify_file(legacy.clone(), file.clone()).await? {
                 tokio::fs::copy(&legacy, &target)
@@ -561,23 +553,34 @@ async fn install(release: &ModelRelease) -> Result<(), String> {
 }
 
 pub async fn activate(reference: &str) -> Result<String, String> {
+    let trimmed = reference.trim();
+    if trimmed.is_empty() || trimmed == "rwkv-local" || trimmed == "local" {
+        let selected = selected_local_ref().await;
+        if selected.is_empty() {
+            return Err("No local model installed (select an ai00-engine GGUF)".to_string());
+        }
+        return Box::pin(activate(&selected)).await;
+    }
     let resolved_local;
-    let reference = if reference.trim() == "local" {
-        resolved_local = selected_local_ref().await;
+    let reference = if let Some(path) = trimmed.strip_prefix("rwkv-local:") {
+        // 旧 path-aware RWKV 引用：.gguf 已转换模型可直接作为 gguf-local 运行。
+        if !path.to_ascii_lowercase().ends_with(".gguf") {
+            return Err(
+                "RWKV .st models are no longer supported; convert them to rwkv7 GGUF first"
+                    .to_string(),
+            );
+        }
+        resolved_local = format!("gguf-local:{path}");
         resolved_local.as_str()
     } else {
-        reference.trim()
+        trimmed
     };
     if let Some(id) = reference.strip_prefix("local-model:") {
-        // 内置本地 GGUF 槽位（Spark-X2.6 4B / 1.7B）：按 models/llm 文件就绪判定。
+        // 内置本地 GGUF 槽位：按 models/llm 文件就绪判定。
         if let Some(entry) = crate::llama_server_manager::builtin_gguf_entry(id) {
             let path = builtin_model_path(entry);
             if path.is_file() {
                 return activate_gguf(&path.to_string_lossy()).await;
-            }
-            if id == BUILTIN_SPARK_FALLBACK_KEY {
-                // 旧内置 4B 缺失时回退 RWKV，保证组合/会话在未放模型的环境仍可用。
-                return Ok("rwkv-local".into());
             }
             return Err(format!("Local model {id} is not installed"));
         }
@@ -590,14 +593,7 @@ pub async fn activate(reference: &str) -> Result<String, String> {
             .join(&release.files[0].name)
             .to_string_lossy()
             .into_owned();
-        return match release.backend {
-            Backend::Rwkv => {
-                let vocab = path.join("vocab.json").to_string_lossy().into_owned();
-                crate::rwkv_llm::init_engine_internal(None, Some(model), Some(vocab)).await?;
-                Ok("rwkv-local".into())
-            }
-            Backend::Gguf => activate_gguf(&model).await,
-        };
+        return activate_gguf(&model).await;
     }
     if let Some(path) = reference.strip_prefix("gguf-local:") {
         return activate_gguf(path).await;
@@ -608,26 +604,39 @@ pub async fn activate(reference: &str) -> Result<String, String> {
 async fn activate_gguf(path: &str) -> Result<String, String> {
     // ensure_llama_server 负责写入 `gguf路径 -> base URL` 映射（按槽位区分对话/视觉）。
     crate::llama_server_manager::ensure_llama_server(path).await?;
-    // 切到 GGUF 对话模型后，RWKV 3B 不再参与聊天；若仍常驻则主动释放显存
-    //（忙碌时 evict 会返回错误，忽略即可，由 VRAM 协调器后续处理）。
-    // 视觉模型走独立常驻槽位，不应把 RWKV 语音/对话引擎一并驱逐。
-    if !crate::llama_server_manager::is_vision_model(Path::new(path))
-        && crate::rwkv_llm::is_llm_initialized()
-    {
-        let _ = crate::vram_manager::vram_evict_engine("rwkv-llm".to_string()).await;
-    }
     Ok(format!("gguf-local:{path}"))
 }
 
-pub fn uses_cpu_experts(path: &Path) -> bool {
-    let Some(model) = path.parent().and_then(Path::parent) else {
-        return false;
-    };
-    model.parent() == Some(root().as_path())
-        && matches!(
-            model.file_name().and_then(|name| name.to_str()),
-            Some("qwen4-35b" | "inkling-2-mini")
-        )
+/// 走当前本地 GGUF 引擎（自研 `ai00-engine serve`）的一次性对话补全。
+/// 供岛上私聊、记忆关系抽取等轻量本地调用共用。
+pub async fn local_chat_complete(
+    system: Option<&str>,
+    user: &str,
+    max_tokens: u32,
+) -> Result<String, String> {
+    use ai00_x_core::infrastructure::ai::AIClientFactory;
+    let factory = AIClientFactory::get_global()
+        .map_err(|e| format!("Failed to get AI client factory: {e}"))?;
+    let model_ref = resolve_local_slot("local").await?;
+    let client = factory
+        .get_client_resolved(&model_ref)
+        .await
+        .map_err(|e| format!("Failed to resolve local model client: {e}"))?;
+    let client = std::sync::Arc::new(client.as_ref().with_max_tokens(max_tokens));
+    let mut messages = Vec::new();
+    if let Some(system) = system.map(str::trim).filter(|s| !s.is_empty()) {
+        messages.push(ai00_x_core::util::types::message::Message::system(
+            system.to_string(),
+        ));
+    }
+    messages.push(ai00_x_core::util::types::message::Message::user(
+        user.to_string(),
+    ));
+    let response = client
+        .send_message(messages, None)
+        .await
+        .map_err(|e| format!("local model call failed: {e}"))?;
+    Ok(response.text.trim().to_string())
 }
 
 pub fn installed_gguf_bytes(path: &Path) -> Option<u64> {

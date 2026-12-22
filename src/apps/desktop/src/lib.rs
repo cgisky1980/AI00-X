@@ -53,9 +53,6 @@ pub use ai00_x_inference::runtime;
 pub mod chat_history_backup;
 pub mod profile_sync;
 pub mod quote;
-pub mod rwkv_choose;
-pub mod rwkv_engine_adapter;
-pub mod rwkv_llm;
 pub mod selection_translate;
 pub mod server;
 pub mod share;
@@ -127,10 +124,6 @@ pub async fn run() {
     let log_targets = logging::build_log_targets(&log_config);
     let session_log_dir = log_config.session_log_dir.clone();
 
-    // Verify shared GGML DLLs in runtime/gguf/ before any model/DLL is loaded.
-    // Both llama.dll and acestep_c.dll load GGML from this single location.
-    ai00_x_inference::runtime::sync_ggml_dlls();
-
     // Run legacy data migration before any module reads user paths.
     // Each migration is non-fatal — failures are logged and skipped.
     {
@@ -178,10 +171,6 @@ pub async fn run() {
         eprintln!("[FATAL] Failed to initialize global AIClientFactory: {}", e);
         return;
     }
-
-    ai00_x_ai_adapters::providers::rwkv::engine::register_rwkv_engine(std::sync::Arc::new(
-        rwkv_engine_adapter::DesktopRwkvEngine,
-    ));
 
     let app_state = match AppState::new_async().await {
         Ok(state) => state,
@@ -557,7 +546,6 @@ pub async fn run() {
             api::voice_api::get_global_voice_input_status,
             api::voice_api::set_island_voice_target,
             api::jev_api::jev_status,
-            api::jev_api::set_chat_sampling,
             api::jev_api::jev_warmup,
             api::jev_api::jev_classify_island,
             api::jev_api::jev_classify_emotion,
@@ -652,16 +640,6 @@ pub async fn run() {
             model_init::tts_queue_push,
             model_init::tts_queue_stop,
             model_init::tts_preview,
-            model_init::init_llm_engine,
-            crate::rwkv_llm::rwkv_init_webrwkv,
-            crate::rwkv_llm::rwkv_chat,
-            crate::rwkv_llm::rwkv_chat_stream,
-            crate::rwkv_llm::rwkv_chat_stream_cancel,
-            crate::rwkv_llm::rwkv_choose_cmd,
-            crate::rwkv_llm::rwkv_state_status,
-            crate::rwkv_llm::rwkv_clear_session_cache,
-            crate::rwkv_llm::rwkv_get_default_paths,
-            crate::rwkv_llm::list_rwkv_models,
             crate::llama_server_manager::list_gguf_models,
             crate::llama_server_manager::gguf_add_custom_dir,
             crate::llama_server_manager::gguf_remove_custom_dir,
@@ -672,8 +650,6 @@ pub async fn run() {
             crate::llama_server_manager::gguf_builtin_download,
             crate::llama_server_manager::gguf_ensure_server,
             crate::gguf_context::gguf_context_infos,
-            crate::rwkv_llm::rwkv_builtin_catalog,
-            crate::rwkv_llm::rwkv_builtin_download,
             crate::vram_manager::vram_list_engines,
             crate::vram_manager::vram_evict_engine,
             crate::vram_manager::vram_set_active_context,
