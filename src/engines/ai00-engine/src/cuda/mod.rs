@@ -1038,7 +1038,10 @@ impl Gpu {
             "qwen3a_ln".to_string(), "qwen3a_conv_bias_pos".to_string(), "qwen3a_gelu_bias".to_string(), "qwen3a_attn".to_string(),
             "qwen3a_mel_im2col".to_string(), "qwen3a_conv_im2col".to_string(), "qwen3a_features".to_string(),
             "sample_apply_penalty".to_string(), "sample_commit".to_string(), "sample_full".to_string(), "sample_candidates".to_string(),
-            "bias_add".to_string()]) {
+            "bias_add".to_string(),
+            "c2w_quant_decode".to_string(), "c2w_conv_im2col".to_string(), "c2w_convt_scatter".to_string(),
+            "c2w_convt_finish".to_string(), "c2w_dwconv".to_string(), "c2w_snake".to_string(),
+            "c2w_gelu_tanh".to_string(), "c2w_add_mul".to_string(), "c2w_attn".to_string(), "c2w_post_conv".to_string()]) {
             let f = module.load_function(&n).with_context(|| format!("kernel {n}"))?;
             let stat = f.shared_size_bytes().with_context(|| format!("static shared memory of {n}"))?.max(0) as usize;
             let need = dyn_shmem_need(&n);
@@ -2530,6 +2533,66 @@ impl Backend for Gpu {
             launch!(self, "sample_commit", cfg((1, 1), 1, 0), a.out, a.hist, a.hist_len as i32, 1i32, GPU_SAMPLER_HIST as i32);
         }
         Ok(true)
+    }
+    fn c2w_supported(&self) -> bool { true }
+    fn c2w_quant_decode(&self, codes: u64, first_cb: u64, rest_cb: u64, sem: u64, ac: u64, frames: usize) -> anyhow::Result<()> {
+        if frames == 0 { return Ok(()); }
+        launch!(self, "c2w_quant_decode", cfg((frames as u32, 1), 256, 0), codes, first_cb, rest_cb, sem, ac, frames as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn c2w_conv_im2col(&self, x: u64, st: u64, col: u64, t: usize, ic: usize, k: usize, dilation: usize, pad: usize, kpad: usize) -> anyhow::Result<()> {
+        let total = t * kpad;
+        if total == 0 { return Ok(()); }
+        launch!(self, "c2w_conv_im2col", Self::grid(total), x, st, col, t as i32, ic as i32, k as i32, dilation as i32, pad as i32, kpad as i32);
+        Ok(())
+    }
+    fn c2w_convt_scatter(&self, part: u64, y_full: u64, t: usize, oc: usize, stride: usize, kk: usize) -> anyhow::Result<()> {
+        let total = t * oc;
+        if total == 0 { return Ok(()); }
+        launch!(self, "c2w_convt_scatter", Self::grid(total), part, y_full, t as i32, oc as i32, stride as i32, kk as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn c2w_convt_finish(&self, y_full: u64, out: u64, st: u64, bias: u64, emit: usize, trim: usize, oc: usize) -> anyhow::Result<()> {
+        let total = emit * oc;
+        if total == 0 { return Ok(()); }
+        launch!(self, "c2w_convt_finish", Self::grid(total), y_full, out, st, bias, emit as i32, trim as i32, oc as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn c2w_dwconv(&self, x: u64, st: u64, out: u64, w: u64, bias: u64, t: usize, c: usize, k: usize) -> anyhow::Result<()> {
+        let total = t * c;
+        if total == 0 { return Ok(()); }
+        launch!(self, "c2w_dwconv", Self::grid(total), x, st, out, w, bias, t as i32, c as i32, k as i32);
+        Ok(())
+    }
+    fn c2w_snake(&self, x: u64, a: u64, b: u64, n: usize, c: usize) -> anyhow::Result<()> {
+        if n == 0 { return Ok(()); }
+        launch!(self, "c2w_snake", Self::grid(n), x, a, b, n as i32, c as i32);
+        Ok(())
+    }
+    fn c2w_gelu_tanh(&self, y: u64, n: usize) -> anyhow::Result<()> {
+        if n == 0 { return Ok(()); }
+        launch!(self, "c2w_gelu_tanh", Self::grid(n), y, n as i32);
+        Ok(())
+    }
+    fn c2w_add_mul(&self, x: u64, y: u64, scale: u64, n: usize, cols: usize) -> anyhow::Result<()> {
+        if n == 0 { return Ok(()); }
+        launch!(self, "c2w_add_mul", Self::grid(n), x, y, scale, n as i32, cols as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn c2w_attn(&self, q: u64, kf: u64, vf: u64, out: u64, t: usize, base: usize, prefix: usize, kvch: usize, scale: f32) -> anyhow::Result<()> {
+        anyhow::ensure!(t > 0 && prefix + t <= 160, "c2w_attn: bad shape t={t} prefix={prefix}");
+        launch!(self, "c2w_attn", cfg((t as u32, 1), 256, 0), q, kf, vf, out, t as i32, base as i32, prefix as i32, kvch as i32, scale);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn c2w_post_conv(&self, x: u64, st: u64, w: u64, bias: u64, y: u64, t: usize, ic: usize, k: usize) -> anyhow::Result<()> {
+        if t == 0 { return Ok(()); }
+        launch!(self, "c2w_post_conv", cfg((t as u32, 1), 256, 0), x, st, w, bias, y, t as i32, ic as i32, k as i32);
+        Ok(())
     }
     fn sample_candidates(&self, a: &SampleArgs) -> anyhow::Result<bool> {
         let m = a.n + usize::from(a.extra >= 0);

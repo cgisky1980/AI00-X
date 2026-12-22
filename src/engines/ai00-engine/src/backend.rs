@@ -604,6 +604,54 @@ pub trait Backend: Send {
     /// Softmax sample over a large logits row (`temp > 0`, no top-k/top-p/min-p cuts; penalties applied in place
     /// first). `Ok(false)` when unsupported.
     fn sample_full(&self, _a: &SampleArgs) -> anyhow::Result<bool> { Ok(false) }
+    /// Whether the code2wav GPU decoder kernels (`c2w_*`) are available (CUDA today).
+    fn c2w_supported(&self) -> bool { false }
+    /// RVQ dequantizer: `sem[f] = first_cb[c0]`, `ac[f] = sum_q rest_cb[(q-1)*2048 + cq]` (codes `frames*16`).
+    fn c2w_quant_decode(&self, _codes: u64, _first_cb: u64, _rest_cb: u64, _sem: u64, _ac: u64, _frames: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: c2w_quant_decode not implemented", self.name())
+    }
+    /// Causal conv1d im2col with state rows: `col[r][kk*ic + i] = xf[r + kk*dilation]`, `xf = [st(pad) | x(t)]`,
+    /// columns >= `k*ic` (up to `kpad`) zero.
+    #[allow(clippy::too_many_arguments)]
+    fn c2w_conv_im2col(&self, _x: u64, _st: u64, _col: u64, _t: usize, _ic: usize, _k: usize, _dilation: usize, _pad: usize, _kpad: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: c2w_conv_im2col not implemented", self.name())
+    }
+    /// ConvTranspose scatter-add: `y_full[(n*stride + kk)*oc + o] += part[n*oc + o]`.
+    fn c2w_convt_scatter(&self, _part: u64, _y_full: u64, _t: usize, _oc: usize, _stride: usize, _kk: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: c2w_convt_scatter not implemented", self.name())
+    }
+    /// ConvTranspose finish: `out[r][o] = y_full[r][o] + bias[o] + (r < trim ? st[r][o] : 0)`.
+    #[allow(clippy::too_many_arguments)]
+    fn c2w_convt_finish(&self, _y_full: u64, _out: u64, _st: u64, _bias: u64, _emit: usize, _trim: usize, _oc: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: c2w_convt_finish not implemented", self.name())
+    }
+    /// Depthwise causal conv1d (dilation 1, pad `k-1`): `out[r][c] = bias[c] + sum_kk xf[r+kk][c] * w[c*k + kk]`.
+    #[allow(clippy::too_many_arguments)]
+    fn c2w_dwconv(&self, _x: u64, _st: u64, _out: u64, _w: u64, _bias: u64, _t: usize, _c: usize, _k: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: c2w_dwconv not implemented", self.name())
+    }
+    /// SnakeBeta in place: `x[r][i] += sin(x[r][i] * a[i])^2 * b[i]` (`n = rows * c`).
+    fn c2w_snake(&self, _x: u64, _a: u64, _b: u64, _n: usize, _c: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: c2w_snake not implemented", self.name())
+    }
+    /// GELU (tanh approximation) in place over `n` floats.
+    fn c2w_gelu_tanh(&self, _y: u64, _n: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: c2w_gelu_tanh not implemented", self.name())
+    }
+    /// `x[r][i] += y[r][i] * scale[i]` over `n = rows * cols` floats.
+    fn c2w_add_mul(&self, _x: u64, _y: u64, _scale: u64, _n: usize, _cols: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: c2w_add_mul not implemented", self.name())
+    }
+    /// Sliding-window causal attention of the code2wav transformer over `[prefix old | t new]` rows.
+    #[allow(clippy::too_many_arguments)]
+    fn c2w_attn(&self, _q: u64, _kf: u64, _vf: u64, _out: u64, _t: usize, _base: usize, _prefix: usize, _kvch: usize, _scale: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: c2w_attn not implemented", self.name())
+    }
+    /// Final one-channel causal conv1d with fused clamp into `y[t]`.
+    #[allow(clippy::too_many_arguments)]
+    fn c2w_post_conv(&self, _x: u64, _st: u64, _w: u64, _bias: u64, _y: u64, _t: usize, _ic: usize, _k: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: c2w_post_conv not implemented", self.name())
+    }
     /// g = silu(min(g, lim)) * clamp(u, -lim, lim).
     /// NemoChonk recurrent layer, one token, after the conv: `mixed` (q, then r updates of k, then r of v), the raw
     /// `al` (h), `be` (r * h) and `gt` (h * dv) projections; updates the state `s` (h * dv rows of dk) and writes the

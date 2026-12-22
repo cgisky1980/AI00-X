@@ -3,7 +3,7 @@
 //! `POST /v1/tts` takes a JSON request (`text`, optional `instruct`, `voice` payload from a preset speaker file,
 //! sampler params and `stream`) and returns raw little-endian f32 24 kHz mono PCM (chunked when `stream=true`).
 
-use super::code2wav::{C2wState, Code2Wav};
+use super::code2wav::{C2wState, Code2Wav, Code2WavDev};
 use super::http::{read_request, respond, respond_error, respond_json};
 use super::llm::TextLlm;
 use super::f32_vec;
@@ -278,6 +278,8 @@ pub struct TtsServer {
     ctx: usize,
     /// Device-resident embeddings/projection/scratch; `None` keeps the host-embedding path.
     dev: Option<TtsDev>,
+    /// GPU code2wav decoder; `None` keeps the CPU decoder.
+    c2w_dev: Option<Code2WavDev>,
     pub name: String,
 }
 
@@ -407,6 +409,22 @@ impl TtsServer {
             }
         };
         crate::say!("TTS on-GPU embeddings/hidden: {}", dev.is_some());
+        let force_c2w_cpu = std::env::var_os("STRATA_C2W_CPU").is_some_and(|v| v != "0");
+        let c2w_dev = if force_c2w_cpu {
+            None
+        } else {
+            match dev.as_ref() {
+                Some(d) => match d.be_p.share().and_then(|be| Code2WavDev::build(&c2w, be)) {
+                    Ok(g) => Some(g),
+                    Err(e) => {
+                        crate::say!("TTS code2wav GPU unavailable ({e:#}); keeping the CPU decoder");
+                        None
+                    }
+                },
+                None => None,
+            }
+        };
+        crate::say!("TTS on-GPU code2wav: {}", c2w_dev.is_some());
         Ok(Self {
             assets,
             tokenizer,
@@ -416,6 +434,7 @@ impl TtsServer {
             c2w_state,
             ctx,
             dev,
+            c2w_dev,
             name: "qwen3-tts".to_string(),
         })
     }
@@ -429,7 +448,11 @@ impl TtsServer {
                 break;
             }
             let start = *decoded_frames * 16;
-            let samples = self.c2w.decode_window(&mut self.c2w_state, &all_codes[start..start + take * 16], take)?;
+            let samples = if let Some(g) = self.c2w_dev.as_mut() {
+                g.decode_window(&all_codes[start..start + take * 16], take)?
+            } else {
+                self.c2w.decode_window(&mut self.c2w_state, &all_codes[start..start + take * 16], take)?
+            };
             emit(&samples)?;
             out_audio.extend_from_slice(&samples);
             *decoded_frames += take;
@@ -474,6 +497,7 @@ impl TtsServer {
         self.talker.reset()?;
         let (mut next_code, mut hidden) = self.talker.prefill_embeds_next(&prompt, &ids, &mut talk_smp, !dev_mode)?;
         self.c2w_state.reset(&self.c2w);
+        if let Some(g) = self.c2w_dev.as_mut() { g.reset()?; }
         let mut all_codes: Vec<i32> = Vec::new();
         let mut talker_history: Vec<i32> = Vec::new();
         let mut decoded_frames = 0usize;

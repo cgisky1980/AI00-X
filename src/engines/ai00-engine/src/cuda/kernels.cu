@@ -10300,3 +10300,157 @@ extern "C" __global__ void sample_candidates(const float* logits, int base, int 
         if (track && dslot >= 0 && dslot < cap) dhist[dslot] = pick;
     }
 }
+
+// ---- Qwen3-TTS code2wav decoder ----
+
+// RVQ dequantizer: sem[f] = first_cb[c0], ac[f] = sum_{q=1..15} rest_cb[(q-1)*2048 + cq]. Grid = frames, block = 256.
+extern "C" __global__ void c2w_quant_decode(const int* codes, const float* first_cb, const float* rest_cb,
+                                            float* sem, float* ac, int frames) {
+    int f = blockIdx.x, i = threadIdx.x;
+    if (f >= frames || i >= 256) return;
+    int c0 = codes[f * 16]; c0 = c0 < 0 ? 0 : (c0 > 2047 ? 2047 : c0);
+    sem[f * 256 + i] = first_cb[(size_t)c0 * 256 + i];
+    float acc = 0.0f;
+    for (int q = 1; q < 16; q++) {
+        int c = codes[f * 16 + q]; c = c < 0 ? 0 : (c > 2047 ? 2047 : c);
+        acc += rest_cb[((size_t)(q - 1) * 2048 + c) * 256 + i];
+    }
+    ac[f * 256 + i] = acc;
+}
+
+// Causal conv1d im2col with a state buffer: xf = [st(pad rows) | x(t rows)], col[r][kk*ic + i] = xf[r + kk*dilation];
+// columns >= k*ic (padding to kpad) are zero.
+extern "C" __global__ void c2w_conv_im2col(const float* x, const float* st, float* col, int t, int ic, int k,
+                                           int dilation, int pad, int kpad) {
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    long long total = (long long)t * kpad;
+    if (idx >= total) return;
+    int r = (int)(idx / kpad);
+    int c = (int)(idx - (long long)r * kpad);
+    int kdim = k * ic;
+    float val = 0.0f;
+    if (c < kdim) {
+        int kk = c / ic, i = c - kk * ic;
+        int src = r + kk * dilation;
+        val = src < pad ? st[(size_t)src * ic + i] : x[(size_t)(src - pad) * ic + i];
+    }
+    col[idx] = val;
+}
+
+// ConvTranspose scatter-add: y_full[(n * stride + kk) * oc + o] += part[n * oc + o].
+extern "C" __global__ void c2w_convt_scatter(const float* part, float* y_full, int t, int oc, int stride, int kk) {
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    long long total = (long long)t * oc;
+    if (idx >= total) return;
+    int n = (int)(idx / oc), o = (int)(idx - (long long)n * oc);
+    y_full[((size_t)n * stride + kk) * oc + o] += part[idx];
+}
+
+// ConvTranspose finish: out[r][o] = y_full[r][o] + bias[o] + (r < trim ? st[r][o] : 0) for r < emit.
+extern "C" __global__ void c2w_convt_finish(const float* y_full, float* out, const float* st, const float* bias,
+                                            int emit, int trim, int oc) {
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    long long total = (long long)emit * oc;
+    if (idx >= total) return;
+    int r = (int)(idx / oc), o = (int)(idx - (long long)r * oc);
+    float v = y_full[idx] + bias[o];
+    if (r < trim) v += st[(size_t)r * oc + o];
+    out[idx] = v;
+}
+
+// Depthwise causal conv1d (dilation 1, pad = k - 1): out[r][c] = bias[c] + sum_kk xf[r + kk][c] * w[c*k + kk].
+extern "C" __global__ void c2w_dwconv(const float* x, const float* st, float* out, const float* w,
+                                      const float* bias, int t, int c, int k) {
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    long long total = (long long)t * c;
+    if (idx >= total) return;
+    int r = (int)(idx / c), ch = (int)(idx - (long long)r * c);
+    int pad = k - 1;
+    float acc = bias[ch];
+    const float* wc = w + (size_t)ch * k;
+    for (int kk = 0; kk < k; kk++) {
+        int src = r + kk;
+        float v = src < pad ? st[(size_t)src * c + ch] : x[(size_t)(src - pad) * c + ch];
+        acc += v * wc[kk];
+    }
+    out[idx] = acc;
+}
+
+// SnakeBeta in place: x[r][i] += sin(x[r][i] * a[i])^2 * b[i].
+extern "C" __global__ void c2w_snake(float* x, const float* a, const float* b, int n, int c) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    int ch = i % c;
+    float s = sinf(x[i] * a[ch]);
+    x[i] += s * s * b[ch];
+}
+
+// GELU (tanh approximation) in place.
+extern "C" __global__ void c2w_gelu_tanh(float* y, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    float x = y[i];
+    y[i] = 0.5f * x * (1.0f + tanhf(0.7978846f * (x + 0.044715f * x * x * x)));
+}
+
+// x[r][i] += y[r][i] * scale[i].
+extern "C" __global__ void c2w_add_mul(float* x, const float* y, const float* scale, int n, int cols) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    x[i] += y[i] * scale[i % cols];
+}
+
+// Sliding-window causal attention of the code2wav transformer: full = [prefix old rows | t new rows]; the score of
+// a position sums the per-head dot products times scale, softmax over the window, the weights applied to all head
+// dims. Grid = t blocks (one query token), block = 256.
+extern "C" __global__ void c2w_attn(const float* q, const float* kf, const float* vf, float* out, int t, int base,
+                                    int prefix, int kvch, float scale) {
+    int ti = blockIdx.x, tid = threadIdx.x;
+    int total = prefix + t;
+    int pbase = base >= prefix ? 0 : prefix - base;
+    int jmin = ti > pbase ? ti : pbase;
+    int jmax = prefix + ti;
+    if (jmax > total - 1) jmax = total - 1;
+    __shared__ float sc[160];
+    const float* qp = q + (size_t)ti * kvch;
+    for (int j = jmin; j <= jmax; j++) {
+        const float* kp = kf + (size_t)j * kvch;
+        float dot = 0.0f;
+        for (int d = tid; d < kvch; d += blockDim.x) dot += qp[d] * kp[d];
+        dot = block_sum(dot);
+        if (tid == 0) sc[j] = dot * scale;
+    }
+    if (tid == 0) {
+        float mx = -INFINITY;
+        for (int j = jmin; j <= jmax; j++) mx = fmaxf(mx, sc[j]);
+        float sumv = 0.0f;
+        for (int j = jmin; j <= jmax; j++) { float e = expf(sc[j] - mx); sc[j] = e; sumv += e; }
+        float inv = sumv > 0.0f ? 1.0f / sumv : 0.0f;
+        for (int j = jmin; j <= jmax; j++) sc[j] *= inv;
+    }
+    __syncthreads();
+    for (int d = tid; d < kvch; d += blockDim.x) {
+        float acc = 0.0f;
+        for (int j = jmin; j <= jmax; j++) acc += sc[j] * vf[(size_t)j * kvch + d];
+        out[(size_t)ti * kvch + d] = acc;
+    }
+}
+
+// Final one-channel causal conv1d with fused clamp: y[r] = clamp(bias + sum_{kk,i} xf[r+kk][i] * w[kk*ic + i]).
+// Grid = t blocks, block = 256; state pad = k - 1 rows of ic.
+extern "C" __global__ void c2w_post_conv(const float* x, const float* st, const float* w, const float* bias,
+                                         float* y, int t, int ic, int k) {
+    int r = blockIdx.x, tid = threadIdx.x, pad = k - 1;
+    float acc = 0.0f;
+    for (int kk = 0; kk < k; kk++) {
+        int src = r + kk;
+        const float* srcp = src < pad ? st + (size_t)src * ic : x + (size_t)(src - pad) * ic;
+        const float* wp = w + (size_t)kk * ic;
+        for (int i = tid; i < ic; i += blockDim.x) acc += srcp[i] * wp[i];
+    }
+    acc = block_sum(acc);
+    if (tid == 0) {
+        float v = acc + bias[0];
+        y[r] = v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v);
+    }
+}

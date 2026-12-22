@@ -4,7 +4,9 @@
 //! Mirrors llama.cpp `tools/mtmd/models/qwen3tts-gen.cpp`; CPU sgemm (`weights::sgemm_nt`) and stateful convs.
 
 use super::{f32_vec, layer_norm_rows, linear_batch, tensor};
+use crate::backend::{Backend, Buf, GpuTensor};
 use crate::gguf::Gguf;
+use crate::quant::GgmlType;
 use crate::weights::Tensor;
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
@@ -611,5 +613,543 @@ impl Code2Wav {
         }
         ensure!(y.len() == t * SAMPLES_PER_FRAME, "code2wav: produced {} samples for {t} frames", y.len());
         Ok(y)
+    }
+}
+
+// ---- Device-side decoder: weights, sliding-window/conv states and scratch stay in VRAM ----
+
+struct DevConv1d {
+    k: usize,
+    ic: usize,
+    oc: usize,
+    kpad: usize,
+    w: GpuTensor,
+    bias: Buf,
+}
+
+struct DevConvT {
+    k: usize,
+    ic: usize,
+    oc: usize,
+    stride: usize,
+    trim: usize,
+    w: Vec<GpuTensor>,
+    bias: Buf,
+}
+
+struct DevDw {
+    k: usize,
+    c: usize,
+    w: Buf,
+    bias: Buf,
+}
+
+struct DevTfm {
+    ln1: Buf,
+    q: GpuTensor,
+    k: GpuTensor,
+    v: GpuTensor,
+    o: GpuTensor,
+    ls1: Buf,
+    ln2: Buf,
+    gate: GpuTensor,
+    up: GpuTensor,
+    down: GpuTensor,
+    ls2: Buf,
+}
+
+struct DevUp {
+    conv: DevConvT,
+    dw: DevDw,
+    norm_w: Buf,
+    norm_b: Buf,
+    pw1: GpuTensor,
+    pw1_b: Buf,
+    pw2: GpuTensor,
+    pw2_b: Buf,
+    gamma: Buf,
+}
+
+struct DevDacRes {
+    a1: Buf,
+    b1: Buf,
+    conv1: DevConv1d,
+    a2: Buf,
+    b2: Buf,
+    conv2: DevConv1d,
+}
+
+struct DevDacBlk {
+    snake_a: Buf,
+    snake_b: Buf,
+    conv: DevConvT,
+    res: Vec<DevDacRes>,
+}
+
+struct C2wDevW {
+    quant_first_cb: Buf,
+    quant_rest_cb: Buf,
+    quant_first_out: GpuTensor,
+    quant_rest_out: GpuTensor,
+    pre_conv: DevConv1d,
+    tfm_in: GpuTensor,
+    tfm_in_b: Buf,
+    tfm_layers: Vec<DevTfm>,
+    tfm_out_norm: Buf,
+    tfm_out: GpuTensor,
+    tfm_out_b: Buf,
+    ups: Vec<DevUp>,
+    dac_entry: DevConv1d,
+    dac_blocks: Vec<DevDacBlk>,
+    post_a: Buf,
+    post_b: Buf,
+    post_conv: DevConv1d,
+}
+
+struct C2wWs {
+    codes: Buf,
+    sem: Buf,
+    ac: Buf,
+    a0: Buf,
+    a1: Buf,
+    a2: Buf,
+    part: Buf,
+    yfull: Buf,
+    col: Buf,
+    p1: Buf,
+    samples: Buf,
+    tfm_h: Buf,
+    tfm_res: Buf,
+    tfm_hn: Buf,
+    tfm_q: Buf,
+    tfm_attn: Buf,
+    tfm_o: Buf,
+    tfm_gate: Buf,
+    tfm_up: Buf,
+    tfm_down: Buf,
+    tfm_kf: Buf,
+    tfm_vf: Buf,
+    rope_step: Buf,
+    state_tmp: Buf,
+}
+
+struct C2wSt {
+    tfm_pos: usize,
+    tfm_k: Vec<Buf>,
+    tfm_v: Vec<Buf>,
+    pre: Buf,
+    up_dw: Vec<Buf>,
+    dac_entry: Buf,
+    dac_tail: Vec<Buf>,
+    dac_res: Vec<Vec<Buf>>,
+    dac_post: Buf,
+}
+
+/// GPU code2wav decoder (CUDA): every layer, conv state and the transformer sliding-window cache live in VRAM; a
+/// decode window uploads only its code ids and downloads the `frames * 1920` samples.
+pub struct Code2WavDev {
+    be: Box<dyn Backend>,
+    w: C2wDevW,
+    ws: C2wWs,
+    st: C2wSt,
+    max_frames: usize,
+}
+
+fn c2w_up_t(be: &dyn Backend, t: &Tensor) -> Result<GpuTensor> {
+    be.upload(t).context("code2wav: upload tensor")
+}
+
+fn c2w_up_buf(be: &dyn Backend, v: &[f32]) -> Result<Buf> {
+    let b = be.alloc(v.len().max(1) * 4)?;
+    if !v.is_empty() {
+        // SAFETY: f32 has no padding; hosts are little-endian.
+        let bytes = unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), v.len() * 4) };
+        be.htod(bytes, &b, 0)?;
+    }
+    Ok(b)
+}
+
+fn c2w_up_f32(be: &dyn Backend, rows: usize, cols: usize, data: &[f32]) -> Result<GpuTensor> {
+    ensure!(data.len() == rows * cols, "code2wav: f32 tensor {} values != {rows}x{cols}", data.len());
+    let b = be.alloc(rows * cols * 4)?;
+    // SAFETY: f32 has no padding; hosts are little-endian.
+    let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 4) };
+    be.htod(bytes, &b, 0)?;
+    Ok(GpuTensor::new(GgmlType::F32, rows, cols, b))
+}
+
+fn c2w_up_conv1d(be: &dyn Backend, c: &Conv1d) -> Result<DevConv1d> {
+    let kdim = c.k * c.ic;
+    let kpad = kdim.div_ceil(64) * 64;
+    let w = if kpad == kdim {
+        c2w_up_f32(be, c.oc, kdim, &c.wcat)?
+    } else {
+        let mut p = vec![0f32; c.oc * kpad];
+        for o in 0..c.oc {
+            p[o * kpad..o * kpad + kdim].copy_from_slice(&c.wcat[o * kdim..(o + 1) * kdim]);
+        }
+        c2w_up_f32(be, c.oc, kpad, &p)?
+    };
+    let bias = c2w_up_buf(be, &c.bias)?;
+    Ok(DevConv1d { k: c.k, ic: c.ic, oc: c.oc, kpad, w, bias })
+}
+
+fn c2w_up_convt(be: &dyn Backend, c: &ConvT) -> Result<DevConvT> {
+    let mut w = Vec::with_capacity(c.k);
+    for kk in 0..c.k {
+        w.push(c2w_up_f32(be, c.oc, c.ic, &c.w_by_k[kk])?);
+    }
+    let bias = c2w_up_buf(be, &c.bias)?;
+    Ok(DevConvT { k: c.k, ic: c.ic, oc: c.oc, stride: c.stride, trim: c.trim, w, bias })
+}
+
+/// Advance a causal conv state (`pad` rows of `ic`): the last `pad` rows of `[old_state | x]`.
+fn c2w_update_state(be: &dyn Backend, st: &Buf, x: &Buf, tmp: &Buf, t: usize, pad: usize, ic: usize) -> Result<()> {
+    if pad == 0 { return Ok(()); }
+    let row = ic * 4;
+    if t >= pad {
+        be.dtod(x, (t - pad) * row, st, 0, pad * row)?;
+    } else {
+        let keep = pad - t;
+        if keep > 0 { be.dtod(st, t * row, tmp, 0, keep * row)?; }
+        be.dtod(x, 0, tmp, keep * row, t * row)?;
+        be.dtod(tmp, 0, st, 0, pad * row)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn c2w_dev_conv1d(be: &dyn Backend, c: &DevConv1d, x: &Buf, st: &Buf, tmp: &Buf, col: &Buf, out: &Buf, t: usize, dilation: usize) -> Result<()> {
+    let pad = (c.k - 1) * dilation;
+    if c.k == 1 && c.kpad == c.ic {
+        be.gemm_dense(&c.w, t, x.addr(), c.ic, out.addr(), c.oc, 0)?;
+    } else {
+        ensure!(t * c.kpad * 4 <= col.len(), "code2wav: im2col buffer too small");
+        be.c2w_conv_im2col(x.addr(), st.addr(), col.addr(), t, c.ic, c.k, dilation, pad, c.kpad)?;
+        be.gemm_dense(&c.w, t, col.addr(), c.kpad, out.addr(), c.oc, 0)?;
+    }
+    be.bias_add(out.addr(), c.bias.addr(), t, c.oc)?;
+    c2w_update_state(be, st, x, tmp, t, pad, c.ic)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn c2w_dev_convt(be: &dyn Backend, c: &DevConvT, x: &Buf, part: &Buf, yfull: &Buf, out: &Buf, st: &Buf, t: usize) -> Result<()> {
+    let emit = t * c.stride;
+    ensure!((emit + c.trim) * c.oc * 4 <= yfull.len(), "code2wav: conv_t y_full buffer too small");
+    ensure!(t * c.oc * 4 <= part.len(), "code2wav: conv_t part buffer too small");
+    be.memset(yfull)?;
+    for kk in 0..c.k {
+        be.gemm_dense(&c.w[kk], t, x.addr(), c.ic, part.addr(), c.oc, 0)?;
+        be.c2w_convt_scatter(part.addr(), yfull.addr(), t, c.oc, c.stride, kk)?;
+    }
+    be.c2w_convt_finish(yfull.addr(), out.addr(), st.addr(), c.bias.addr(), emit, c.trim, c.oc)?;
+    if c.trim > 0 {
+        be.dtod(yfull, emit * c.oc * 4, st, 0, c.trim * c.oc * 4)?;
+    }
+    Ok(())
+}
+
+impl Code2WavDev {
+    pub fn build(dec: &Code2Wav, be: Box<dyn Backend>) -> Result<Self> {
+        ensure!(be.c2w_supported(), "code2wav GPU kernels unavailable on {}", be.name());
+        let g = be.as_ref();
+        let max_t = SWA_FRAMES;
+        let kpad_of = |k: usize, ic: usize| (k * ic).div_ceil(64) * 64;
+        // Sizes of the reusable scratch buffers over the largest window (`max_t` frames).
+        let mut max_act = max_t * 512;
+        let mut max_col = max_t * kpad_of(dec.pre_conv.k, dec.pre_conv.ic);
+        let mut max_part = 0usize;
+        let mut max_yfull = 0usize;
+        let mut max_p1 = 0usize;
+        let mut max_state = (dec.pre_conv.k - 1) * dec.pre_conv.ic;
+        let mut cur_t = max_t;
+        for up in &dec.ups {
+            max_part = max_part.max(cur_t * up.conv.oc);
+            max_yfull = max_yfull.max((cur_t * up.conv.stride + up.conv.trim) * up.conv.oc);
+            cur_t *= up.conv.stride;
+            max_act = max_act.max(cur_t * up.conv.oc);
+            max_state = max_state.max((up.dw.k - 1) * up.dw.c);
+            max_p1 = max_p1.max(cur_t * up.pw1.rows);
+        }
+        max_act = max_act.max(cur_t * dec.dac_entry.ic).max(cur_t * dec.dac_entry.oc);
+        max_col = max_col.max(cur_t * kpad_of(dec.dac_entry.k, dec.dac_entry.ic));
+        max_state = max_state.max((dec.dac_entry.k - 1) * dec.dac_entry.ic);
+        let mut c = dec.dac_entry.oc;
+        for blk in &dec.dac_blocks {
+            max_act = max_act.max(cur_t * c);
+            max_part = max_part.max(cur_t * blk.conv.oc);
+            max_yfull = max_yfull.max((cur_t * blk.conv.stride + blk.conv.trim) * blk.conv.oc);
+            cur_t *= blk.conv.stride;
+            c = blk.conv.oc;
+            max_act = max_act.max(cur_t * c);
+            max_state = max_state.max(blk.conv.trim * c);
+            for (ri, res) in blk.res.iter().enumerate() {
+                max_col = max_col.max(cur_t * kpad_of(res.conv1.k, res.conv1.ic));
+                max_col = max_col.max(cur_t * kpad_of(res.conv2.k, res.conv2.ic));
+                max_state = max_state.max((res.conv1.k - 1) * DAC_DILATIONS[ri] * res.conv1.ic);
+            }
+        }
+        max_state = max_state.max((dec.post_conv.k - 1) * dec.post_conv.ic);
+
+        let w = C2wDevW {
+            quant_first_cb: c2w_up_buf(g, &dec.quant_first_cb)?,
+            quant_rest_cb: c2w_up_buf(g, &dec.quant_rest_cb)?,
+            quant_first_out: c2w_up_t(g, &dec.quant_first_out)?,
+            quant_rest_out: c2w_up_t(g, &dec.quant_rest_out)?,
+            pre_conv: c2w_up_conv1d(g, &dec.pre_conv)?,
+            tfm_in: c2w_up_t(g, &dec.tfm_in)?,
+            tfm_in_b: c2w_up_buf(g, &dec.tfm_in_b)?,
+            tfm_layers: dec
+                .tfm_layers
+                .iter()
+                .map(|l| -> Result<DevTfm> {
+                    Ok(DevTfm {
+                        ln1: c2w_up_buf(g, &l.ln1)?,
+                        q: c2w_up_t(g, &l.q)?,
+                        k: c2w_up_t(g, &l.k)?,
+                        v: c2w_up_t(g, &l.v)?,
+                        o: c2w_up_t(g, &l.o)?,
+                        ls1: c2w_up_buf(g, &l.ls1)?,
+                        ln2: c2w_up_buf(g, &l.ln2)?,
+                        gate: c2w_up_t(g, &l.gate)?,
+                        up: c2w_up_t(g, &l.up)?,
+                        down: c2w_up_t(g, &l.down)?,
+                        ls2: c2w_up_buf(g, &l.ls2)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+            tfm_out_norm: c2w_up_buf(g, &dec.tfm_out_norm)?,
+            tfm_out: c2w_up_t(g, &dec.tfm_out)?,
+            tfm_out_b: c2w_up_buf(g, &dec.tfm_out_b)?,
+            ups: dec
+                .ups
+                .iter()
+                .map(|u| -> Result<DevUp> {
+                    Ok(DevUp {
+                        conv: c2w_up_convt(g, &u.conv)?,
+                        dw: DevDw { k: u.dw.k, c: u.dw.c, w: c2w_up_buf(g, &u.dw.w)?, bias: c2w_up_buf(g, &u.dw.bias)? },
+                        norm_w: c2w_up_buf(g, &u.norm_w)?,
+                        norm_b: c2w_up_buf(g, &u.norm_b)?,
+                        pw1: c2w_up_t(g, &u.pw1)?,
+                        pw1_b: c2w_up_buf(g, &u.pw1_b)?,
+                        pw2: c2w_up_t(g, &u.pw2)?,
+                        pw2_b: c2w_up_buf(g, &u.pw2_b)?,
+                        gamma: c2w_up_buf(g, &u.gamma)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+            dac_entry: c2w_up_conv1d(g, &dec.dac_entry)?,
+            dac_blocks: dec
+                .dac_blocks
+                .iter()
+                .map(|b| -> Result<DevDacBlk> {
+                    Ok(DevDacBlk {
+                        snake_a: c2w_up_buf(g, &b.snake_a)?,
+                        snake_b: c2w_up_buf(g, &b.snake_b)?,
+                        conv: c2w_up_convt(g, &b.conv)?,
+                        res: b
+                            .res
+                            .iter()
+                            .map(|r| -> Result<DevDacRes> {
+                                Ok(DevDacRes {
+                                    a1: c2w_up_buf(g, &r.a1)?,
+                                    b1: c2w_up_buf(g, &r.b1)?,
+                                    conv1: c2w_up_conv1d(g, &r.conv1)?,
+                                    a2: c2w_up_buf(g, &r.a2)?,
+                                    b2: c2w_up_buf(g, &r.b2)?,
+                                    conv2: c2w_up_conv1d(g, &r.conv2)?,
+                                })
+                            })
+                            .collect::<Result<Vec<_>>>()?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
+            post_a: c2w_up_buf(g, &dec.post_a)?,
+            post_b: c2w_up_buf(g, &dec.post_b)?,
+            post_conv: c2w_up_conv1d(g, &dec.post_conv)?,
+        };
+
+        let alloc = |elems: usize| -> Result<Buf> { g.alloc(elems.max(1) * 4) };
+        let ws = C2wWs {
+            codes: g.alloc(max_t * CODES_PER_FRAME * 4)?,
+            sem: alloc(max_t * 256)?,
+            ac: alloc(max_t * 256)?,
+            a0: alloc(max_act)?,
+            a1: alloc(max_act)?,
+            a2: alloc(max_act)?,
+            part: alloc(max_part)?,
+            yfull: alloc(max_yfull)?,
+            col: alloc(max_col)?,
+            p1: alloc(max_p1)?,
+            samples: alloc(max_t * SAMPLES_PER_FRAME)?,
+            tfm_h: alloc(max_t * N_EMBD)?,
+            tfm_res: alloc(max_t * N_EMBD)?,
+            tfm_hn: alloc(max_t * N_EMBD)?,
+            tfm_q: alloc(max_t * KV_CH)?,
+            tfm_attn: alloc(max_t * KV_CH)?,
+            tfm_o: alloc(max_t * N_EMBD)?,
+            tfm_gate: alloc(max_t * N_FF)?,
+            tfm_up: alloc(max_t * N_FF)?,
+            tfm_down: alloc(max_t * N_EMBD)?,
+            tfm_kf: alloc((SWA_FRAMES - 1 + max_t) * KV_CH)?,
+            tfm_vf: alloc((SWA_FRAMES - 1 + max_t) * KV_CH)?,
+            rope_step: g.alloc(8)?,
+            state_tmp: alloc(max_state)?,
+        };
+        let zero = |elems: usize| -> Result<Buf> { g.alloc(elems.max(1) * 4) };
+        let st = C2wSt {
+            tfm_pos: 0,
+            tfm_k: (0..N_LAYER).map(|_| zero((SWA_FRAMES - 1) * KV_CH)).collect::<Result<Vec<_>>>()?,
+            tfm_v: (0..N_LAYER).map(|_| zero((SWA_FRAMES - 1) * KV_CH)).collect::<Result<Vec<_>>>()?,
+            pre: zero((dec.pre_conv.k - 1) * dec.pre_conv.ic)?,
+            up_dw: dec.ups.iter().map(|u| zero((u.dw.k - 1) * u.dw.c)).collect::<Result<Vec<_>>>()?,
+            dac_entry: zero((dec.dac_entry.k - 1) * dec.dac_entry.ic)?,
+            dac_tail: dec.dac_blocks.iter().map(|b| zero(b.conv.trim * b.conv.oc)).collect::<Result<Vec<_>>>()?,
+            dac_res: dec
+                .dac_blocks
+                .iter()
+                .map(|b| {
+                    b.res
+                        .iter()
+                        .enumerate()
+                        .map(|(ri, r)| zero((r.conv1.k - 1) * DAC_DILATIONS[ri] * r.conv1.ic))
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()?,
+            dac_post: zero((dec.post_conv.k - 1) * dec.post_conv.ic)?,
+        };
+        g.sync()?;
+        crate::say!(
+            "TTS code2wav on GPU: weights uploaded (scratch col={} MiB, act={} MiB)",
+            max_col * 4 / (1 << 20),
+            max_act * 4 / (1 << 20)
+        );
+        Ok(Self { be, w, ws, st, max_frames: max_t })
+    }
+
+    /// Zero all convolution / sliding-window states (start of a new synthesis request).
+    pub fn reset(&mut self) -> Result<()> {
+        let g = self.be.as_ref();
+        let st = &mut self.st;
+        st.tfm_pos = 0;
+        for b in st.tfm_k.iter().chain(&st.tfm_v).chain([&st.pre]).chain(&st.up_dw).chain([&st.dac_entry]).chain(&st.dac_tail)
+            .chain(st.dac_res.iter().flatten()).chain([&st.dac_post])
+        {
+            g.memset(b)?;
+        }
+        Ok(())
+    }
+
+    /// Decode `frames` code frames (`<= 72`, 16 RVQ codes each) into `frames * 1920` samples on the GPU.
+    pub fn decode_window(&mut self, codes: &[i32], frames: usize) -> Result<Vec<f32>> {
+        ensure!(frames > 0 && frames <= self.max_frames, "code2wav: bad frame count {frames}");
+        ensure!(codes.len() >= frames * CODES_PER_FRAME, "code2wav: codes too short");
+        let be = self.be.as_ref();
+        let w = &self.w;
+        let ws = &self.ws;
+        let st = &mut self.st;
+        let t = frames;
+
+        be.put(&codes[..t * CODES_PER_FRAME], &ws.codes, 0)?;
+        be.c2w_quant_decode(ws.codes.addr(), w.quant_first_cb.addr(), w.quant_rest_cb.addr(), ws.sem.addr(), ws.ac.addr(), t)?;
+        be.gemm_dense(&w.quant_first_out, t, ws.sem.addr(), 256, ws.a0.addr(), 512, 0)?;
+        be.gemm_dense(&w.quant_rest_out, t, ws.ac.addr(), 256, ws.a1.addr(), 512, 0)?;
+        be.add(ws.a0.addr(), ws.a1.addr(), t * 512)?;
+
+        let acts = [&ws.a0, &ws.a1, &ws.a2];
+        let mut cur = 0usize;
+        c2w_dev_conv1d(be, &w.pre_conv, acts[cur], &st.pre, &ws.state_tmp, &ws.col, acts[1], t, 1)?;
+        cur = 1;
+
+        // Transformer: 8 layers of RMSNorm, sliding-window attention (prefix 71) and SwiGLU FFN.
+        be.gemm_dense(&w.tfm_in, t, acts[cur].addr(), 1024, ws.tfm_h.addr(), N_EMBD, 0)?;
+        be.bias_add(ws.tfm_h.addr(), w.tfm_in_b.addr(), t, N_EMBD)?;
+        let base = st.tfm_pos;
+        let prefix = SWA_FRAMES - 1;
+        be.put(&[base as i32, 0i32], &ws.rope_step, 0)?;
+        let knew = (prefix * KV_CH * 4) as u64;
+        for (li, layer) in w.tfm_layers.iter().enumerate() {
+            be.dtod(&ws.tfm_h, 0, &ws.tfm_res, 0, t * N_EMBD * 4)?;
+            be.rms_norm(ws.tfm_h.addr(), N_EMBD, layer.ln1.addr(), ws.tfm_hn.addr(), N_EMBD, N_EMBD, t, TFN_EPS)?;
+            be.gemm_dense(&layer.q, t, ws.tfm_hn.addr(), N_EMBD, ws.tfm_q.addr(), KV_CH, 0)?;
+            be.dtod(&st.tfm_k[li], 0, &ws.tfm_kf, 0, prefix * KV_CH * 4)?;
+            be.gemm_dense(&layer.k, t, ws.tfm_hn.addr(), N_EMBD, ws.tfm_kf.addr() + knew, KV_CH, 0)?;
+            be.dtod(&st.tfm_v[li], 0, &ws.tfm_vf, 0, prefix * KV_CH * 4)?;
+            be.gemm_dense(&layer.v, t, ws.tfm_hn.addr(), N_EMBD, ws.tfm_vf.addr() + knew, KV_CH, 0)?;
+            be.rope_neox(ws.tfm_q.addr(), D_HEAD, t * N_HEAD, N_HEAD, D_HEAD, ws.rope_step.addr(), ROPE_THETA)?;
+            be.rope_neox(ws.tfm_kf.addr() + knew, D_HEAD, t * N_HEAD, N_HEAD, D_HEAD, ws.rope_step.addr(), ROPE_THETA)?;
+            let scale = 1.0 / (D_HEAD as f32).sqrt();
+            be.c2w_attn(ws.tfm_q.addr(), ws.tfm_kf.addr(), ws.tfm_vf.addr(), ws.tfm_attn.addr(), t, base, prefix, KV_CH, scale)?;
+            be.dtod(&ws.tfm_kf, t * KV_CH * 4, &st.tfm_k[li], 0, prefix * KV_CH * 4)?;
+            be.dtod(&ws.tfm_vf, t * KV_CH * 4, &st.tfm_v[li], 0, prefix * KV_CH * 4)?;
+            be.gemm_dense(&layer.o, t, ws.tfm_attn.addr(), KV_CH, ws.tfm_o.addr(), N_EMBD, 0)?;
+            be.dtod(&ws.tfm_res, 0, &ws.tfm_h, 0, t * N_EMBD * 4)?;
+            be.c2w_add_mul(ws.tfm_h.addr(), ws.tfm_o.addr(), layer.ls1.addr(), t * N_EMBD, N_EMBD)?;
+            be.rms_norm(ws.tfm_h.addr(), N_EMBD, layer.ln2.addr(), ws.tfm_hn.addr(), N_EMBD, N_EMBD, t, TFN_EPS)?;
+            be.gemm_dense(&layer.gate, t, ws.tfm_hn.addr(), N_EMBD, ws.tfm_gate.addr(), N_FF, 0)?;
+            be.gemm_dense(&layer.up, t, ws.tfm_hn.addr(), N_EMBD, ws.tfm_up.addr(), N_FF, 0)?;
+            be.swiglu(ws.tfm_gate.addr(), ws.tfm_up.addr(), t * N_FF)?;
+            be.gemm_dense(&layer.down, t, ws.tfm_gate.addr(), N_FF, ws.tfm_down.addr(), N_EMBD, 0)?;
+            be.c2w_add_mul(ws.tfm_h.addr(), ws.tfm_down.addr(), layer.ls2.addr(), t * N_EMBD, N_EMBD)?;
+        }
+        st.tfm_pos += t;
+        be.rms_norm(ws.tfm_h.addr(), N_EMBD, w.tfm_out_norm.addr(), ws.tfm_hn.addr(), N_EMBD, N_EMBD, t, TFN_EPS)?;
+        be.gemm_dense(&w.tfm_out, t, ws.tfm_hn.addr(), N_EMBD, acts[0].addr(), 1024, 0)?;
+        be.bias_add(acts[0].addr(), w.tfm_out_b.addr(), t, 1024)?;
+        cur = 0;
+
+        // Two upsampling blocks: causal ConvTranspose (stride 2) + ConvNeXt (DepthwiseConv, LayerNorm, MLP, gamma).
+        let mut cur_t = t;
+        for (bi, up) in w.ups.iter().enumerate() {
+            let other = 1 - cur;
+            c2w_dev_convt(be, &up.conv, acts[cur], &ws.part, &ws.yfull, acts[other], &st.up_dw[bi], cur_t)?;
+            cur = other;
+            cur_t *= up.conv.stride;
+            let tmp = 1 - cur;
+            be.c2w_dwconv(acts[cur].addr(), st.up_dw[bi].addr(), acts[tmp].addr(), up.dw.w.addr(), up.dw.bias.addr(), cur_t, up.dw.c, up.dw.k)?;
+            // The depthwise conv state takes the pre-residual block input (acts[cur], still untouched here).
+            c2w_update_state(be, &st.up_dw[bi], acts[cur], &ws.state_tmp, cur_t, up.dw.k - 1, up.dw.c)?;
+            // LayerNorm (in place) then GELU-tanh MLP into `tmp`, followed by the gamma residual on `cur`.
+            be.qwen3a_ln(acts[tmp].addr(), 0u64, up.norm_w.addr(), up.norm_b.addr(), acts[tmp].addr(), cur_t, up.dw.c, 1e-6)?;
+            let pw1_rows = up.pw1.rows;
+            be.gemm_dense(&up.pw1, cur_t, acts[tmp].addr(), up.dw.c, ws.p1.addr(), pw1_rows, 0)?;
+            be.bias_add(ws.p1.addr(), up.pw1_b.addr(), cur_t, pw1_rows)?;
+            be.c2w_gelu_tanh(ws.p1.addr(), cur_t * pw1_rows)?;
+            be.gemm_dense(&up.pw2, cur_t, ws.p1.addr(), pw1_rows, acts[tmp].addr(), up.dw.c, 0)?;
+            be.bias_add(acts[tmp].addr(), up.pw2_b.addr(), cur_t, up.dw.c)?;
+            be.c2w_add_mul(acts[cur].addr(), acts[tmp].addr(), up.gamma.addr(), cur_t * up.dw.c, up.dw.c)?;
+        }
+
+        // DAC decoder: entry conv, 4 blocks of (SnakeBeta, ConvTranspose, 3 residual dilated conv pairs), post conv.
+        let other = 1 - cur;
+        c2w_dev_conv1d(be, &w.dac_entry, acts[cur], &st.dac_entry, &ws.state_tmp, &ws.col, acts[other], cur_t, 1)?;
+        cur = other;
+        let mut ch = w.dac_entry.oc;
+        for (bi, blk) in w.dac_blocks.iter().enumerate() {
+            be.c2w_snake(acts[cur].addr(), blk.snake_a.addr(), blk.snake_b.addr(), cur_t * ch, ch)?;
+            let other = 1 - cur;
+            c2w_dev_convt(be, &blk.conv, acts[cur], &ws.part, &ws.yfull, acts[other], &st.dac_tail[bi], cur_t)?;
+            cur = other;
+            cur_t *= blk.conv.stride;
+            ch = blk.conv.oc;
+            for (ri, res) in blk.res.iter().enumerate() {
+                be.dtod(acts[cur], 0, acts[2], 0, cur_t * ch * 4)?;
+                be.c2w_snake(acts[cur].addr(), res.a1.addr(), res.b1.addr(), cur_t * ch, ch)?;
+                let other = 1 - cur;
+                c2w_dev_conv1d(be, &res.conv1, acts[cur], &st.dac_res[bi][ri], &ws.state_tmp, &ws.col, acts[other], cur_t, DAC_DILATIONS[ri])?;
+                cur = other;
+                be.c2w_snake(acts[cur].addr(), res.a2.addr(), res.b2.addr(), cur_t * ch, ch)?;
+                let other = 1 - cur;
+                c2w_dev_conv1d(be, &res.conv2, acts[cur], &st.pre, &ws.state_tmp, &ws.col, acts[other], cur_t, 1)?;
+                cur = other;
+                be.add(acts[cur].addr(), acts[2].addr(), cur_t * ch)?;
+            }
+        }
+        be.c2w_snake(acts[cur].addr(), w.post_a.addr(), w.post_b.addr(), cur_t * ch, ch)?;
+        be.c2w_post_conv(acts[cur].addr(), st.dac_post.addr(), w.post_conv.w.ptr, w.post_conv.bias.addr(), ws.samples.addr(), cur_t, ch, w.post_conv.k)?;
+        c2w_update_state(be, &st.dac_post, acts[cur], &ws.state_tmp, cur_t, w.post_conv.k - 1, ch)?;
+        let out: Vec<f32> = be.get(&ws.samples, 0, cur_t)?;
+        ensure!(out.len() == t * SAMPLES_PER_FRAME, "code2wav: produced {} samples for {t} frames", out.len());
+        Ok(out)
     }
 }
