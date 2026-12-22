@@ -72,7 +72,7 @@ impl AsrServer {
         };
         let ctx = opts.ctx.max(2048);
         let llm = TextLlm::load(g, opts.gpu, ctx, 2048)?;
-        crate::say!("ASR text model loaded (gpu={})", llm.is_gpu());
+        crate::say!("ASR text model loaded (gpu={}, sampling={})", llm.is_gpu(), if llm.sampling_on_gpu() { "gpu" } else { "cpu" });
         let enc = Qwen3a::open(&mmproj_path, opts.gpu)?;
         crate::say!("ASR audio encoder loaded: {} layers, {} dim, {} heads", enc.n_layer, enc.n_embd, enc.n_head);
         let name = text_path.file_stem().and_then(|s| s.to_str()).unwrap_or("qwen3-asr").to_string();
@@ -152,16 +152,16 @@ impl AsrServer {
             smp.repeat = penalty;
             smp.last_n = 64;
             smp.rng = crate::ops::seed(Some(42));
+            let mut sampler = self.llm.audio_sampler(smp, 0, self.llm.n_vocab(), -1)?;
             self.llm.reset()?;
             let t_pre = std::time::Instant::now();
-            let (mut logits, _) = self.llm.prefill_embeds(&embs, &ids)?;
+            let (mut next, _) = self.llm.prefill_embeds_next(&embs, &ids, &mut sampler, false)?;
             let pre_s = t_pre.elapsed().as_secs_f64();
             let mut tokens: Vec<u32> = Vec::new();
             let mut last_token = u32::MAX;
             let mut repeat_count = 0usize;
             let mut loop_detected = false;
             for _ in 0..512 {
-                let next = smp.pick_mut(&mut logits)? as u32;
                 if eos.contains(&next) || next == self.sp.im_end {
                     break;
                 }
@@ -184,8 +184,8 @@ impl AsrServer {
                     break;
                 }
                 let emb = self.llm.embed_token(next);
-                let (l, _) = self.llm.step_embed(&emb, next)?;
-                logits = l;
+                let (n2, _) = self.llm.step_embed_next(&emb, next, &mut sampler, false)?;
+                next = n2;
             }
             crate::say!(
                 "ASR timing: mel={:.0}ms encode={:.0}ms prefill={:.0}ms decode={:.0}ms tokens={}",

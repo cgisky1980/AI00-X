@@ -20,6 +20,35 @@ const _: () = assert!(ATT_SPLITS <= 256); // attn_merge keeps one weight per spl
 /// Positions per GEMM tile. Prefill cuts its tile lists at this size.
 pub const GEMM_BM: usize = 128;
 
+/// Cap of the device-resident audio sampling history (tokens appended by the sampling kernels).
+pub const GPU_SAMPLER_HIST: usize = 1024;
+/// Largest candidate window `sample_candidates` supports (shared-memory sort pads to the next power of two).
+pub const MAX_SAMPLE_CANDIDATES: usize = 4096;
+
+/// Arguments of one device sampling call: logits window `logits[base .. base + n]` plus optional `extra` token id
+/// (its logit at `logits[base + extra]`), penalty history `hist[..hist_len]` over the last `last_n` entries (negative:
+/// whole history; 0: off), device xorshift64 state `rng`, and the sampled token id output `out[0]`.
+#[derive(Clone, Copy)]
+pub struct SampleArgs {
+    pub logits: u64,
+    pub base: usize,
+    pub n: usize,
+    pub extra: i32,
+    pub hist: u64,
+    pub hist_len: usize,
+    pub last_n: i32,
+    pub repeat: f32,
+    pub presence: f32,
+    pub frequency: f32,
+    pub temp: f32,
+    pub top_k: usize,
+    pub top_p: f32,
+    pub min_p: f32,
+    pub rng: u64,
+    pub out: u64,
+    pub track: bool,
+}
+
 /// `len` bytes of device memory at device address `addr`, freed when the last clone drops.
 #[derive(Clone)]
 pub struct Buf {
@@ -555,6 +584,17 @@ pub trait Backend: Send {
     fn qwen3a_features(&self, _src: u64, _feat: u64, _chunk0: usize, _ng: usize, _n_out: usize, _h3: usize, _t3: usize, _oc: usize) -> anyhow::Result<()> {
         anyhow::bail!("{}: qwen3a_features not implemented", self.name())
     }
+    /// Whether the audio device sampling kernels are available (`sample_greedy`/`sample_candidates`/`sample_full`).
+    fn sample_supported(&self) -> bool { false }
+    /// Greedy sample (temp <= 0) over the full logits row with penalties from `a.hist[..a.hist_len]`; writes the
+    /// token id to `a.out` and appends it to the history when `a.track`. `Ok(false)` when unsupported.
+    fn sample_greedy(&self, _a: &SampleArgs) -> anyhow::Result<bool> { Ok(false) }
+    /// Sample over a small candidate window (`n + extra <= MAX_SAMPLE_CANDIDATES`): penalties, temperature, top-k,
+    /// top-p, min-p and the xorshift draw in one kernel. `Ok(false)` when unsupported.
+    fn sample_candidates(&self, _a: &SampleArgs) -> anyhow::Result<bool> { Ok(false) }
+    /// Softmax sample over a large logits row (`temp > 0`, no top-k/top-p/min-p cuts; penalties applied in place
+    /// first). `Ok(false)` when unsupported.
+    fn sample_full(&self, _a: &SampleArgs) -> anyhow::Result<bool> { Ok(false) }
     /// g = silu(min(g, lim)) * clamp(u, -lim, lim).
     /// NemoChonk recurrent layer, one token, after the conv: `mixed` (q, then r updates of k, then r of v), the raw
     /// `al` (h), `be` (r * h) and `gt` (h * dv) projections; updates the state `s` (h * dv rows of dk) and writes the

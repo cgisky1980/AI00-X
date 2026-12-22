@@ -817,6 +817,39 @@ pub const SNAP_STRIDE: usize = 4;
 #[derive(Clone, Copy)]
 struct PfAuto { min: usize, max: usize }
 
+/// Device-resident sampling state for the audio models: the penalty history, xorshift64 state and the sampled token
+/// id stay in device memory, so a sampling call only reads back the 4-byte token id.
+pub struct GpuSampler {
+    hist: Buf,
+    rng: Buf,
+    out: Buf,
+    len: usize,
+}
+
+/// The `ops::Sampler` parameters that drive a device sampling call (audio models).
+#[derive(Clone, Copy)]
+pub struct SampleCfg {
+    pub temp: f32,
+    pub top_k: usize,
+    pub top_p: f32,
+    pub min_p: f32,
+    pub repeat: f32,
+    pub presence: f32,
+    pub frequency: f32,
+    pub last_n: i32,
+}
+
+impl SampleCfg {
+    pub fn from_sampler(s: &Sampler) -> Self {
+        Self { temp: s.temp, top_k: s.top_k, top_p: s.top_p, min_p: s.min_p, repeat: s.repeat, presence: s.presence, frequency: s.frequency, last_n: s.last_n }
+    }
+
+    /// Whether the sampler looks at the history window (repeat/presence/frequency penalties on).
+    fn tracks_hist(&self) -> bool {
+        self.last_n != 0 && (self.repeat != 1.0 || self.presence != 0.0 || self.frequency != 0.0)
+    }
+}
+
 pub struct GpuModel<'a> {
     m: &'a Model<'a>,
     /// `STRATA_KV_HOST` prefill: VRAM copies of one host layer's K and V cache (see `load_part`).
@@ -4082,6 +4115,109 @@ impl<'a> GpuModel<'a> {
     pub fn step_embed_io(&mut self, x: &[f32], pos: [i32; 4], id: u32) -> anyhow::Result<(Vec<f32>, Vec<f32>)> {
         let logits = self.step_embed(x, pos, id)?;
         Ok((logits, self.hidden_normed()?))
+    }
+
+    /// Embedding-input step for audio models without copying the logits: the row's logits stay in `tail().logits`
+    /// for device sampling (`sample_gpu`) and its hidden state in `t.x` for `hidden_normed`.
+    pub fn step_embed_run(&mut self, x: &[f32], pos: [i32; 4], id: u32) -> anyhow::Result<()> {
+        if self.pos >= self.ctx { bail!("context full ({} tokens; raise --ctx)", self.ctx); }
+        self.kv_need(self.cur, self.pos + 1)?;
+        ensure!(!self.windowed(self.cur), "an image token into a sliding K/V window");
+        let seq = self.begin_seq();
+        self.gpu.put(&x.repeat(self.m.cfg.hc_n.max(1)), &self.x, 0)?;
+        if self.ple_ring.is_some() {
+            self.ple_undo = (self.ple_prev, vec![id]);
+            let pe = self.m.ple_embed(&mut self.ple_prev, id);
+            self.gpu.put(&pe, &self.bufs["emb"], 0)?;
+        }
+        self.gpu.put(&[self.pos as i32, seq as i32], &self.step_buf, 0)?;
+        self.gpu.put(&pos.map(|p| [p, seq as i32]).concat(), &self.mrope_buf, 0)?;
+        self.mrope = true;
+        let r = self.pass(1);
+        self.mrope = false;
+        r?;
+        // A CPU expert worker can stall during the forward: sync first so `finish` sees it (as the logits copy does).
+        if self.worker.is_some() { self.gpu.sync()?; }
+        let t = self.tail();
+        let _ = t.finish(1, gq_min(self.pos, 1), None)?;
+        self.after_forward(1)?;
+        Ok(())
+    }
+
+    /// Embedding-input prefill for audio models without copying the logits: leaves the last row's logits in
+    /// `tail().logits` and its hidden state in `t.x`, like `prefill_embeds_io` before its copies.
+    pub fn prefill_embeds_run(&mut self, embs: &[Vec<f32>], pos: &[[i32; 4]], ids: &[u32]) -> anyhow::Result<()> {
+        anyhow::ensure!(embs.len() == pos.len() && embs.len() == ids.len() && !embs.is_empty(), "prefill_embeds: bad input lengths");
+        let mut i = 0usize;
+        while i + 1 < embs.len() {
+            let n = self.prefill_image_rows(&embs[i..embs.len() - 1], &pos[i..], &ids[i..])?;
+            if n == 0 { break; }
+            i += n;
+        }
+        for k in i..embs.len() {
+            self.step_embed_run(&embs[k], pos[k], ids[k])?;
+        }
+        Ok(())
+    }
+
+    /// Whether this model's backend runs the audio sampling kernels on the device (CUDA today).
+    pub fn gpu_sampling(&self) -> bool { self.gpu.sample_supported() }
+
+    /// New device sampler whose xorshift64 state starts at `rng` (the value `ops::seed` makes).
+    pub fn new_gpu_sampler(&self, rng: u64) -> anyhow::Result<GpuSampler> {
+        let g = self.gpu.as_ref();
+        let hist = g.alloc(crate::backend::GPU_SAMPLER_HIST * 4)?;
+        let rng_buf = g.alloc(8)?;
+        let out = g.alloc(4)?;
+        g.put(&[rng], &rng_buf, 0)?;
+        Ok(GpuSampler { hist, rng: rng_buf, out, len: 0 })
+    }
+
+    /// Sample the next audio token on the device from this forward's logits window (`logits[base..base+n]` plus
+    /// optional `extra` token id). The penalty history and RNG stay on the device; only the token id comes back.
+    pub fn sample_gpu(&self, smp: &mut GpuSampler, cfg: &SampleCfg, base: usize, n: usize, extra: i32) -> anyhow::Result<u32> {
+        let nvoc = self.m.cfg.n_vocab;
+        let track = cfg.tracks_hist();
+        let slot = if track { smp.len } else { 0 };
+        ensure!(slot < crate::backend::GPU_SAMPLER_HIST, "GPU sampler history full");
+        let args = crate::backend::SampleArgs {
+            logits: self.tail().logits.addr(),
+            base,
+            n,
+            extra,
+            hist: smp.hist.addr(),
+            hist_len: slot,
+            last_n: cfg.last_n,
+            repeat: cfg.repeat,
+            presence: cfg.presence,
+            frequency: cfg.frequency,
+            temp: cfg.temp,
+            top_k: cfg.top_k,
+            top_p: cfg.top_p,
+            min_p: cfg.min_p,
+            rng: smp.rng.addr(),
+            out: smp.out.addr(),
+            track,
+        };
+        let g = self.gpu.as_ref();
+        let ok = if cfg.temp <= 0.0 && base == 0 && extra < 0 && n == nvoc {
+            g.sample_greedy(&args)?
+        } else {
+            let m = n + usize::from(extra >= 0);
+            ensure!(m > 0, "sample_gpu: no candidates");
+            if m <= crate::backend::MAX_SAMPLE_CANDIDATES {
+                g.sample_candidates(&args)?
+            } else {
+                ensure!(cfg.temp > 0.0 && cfg.top_k == 0 && cfg.top_p >= 1.0 && cfg.min_p <= 0.0 && base == 0,
+                    "sample_gpu: unsupported large-window sampler config");
+                g.sample_full(&args)?
+            }
+        };
+        ensure!(ok, "GPU sampling kernels are not available on backend {}", g.name());
+        let id = g.get::<i32>(&smp.out, 0, 1)?[0];
+        ensure!(id >= 0, "sampling produced no valid token (non-finite logits?)");
+        if track { smp.len += 1; }
+        Ok(id as u32)
     }
 
     /// MTP draft: logits for the token after `token`, from hidden state `row` of the last `step` or `verify` (the

@@ -3,7 +3,7 @@
 
 use crate::quant::{GgmlType, tables::*};
 use anyhow::{Context, bail};
-use crate::backend::{BATCHED, Backend, Buf, DeviceTimer, MOE_GATE_X, PrefillRead, SAME_X};
+use crate::backend::{BATCHED, Backend, Buf, DeviceTimer, GPU_SAMPLER_HIST, MAX_SAMPLE_CANDIDATES, MOE_GATE_X, PrefillRead, SAME_X, SampleArgs};
 use cudarc::driver::{CudaContext, CudaEvent, CudaFunction, CudaGraph, CudaSlice, CudaStream, DevicePtr, PinnedHostSlice, LaunchConfig, PushKernelArg, result, sys};
 use cudarc::nvrtc::Ptx;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -1036,7 +1036,8 @@ impl Gpu {
         for n in kernel_names_with(i8_gemm, dp4a_gemm).into_iter().chain(["nemo_scores".to_string(), "nemo_select".to_string(), "nemo_attend".to_string(),
             "nemo_l2".to_string(), "nemo_scan".to_string(), "nemo_norm".to_string(), "nemo_relu_sqr".to_string(), "minicpm5_moe_route".to_string(), "minicpm5_router_topk".to_string(), "minicpm5_sigmoid_mul".to_string(),
             "qwen3a_ln".to_string(), "qwen3a_conv_bias_pos".to_string(), "qwen3a_gelu_bias".to_string(), "qwen3a_attn".to_string(),
-            "qwen3a_mel_im2col".to_string(), "qwen3a_conv_im2col".to_string(), "qwen3a_features".to_string()]) {
+            "qwen3a_mel_im2col".to_string(), "qwen3a_conv_im2col".to_string(), "qwen3a_features".to_string(),
+            "sample_apply_penalty".to_string(), "sample_commit".to_string(), "sample_full".to_string(), "sample_candidates".to_string()]) {
             let f = module.load_function(&n).with_context(|| format!("kernel {n}"))?;
             let stat = f.shared_size_bytes().with_context(|| format!("static shared memory of {n}"))?.max(0) as usize;
             let need = dyn_shmem_need(&n);
@@ -2505,6 +2506,48 @@ impl Backend for Gpu {
         if total == 0 { return Ok(()); }
         launch!(self, "qwen3a_features", Self::grid(total), src, feat, chunk0 as i32, ng as i32, n_out as i32, h3 as i32, t3 as i32, oc as i32);
         Ok(())
+    }
+    fn sample_supported(&self) -> bool { true }
+    fn sample_greedy(&self, a: &SampleArgs) -> anyhow::Result<bool> {
+        if a.n == 0 || a.n > i32::MAX as usize { return Ok(false); }
+        if a.hist_len > 0 {
+            let w = if a.last_n < 0 { a.hist_len } else { (a.last_n as usize).min(a.hist_len) };
+            if w > 0 && (a.repeat != 1.0 || a.presence != 0.0 || a.frequency != 0.0) {
+                launch!(self, "sample_apply_penalty", Self::grid(w),
+                    a.logits, a.n as i32, a.hist, a.hist_len as i32, a.last_n, a.repeat, a.presence, a.frequency);
+            }
+        }
+        self.argmax_rows(a.logits, a.n, 1, a.out)?;
+        if a.track {
+            launch!(self, "sample_commit", cfg((1, 1), 1, 0), a.out, a.hist, a.hist_len as i32, 1i32, GPU_SAMPLER_HIST as i32);
+        }
+        Ok(true)
+    }
+    fn sample_candidates(&self, a: &SampleArgs) -> anyhow::Result<bool> {
+        let m = a.n + usize::from(a.extra >= 0);
+        if a.n == 0 || a.n > i32::MAX as usize || m == 0 || m > MAX_SAMPLE_CANDIDATES { return Ok(false); }
+        let mp = m.next_power_of_two();
+        let smem = (mp * 8) as u32;
+        launch!(self, "sample_candidates", cfg((1, 1), 256, smem),
+            a.logits, a.base as i32, a.n as i32, a.extra, a.hist, a.hist_len as i32, a.last_n,
+            a.repeat, a.presence, a.frequency, a.temp, a.top_k as i32, a.top_p, a.min_p,
+            a.rng, a.out, a.hist, a.hist_len as i32, a.track as i32, GPU_SAMPLER_HIST as i32, mp as i32);
+        Ok(true)
+    }
+    fn sample_full(&self, a: &SampleArgs) -> anyhow::Result<bool> {
+        if a.n == 0 || a.n > i32::MAX as usize || a.temp <= 0.0 || a.base != 0 { return Ok(false); }
+        if a.hist_len > 0 {
+            let w = if a.last_n < 0 { a.hist_len } else { (a.last_n as usize).min(a.hist_len) };
+            if w > 0 && (a.repeat != 1.0 || a.presence != 0.0 || a.frequency != 0.0) {
+                launch!(self, "sample_apply_penalty", Self::grid(w),
+                    a.logits, a.n as i32, a.hist, a.hist_len as i32, a.last_n, a.repeat, a.presence, a.frequency);
+            }
+        }
+        const NT: u32 = 1024;
+        let smem = ((NT as usize) + 64) * 4;
+        launch!(self, "sample_full", cfg((1, 1), NT, smem as u32),
+            a.logits, a.n as i32, a.temp, a.rng, a.out, a.hist, a.hist_len as i32, a.track as i32, GPU_SAMPLER_HIST as i32);
+        Ok(true)
     }
     fn swiglu_clamp(&self, g: u64, u: u64, n: usize, lim: f32) -> anyhow::Result<()> {
         launch!(self, "swiglu_clamp", Self::grid(n), g, u, n as i32, lim);

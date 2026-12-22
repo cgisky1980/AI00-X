@@ -10065,3 +10065,230 @@ extern "C" __global__ void qwen3a_features(const float* src, float* feat, int ch
     int p3 = h3 * t3;
     feat[(size_t)p * per + k] = src[(((size_t)lc * p3 + f * t3 + tl) * oc) + o];
 }
+
+// ---- Audio model sampling: logits stay on the device, only the 4-byte token id is read back ----
+
+// Apply repeat/presence/frequency penalties in place to the unique tokens of the last `last_n` entries of `hist`
+// (negative: the whole history; 0: off), as ops::Sampler::apply_penalties_mut. One thread per history entry; the
+// first occurrence of a token applies the penalty, later duplicates return early.
+extern "C" __global__ void sample_apply_penalty(float* logits, int n, const int* hist, int hist_len, int last_n,
+                                                float repeat, float presence, float frequency) {
+    int start = last_n < 0 ? 0 : hist_len - last_n;
+    if (start < 0) start = 0;
+    int i = start + (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i >= hist_len) return;
+    int t = hist[i];
+    for (int j = start; j < i; j++) if (hist[j] == t) return;
+    if (t < 0 || t >= n) return;
+    int cnt = 1;
+    for (int j = i + 1; j < hist_len; j++) if (hist[j] == t) cnt++;
+    float x = logits[t];
+    if (repeat != 1.0f) x = x > 0.0f ? x / repeat : x * repeat;
+    if (presence != 0.0f || frequency != 0.0f) x -= presence + frequency * (float)cnt;
+    logits[t] = x;
+}
+
+// Append `out[0]` to hist[slot] (greedy path, after argmax_rows).
+extern "C" __global__ void sample_commit(const int* out, int* hist, int slot, int track, int cap) {
+    if (threadIdx.x == 0 && track && slot >= 0 && slot < cap) hist[slot] = out[0];
+}
+
+// Softmax sample over a large logits row (temp > 0, no top-k/top-p/min-p cuts); the logits already carry any
+// penalties from sample_apply_penalty. One block; dynamic shared memory holds blockDim.x thread sums plus 64
+// scratch floats. Draws in thread-major token order (a partition of the same distribution), advances *rng like
+// ops::Sampler::rand and appends the token to hist.
+extern "C" __global__ void sample_full(const float* logits, int n, float temp, unsigned long long* rng, int* out,
+                                       int* hist, int slot, int track, int cap) {
+    extern __shared__ float sh[];
+    int tid = threadIdx.x, nt = blockDim.x;
+    int lane = tid & 31, warp = tid >> 5, nwarps = nt >> 5;
+    float lmax = -INFINITY;
+    for (int i = tid; i < n; i += nt) { float v = logits[i]; if (v > lmax) lmax = v; }
+    for (int o = 16; o > 0; o >>= 1) lmax = fmaxf(lmax, __shfl_xor_sync(0xffffffff, lmax, o));
+    if (lane == 0) sh[nt + warp] = lmax;
+    __syncthreads();
+    if (warp == 0) {
+        float v = lane < nwarps ? sh[nt + lane] : -INFINITY;
+        for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffff, v, o));
+        if (lane == 0) sh[nt + 32] = v;
+    }
+    __syncthreads();
+    float m = sh[nt + 32];
+    if (!(m > -INFINITY) || m == INFINITY || m != m) { if (tid == 0) out[0] = -1; return; }
+    float local = 0.0f;
+    for (int i = tid; i < n; i += nt) {
+        float q = (logits[i] - m) / temp;
+        if (q > -20.0f) local += expf(q);
+    }
+    sh[tid] = local;
+    __syncthreads();
+    if (tid == 0) {
+        float total = 0.0f;
+        for (int t = 0; t < nt; t++) total += sh[t];
+        if (!(total > 0.0f) || total == INFINITY || total != total) { out[0] = -1; return; }
+        unsigned long long r = *rng;
+        r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+        *rng = r;
+        float u = (float)(r >> 40) * (1.0f / 16777216.0f);
+        float target = u * total;
+        if (!(target < total)) target = total * 0.999999f;
+        float acc = 0.0f;
+        int wt = -1;
+        for (int t = 0; t < nt; t++) {
+            float s = sh[t];
+            if (s > 0.0f && acc + s > target) { wt = t; break; }
+            acc += s;
+        }
+        if (wt < 0) { wt = nt - 1; acc = total - sh[wt]; }
+        sh[nt + 32] = target - acc;
+        sh[nt + 33] = __int_as_float(wt);
+    }
+    __syncthreads();
+    int wt = __float_as_int(sh[nt + 33]);
+    if (tid == wt) {
+        float r = sh[nt + 32];
+        int res = -1;
+        for (int i = tid; i < n; i += nt) {
+            float q = (logits[i] - m) / temp;
+            if (q > -20.0f) {
+                r -= expf(q);
+                if (r < 0.0f) { res = i; break; }
+            }
+        }
+        if (res < 0) {
+            int last = ((n - 1 - tid) / nt) * nt + tid;
+            for (int i = last; i >= 0; i -= nt) {
+                float q = (logits[i] - m) / temp;
+                if (q > -20.0f) { res = i; break; }
+            }
+        }
+        out[0] = res;
+        if (track && res >= 0 && slot >= 0 && slot < cap) hist[slot] = res;
+    }
+}
+
+// Stochastic sample over a small logits window (penalties, temperature, top-k, top-p, min-p and the xorshift draw
+// in one block). Candidates are token ids 0..n-1 (logit at logits[base + id]) plus `extra` when >= 0. Dynamic
+// shared memory holds M = next power of two >= candidate count of (weight f32, id int) pairs, sorted descending
+// by weight with ties by ascending id; temp <= 0 takes the penalized argmax instead. Writes the token id to out[0].
+extern "C" __global__ void sample_candidates(const float* logits, int base, int n, int extra, const int* hist, int hist_len,
+                                             int last_n, float repeat, float presence, float frequency, float temp,
+                                             int top_k, float top_p, float min_p, unsigned long long* rng, int* out,
+                                             int* dhist, int dslot, int track, int cap, int M) {
+    extern __shared__ unsigned char smem[];
+    float* sw = (float*)smem;
+    int* si = (int*)(sw + M);
+    int tid = threadIdx.x, nt = blockDim.x;
+    int m = n + (extra >= 0 ? 1 : 0);
+    int start = last_n < 0 ? 0 : hist_len - last_n;
+    if (start < 0) start = 0;
+    bool pen = hist_len > start && (repeat != 1.0f || presence != 0.0f || frequency != 0.0f);
+    for (int c = tid; c < M; c += nt) {
+        if (c < m) {
+            int tok = c < n ? c : extra;
+            float x = logits[base + tok];
+            if (pen) {
+                int cnt = 0;
+                for (int j = start; j < hist_len; j++) if (hist[j] == tok) cnt++;
+                if (cnt > 0) {
+                    if (repeat != 1.0f) x = x > 0.0f ? x / repeat : x * repeat;
+                    if (presence != 0.0f || frequency != 0.0f) x -= presence + frequency * (float)cnt;
+                }
+            }
+            sw[c] = x;
+            si[c] = tok;
+        } else {
+            sw[c] = -INFINITY;
+            si[c] = 0x7fffffff;
+        }
+    }
+    __syncthreads();
+    if (temp <= 0.0f) {
+        unsigned int bk = 0u; int bi = 0x7fffffff;
+        for (int c = tid; c < m; c += nt) {
+            unsigned int k = f32_total_key(sw[c]);
+            int id = si[c];
+            if (bi == 0x7fffffff || k > bk || (k == bk && id < bi)) { bk = k; bi = id; }
+        }
+        topk_reduce(bk, bi, 0x7fffffff);
+        if (tid == 0 && bi != 0x7fffffff) {
+            out[0] = bi;
+            if (track && dslot >= 0 && dslot < cap) dhist[dslot] = bi;
+        }
+        return;
+    }
+    __shared__ float wm[32];
+    float lmax = -INFINITY;
+    for (int c = tid; c < M; c += nt) if (c < m) lmax = fmaxf(lmax, sw[c]);
+    for (int o = 16; o > 0; o >>= 1) lmax = fmaxf(lmax, __shfl_xor_sync(0xffffffff, lmax, o));
+    int lane = tid & 31, warp = tid >> 5;
+    if (lane == 0) wm[warp] = lmax;
+    __syncthreads();
+    if (warp == 0) {
+        float v = lane < (nt >> 5) ? wm[lane] : -INFINITY;
+        for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffff, v, o));
+        if (lane == 0) wm[0] = v;
+    }
+    __syncthreads();
+    float mx = wm[0];
+    for (int c = tid; c < M; c += nt) {
+        if (c < m) {
+            float q = (sw[c] - mx) / temp;
+            sw[c] = q > -20.0f ? expf(q) : 0.0f;
+        } else sw[c] = 0.0f;
+    }
+    __syncthreads();
+    for (int k = 2; k <= M; k <<= 1) {
+        for (int j = k >> 1; j > 0; j >>= 1) {
+            for (int i = tid; i < M; i += nt) {
+                int ixj = i ^ j;
+                if (ixj > i) {
+                    bool better_ji = sw[ixj] > sw[i] || (sw[ixj] == sw[i] && si[ixj] < si[i]);
+                    bool better_ij = sw[i] > sw[ixj] || (sw[i] == sw[ixj] && si[i] < si[ixj]);
+                    bool asc = (i & k) == 0;
+                    if (asc ? better_ji : better_ij) {
+                        float tf = sw[i]; sw[i] = sw[ixj]; sw[ixj] = tf;
+                        int ti = si[i]; si[i] = si[ixj]; si[ixj] = ti;
+                    }
+                }
+            }
+            __syncthreads();
+        }
+    }
+    if (tid == 0) {
+        int nz = 0;
+        while (nz < m && sw[nz] > 0.0f) nz++;
+        if (nz == 0) { out[0] = -1; return; }
+        int kc = top_k > 0 && top_k < nz ? top_k : nz;
+        float total = 0.0f;
+        for (int j = 0; j < kc; j++) total += sw[j];
+        float acc = 0.0f;
+        int np = kc;
+        for (int j = 0; j < kc; j++) {
+            acc += sw[j];
+            if (acc >= top_p * total) { np = j + 1; break; }
+        }
+        int kp = np;
+        if (min_p > 0.0f) {
+            float wmin = powf(min_p, 1.0f / temp);
+            int t = 0;
+            while (t < kp && sw[t] >= wmin) t++;
+            kp = t;
+        }
+        if (kp <= 0) { out[0] = -1; return; }
+        float sum = 0.0f;
+        for (int j = 0; j < kp; j++) sum += sw[j];
+        unsigned long long r = *rng;
+        r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+        *rng = r;
+        float u = (float)(r >> 40) * (1.0f / 16777216.0f);
+        float rr = u * sum;
+        int pick = si[kp - 1];
+        for (int j = 0; j < kp; j++) {
+            rr -= sw[j];
+            if (rr < 0.0f) { pick = si[j]; break; }
+        }
+        out[0] = pick;
+        if (track && dslot >= 0 && dslot < cap) dhist[dslot] = pick;
+    }
+}

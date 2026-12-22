@@ -304,7 +304,13 @@ impl TtsServer {
         let ctx = opts.ctx.max(2048);
         let talker = TextLlm::load(tg, opts.gpu, ctx, 2048)?;
         let predictor = TextLlm::load(pg, opts.gpu, 512, 256)?;
-        crate::say!("TTS talker/predictor loaded (gpu={}/{})", talker.is_gpu(), predictor.is_gpu());
+        crate::say!(
+            "TTS talker/predictor loaded (gpu={}/{}, sampling={}/{})",
+            talker.is_gpu(),
+            predictor.is_gpu(),
+            if talker.sampling_on_gpu() { "gpu" } else { "cpu" },
+            if predictor.sampling_on_gpu() { "gpu" } else { "cpu" }
+        );
         let c2w = Code2Wav::open(&mmproj_path)?;
         let c2w_state = C2wState::new(&c2w);
         crate::say!("TTS code2wav loaded");
@@ -367,9 +373,11 @@ impl TtsServer {
         ps.presence = 0.0;
         ps.last_n = 0;
         ps.rng = crate::ops::seed(Some(pred_seed));
+        let mut talk_smp = self.talker.audio_sampler(ts, 0, 2048, -1)?;
+        let mut pred_smp = self.predictor.audio_sampler(ps, 0, 2048, -1)?;
 
         self.talker.reset()?;
-        let (mut logits, mut hidden) = self.talker.prefill_embeds(&prompt, &ids)?;
+        let (mut next_code, mut hidden) = self.talker.prefill_embeds_next(&prompt, &ids, &mut talk_smp, true)?;
         self.c2w_state.reset(&self.c2w);
         let mut all_codes: Vec<i32> = Vec::new();
         let mut talker_history: Vec<i32> = Vec::new();
@@ -382,13 +390,7 @@ impl TtsServer {
         let mut consecutive_semantic = 0usize;
 
         for step in 0..MAX_STEPS {
-            let allow_eos = step >= MIN_NEW_TOKENS;
-            for (i, v) in logits.iter_mut().enumerate() {
-                if !(i < 2048 || (allow_eos && i == EOS as usize)) {
-                    *v = f32::NEG_INFINITY;
-                }
-            }
-            let code0 = ts.pick_mut(&mut logits)? as i32;
+            let code0 = next_code as i32;
             talker_history.push(code0);
             if code0 == EOS || code0 == 151673 {
                 break;
@@ -419,21 +421,21 @@ impl TtsServer {
             let m_h_1024 = self.assets.project(&m_hidden);
             let c0_1024 = self.assets.codec_emb_1024(0, code0);
             self.predictor.reset()?;
-            let (mut plogits, _) = self.predictor.prefill_embeds(&[m_h_1024, c0_1024], &[0, 0])?;
+            pred_smp.set_window(0, 2048, -1);
+            let (mut code_q, _) = self.predictor.prefill_embeds_next(&[m_h_1024, c0_1024], &[0, 0], &mut pred_smp, false)?;
             let mut step_embeds: Vec<Vec<f32>> = vec![self.assets.codec_emb(0, code0)];
             let mut acoustic: Vec<i32> = Vec::with_capacity(15);
             for q in 1..16 {
-                let start = (q - 1) * 2048;
-                let mut slice = plogits[start..start + 2048].to_vec();
-                let code_q = ps.pick_mut(&mut slice)? as i32;
-                all_codes.push(code_q);
-                acoustic.push(code_q);
-                let emb = self.assets.codec_emb(q, code_q);
+                let code_qi = code_q as i32;
+                all_codes.push(code_qi);
+                acoustic.push(code_qi);
+                let emb = self.assets.codec_emb(q, code_qi);
                 step_embeds.push(emb);
                 if q < 15 {
-                    let e1024 = self.assets.codec_emb_1024(q, code_q);
-                    let (lp, _) = self.predictor.step_embed(&e1024, 0)?;
-                    plogits = lp;
+                    let e1024 = self.assets.codec_emb_1024(q, code_qi);
+                    pred_smp.set_window(q * 2048, 2048, -1);
+                    let (next_q, _) = self.predictor.step_embed_next(&e1024, 0, &mut pred_smp, false)?;
+                    code_q = next_q;
                 }
             }
             let is_repeated = previous_acoustic.as_ref() == Some(&acoustic);
@@ -471,8 +473,10 @@ impl TtsServer {
             for (i, v) in self.assets.tts_pad.iter().enumerate() {
                 feedback[i] += *v;
             }
-            let (l, h) = self.talker.step_embed(&feedback, 0)?;
-            logits = l;
+            let next_allow_eos = step + 1 >= MIN_NEW_TOKENS;
+            talk_smp.set_window(0, 2048, if next_allow_eos { EOS } else { -1 });
+            let (next0, h) = self.talker.step_embed_next(&feedback, 0, &mut talk_smp, true)?;
+            next_code = next0;
             hidden = h;
         }
         self.decode_windows(&all_codes, &mut decoded_frames, true, &mut out_audio, &mut emit)?;

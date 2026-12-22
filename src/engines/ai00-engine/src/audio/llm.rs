@@ -3,8 +3,9 @@
 
 use crate::config::ModelConfig;
 use crate::gguf::Gguf;
-use crate::gpu_model::GpuModel;
+use crate::gpu_model::{GpuModel, GpuSampler, SampleCfg};
 use crate::model::{Model, State};
+use crate::ops::Sampler;
 use anyhow::{Context, Result};
 
 pub struct TextLlm {
@@ -17,6 +18,56 @@ pub struct TextLlm {
 enum Mode {
     Cpu(Box<State>),
     Gpu(Box<GpuModel<'static>>),
+}
+
+/// Where audio tokens are sampled: on the device from logits that never leave VRAM (CUDA), or on the CPU from
+/// downloaded logits. Both paths sample the same candidate window (`0..n` plus optional `extra`) and keep the same
+/// penalty history / RNG semantics.
+pub struct AudioSampler {
+    base: usize,
+    n: usize,
+    extra: i32,
+    kind: SamplerKind,
+}
+
+enum SamplerKind {
+    Gpu { dev: GpuSampler, cfg: SampleCfg },
+    Cpu(Sampler),
+}
+
+impl AudioSampler {
+    /// Candidates are token ids `0..n` (logit at `logits[base + id]`) plus `extra` when >= 0.
+    pub fn set_window(&mut self, base: usize, n: usize, extra: i32) {
+        self.base = base;
+        self.n = n;
+        self.extra = extra;
+    }
+
+    fn is_gpu(&self) -> bool {
+        matches!(self.kind, SamplerKind::Gpu { .. })
+    }
+
+    /// Sample on the device from the model's current logits row.
+    fn sample_gpu(&mut self, g: &GpuModel, base: usize, n: usize, extra: i32) -> Result<u32> {
+        match &mut self.kind {
+            SamplerKind::Gpu { dev, cfg } => g.sample_gpu(dev, cfg, base, n, extra),
+            SamplerKind::Cpu(_) => anyhow::bail!("sample_gpu called on a CPU sampler"),
+        }
+    }
+
+    /// Sample on the CPU from a downloaded logits row.
+    fn pick_cpu(&mut self, logits: &[f32]) -> Result<u32> {
+        let mut cand = Vec::with_capacity(self.n + usize::from(self.extra >= 0));
+        cand.extend_from_slice(logits.get(self.base..self.base + self.n).context("sampler window out of range")?);
+        if self.extra >= 0 {
+            cand.push(*logits.get(self.base + self.extra as usize).context("sampler extra out of range")?);
+        }
+        let idx = match &mut self.kind {
+            SamplerKind::Cpu(smp) => smp.pick_mut(&mut cand)?,
+            SamplerKind::Gpu { .. } => anyhow::bail!("pick_cpu called on a GPU sampler"),
+        };
+        Ok(if idx < self.n { idx as u32 } else { self.extra as u32 })
+    }
 }
 
 impl TextLlm {
@@ -133,5 +184,94 @@ impl TextLlm {
 
     pub fn position(&self) -> usize {
         self.pos()
+    }
+
+    /// Whether device sampling is available: GPU forward on a backend with the sampling kernels (CUDA).
+    pub fn gpu_sampling(&self) -> bool {
+        matches!(&self.mode, Mode::Gpu(g) if g.gpu_sampling())
+    }
+
+    /// Whether audio sampling actually runs on the device (kernels available and not forced to CPU by
+    /// `STRATA_AUDIO_CPU_SAMPLE=1`).
+    pub fn sampling_on_gpu(&self) -> bool {
+        self.gpu_sampling() && std::env::var_os("STRATA_AUDIO_CPU_SAMPLE").is_none_or(|v| v == "0")
+    }
+
+    /// Build the sampler for one audio token stream from its `Sampler` configuration. The device sampler is used
+    /// when available (`STRATA_AUDIO_CPU_SAMPLE=1` forces the CPU path for A/B checks).
+    pub fn audio_sampler(&self, smp: Sampler, base: usize, n: usize, extra: i32) -> Result<AudioSampler> {
+        if let (true, Mode::Gpu(g)) = (self.sampling_on_gpu(), &self.mode) {
+            let dev = g.new_gpu_sampler(smp.rng)?;
+            let cfg = SampleCfg::from_sampler(&smp);
+            return Ok(AudioSampler { base, n, extra, kind: SamplerKind::Gpu { dev, cfg } });
+        }
+        Ok(AudioSampler { base, n, extra, kind: SamplerKind::Cpu(smp) })
+    }
+
+    /// Feed `embs` (`ids` placeholders) and sample the next token with `sampler`. Returns the token and, when
+    /// `want_hidden`, the hidden state after output_norm (empty otherwise).
+    pub fn prefill_embeds_next(&mut self, embs: &[Vec<f32>], ids: &[u32], sampler: &mut AudioSampler, want_hidden: bool) -> Result<(u32, Vec<f32>)> {
+        anyhow::ensure!(embs.len() == ids.len() && !embs.is_empty(), "prefill_embeds: bad input");
+        let (base, n, extra) = (sampler.base, sampler.n, sampler.extra);
+        match &mut self.mode {
+            Mode::Cpu(st) => {
+                let cfg_n = self.cfg.n_embd;
+                let mut logits = Vec::new();
+                let mut hidden = Vec::new();
+                for (e, &id) in embs.iter().zip(ids) {
+                    anyhow::ensure!(e.len() == cfg_n, "embedding width {} != {cfg_n}", e.len());
+                    let p = st.pos as i32;
+                    let (l, h) = self.model.step_embed_h(st, e.clone(), [p, p, p, 0], id);
+                    logits = l;
+                    hidden = h;
+                }
+                let hidden = if want_hidden { self.normed(&hidden) } else { Vec::new() };
+                let tok = sampler.pick_cpu(&logits)?;
+                Ok((tok, hidden))
+            }
+            Mode::Gpu(g) => {
+                let p0 = g.slot_position(0) as i32;
+                let pos: Vec<[i32; 4]> = (0..embs.len()).map(|i| [p0 + i as i32, p0 + i as i32, p0 + i as i32, 0]).collect();
+                if sampler.is_gpu() {
+                    g.prefill_embeds_run(embs, &pos, ids)?;
+                    let tok = sampler.sample_gpu(g, base, n, extra)?;
+                    let hidden = if want_hidden { g.hidden_normed()? } else { Vec::new() };
+                    Ok((tok, hidden))
+                } else {
+                    let (logits, hidden) = g.prefill_embeds_io(embs, &pos, ids)?;
+                    let tok = sampler.pick_cpu(&logits)?;
+                    Ok((tok, if want_hidden { hidden } else { Vec::new() }))
+                }
+            }
+        }
+    }
+
+    /// Feed one embedding `x` (placeholder `id`) and sample the next token with `sampler`.
+    pub fn step_embed_next(&mut self, x: &[f32], id: u32, sampler: &mut AudioSampler, want_hidden: bool) -> Result<(u32, Vec<f32>)> {
+        let cfg_n = self.cfg.n_embd;
+        anyhow::ensure!(x.len() == cfg_n, "embedding width {} != {cfg_n}", x.len());
+        let (base, n, extra) = (sampler.base, sampler.n, sampler.extra);
+        match &mut self.mode {
+            Mode::Cpu(st) => {
+                let p = st.pos as i32;
+                let (logits, hidden) = self.model.step_embed_h(st, x.to_vec(), [p, p, p, 0], id);
+                let hidden = if want_hidden { self.normed(&hidden) } else { Vec::new() };
+                let tok = sampler.pick_cpu(&logits)?;
+                Ok((tok, hidden))
+            }
+            Mode::Gpu(g) => {
+                let p = g.slot_position(0) as i32;
+                if sampler.is_gpu() {
+                    g.step_embed_run(x, [p, p, p, 0], id)?;
+                    let tok = sampler.sample_gpu(g, base, n, extra)?;
+                    let hidden = if want_hidden { g.hidden_normed()? } else { Vec::new() };
+                    Ok((tok, hidden))
+                } else {
+                    let (logits, hidden) = g.step_embed_io(x, [p, p, p, 0], id)?;
+                    let tok = sampler.pick_cpu(&logits)?;
+                    Ok((tok, if want_hidden { hidden } else { Vec::new() }))
+                }
+            }
+        }
     }
 }
