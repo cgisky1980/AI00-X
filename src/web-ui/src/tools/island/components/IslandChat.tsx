@@ -19,7 +19,6 @@ import { configManager } from '@/infrastructure/config/services/ConfigManager'
 import { fetchAi00sModels, type Ai00sModelInfo } from '@/infrastructure/config/services/ai00sTier'
 import { isLocalModelConfig, isLocalModelRef, resolveLocalChatRef } from '@/infrastructure/config/services/modelClass'
 import type { AIModelConfig } from '@/infrastructure/config/types'
-import type { AiCompleteOnceStreamRequest } from '@/infrastructure/api/service-api/AIApi'
 import type { DshQuestionAnswerItem } from '@/infrastructure/api/service-api/DshAPI'
 import {
   forgetIslandMemories, isIslandMemoryWithheld, memoryCommand, memoryEpoch, planIslandForget,
@@ -487,9 +486,12 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
   }, [visible])
   // 应用启动后也提前预热一次：把引擎就绪与 session/create 的冷启动藏到启动后空闲时间，
   // 重启后首次打开岛直接复用预热会话（已预热/无教师卡时函数内部自动跳过）。
+  // 注意必须等启动阶段过去（overlay 首帧显示、loader 关闭、初始交互完成）再预热：
+  // 实测启动后 2.5s 触发时，dsh 引擎冷启动 + session/create（10~17s）会与 overlay 首帧/用户操作
+  // 抢 CPU，表现为启动后 overlay 卡死一小段时间；延后到 30s 后，启动阶段不再卡。
   useEffect(() => {
     if (!isTauri()) return
-    const timer = setTimeout(() => warmIslandCuaSessionOnOpen(), 2500)
+    const timer = setTimeout(() => warmIslandCuaSessionOnOpen(), 30_000)
     return () => clearTimeout(timer)
   }, [])
   const historyLog = useRef<HTMLDivElement>(null)
@@ -1026,23 +1028,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
     let imageCount = 0
     /** 本轮检索到的网页链接：放左侧历史供点开，播报与字幕不提网址。 */
     let links: IslandMessageLink[] = []
-    // 本轮是否已边生成边播报过；是的话落库后不再整段重播。
-    let spoken = false
-    // 本地 RWKV 流式：token 边到边交给 TTS 按句播报，结束时拿完整文本落库。
-    async function streamOnce(request: AiCompleteOnceStreamRequest) {
-      const stream = await aiApi.completeOnceStream(request)
-      const persona = getIslandPersona()
-      const playback = persona.speak && voiceRef.current
-        ? voiceRef.current.speakStream(stream.tokens, persona.speaker)
-        : undefined
-      if (playback) {
-        spoken = true
-        // 播放异常已在 voice hook 内落到错误条；不阻塞本轮落库，也允许边播边打字。
-        void playback
-      }
-      return stream.text
-    }
-    // 本轮本地模型（Spark / RWKV）：catch 分支也要用于诊断，放在 try 外。
+    // 本轮本地模型（自研引擎 GGUF）：catch 分支也要用于诊断，放在 try 外。
     const localRef = await resolveLocalChatRef()
     console.info('[island] answer', {
       localRef,
@@ -1424,11 +1410,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
             userPrompt: renderChatUser(context, requestText),
           }
           fallbackRequest = { ...singleTurn, stateMode: undefined, modelId: localRef }
-          // 旧版搜索回退要等完整文本判断工具调用；中文检索回答会被 groundedSearchReply
-          // 按证据改写，边播原文会和落库文本不一致——这两类都等定稿后再播。
-          const response = allowLegacyChatSearch || chineseSearch || !isTauri()
-            ? await aiApi.completeOnce(singleTurn)
-            : await streamOnce(singleTurn)
+          const response = await aiApi.completeOnce(singleTurn)
           if (stale()) throw new Error('Cancelled')
           if (response.stateMode) {
             recordIslandIntent({
@@ -1634,7 +1616,7 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
         .catch(() => undefined)
     }
     queueSummary(topicId)
-    return { text: answer, speak: !retry && !spoken, retry }
+    return { text: answer, speak: !retry, retry }
   }
 
   async function send(text: string, source: '文字' | '语音', dest: string | undefined, intent?: IntentGuess, requestId: string = crypto.randomUUID()) {
