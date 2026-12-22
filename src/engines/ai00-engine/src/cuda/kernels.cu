@@ -9891,3 +9891,114 @@ extern "C" __global__ void nemo_gdp_norm(float* o, const float* norm, int h, int
     if (j < dv) o[at] = res * (1.0f / sqrtf(ms + eps)) * norm[hd * dv + j];
 }
 #endif
+
+// ---- Qwen3-ASR audio encoder fused GPU helpers ----
+
+// LayerNorm over rows of n (block = one row, 256 threads). Optional `bias`: x[i] += bias[i] is done in place first
+// (fuses the residual-stream bias add: down_b before the next LN1, o_b before LN2).
+extern "C" __global__ void qwen3a_ln(float* x, const float* bias, const float* w, const float* b, float* out, int rows, int n, float eps) {
+    int r = (int)blockIdx.x;
+    if (r >= rows) return;
+    int tid = threadIdx.x, nt = blockDim.x;
+    float* xr = x + (size_t)r * n;
+    float* yr = out + (size_t)r * n;
+    double s = 0.0, s2 = 0.0;
+    for (int i = tid; i < n; i += nt) {
+        float v = xr[i];
+        if (bias != nullptr) { v += bias[i]; xr[i] = v; }
+        s += (double)v;
+        s2 += (double)v * (double)v;
+    }
+    __shared__ double sh[2][256];
+    sh[0][tid] = s; sh[1][tid] = s2;
+    __syncthreads();
+    for (int st = nt >> 1; st > 0; st >>= 1) {
+        if (tid < st) { sh[0][tid] += sh[0][tid + st]; sh[1][tid] += sh[1][tid + st]; }
+        __syncthreads();
+    }
+    double inv_n = 1.0 / (double)n;
+    double mean = sh[0][0] * inv_n;
+    double var = sh[1][0] * inv_n - mean * mean;
+    if (var < 0.0) var = 0.0;
+    float inv = (float)(1.0 / sqrt(var + (double)eps));
+    float mf = (float)mean;
+    for (int i = tid; i < n; i += nt) yr[i] = (xr[i] - mf) * inv * w[i] + b[i];
+}
+
+// conv_out bias + per-chunk position embedding: y[r][c] += bias[c] + pos[(r % t3)][c].
+extern "C" __global__ void qwen3a_conv_bias_pos(float* y, const float* bias, const float* pos, int rows, int n, int t3) {
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    long long total = (long long)rows * n;
+    if (idx >= total) return;
+    int r = (int)(idx / n);
+    int c = (int)(idx - (long long)r * n);
+    y[idx] += bias[c] + pos[(r % t3) * n + c];
+}
+
+__device__ __forceinline__ float qwen3a_gelu_erf(float x) {
+    float ax = fabsf(x) * 0.70710678118654752440f;
+    float t = 1.0f / (1.0f + 0.3275911f * ax);
+    float poly = (((((1.061405429f * t - 1.453152027f) * t + 1.421413741f) * t - 0.284496736f) * t + 0.254829592f) * t);
+    float e = 1.0f - poly * expf(-ax * ax);
+    if (x < 0.0f) e = -e;
+    return 0.5f * x * (1.0f + e);
+}
+
+// In-place bias + GELU_erf over rows x n.
+extern "C" __global__ void qwen3a_gelu_bias(float* y, const float* bias, int rows, int n) {
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    long long total = (long long)rows * n;
+    if (idx >= total) return;
+    int c = (int)(idx % n);
+    y[idx] = qwen3a_gelu_erf(y[idx] + bias[c]);
+}
+
+// Full non-causal multi-head attention with per-feature Q/K/V biases. One warp per (query, head), head_dim == 64.
+extern "C" __global__ void qwen3a_attn(const float* q, const float* k, const float* v, const float* qb, const float* kb,
+                                       const float* vb, float* out, int nt, int nh, int hd, float scale) {
+    int qi = (int)blockIdx.x, h = (int)blockIdx.y, lane = threadIdx.x;
+    int stride = nh * hd;
+    int base = h * hd;
+    __shared__ float sc[128];
+    const float* qrow = q + (size_t)qi * stride + base;
+    float q0 = qrow[lane] + qb[base + lane];
+    float q1 = qrow[lane + 32] + qb[base + lane + 32];
+    for (int j = 0; j < nt; j++) {
+        const float* krow = k + (size_t)j * stride + base;
+        float dot = q0 * (krow[lane] + kb[base + lane]) + q1 * (krow[lane + 32] + kb[base + lane + 32]);
+        dot += __shfl_xor_sync(0xffffffff, dot, 16);
+        dot += __shfl_xor_sync(0xffffffff, dot, 8);
+        dot += __shfl_xor_sync(0xffffffff, dot, 4);
+        dot += __shfl_xor_sync(0xffffffff, dot, 2);
+        dot += __shfl_xor_sync(0xffffffff, dot, 1);
+        if (lane == 0) sc[j] = dot * scale;
+    }
+    __syncwarp();
+    float mx = -1e30f;
+    for (int j = lane; j < nt; j += 32) mx = fmaxf(mx, sc[j]);
+    mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, 16));
+    mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, 8));
+    mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, 4));
+    mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, 2));
+    mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, 1));
+    float sum = 0.0f;
+    for (int j = lane; j < nt; j += 32) { float e = expf(sc[j] - mx); sc[j] = e; sum += e; }
+    sum += __shfl_xor_sync(0xffffffff, sum, 16);
+    sum += __shfl_xor_sync(0xffffffff, sum, 8);
+    sum += __shfl_xor_sync(0xffffffff, sum, 4);
+    sum += __shfl_xor_sync(0xffffffff, sum, 2);
+    sum += __shfl_xor_sync(0xffffffff, sum, 1);
+    float inv = 1.0f / sum;
+    for (int j = lane; j < nt; j += 32) sc[j] *= inv;
+    __syncwarp();
+    float o0 = 0.0f, o1 = 0.0f;
+    for (int j = 0; j < nt; j++) {
+        float wj = sc[j];
+        const float* vrow = v + (size_t)j * stride + base;
+        o0 += wj * (vrow[lane] + vb[base + lane]);
+        o1 += wj * (vrow[lane + 32] + vb[base + lane + 32]);
+    }
+    float* orow = out + (size_t)qi * stride + base;
+    orow[lane] = o0;
+    orow[lane + 32] = o1;
+}

@@ -521,6 +521,26 @@ pub trait Backend: Send {
     fn add(&self, x: u64, y: u64, n: usize) -> anyhow::Result<()>;
     /// g = silu(g) * u.
     fn swiglu(&self, g: u64, u: u64, n: usize) -> anyhow::Result<()>;
+    /// Whether the Qwen3-ASR fused encoder kernels are available (CUDA only; others keep the hybrid path).
+    fn qwen3a_fused(&self) -> bool { false }
+    /// Fused LayerNorm over rows of `n`; optional `bias` adds into `x` in place first (`bias == 0` skips).
+    #[allow(clippy::too_many_arguments)]
+    fn qwen3a_ln(&self, _x: u64, _bias: u64, _w: u64, _b: u64, _out: u64, _rows: usize, _n: usize, _eps: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: qwen3a_ln not implemented", self.name())
+    }
+    /// `y[r][c] += bias[c] + pos[(r % t3)][c]`.
+    fn qwen3a_conv_bias_pos(&self, _y: u64, _bias: u64, _pos: u64, _rows: usize, _n: usize, _t3: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: qwen3a_conv_bias_pos not implemented", self.name())
+    }
+    /// In-place `y[r][c] = gelu_erf(y[r][c] + bias[c])`.
+    fn qwen3a_gelu_bias(&self, _y: u64, _bias: u64, _rows: usize, _n: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: qwen3a_gelu_bias not implemented", self.name())
+    }
+    /// Full non-causal attention with Q/K/V biases (`hd == 64`, `nt <= 128`), one warp per (query, head).
+    #[allow(clippy::too_many_arguments)]
+    fn qwen3a_attn(&self, _q: u64, _k: u64, _v: u64, _qb: u64, _kb: u64, _vb: u64, _out: u64, _nt: usize, _nh: usize, _hd: usize, _scale: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: qwen3a_attn not implemented", self.name())
+    }
     /// g = silu(min(g, lim)) * clamp(u, -lim, lim).
     /// NemoChonk recurrent layer, one token, after the conv: `mixed` (q, then r updates of k, then r of v), the raw
     /// `al` (h), `be` (r * h) and `gt` (h * dv) projections; updates the state `s` (h * dv rows of dk) and writes the

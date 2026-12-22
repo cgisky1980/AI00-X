@@ -1034,7 +1034,8 @@ impl Gpu {
         let mut smem: BTreeMap<&'static str, (usize, Option<usize>, Option<i32>)> = BTreeMap::new();
         let carveout_mode = carveout_mode();
         for n in kernel_names_with(i8_gemm, dp4a_gemm).into_iter().chain(["nemo_scores".to_string(), "nemo_select".to_string(), "nemo_attend".to_string(),
-            "nemo_l2".to_string(), "nemo_scan".to_string(), "nemo_norm".to_string(), "nemo_relu_sqr".to_string(), "minicpm5_moe_route".to_string(), "minicpm5_router_topk".to_string(), "minicpm5_sigmoid_mul".to_string()]) {
+            "nemo_l2".to_string(), "nemo_scan".to_string(), "nemo_norm".to_string(), "nemo_relu_sqr".to_string(), "minicpm5_moe_route".to_string(), "minicpm5_router_topk".to_string(), "minicpm5_sigmoid_mul".to_string(),
+            "qwen3a_ln".to_string(), "qwen3a_conv_bias_pos".to_string(), "qwen3a_gelu_bias".to_string(), "qwen3a_attn".to_string()]) {
             let f = module.load_function(&n).with_context(|| format!("kernel {n}"))?;
             let stat = f.shared_size_bytes().with_context(|| format!("static shared memory of {n}"))?.max(0) as usize;
             let need = dyn_shmem_need(&n);
@@ -2456,6 +2457,32 @@ impl Backend for Gpu {
 
     fn swiglu(&self, g: u64, u: u64, n: usize) -> anyhow::Result<()> {
         launch!(self, "swiglu", Self::grid(n), g, u, n as i32);
+        Ok(())
+    }
+    fn qwen3a_fused(&self) -> bool { true }
+    #[allow(clippy::too_many_arguments)]
+    fn qwen3a_ln(&self, x: u64, bias: u64, w: u64, b: u64, out: u64, rows: usize, n: usize, eps: f32) -> anyhow::Result<()> {
+        if rows == 0 || n == 0 { return Ok(()); }
+        anyhow::ensure!(n <= 1024, "qwen3a_ln: n {n}");
+        launch!(self, "qwen3a_ln", cfg((rows as u32, 1), 256, 0), x, bias, w, b, out, rows as i32, n as i32, eps);
+        Ok(())
+    }
+    fn qwen3a_conv_bias_pos(&self, y: u64, bias: u64, pos: u64, rows: usize, n: usize, t3: usize) -> anyhow::Result<()> {
+        let total = rows * n;
+        if total == 0 { return Ok(()); }
+        launch!(self, "qwen3a_conv_bias_pos", Self::grid(total), y, bias, pos, rows as i32, n as i32, t3 as i32);
+        Ok(())
+    }
+    fn qwen3a_gelu_bias(&self, y: u64, bias: u64, rows: usize, n: usize) -> anyhow::Result<()> {
+        let total = rows * n;
+        if total == 0 { return Ok(()); }
+        launch!(self, "qwen3a_gelu_bias", Self::grid(total), y, bias, rows as i32, n as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn qwen3a_attn(&self, q: u64, k: u64, v: u64, qb: u64, kb: u64, vb: u64, out: u64, nt: usize, nh: usize, hd: usize, scale: f32) -> anyhow::Result<()> {
+        anyhow::ensure!(hd == 64 && nt > 0 && nt <= 128 && nh > 0, "qwen3a_attn: bad shape nt={nt} nh={nh} hd={hd}");
+        launch!(self, "qwen3a_attn", cfg((nt as u32, nh as u32), 32, 0), q, k, v, qb, kb, vb, out, nt as i32, nh as i32, hd as i32, scale);
         Ok(())
     }
     fn swiglu_clamp(&self, g: u64, u: u64, n: usize, lim: f32) -> anyhow::Result<()> {
