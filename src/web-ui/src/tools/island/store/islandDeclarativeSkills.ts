@@ -7,6 +7,7 @@
  */
 
 import { isDirectLessonReadInstruction, type SkillVerifyResult } from './islandCuaSkills'
+import { normalizeSnapshotState } from './islandCuaPolicy'
 import { isKnowledgeQuestion } from './islandDispatchRules'
 import { GENERIC_INSPECT_COMMAND, type WindowCliAppInfo } from './windowCliCatalog'
 
@@ -595,7 +596,7 @@ export function compileDeclarativeSkillFromLesson(
 }
 
 function normalizeObservedState(text: string | undefined): string {
-  return String(text ?? '').replace(/\r/g, '').split('\n').map(line => line.trim()).filter(Boolean).join('\n')
+  return normalizeSnapshotState(String(text ?? ''))
 }
 
 /** 登记表验证器：只读教师契约（首行非错误 + 规范会话名）；写/控制契约要求前后状态均成功读取且确有变化。 */

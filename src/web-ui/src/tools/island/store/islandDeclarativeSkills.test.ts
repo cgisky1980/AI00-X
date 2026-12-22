@@ -326,6 +326,11 @@ describe('声明式技能验证器与匹配', () => {
       preState: '- Window "设置"\n- Toggle "飞行模式" [off]',
       postState: '  - Window "设置"  \n  - Toggle "飞行模式" [off] ',
     })).toMatchObject({ status: 'fail', reason: 'state-unchanged' })
+    // 界面树未变、仅 cua-driver 每次读取都会变化的 snapshot_id/ui_tree_revision 不同：不得误判为状态已变化。
+    expect(verifyDeclarativeSkillReceipt(writeSkill, receipt, {
+      preState: 'window_id=1 pid=2 elements=2 snapshot_id=s00000001 ui_tree_revision=111\n- Window "设置"\n- Toggle "飞行模式" [off]',
+      postState: 'window_id=1 pid=2 elements=2 snapshot_id=s00000002 ui_tree_revision=222\n- Window "设置"\n- Toggle "飞行模式" [off]',
+    })).toMatchObject({ status: 'fail', reason: 'state-unchanged' })
     expect(verifyDeclarativeSkillReceipt(writeSkill, '未找到开关', {
       preState: 'a', postState: 'b',
     })).toMatchObject({ status: 'fail', reason: 'error-or-empty-header' })

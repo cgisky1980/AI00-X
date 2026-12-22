@@ -142,9 +142,28 @@ export function approvalTargetDrift(
   return { changed: false, gone: false }
 }
 
-/** 审批后目标状态快照比对：快照缺基线或内容不同均视为状态变化，原批准失效。 */
+/**
+ * 归一化界面状态快照：去掉 cua-driver 每次读取都会变化的元数据（snapshot_id、ui_tree_revision、
+ * element_token 说明行、失效快照提示行），只保留界面状态本身。否则每次快照都不同，
+ * 审批复核会永远判定「状态已变化」而陷入重新确认死循环，前后状态核验也会误判为已变化。
+ */
+export function normalizeSnapshotState(snapshot: string): string {
+  return String(snapshot ?? '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean)
+    .filter(line => !/^(?:element_token for row\b|since=latest:|Invalidated snapshots\b)/i.test(line))
+    .map(line => line
+      .replace(/\bsnapshot_id=\S+/g, 'snapshot_id=*')
+      .replace(/\bui_tree_revision=\S+/g, 'ui_tree_revision=*'))
+    .join('\n')
+}
+
+/** 审批后目标状态快照比对：快照缺基线或归一化后内容不同均视为状态变化，原批准失效。 */
 export function approvalSnapshotChanged(before: string | undefined, after: string): boolean {
-  return before !== undefined ? before !== after : true
+  if (before === undefined) return true
+  return normalizeSnapshotState(before) !== normalizeSnapshotState(after)
 }
 
 /** 把一次工具调用翻成岛上一句话（只取关键参数，不回显长文本）。 */

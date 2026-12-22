@@ -242,6 +242,26 @@ describe('审批返回后的目标复核', () => {
     expect(approvalSnapshotChanged('第一行\n第二行', '第一行\n第二行\n第三行')).toBe(true)
     expect(approvalSnapshotChanged(undefined, '任意内容')).toBe(true)
   })
+
+  it('界面状态快照只有驱动元数据（snapshot_id/ui_tree_revision/element_token 行）变化时不算状态变化', () => {
+    const first = [
+      'window_id=67948 pid=17672 elements=3 snapshot_id=s00000001 ui_tree_revision=1797404823832764',
+      'element_token for row [N] = s00000001:N (row [1] is "s00000001:1")',
+      '- Window "计算器"',
+      '  - [0] Text "0"',
+      'Invalidated snapshots s00000000: their element_tokens are stale.',
+    ].join('\n')
+    const second = [
+      'window_id=67948 pid=17672 elements=3 snapshot_id=s00000002 ui_tree_revision=1797404823832999',
+      'element_token for row [N] = s00000002:N (row [1] is "s00000002:1")',
+      '- Window "计算器"',
+      '  - [0] Text "0"',
+      'Invalidated snapshots s00000001: their element_tokens are stale.',
+    ].join('\n')
+    expect(approvalSnapshotChanged(first, second)).toBe(false)
+    const changedTree = second.replace('Text "0"', 'Text "123"')
+    expect(approvalSnapshotChanged(first, changedTree)).toBe(true)
+  })
 })
 
 describe('软件操作档案（类似 Skill 的经验沉淀）', () => {

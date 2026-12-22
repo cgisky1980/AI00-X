@@ -5176,6 +5176,8 @@ interface DirectControlOptions {
 }
 
 const directApprovals = new Map<string, (outcome: DirectApprovalOutcome) => void>()
+/** 审批返回后复核发现目标连续变化时的最大重新确认次数：超过则回退会话链路，避免无限确认循环。 */
+const MAX_APPROVAL_RECONFIRMS = 3
 
 function resolveDirectApproval(ticketId: string, outcome: DirectApprovalOutcome): boolean {
   const resolve = directApprovals.get(ticketId)
@@ -5624,6 +5626,7 @@ async function runDirectControlSkill(
   }
   // 控制直达保留与既有界面代理写操作一致的审批门：票据 approval + 允许/拒绝按钮/语音口令 + 停止；
   // 审批返回后复核目标窗口（方案 §4.2）：标题变化使原批准失效并带差异重新确认，窗口/进程消失则安全回退。
+  let reconfirmCount = 0
   for (;;) {
     if (ticketStopped()) {
       reportDirectStopped(ticketId, ticket, entry, context, resolved, 'stopped', '用户停止了操作', approvalWaitMs)
@@ -5694,6 +5697,11 @@ async function runDirectControlSkill(
       return false
     }
     if (drift.changed) {
+      reconfirmCount += 1
+      if (reconfirmCount > MAX_APPROVAL_RECONFIRMS) {
+        log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target keeps changing after approval (${drift.summary ?? '-'}) fallback to session`)
+        return false
+      }
       log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} approval invalidated (${drift.summary ?? '-'}) re-confirm`)
       approvedTarget = postApprovalTarget
       if (options.snapshot) {
@@ -5724,6 +5732,11 @@ async function runDirectControlSkill(
       }
       if (approvalSnapshotChanged(baselineSnapshot, postApprovalSnapshot)) {
         const label = options.snapshotLabel ?? '目标状态'
+        reconfirmCount += 1
+        if (reconfirmCount > MAX_APPROVAL_RECONFIRMS) {
+          log.warn(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} target snapshot keeps changing after approval (${label}) fallback to session`)
+          return false
+        }
         log.info(`cua direct skill ${ticketId}: ${skill.id}@${skill.version} approval invalidated (${label}已变化) re-confirm`)
         baselineSnapshot = postApprovalSnapshot
         promptReason = `${approvalReason}（复核发现${label}已变化，原批准已失效，请重新确认）`
