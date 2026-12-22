@@ -515,7 +515,7 @@ fn start_tts_worker(
             .build()
             .unwrap();
         rt.block_on(async {
-            match crate::tts::TtsEngine::new(&model_dir, &quant, 4).await {
+            match crate::tts::TtsEngine::new(&model_dir, &quant).await {
                 Ok(engine) => {
                     let speakers_count = {
                         let mut guard = TTS_ENGINE.lock().unwrap();
@@ -596,7 +596,7 @@ fn start_tts_worker(
                                             None,
                                         )
                                         .ok();
-                                        match crate::tts::TtsEngine::new(md, q, 4).await {
+                                        match crate::tts::TtsEngine::new(md, q).await {
                                             Ok(new_engine) => {
                                                 let speakers_count = {
                                                     let mut guard = TTS_ENGINE.lock().unwrap();
@@ -954,14 +954,6 @@ pub async fn init_tts_engine(
     if !model_path.exists() {
         return Err(format!("TTS model directory does not exist: {}", model_dir));
     }
-    log::info!("[model_init] Pre-initializing Llama FFI for TTS...");
-    tokio::task::spawn_blocking(|| {
-        crate::asr::llama::get_ffi()?;
-        Ok::<(), String>(())
-    })
-    .await
-    .map_err(|e| format!("FFI pre-init for TTS failed: {}", e))?
-    .map_err(|e| format!("FFI pre-init for TTS failed: {}", e))?;
     let mut last_err = String::new();
     for attempt in 0..2 {
         if attempt > 0 {

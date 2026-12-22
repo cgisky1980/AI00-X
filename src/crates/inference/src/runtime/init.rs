@@ -368,10 +368,11 @@ pub fn sync_ggml_dlls() {
 
 pub fn init_all_runtimes() -> Result<(), String> {
     // Verify shared GGML DLLs in runtime/gguf/ BEFORE any runtime init so
-    // both llama.dll and acestep_c.dll load the same GGML version.
+    // shared GGML consumers load the same version.
     sync_ggml_dlls();
 
-    init_llama_ffi()?;
+    // ASR/TTS now run in the self-developed `ai00-engine` sidecar; the desktop process no longer loads llama.dll FFI.
+    set_library_search_path()?;
     log::info!("[Runtime] All runtimes initialized successfully.");
     Ok(())
 }

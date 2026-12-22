@@ -1,7 +1,7 @@
-//! Native TTS via the `ai00-engine tts` sidecar, with the old llama.cpp/mtmd implementation as fallback.
-//! Keeps the public `TtsEngine` API used by `model_init` / `tts_queue`.
+//! Native TTS via the `ai00-engine tts` sidecar (the only TTS engine). Keeps the public `TtsEngine` API used by
+//! `model_init` / `tts_queue`.
 
-use super::engine::{normalize_text, AudioSample, LlamaTtsEngine, SamplerConfig, SpeakerInfo};
+use super::types::{normalize_text, AudioSample, SamplerConfig, SpeakerInfo};
 use super::voice_file::VoiceFile;
 use serde_json::json;
 use std::collections::HashMap;
@@ -226,41 +226,27 @@ impl Drop for NativeTts {
     }
 }
 
-enum Backend {
-    Native(NativeTts),
-    Llama(Box<LlamaTtsEngine>),
-}
-
 pub struct TtsEngine {
     speakers: HashMap<String, VoiceFile>,
     model_dir: PathBuf,
     max_steps: usize,
     sampler_config: SamplerConfig,
-    backend: Backend,
+    native: NativeTts,
 }
 
 impl TtsEngine {
-    pub async fn new(
-        model_dir: impl AsRef<Path>,
-        quant: &str,
-        n_threads: i32,
-    ) -> Result<Self, String> {
+    pub async fn new(model_dir: impl AsRef<Path>, quant: &str) -> Result<Self, String> {
         let model_dir = model_dir.as_ref();
-        let backend = match NativeTts::start(model_dir, quant, true) {
-            Ok(n) => Backend::Native(n),
-            Err(e) => {
-                log::warn!("[TTS] native ai00-engine TTS unavailable ({e}); falling back to llama.cpp/mtmd");
-                Backend::Llama(Box::new(
-                    LlamaTtsEngine::new(model_dir, quant, n_threads).await?,
-                ))
-            }
-        };
+        let native = NativeTts::start(model_dir, quant, true).map_err(|e| {
+            log::error!("[TTS] native ai00-engine TTS unavailable: {e}");
+            format!("native ai00-engine TTS unavailable: {e}")
+        })?;
         let mut engine = Self {
             speakers: HashMap::new(),
             model_dir: model_dir.to_path_buf(),
             max_steps: 512,
             sampler_config: SamplerConfig::default(),
-            backend,
+            native,
         };
         let speakers_dir = model_dir.join("preset_speakers");
         let speakers_dir = if speakers_dir.exists() {
@@ -276,16 +262,10 @@ impl TtsEngine {
 
     pub fn set_max_steps(&mut self, steps: usize) {
         self.max_steps = steps;
-        if let Backend::Llama(l) = &mut self.backend {
-            l.set_max_steps(steps);
-        }
     }
 
     pub fn set_sampler_config(&mut self, config: SamplerConfig) {
         self.sampler_config = config;
-        if let Backend::Llama(l) = &mut self.backend {
-            l.set_sampler_config(self.sampler_config.clone());
-        }
     }
 
     pub fn get_sampler_config(&self) -> &SamplerConfig {
@@ -473,42 +453,39 @@ impl TtsEngine {
         if normalized.is_empty() || !normalized.chars().any(|c| c.is_alphanumeric()) {
             return Err("Text is empty or contains only punctuation".to_string());
         }
-        match &mut self.backend {
-            Backend::Native(n) => {
-                let cfg = &self.sampler_config;
-                let req = json!({
-                    "text": normalized,
-                    "instruct": instruct,
-                    "voice": {
-                        "ref_text": voice.ref_text,
-                        "audio_codes": voice.audio_codes,
-                        "speaker_embedding": voice.speaker_embedding,
-                    },
-                    "seed": cfg.seed,
-                    "sub_seed": cfg.sub_seed,
-                    "temperature": cfg.temperature,
-                    "top_k": cfg.top_k.max(0) as usize,
-                    "top_p": cfg.top_p,
-                    "min_p": cfg.min_p,
-                    "repeat_penalty": cfg.repeat_penalty,
-                    "frequency_penalty": cfg.frequency_penalty,
-                    "presence_penalty": cfg.presence_penalty,
-                    "penalty_last_n": cfg.penalty_last_n as i32,
-                    "stream": stream_tx.is_some(),
-                });
-                let mut cb = |samples: Vec<f32>| {
-                    if let Some(tx) = &stream_tx {
-                        let _ = tx.send(samples);
-                    }
-                };
-                let samples = n.synthesize(&req, stream_tx.is_some(), Some(&mut cb))?;
-                Ok(AudioSample {
-                    samples,
-                    sample_rate: 24000,
-                    channels: 1,
-                })
+        let cfg = &self.sampler_config;
+        let req = json!({
+            "text": normalized,
+            "instruct": instruct,
+            "voice": {
+                "ref_text": voice.ref_text,
+                "audio_codes": voice.audio_codes,
+                "speaker_embedding": voice.speaker_embedding,
+            },
+            "seed": cfg.seed,
+            "sub_seed": cfg.sub_seed,
+            "temperature": cfg.temperature,
+            "top_k": cfg.top_k.max(0) as usize,
+            "top_p": cfg.top_p,
+            "min_p": cfg.min_p,
+            "repeat_penalty": cfg.repeat_penalty,
+            "frequency_penalty": cfg.frequency_penalty,
+            "presence_penalty": cfg.presence_penalty,
+            "penalty_last_n": cfg.penalty_last_n as i32,
+            "stream": stream_tx.is_some(),
+        });
+        let mut cb = |samples: Vec<f32>| {
+            if let Some(tx) = &stream_tx {
+                let _ = tx.send(samples);
             }
-            Backend::Llama(l) => l.generate_with_voice_streaming(text, voice, instruct, stream_tx),
-        }
+        };
+        let samples = self
+            .native
+            .synthesize(&req, stream_tx.is_some(), Some(&mut cb))?;
+        Ok(AudioSample {
+            samples,
+            sample_rate: 24000,
+            channels: 1,
+        })
     }
 }

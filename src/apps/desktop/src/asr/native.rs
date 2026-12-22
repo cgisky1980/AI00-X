@@ -1,5 +1,4 @@
-//! Native ASR via the `ai00-engine asr` sidecar (Qwen3-ASR in pure Rust). The fallback to llama.cpp/mtmd lives in
-//! `asr::engine`.
+//! Native ASR via the `ai00-engine asr` sidecar (Qwen3-ASR in pure Rust, the only ASR engine).
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
