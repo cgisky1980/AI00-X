@@ -343,6 +343,27 @@ impl TextLlm {
         }
     }
 
+    /// Restrict the model's output head to `n` rows chosen per step (`set_head_slice`) instead of the full vocab.
+    pub fn enable_head_slice(&mut self, n: usize) -> Result<()> {
+        match &mut self.mode {
+            Mode::Gpu(g) => g.enable_head_slice(n),
+            Mode::Cpu(_) => anyhow::bail!("enable_head_slice on CPU model"),
+        }
+    }
+
+    /// Whether the output head uses a per-step row slice.
+    pub fn head_sliced(&self) -> bool {
+        matches!(&self.mode, Mode::Gpu(g) if g.has_head_slice())
+    }
+
+    /// Select rows `base .. base + n` of the output head for the next forward(s); the logits then start at offset 0.
+    pub fn set_head_slice(&mut self, base: usize) -> Result<()> {
+        if let Mode::Gpu(g) = &self.mode {
+            g.set_head_ids(base)?;
+        }
+        Ok(())
+    }
+
     /// Prefill from embeddings already in device memory (`emb`, rows at byte offset `off`) and sample the next token.
     pub fn prefill_embeds_dev_next(&mut self, emb: &Buf, off: usize, ids: &[u32], sampler: &mut AudioSampler, want_hidden: bool) -> Result<(u32, Vec<f32>)> {
         anyhow::ensure!(!ids.is_empty(), "prefill_embeds_dev: no tokens");

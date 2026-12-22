@@ -280,6 +280,11 @@ pub struct TtsServer {
     dev: Option<TtsDev>,
     /// GPU code2wav decoder; `None` keeps the CPU decoder.
     c2w_dev: Option<Code2WavDev>,
+    /// Streaming decode window schedule in frames: the first packets use small windows so audio starts early,
+    /// then 72-frame windows amortize the decoder's fixed cost. `STRATA_TTS_FIRST_WINDOW=N` overrides the schedule
+    /// with `[N, 72, 72, ...]` (72 keeps the old always-72 framing).
+    window_schedule: Vec<usize>,
+    win_idx: usize,
     pub name: String,
 }
 
@@ -390,7 +395,7 @@ impl TtsServer {
         let pg: &'static Gguf = Box::leak(Box::new(Gguf::open(&predictor_path).with_context(|| format!("opening {}", predictor_path.display()))?));
         let ctx = opts.ctx.max(2048);
         let talker = TextLlm::load(tg, opts.gpu, ctx, 2048)?;
-        let predictor = TextLlm::load(pg, opts.gpu, 512, 256)?;
+        let mut predictor = TextLlm::load(pg, opts.gpu, 512, 256)?;
         crate::say!(
             "TTS talker/predictor loaded (gpu={}/{}, sampling={}/{})",
             talker.is_gpu(),
@@ -409,6 +414,12 @@ impl TtsServer {
             }
         };
         crate::say!("TTS on-GPU embeddings/hidden: {}", dev.is_some());
+        if dev.is_some() {
+            match predictor.enable_head_slice(2048) {
+                Ok(()) => crate::say!("TTS predictor head slice: 2048 rows/step"),
+                Err(e) => crate::say!("TTS predictor head slice unavailable ({e:#}); keeping the full head"),
+            }
+        }
         let force_c2w_cpu = std::env::var_os("STRATA_C2W_CPU").is_some_and(|v| v != "0");
         let c2w_dev = if force_c2w_cpu {
             None
@@ -425,6 +436,10 @@ impl TtsServer {
             }
         };
         crate::say!("TTS on-GPU code2wav: {}", c2w_dev.is_some());
+        let window_schedule = match std::env::var("STRATA_TTS_FIRST_WINDOW").ok().and_then(|v| v.parse::<usize>().ok()) {
+            Some(n) => vec![n.clamp(1, 72)],
+            None => vec![8, 16, 32],
+        };
         Ok(Self {
             assets,
             tokenizer,
@@ -435,6 +450,8 @@ impl TtsServer {
             ctx,
             dev,
             c2w_dev,
+            window_schedule,
+            win_idx: 0,
             name: "qwen3-tts".to_string(),
         })
     }
@@ -443,10 +460,12 @@ impl TtsServer {
         let total_frames = all_codes.len() / 16;
         loop {
             let avail = total_frames - *decoded_frames;
-            let take = if avail >= 72 { 72 } else if flush_tail && avail > 0 { avail } else { 0 };
+            let want = self.window_schedule.get(self.win_idx).copied().unwrap_or(72);
+            let take = if avail >= want { want } else if flush_tail && avail > 0 { avail } else { 0 };
             if take == 0 {
                 break;
             }
+            self.win_idx += 1;
             let start = *decoded_frames * 16;
             let samples = if let Some(g) = self.c2w_dev.as_mut() {
                 g.decode_window(&all_codes[start..start + take * 16], take)?
@@ -461,7 +480,9 @@ impl TtsServer {
     }
 
     fn synthesize<F: FnMut(&[f32]) -> Result<()>>(&mut self, req: &TtsRequest, mut emit: F) -> Result<Vec<f32>> {
+        let t_syn = std::time::Instant::now();
         let prompt = build_prompt(&self.assets, &self.tokenizer, &req.text, &req.voice, req.instruct.as_deref())?;
+        let prompt_time = t_syn.elapsed();
         let n_prompt = prompt.len();
         ensure!(n_prompt > 0, "empty TTS prompt");
         ensure!(n_prompt < self.ctx, "TTS prompt too long: {n_prompt} tokens (ctx {})", self.ctx);
@@ -495,9 +516,16 @@ impl TtsServer {
 
         let dev_mode = self.dev.is_some();
         self.talker.reset()?;
+        let t_pre = std::time::Instant::now();
         let (mut next_code, mut hidden) = self.talker.prefill_embeds_next(&prompt, &ids, &mut talk_smp, !dev_mode)?;
+        let prefill_time = t_pre.elapsed();
         self.c2w_state.reset(&self.c2w);
         if let Some(g) = self.c2w_dev.as_mut() { g.reset()?; }
+        self.win_idx = 0;
+        let t_gen = std::time::Instant::now();
+        let mut dec_loop = std::time::Duration::ZERO;
+        let mut pred_time = std::time::Duration::ZERO;
+        let mut talk_time = std::time::Duration::ZERO;
         let mut all_codes: Vec<i32> = Vec::new();
         let mut talker_history: Vec<i32> = Vec::new();
         let mut decoded_frames = 0usize;
@@ -536,6 +564,7 @@ impl TtsServer {
             all_codes.push(code0);
 
             // Predictor: [proj(talker hidden), codec(0, code0)] -> 15 acoustic codebooks.
+            let t_pred = std::time::Instant::now();
             let mut code_q;
             let mut step_embeds: Vec<Vec<f32>> = Vec::new();
             if let Some(dev) = self.dev.as_ref() {
@@ -551,6 +580,9 @@ impl TtsServer {
                 dev.be_t.sync()?; // `pred_in` is read on the predictor's stream
                 self.predictor.reset()?;
                 pred_smp.set_window(0, 2048, -1);
+                if self.predictor.head_sliced() {
+                    self.predictor.set_head_slice(0)?;
+                }
                 code_q = self.predictor.prefill_embeds_dev_next(&dev.pred_in, 0, &[0, 0], &mut pred_smp, false)?.0;
             } else {
                 let m_hidden = hidden.clone();
@@ -571,7 +603,13 @@ impl TtsServer {
                     dev.be_p.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
                     if q < 15 {
                         dev.project(dev.be_p.as_ref(), &dev.tmp, dev.pred_in.addr())?;
-                        pred_smp.set_window(q * 2048, 2048, -1);
+                        if self.predictor.head_sliced() {
+                            // The sliced head writes this codebook's logits at offset 0.
+                            self.predictor.set_head_slice(q * 2048)?;
+                            pred_smp.set_window(0, 2048, -1);
+                        } else {
+                            pred_smp.set_window(q * 2048, 2048, -1);
+                        }
                         code_q = self.predictor.step_embed_dev_next(&dev.pred_in, 0, 0, &mut pred_smp, false)?.0;
                     }
                 } else {
@@ -585,6 +623,7 @@ impl TtsServer {
                     }
                 }
             }
+            pred_time += t_pred.elapsed();
             let is_repeated = previous_acoustic.as_ref() == Some(&acoustic);
             if is_repeated {
                 consecutive_repeated += 1;
@@ -607,10 +646,13 @@ impl TtsServer {
                 break;
             }
 
-            // Decode every completed 72-frame window (>=4 frames are buffered as in the desk engine).
+            // Decode completed windows (first window is small for latency, then 72-frame windows).
+            let t_dec = std::time::Instant::now();
             self.decode_windows(&all_codes, &mut decoded_frames, false, &mut out_audio, &mut emit)?;
+            dec_loop += t_dec.elapsed();
 
             // Feedback embedding for the talker: sum of 16 codec embeddings + tts_pad.
+            let t_talk = std::time::Instant::now();
             let next_allow_eos = step + 1 >= MIN_NEW_TOKENS;
             talk_smp.set_window(0, 2048, if next_allow_eos { EOS } else { -1 });
             if let Some(dev) = self.dev.as_ref() {
@@ -630,8 +672,28 @@ impl TtsServer {
                 next_code = next0;
                 hidden = h;
             }
+            talk_time += t_talk.elapsed();
         }
+        let gen_loop = t_gen.elapsed();
+        let t_tail = std::time::Instant::now();
         self.decode_windows(&all_codes, &mut decoded_frames, true, &mut out_audio, &mut emit)?;
+        let dec_tail = t_tail.elapsed();
+        let frames_gen = all_codes.len() / 16;
+        let gen_ms = (gen_loop.saturating_sub(dec_loop)).as_secs_f64() * 1000.0;
+        let dec_ms = (dec_loop + dec_tail).as_secs_f64() * 1000.0;
+        crate::say!(
+            "TTS timing: prompt={} tok ({:.0}ms), prefill/first-token={:.0}ms, gen {} frames {:.0}ms ({:.1} ms/frame; talker {:.1}, predictor {:.1}), code2wav {:.0}ms, total={:.0}ms",
+            n_prompt,
+            prompt_time.as_secs_f64() * 1000.0,
+            prefill_time.as_secs_f64() * 1000.0,
+            frames_gen,
+            gen_ms,
+            if frames_gen > 0 { gen_ms / frames_gen as f64 } else { 0.0 },
+            talk_time.as_secs_f64() * 1000.0 / frames_gen.max(1) as f64,
+            pred_time.as_secs_f64() * 1000.0 / frames_gen.max(1) as f64,
+            dec_ms,
+            t_syn.elapsed().as_secs_f64() * 1000.0
+        );
         Ok(out_audio)
     }
 }

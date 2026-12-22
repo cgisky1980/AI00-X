@@ -3967,9 +3967,10 @@ impl<'a> GpuModel<'a> {
         // A dense rotated file's head reads the rotated h ("hr", quantized into "hq").
         let dense = self.hada.as_ref().zip(c.hadamard.as_ref()).filter(|(_, r)| r.dense);
         let out_gemm = vg && self.output_hc.is_none() && out_w.cols % 64 == 0 && dense.is_none();
+        let head_slice = self.bufs.get("head_ids");
         match (&self.output_norm, &self.output_hc) {
             (Some(on), _) => {
-                let hq = if out_gemm || dense.is_some() { 0 } else { p("hq") };
+                let hq = if head_slice.is_some() || (!(out_gemm || dense.is_some())) { p("hq") } else { 0 };
                 g.rms_norm_q(x, ne, on.ptr, p("h"), ne, ne, nt, eps, hq, res)?;
                 if let Some((s, r)) = dense {
                     g.hadamard(p("h"), 0, s[0].addr(), 0, p("hr"), ne, r.block, nt)?;
@@ -3991,7 +3992,10 @@ impl<'a> GpuModel<'a> {
             }
             g.rms_norm(df.x.addr(), ne, df.hidden_norm.ptr, df.th.addr(), ne, ne, nt, df.cfg.eps)?;
         }
-        if out_gemm {
+        if let Some(hids) = head_slice {
+            let n = hids.len() / 4;
+            g.gemv_rows_n(out_w, p("h"), ne, p("hq"), hids.addr(), n, self.logits.addr(), nt)
+        } else if out_gemm {
             g.gemm_dense(out_w, nt, p("h"), ne, self.logits.addr(), c.n_vocab, 0)
         } else {
             g.gemvq(out_w, p(if dense.is_some() { "hr" } else { "h" }), ne, p("hq"), self.logits.addr(), c.n_vocab, nt)
@@ -4221,6 +4225,27 @@ impl<'a> GpuModel<'a> {
 
     /// Whether this model's backend runs the audio sampling kernels on the device (CUDA today).
     pub fn gpu_sampling(&self) -> bool { self.gpu.sample_supported() }
+
+    /// Restrict the output head to `n` rows listed in a device buffer (`set_head_ids`), so each audio step only
+    /// computes the logits slice it samples (the Qwen3-TTS predictor's 15 codebook slices of 2048 rows).
+    pub fn enable_head_slice(&mut self, n: usize) -> anyhow::Result<()> {
+        anyhow::ensure!(self.next.is_none() && self.output.is_some(), "head slice needs a single-part model with a head");
+        let b = self.gpu.alloc(n * 4)?;
+        self.bufs.insert("head_ids", b);
+        Ok(())
+    }
+
+    /// Whether the output head is restricted to a row slice.
+    pub fn has_head_slice(&self) -> bool { self.bufs.contains_key("head_ids") }
+
+    /// Fill the head-slice row ids with `base .. base + n` (the buffer's length is the slice size).
+    pub fn set_head_ids(&self, base: usize) -> anyhow::Result<()> {
+        let Some(b) = self.bufs.get("head_ids") else { return Ok(()); };
+        let n = b.len() / 4;
+        let ids: Vec<i32> = (0..n).map(|i| (base + i) as i32).collect();
+        self.gpu.put(&ids, b, 0)?;
+        Ok(())
+    }
 
     /// New device sampler whose xorshift64 state starts at `rng` (the value `ops::seed` makes).
     pub fn new_gpu_sampler(&self, rng: u64) -> anyhow::Result<GpuSampler> {
