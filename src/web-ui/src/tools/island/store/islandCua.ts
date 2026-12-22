@@ -40,9 +40,9 @@ import {
   type CuaAppProfile, type CuaCase, type CuaGuide, type CuaLessonKind, type CuaSkill,
 } from './islandCuaPolicy'
 import {
-  GENERIC_INSPECT_COMMAND, controlActionCompatible, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent,
-  isGenericInspectApp, isGroundedInspectOnly, isKnownWindowCliCommand, isSharedWindowHost, isWindowCliControlInstruction, listWindowCliApps, profileWindowScope, syncWindowCliOverrides,
-  type WindowCliAppInfo,
+  GENERIC_INSPECT_COMMAND, bestSemanticCommand, commandSemantics, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent,
+  isGenericInspectApp, isGroundedInspectOnly, isKnownWindowCliCommand, isSharedWindowHost, isWindowCliControlInstruction, listWindowCliApps, pickWindowCliCommand, profileWindowScope, syncWindowCliOverrides,
+  type WindowCliAppInfo, type WindowCliCommandInfo,
 } from './windowCliCatalog'
 import {
   CALCULATOR_CLEAR_SKILL, CALCULATOR_READ_SKILL, CHROME_INSPECT_SKILL, CHROME_NEW_TAB_SKILL, CHROME_NEXT_TAB_SKILL,
@@ -2049,10 +2049,15 @@ function formatTeacherLessonsNote(app: WindowCliAppInfo, instruction: string, ac
     // 写任务只注入写命令示范、控制任务只注入非只读示范（且不带自由文本参数的写命令如 input-text
     // 不是控制命令，避免清空/点击类任务示范成文本输入）、读任务不注入写命令示范，避免小模型照抄错类命令。
     if (intent === 'write' && !(spec.risk === 'write' && (!payloadWrite || hasFreeTextArg(spec)))) return false
-    if (intent === 'control' && !(spec.risk !== 'read' && !hasFreeTextArg(spec))) return false
+    if (intent === 'control' && !(spec.risk !== 'read' && !hasFreeTextArg(spec) && commandSemantics(instruction, spec, app).matched)) return false
     // 只读任务只注入只读示范：navigate/write 命令（如 clear-calculator）不能被当读任务示范，
     // 否则「任务管理器…」这类新任务落到其他窗口时会把清空命令推荐给只读本地模型（实测误点计算器清除）。
     if (intent === 'read' && spec.risk !== 'read') return false
+    // 无正向意图信号：只示范与指令命令语义有锚点重合的课程（读命令仍需通过只读护栏），避免旧示范误导。
+    if (intent === undefined) {
+      if (!commandSemantics(instruction, spec, app).matched) return false
+      if (spec.risk === 'read' && !isDirectLessonReadInstruction(instruction)) return false
+    }
     const slotResolution = resolveTeacherSlotArgs(item, app, instruction)
     if (slotResolution && !slotResolution.bound) return false
     slotResolutions.set(item.id, slotResolution)
@@ -4367,19 +4372,33 @@ function teacherMatchText(text: string, freeText: boolean): string {
  * 示范的规范会话名或口令写法出现在指令/话题上下文里；无会话参数的命令要求关键词重合）。
  * 命中后本轮可先交给本地小模型复用；失败仍会自动交回远端接管并复盘加固脚本。
  */
-function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, context = '', mode: 'read' | 'write' | 'control' = 'read', looseInspect = false): TeacherLesson | undefined {
+function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, context = '', mode?: 'read' | 'write' | 'control', looseInspect = false): TeacherLesson | undefined {
   // 写命令脚本按设计不跑自测（app.verified 可能为 false），但教师卡只在远端验收成功后登记，
   // 因此以「同应用/同命令教师卡存在」为准，写操作仍由审批门把关。
   // control（点击/滚动类控制任务）复用 navigate/write 非只读课程，避免被通用 inspect 只读课程抢走；
   // write 风险命令仍由审批门把关。
-  const riskAllowed = (risk: string) =>
-    mode === 'write' ? risk === 'write' : mode === 'control' ? risk !== 'read' : risk === 'read'
+  // 读模式必须有正向只读信号（未识别成写/控制不等于读任务），否则任意未识别指令都会被只读 inspect 课程截胡。
+  // control / 无正向信号：只接受与指令语义最匹配的命令（命令目录描述锚点），无锚点即弃权不猜。
+  const bestSemantic = mode === 'write' || mode === 'read' ? undefined : bestSemanticCommand(app, instruction)
+  const semanticAllowed = (spec: WindowCliCommandInfo): boolean => {
+    if (!bestSemantic) return false
+    if (spec.name === bestSemantic.command.name) return true
+    return commandSemantics(instruction, spec, app).score === bestSemantic.score
+  }
+  const riskAllowed = (risk: string, spec: WindowCliCommandInfo) => {
+    if (mode === 'write') return risk === 'write'
+    if (mode === 'control') return risk !== 'read' && semanticAllowed(spec)
+    if (mode === 'read') return risk === 'read' && isDirectLessonReadInstruction(instruction)
+    return risk === 'read'
+      ? isDirectLessonReadInstruction(instruction) && semanticAllowed(spec)
+      : semanticAllowed(spec)
+  }
   const lessons = readTeacherLessons().filter(item => {
     if (!appOwnsLesson(app, item.appId)) return false
     if (isTeacherLessonVersionStale(item, app.version, app.scriptSha256)) return false
     const spec = app.commands.find(command => command.name === item.command)
     if (!spec) return false
-    return riskAllowed(spec.risk)
+    return riskAllowed(spec.risk, spec)
   })
   if (!lessons.length) return undefined
   // 应用只有一个无参只读命令（如系统设置 settings-items）时，只读类口语改写可视为同一意图，
@@ -4428,15 +4447,15 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
   let best: { lesson: TeacherLesson; score: number } | undefined
   for (const lesson of lessons) {
     const spec = app.commands.find(item => item.name === lesson.command)
-    if (!spec || !riskAllowed(spec.risk)) continue
+    if (!spec || !riskAllowed(spec.risk, spec)) continue
     // 记事本追加语义不能套用整文档替换写课程（input-text），否则只写新增文本会覆盖原文；交远端先读再整体写回。
     if (notepadAppend && lesson.command === 'input-text') continue
     // 用户明确给了要写入的正文时，只匹配带自由文本参数的写命令（如 input-text），
     // 避免旧「清空记事本」上下文把 clear-document 这类无参写命令错配给本轮写文本任务。
     if (mode === 'write' && hasInlinePayload && !hasFreeTextArg(spec)) continue
     // 控制类任务必须与课程语义相容（不只在宽松匹配时）：即使与旧示范关键词有重合，
-    // 「关闭当前标签页」也不能套到 new-tab 这类不同控制动作课程上。
-    if (mode === 'control' && !controlActionCompatible(lesson.command, instruction)) continue
+    // 「关闭当前标签页」也不能套到 new-tab 这类不同控制动作课程上（已由 riskAllowed 的命令语义锚点校验）。
+    if (mode === 'control' && !semanticAllowed(spec)) continue
     // 最近一次本地复用失败（晚于最近成功）：先交远端接管；待远端重新教/加固写入示范卡后再自动接手。
     if ((lesson.lastStudentFailAt ?? 0) > (lesson.lastStudentAt ?? 0)) continue
     // 累计失败 ≥3 且成功率 <1/3 的课程不再自动切本地（脚本加固保存会把 studentFails 清零重新给机会）。
@@ -4472,7 +4491,7 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
     // 应用只有一个非只读控制命令时，控制类口语改写（如「把计算器清空」）同样宽松复用；
     // 但必须与课程语义相容，避免「关闭标签页」套到 new-tab、「点一下保存」套到 clear-document。
     const looseControlHit = looseInspect && singleControlApp && spec.risk !== 'read' && noArgCommand
-      && controlActionCompatible(lesson.command, instruction)
+      && semanticAllowed(spec)
     // 应用只有一个写命令且指令自带写入正文时，写类口语改写同样宽松复用（仍走写审批）。
     const looseWriteHit = looseInspect && singleWriteApp && spec.risk === 'write' && hasInlinePayload
     if (!looseInspectHit && !looseReadHit && !looseControlHit && !looseWriteHit &&
@@ -4501,22 +4520,29 @@ function findTeacherLessonForTask(app: WindowCliAppInfo, instruction: string, co
  */
 export type TeacherLessonMode = 'read' | 'write' | 'control'
 
-/** 按指令语义与 JEV action 选择教师课程类型：明确的点击/清除类控制指令优先于
- *  被模型误判为 write 的 action（写文本仍以输入/发送等写意图为准，不被控制词抢走）。 */
-export function teacherLessonModeFor(instruction: string, action?: CuaHeadsHint['action'] | TeacherLessonMode): TeacherLessonMode {
+/**
+ * 按指令语义与 JEV action 选择教师课程类型：
+ * - 明确写意图 → write；明确控制动作 → control；JEV 明确判写/控制 → 对应模式；
+ * - 读模式必须有正向只读信号（JEV read 或通过只读护栏），绝不把「未识别」默认当读任务，
+ *   否则任何新动作（算术计算等）都会被同应用只读 inspect 课程截胡到只读本地模式。
+ */
+export function teacherLessonModeFor(instruction: string, action?: CuaHeadsHint['action'] | TeacherLessonMode): TeacherLessonMode | undefined {
   if (inferWindowCliIntent(instruction) === 'write') return 'write'
   if (isWindowCliControlInstruction(instruction)) return 'control'
-  if (action === 'write' || action === 'control' || action === 'read') return action
-  return 'read'
+  if (action === 'write' || action === 'control') return action
+  if (isDirectLessonReadInstruction(instruction)) return 'read'
+  return undefined
 }
 
 export function matchDesktopTeacherLesson(
   text: string,
   context = '',
-  mode: TeacherLessonMode = 'read',
+  mode?: TeacherLessonMode,
 ): { appId: string; appName: string; command: string } | undefined {
   const trimmed = (text ?? '').trim()
   if (!trimmed) return undefined
+  // 无正向意图信号（mode 未知）时不走教师卡快速路由：避免把未知任务按只读/控制课程提前截胡。
+  if (!mode) return undefined
   // 知识/教程问法（怎么/如何/为什么…）不走教师卡快速路由：即使与某条控制/只读课程关键词重合
   // （实测「记事本怎么清空内容啊」与 clear-document 课程重合，快速路由后直接弹写审批），
   // 应交给语义判断走普通问答。
@@ -4598,7 +4624,9 @@ async function resolveIslandCuaModel(
       // （写命令仍必须经过用户审批，审批通知展示实际 chat/text 参数；本地失败会暂停课程并交远端接管）。
       // JEV action 有值时以它为准；缺失/低置信时退回指令意图，写指令不会误匹配只读 inspect 课程。
       const teacherMode = teacherLessonModeFor(instruction, cuaAction)
-      const lesson = cliApp ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext, teacherMode, true) : undefined
+      const lesson = cliApp && teacherMode
+        ? findTeacherLessonForTask(cliApp, instruction, recentTopicContext, teacherMode, true)
+        : undefined
       // 新课程允许小模型试一次；失败会记入教师卡暂停自动接手，直到远端加固/优化脚本保存后解除。
       // 参数化教师卡若本轮指令无法安全绑定槽位（如换了数量/引号文本），交远端重新教学，禁止本地沿用旧静态参数。
       if (cliApp && lesson) {
@@ -4611,7 +4639,7 @@ async function resolveIslandCuaModel(
         pausedTeacherLesson = true
       }
       // 没有可复用课程、但同类课程被暂停/低转化：先交远端重教/加固，避免无示范盲试本地后再次失败形成循环。
-      if (cliApp && !lesson && hasPausedTeacherLesson(cliApp, teacherMode)) pausedTeacherLesson = true
+      if (cliApp && teacherMode && !lesson && hasPausedTeacherLesson(cliApp, teacherMode)) pausedTeacherLesson = true
     }
     if (explicitRemote) return explicitRemote
     const defaults = await configManager.getConfig<{ primary?: string }>('ai.default_models')
@@ -4644,6 +4672,17 @@ async function resolveIslandCuaModel(
       if ((cuaAction === 'write' || inferWindowCliIntent(instruction) === 'write') &&
         !cliApp.commands.some(command => command.risk === 'write')) {
         log.info(`cua backend routing -> remote (no-write-cli-command): ${target}`)
+        return resolveIslandCuaRemoteModel()
+      }
+      // 本地小模型只复用有正向语义匹配的命令：指令与命令目录描述毫无锚点重合时交远端理解，
+      // 不再默认把应用第一个命令推荐给小模型（避免把「计算」类新任务套到旧控制命令上）。
+      const matchedCommand = pickWindowCliCommand(cliApp, instruction)
+      if (!matchedCommand) {
+        log.info(`cua backend routing -> remote (no-command-match): ${target}`)
+        return resolveIslandCuaRemoteModel()
+      }
+      if ((cuaAction === 'write' || inferWindowCliIntent(instruction) === 'write') && matchedCommand.risk !== 'write') {
+        log.info(`cua backend routing -> remote (no-write-command-match): ${target}`)
         return resolveIslandCuaRemoteModel()
       }
       if (isNotepadAppendForApp(instruction, cliApp.processes)) {

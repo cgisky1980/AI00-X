@@ -9,7 +9,17 @@
 import { isDirectLessonReadInstruction, type SkillVerifyResult } from './islandCuaSkills'
 import { normalizeSnapshotState } from './islandCuaPolicy'
 import { isKnowledgeQuestion } from './islandDispatchRules'
-import { GENERIC_INSPECT_COMMAND, controlActionCompatible, type WindowCliAppInfo } from './windowCliCatalog'
+import {
+  GENERIC_INSPECT_COMMAND,
+  appIdentityStrings,
+  commandAnchorTokens,
+  extractDeclarativeKeywords,
+  normalizeDeclarativeSynonyms,
+  stripAppIdentity,
+  type WindowCliAppInfo,
+} from './windowCliCatalog'
+
+export { extractDeclarativeKeywords, normalizeDeclarativeSynonyms }
 
 export const DECLARATIVE_SKILLS_KEY = 'ai00-x:cua-declarative-skills'
 export const DECLARATIVE_STORE_VERSION = 1
@@ -33,7 +43,9 @@ export interface DeclarativeLessonSource {
 }
 
 /** 编译/迁移所需的最小应用目录信息（版本与脚本摘要用于绑定技能与窗口 CLI 脚本内容）。 */
-export type DeclarativeCatalogApp = Pick<WindowCliAppInfo, 'id' | 'commands'> & { version?: number; scriptSha256?: string }
+export type DeclarativeCatalogApp = Pick<WindowCliAppInfo, 'id' | 'commands'>
+  & Partial<Pick<WindowCliAppInfo, 'name' | 'processes' | 'windowApp'>>
+  & { version?: number; scriptSha256?: string }
 
 function catalogDigest(app: Pick<DeclarativeCatalogApp, 'scriptSha256'>): string | undefined {
   const digest = app.scriptSha256?.trim().toLowerCase()
@@ -111,6 +123,10 @@ export interface DeclarativeSkill {
   slotTemplate?: string
   /** 从示范指令自动提取的检索特征（去除常见口语停用词后的连续二字/英文词）。 */
   keywords: string[]
+  /** 命令动作锚点（由命令目录描述派生，剔除应用身份词/通用模板词）：写/控制契约必须与指令有锚点重合才命中。 */
+  commandAnchor?: string[]
+  /** 编译时使用的应用身份字面串：匹配前从指令中剔除，避免应用名本身充当动作证据。 */
+  commandIdentity?: string[]
   sourceLessonId: string
   createdAt: number
   /** 生命周期：shadow 观察 → ready 允许独立执行 → paused 出现失败待重教。 */
@@ -191,27 +207,6 @@ const SLOT_MAX_LENGTH = 160
 /** 明显只读问法：写/控制契约不得命中，防止只读提问触发写审批。 */
 const READ_QUESTION_RE = /[?？]|吗|呢|什么|哪些|哪里|哪个|是否|有没有|查看|看看|读取|显示|列出|为什么|怎么/
 
-const KEYWORD_STOP_PHRASES = /请帮我|帮我|麻烦|看一下|看看|查看|读取|告诉我|当前|现在|里面|里的|里都|有哪些|有什么|都有哪些|是什么|一下子|一下|内容|文字|文本/g
-
-/** 声明式技能匹配的同义操作词归一：把常见口语变体映射到规范词，提升「教一次复用」召回（只影响检索特征，不改变语义护栏与验证器）。 */
-const DECLARATIVE_SYNONYM_RULES: Array<[RegExp, string]> = [
-  [/开启|启动|启用|打开/g, '打开'],
-  [/关掉|关闭|停用|退出/g, '关闭'],
-  [/看一下|看下|看看|读取|显示|列出|查看/g, '查看'],
-  [/清除|清空|清掉|擦除|抹掉|重置/g, '清空'],
-  [/新建|新开|新加|创建|新增/g, '新建'],
-  [/切到|切换到|换到|切换/g, '切换'],
-  [/重新加载|重新载入|刷新页面|刷新一下|刷新/g, '刷新'],
-  [/写上|写下|写入|输入|打字/g, '写入'],
-]
-
-/** 对指令/关键词应用同义操作词归一（仅用于关键词检索，不改变指令原语义与验收条件）。 */
-export function normalizeDeclarativeSynonyms(text: string): string {
-  let out = String(text ?? '')
-  for (const [pattern, replacement] of DECLARATIVE_SYNONYM_RULES) out = out.replace(pattern, replacement)
-  return out
-}
-
 function stableHash(text: string): string {
   let hash = 2166136261
   for (let i = 0; i < text.length; i += 1) {
@@ -219,26 +214,6 @@ function stableHash(text: string): string {
     hash = Math.imul(hash, 16777619)
   }
   return (hash >>> 0).toString(16).padStart(8, '0')
-}
-
-/**
- * 自动提取指令的检索特征：拉丁/数字词 + 中文连续二字切分（去口语停用短语与标点）。
- * 生成稳定、可解释的关键词集合，用于后续技能匹配与影子预测。
- */
-export function extractDeclarativeKeywords(instruction: string): string[] {
-  const cleaned = normalizeDeclarativeSynonyms(String(instruction ?? ''))
-    .replace(/[，。；：、,.!?！？:;「」『』“”"'()（）\[\]【】\s]/g, ' ')
-    .replace(KEYWORD_STOP_PHRASES, ' ')
-  const grams = new Set<string>()
-  for (const part of cleaned.split(/\s+/).filter(Boolean)) {
-    const latin = part.match(/[A-Za-z0-9_.-]{2,}/g) ?? []
-    for (const word of latin) grams.add(word.toLowerCase())
-    const cjk = part.replace(/[A-Za-z0-9_.-]+/g, '')
-    const chars = Array.from(cjk)
-    if (chars.length === 1) grams.add(chars[0])
-    for (let i = 0; i + 1 < chars.length; i += 1) grams.add(`${chars[i]}${chars[i + 1]}`)
-  }
-  return [...grams].slice(0, 32)
 }
 
 function sanitizeArgs(
@@ -561,6 +536,9 @@ export function compileDeclarativeSkillFromLesson(
   if (hasChatArg && !canonicalChat) return { rejected: 'missing-canonical-chat' }
   const keywords = extractDeclarativeKeywords(instruction)
   if (!keywords.length) return { rejected: 'no-keywords' }
+  // 命令动作锚点：绑定命令自身语义（目录描述派生），避免整句多步示范的关键词把别的动作契约套到新指令。
+  const commandAnchor = commandAnchorTokens(spec, app)
+  const commandIdentity = appIdentityStrings(app)
   const id = `declarative:${app.id}:${lesson.command}:${stableHash(`${instruction}\n${JSON.stringify(args)}`)}`
   const verifierId: DeclarativeVerifierId = spec.risk === 'read' ? 'teacher-read-contract' : 'pre-post-state-changed'
   // 参数化槽位 v1（只读）：教一次后按示范模板从新指令提取数字/引号文本槽位，覆盖同名静态参数。
@@ -580,6 +558,8 @@ export function compileDeclarativeSkillFromLesson(
       },
       ...(slotInference ? { slots: slotInference.slots, slotTemplate: slotInference.slotTemplate } : {}),
       keywords,
+      ...(commandAnchor.length ? { commandAnchor } : {}),
+      ...(commandIdentity.length ? { commandIdentity } : {}),
       sourceLessonId: lesson.id,
       createdAt: now,
       stage: 'shadow',
@@ -647,10 +627,11 @@ export function matchesDeclarativeSkill(instruction: string, skill: DeclarativeS
   } else if (isKnowledgeQuestion(text) || READ_QUESTION_RE.test(text)) {
     // 写/控制契约只接受变更/控制指令，避免只读问句被写契约误匹配而弹出审批。
     return false
-  } else if (!controlActionCompatible(skill.command, text)) {
-    // 命令语义相容守卫：示范指令常是整句多步任务，关键词重合不代表同一动作；
-    // 「计算器算 789×456」不得套用 clear-calculator 这类清空契约。
-    return false
+  } else if (skill.commandAnchor?.length) {
+    // 命令语义锚点守卫：示范指令常是整句多步任务，关键词重合不代表同一动作；
+    // 写/控制契约必须与命令自身描述（剔除应用身份词后）有锚点重合，否则不命中（旧登记表同步后会补齐锚点）。
+    const wanted = new Set(extractDeclarativeKeywords(stripAppIdentity(text, skill.commandIdentity ?? [])))
+    if (!skill.commandAnchor.some(token => wanted.has(token))) return false
   }
   let keywordSource = text
   if (isParameterizedDeclarativeSkill(skill)) {
@@ -950,6 +931,18 @@ export function transferDeclarativeSkillToApp(
   const slotLayer = source.slots && source.slotTemplate && isParameterizedDeclarativeSkill(source)
     ? { slots: { ...source.slots }, slotTemplate: source.slotTemplate }
     : {}
+  // 迁移副本按目标应用的命令描述重新绑定动作锚点与身份串（不沿用源应用的身份/描述）。
+  const targetIdentity = appIdentityStrings(targetApp)
+  const anchorLayer = (commands: string[]) => {
+    const anchor = [...new Set(commands.flatMap(name => {
+      const spec = targetApp.commands.find(item => item.name === name)
+      return spec ? commandAnchorTokens(spec, targetApp) : []
+    }))]
+    return {
+      ...(anchor.length ? { commandAnchor: anchor } : {}),
+      ...(targetIdentity.length ? { commandIdentity: targetIdentity } : {}),
+    }
+  }
   if (isCompositeDeclarativeSkill(source)) {
     const steps: DeclarativeStep[] = (source.steps ?? []).map(step => ({
       command: step.command,
@@ -966,6 +959,7 @@ export function transferDeclarativeSkillToApp(
         verifier: { id: 'composite-steps', version: DECLARATIVE_VERIFIER_VERSION },
         steps,
         ...slotLayer,
+        ...anchorLayer(steps.map(step => step.command)),
       },
     }
   }
@@ -976,6 +970,7 @@ export function transferDeclarativeSkillToApp(
       risk: source.risk,
       verifier: { ...source.verifier, version: DECLARATIVE_VERIFIER_VERSION },
       ...slotLayer,
+      ...anchorLayer([source.command]),
     },
   }
 }
@@ -1368,6 +1363,12 @@ export function compileDeclarativeCompositionFromSteps(
   if (risk === 'read') return { rejected: 'read-only-composition-unsupported' }
   const keywords = extractDeclarativeKeywords(instruction)
   if (!keywords.length) return { rejected: 'no-keywords' }
+  // 组合锚点：各步骤命令自身语义锚点的并集（同样剔除应用身份词与通用模板词）。
+  const commandAnchor = [...new Set(steps.flatMap(step => {
+    const spec = app.commands.find(item => item.name === step.command)
+    return spec ? commandAnchorTokens(spec, app) : []
+  }))]
+  const commandIdentity = appIdentityStrings(app)
   // 组合参数槽位（只读步骤）：模板与单步一致，写/控制步骤保持静态参数。
   const slotInference = inferCompositionSlots(instruction, steps)
   const id = `declarative:composite:${app.id}:${stableHash(`${instruction}\n${JSON.stringify(steps.map(step => [step.command, step.args]))}`)}`
@@ -1383,6 +1384,8 @@ export function compileDeclarativeCompositionFromSteps(
       steps,
       ...(slotInference ? { slots: slotInference.slots, slotTemplate: slotInference.slotTemplate } : {}),
       keywords,
+      ...(commandAnchor.length ? { commandAnchor } : {}),
+      ...(commandIdentity.length ? { commandIdentity } : {}),
       sourceLessonId: source.sourceLessonId,
       createdAt: now,
       stage: 'shadow',

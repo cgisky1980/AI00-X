@@ -38,9 +38,12 @@ import {
 
 const app = {
   id: 'inspect-settings',
+  name: '系统设置只读摘要',
+  windowApp: '设置',
+  processes: ['applicationframehost.exe'],
   commands: [
     { name: 'inspect', risk: 'read' as const, usage: 'inspect (query)', description: '读取设置项' },
-    { name: 'toggle', risk: 'write' as const, usage: 'toggle <name>', description: '切换开关' },
+    { name: 'toggle', risk: 'write' as const, usage: 'toggle <name>', description: '打开或关闭设置里的开关' },
     { name: 'chat-inspect', risk: 'read' as const, usage: 'chat-inspect (chat)', description: '带会话名读取' },
   ],
 }
@@ -345,10 +348,13 @@ describe('声明式技能验证器与匹配', () => {
   it('控制契约按命令语义匹配：整句示范提取的 clear-calculator 不套用到算术计算指令', () => {
     const calcApp = {
       id: 'applicationframehost-3cc345eb',
+      name: '计算器算术计算 v7：先清除再逐键输入并核验结果',
+      windowApp: '计算器',
+      processes: ['applicationframehost.exe'],
       commands: [
-        { name: 'clear-calculator', risk: 'navigate' as const, usage: 'clear-calculator', description: '点计算器的清除按钮并只读核验显示控件' },
-        { name: 'inspect', risk: 'read' as const, usage: 'inspect [query=显示]', description: '只读核验计算器显示控件' },
-        { name: 'calculate', risk: 'write' as const, usage: 'calculate <expression>', description: '按数字运算符和等号并核验显示值' },
+        { name: 'clear-calculator', risk: 'navigate' as const, usage: 'clear-calculator', description: '点计算器的「清除」（C）按钮，并只读核验显示控件' },
+        { name: 'inspect', risk: 'read' as const, usage: 'inspect [query=显示]', description: '只读核验计算器当前显示的1个结果控件，返回带窗口名与数字的紧凑标题' },
+        { name: 'calculate', risk: 'write' as const, usage: 'calculate <expression>', description: '先点计算器「清除」（C），再依次按表达式中的数字、运算符和等号，最后只读核验显示值等于计算结果。' },
       ],
     }
     const clear = compileDeclarativeSkillFromLesson({

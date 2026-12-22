@@ -649,6 +649,10 @@ pub struct WindowCliAppInfo {
     pub processes: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub window_classes: Vec<String>,
+    /// 清单 source.windowApp：共用宿主下按窗口标题隔离的应用身份（如「计算器」），
+    /// 供前端语义匹配时从指令/命令描述中剔除应用名，避免应用名本身充当动作证据。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_app: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<u64>,
     /// 窗口脚本内容摘要（方案 §2.1 绑定脚本摘要）：同版本号脚本内容变化也能识别过期。
@@ -774,6 +778,12 @@ pub async fn window_cli_list_apps() -> Result<Vec<WindowCliAppInfo>, String> {
         if commands.is_empty() || processes.is_empty() {
             continue;
         }
+        let window_app = value
+            .pointer("/source/windowApp")
+            .and_then(|item| item.as_str())
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| item.to_string());
         let version = value
             .pointer("/source/version")
             .and_then(|item| item.as_u64());
@@ -814,6 +824,7 @@ pub async fn window_cli_list_apps() -> Result<Vec<WindowCliAppInfo>, String> {
             name,
             processes,
             window_classes,
+            window_app,
             version,
             script_sha256,
             verified,

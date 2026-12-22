@@ -3,7 +3,7 @@ import {
   allowChatSearch, clarificationSlot, cuaHeadsHint, islandEngineModel, isKnowledgeQuestion, isLocalEngineModel, matchWindowsByMention, mentionMatchesApp, mentionedAppLabel, navigationUrl, pickBestWindow, resolveJevDecision, windowAttachmentKind, type TextIntent,
 } from './islandDispatchRules'
 import {
-  GENERIC_INSPECT_COMMAND, controlActionCompatible, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent, isGenericInspectApp, isGroundedInspectOnly, isWindowCliControlInstruction, profileWindowScope, syncWindowCliOverrides,
+  GENERIC_INSPECT_COMMAND, commandSemantics, findWindowCliApp, formatWindowCliNote, genericInspectApp, inferWindowCliIntent, isGenericInspectApp, isGroundedInspectOnly, isWindowCliControlInstruction, pickWindowCliCommand, profileWindowScope, syncWindowCliOverrides,
 } from './windowCliCatalog'
 
 describe('resolveJevDecision 只认模型证据', () => {
@@ -484,12 +484,13 @@ describe('通用 inspect 教师应用', () => {
   it('计算器多命令应用：算术指令推荐 calculate，不被只读教师命令 inspect 或 clear-calculator 抢走', () => {
     const app = {
       id: 'applicationframehost-3cc345eb',
-      name: '计算器显示控件只读核验',
+      name: '计算器算术计算 v7：先清除再逐键输入并核验结果',
+      windowApp: '计算器',
       processes: ['applicationframehost.exe'],
       commands: [
-        { name: 'clear-calculator', risk: 'navigate' as const, usage: 'clear-calculator', description: '点计算器的「清除」按钮并只读核验显示控件' },
-        { name: 'inspect', risk: 'read' as const, usage: 'inspect [query=显示]', description: '只读核验计算器当前显示的结果控件' },
-        { name: 'calculate', risk: 'write' as const, usage: 'calculate <expression>', description: '依次按数字、运算符和等号，返回只读核验的显示结果' },
+        { name: 'clear-calculator', risk: 'navigate' as const, usage: 'clear-calculator', description: '点计算器的「清除」（C）按钮，并只读核验显示控件' },
+        { name: 'inspect', risk: 'read' as const, usage: 'inspect [query=显示]', description: '只读核验计算器当前显示的1个结果控件，返回带窗口名与数字的紧凑标题' },
+        { name: 'calculate', risk: 'write' as const, usage: 'calculate <expression>', description: '先点计算器「清除」（C），再依次按表达式中的数字、运算符和等号，最后只读核验显示值等于计算结果。' },
       ],
       verified: true,
     }
@@ -519,10 +520,6 @@ describe('通用 inspect 教师应用', () => {
     expect(isWindowCliControlInstruction('在记事本里输入这行字：你好')).toBe(false)
     expect(isWindowCliControlInstruction('看看系统设置现在显示了什么')).toBe(false)
     expect(isWindowCliControlInstruction('不要清空列表，只读查看')).toBe(false)
-    // 算术计算类指令是控制动作（要走 calculate 等控制命令），不能按只读 inspect 任务路由；单纯打开计算器不算。
-    expect(isWindowCliControlInstruction('打开计算器窗口，然后计算一下七八九乘以一二三。')).toBe(true)
-    expect(isWindowCliControlInstruction('打开计算器，然后在计算器上按上七八九乘以四五六等于多少。')).toBe(true)
-    expect(isWindowCliControlInstruction('打开计算器')).toBe(false)
   })
 
   it('写下/写入等写文本说法识别为写意图，否定约束仍按只读处理', () => {
@@ -573,30 +570,60 @@ describe('教师卡快速路由的应用点名与知识问法守卫', () => {
   })
 })
 
-describe('无参控制课程的语义相容守卫', () => {
-  it('清空课程只接受清空/删除类指令，标签页课程按新建/关闭/切换区分', () => {
-    expect(controlActionCompatible('clear-document', '把记事本里的文字全部删掉')).toBe(true)
-    expect(controlActionCompatible('clear-document', '在记事本里点一下保存按钮')).toBe(false)
-    expect(controlActionCompatible('clear-calculator', '把计算器上的结果清掉')).toBe(true)
-    expect(controlActionCompatible('clear-calculator', '在计算器里点一下 5 按钮')).toBe(false)
-    expect(controlActionCompatible('clear-calculator', '打开计算器，然后在计算器上按上七八九乘以四五六等于多少。')).toBe(false)
-    expect(controlActionCompatible('calculate', '打开计算器窗口，然后计算一下七八九乘以一二三。')).toBe(true)
-    expect(controlActionCompatible('calculate', '把计算器上的结果清掉')).toBe(false)
-    expect(controlActionCompatible('new-tab', '在Chrome里再开一个新标签页')).toBe(true)
-    expect(controlActionCompatible('new-tab', '在Chrome里按一下Ctrl+T打开新标签页')).toBe(true)
-    expect(controlActionCompatible('new-tab', '在Chrome里关闭当前标签页')).toBe(false)
-    expect(controlActionCompatible('close-tab', '在Chrome里关闭当前标签页')).toBe(true)
-    expect(controlActionCompatible('reload-tab', '在Chrome里刷新当前标签页')).toBe(true)
-    expect(controlActionCompatible('reload-tab', '在Chrome里新建一个标签页')).toBe(false)
-    expect(controlActionCompatible('new-tab', '在Chrome里刷新当前标签页')).toBe(false)
+describe('命令语义锚点（由目录描述通用派生，不按单个应用硬编码）', () => {
+  const calculator = {
+    id: 'applicationframehost-3cc345eb',
+    name: '计算器算术计算 v7：先清除再逐键输入并核验结果',
+    windowApp: '计算器',
+    processes: ['applicationframehost.exe'],
+    commands: [
+      { name: 'clear-calculator', risk: 'navigate' as const, usage: 'clear-calculator', description: '点计算器的「清除」（C）按钮，并只读核验显示控件' },
+      { name: 'inspect', risk: 'read' as const, usage: 'inspect [query=显示]', description: '只读核验计算器当前显示的1个结果控件，返回带窗口名与数字的紧凑标题' },
+      { name: 'calculate', risk: 'write' as const, usage: 'calculate <expression>', description: '先点计算器「清除」（C），再依次按表达式中的数字、运算符和等号，最后只读核验显示值等于计算结果。' },
+    ],
+  }
+  const [clearCommand, inspectCommand, calculateCommand] = calculator.commands
+
+  it('应用名不算动作证据：计算类指令不匹配 clear-calculator，清空类指令匹配', () => {
+    expect(commandSemantics('打开计算器，然后在计算器上按上七八九乘以四五六等于多少。', clearCommand, calculator).matched).toBe(false)
+    expect(commandSemantics('打开计算器窗口，然后计算一下七八九乘以一二三。', clearCommand, calculator).matched).toBe(false)
+    expect(commandSemantics('把计算器上的结果清掉', clearCommand, calculator).matched).toBe(true)
+    expect(commandSemantics('在计算器里点一下 5 按钮', clearCommand, calculator).matched).toBe(false)
   })
 
-  it('下一个/上一个标签页方向互斥，不能把「上一个」套到 next-tab', () => {
-    expect(controlActionCompatible('next-tab', '在Chrome里切换到下一个标签页')).toBe(true)
-    expect(controlActionCompatible('next-tab', '在Chrome里切换到上一个标签页')).toBe(false)
-    expect(controlActionCompatible('prev-tab', '在Chrome里切换到上一个标签页')).toBe(true)
-    expect(controlActionCompatible('prev-tab', '在Chrome里切换到下一个标签页')).toBe(false)
-    expect(controlActionCompatible('switch-tab', '在Chrome里切换到上一个标签页')).toBe(true)
+  it('计算命令与算术指令有语义锚点，清空指令优先 clear 而非 calculate', () => {
+    expect(commandSemantics('打开计算器窗口，然后计算一下七八九乘以一二三。', calculateCommand, calculator).matched).toBe(true)
+    const clearScore = commandSemantics('把计算器上的结果清掉', clearCommand, calculator).score
+    const calcScore = commandSemantics('把计算器上的结果清掉', calculateCommand, calculator).score
+    expect(clearScore).toBeGreaterThan(calcScore)
+  })
+
+  it('同应用多命令按命令描述语义推荐命令；无锚点时不猜', () => {
+    expect(pickWindowCliCommand(calculator, '打开计算器窗口，然后计算一下七八九乘以一二三。')?.name).toBe('calculate')
+    expect(pickWindowCliCommand(calculator, '把计算器上的结果清掉')?.name).toBe('clear-calculator')
+    expect(pickWindowCliCommand(calculator, '打开计算器')).toBeUndefined()
+  })
+
+  it('标签页命令按目录描述区分新建/刷新/下一个，方向互斥', () => {
+    const chrome = {
+      id: 'chrome',
+      name: 'Chrome 标签页切换',
+      processes: ['chrome.exe'],
+      commands: [
+        { name: 'inspect', risk: 'read' as const, usage: 'inspect <query>', description: '只读标签页计数，明确返回窗口名称、TabItem 数量和标题。' },
+        { name: 'new-tab', risk: 'write' as const, usage: 'new-tab', description: '在 Chrome 中按 Ctrl+T 新建标签页' },
+        { name: 'next-tab', risk: 'write' as const, usage: 'next-tab', description: '向 Chrome 窗口发送 Ctrl+Tab 切换到下一个标签页，并返回切换前后选中标题。' },
+        { name: 'reload-tab', risk: 'write' as const, usage: 'reload-tab [title=]', description: '在 Chrome 当前激活标签页按下 Ctrl+R 并读取刷新后的页面状态' },
+      ],
+    }
+    const [inspect, newTab, nextTab, reloadTab] = chrome.commands
+    expect(commandSemantics('在Chrome里新建一个标签页', newTab, chrome).matched).toBe(true)
+    expect(commandSemantics('在Chrome里新建一个标签页', reloadTab, chrome).matched).toBe(false)
+    expect(commandSemantics('在Chrome里刷新当前标签页', reloadTab, chrome).matched).toBe(true)
+    expect(commandSemantics('在Chrome里刷新当前标签页', newTab, chrome).matched).toBe(false)
+    expect(commandSemantics('在Chrome里切换到下一个标签页', nextTab, chrome).matched).toBe(true)
+    expect(commandSemantics('在Chrome里切换到下一个标签页', newTab, chrome).matched).toBe(false)
+    expect(commandSemantics('在Chrome里新建一个标签页', inspect, chrome).matched).toBe(false)
   })
 })
 

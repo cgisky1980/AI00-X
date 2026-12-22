@@ -34,7 +34,7 @@ export type WindowCliIntent = 'write' | 'read' | 'unknown'
 const WRITE_INTENT_RE = /发送|发出|发条|发个|发给|发一句|回复|输入|填入|打字|提交|发布|留言|评论|上传|删除|撤回|写下|写上|写入|记下|改成|改为|替换为|覆盖|追加|末尾写|写在末尾|写到末尾/
 const READ_INTENT_RE = /查看|读取|看看|看一下|看下|找一下|找到|消息|聊天记录|未读|内容|列表|最近|最新|说了什么|聊了/
 /** 点击/滚动/切换等导航控制动作（非写文本，也不该被通用只读 inspect 课程抢走）。 */
-const CONTROL_INTENT_RE = /(?:点一下|点击|按一下|按下|单击|双击|滚动|清除|清空|清掉|擦掉|擦除|抹掉|抹除|重置|选中|展开|收起|切换|最大化|最小化|拖动|拖到|关闭|关掉|刷新|重新加载|重新载入|(?:再|新|多|额外)?开(?:一个|个)?(?:新的?)?标签页|(?:新建|创建|增加|添加|加)(?:一个|个)?(?:新的?)?标签页|打开(?:一个|个)?(?:新的?)?标签页|[Cc][Tt][Rr][Ll]\s*\+\s*[Tt]|计算一下|计算下|算一下|算一算|算算|乘以|除以|加上|减去|等于多少|得多少)/
+const CONTROL_INTENT_RE = /(?:点一下|点击|按一下|按下|单击|双击|滚动|清除|清空|清掉|擦掉|擦除|抹掉|抹除|重置|选中|展开|收起|切换|最大化|最小化|拖动|拖到|关闭|关掉|刷新|重新加载|重新载入|(?:再|新|多|额外)?开(?:一个|个)?(?:新的?)?标签页|(?:新建|创建|增加|添加|加)(?:一个|个)?(?:新的?)?标签页|打开(?:一个|个)?(?:新的?)?标签页|[Cc][Tt][Rr][Ll]\s*\+\s*[Tt])/
 
 /** 指令是否为窗口控制/导航动作（点击按钮、清空、滚动等）。 */
 export function isWindowCliControlInstruction(instruction: string): boolean {
@@ -74,60 +74,193 @@ export function isGroundedInspectOnly(
   return windowCliCalls.every(item => (item.windowCliCommand ?? '').trim() === 'inspect')
 }
 
-/**
- * 无参控制课程与指令的控制语义是否相容：单控制课程宽松匹配时防止「关闭标签页」套到 new-tab、
- * 「点一下保存」套到 clear-document 这类张冠李戴（同应用出现第二种控制动作时也靠它兜底）。
- */
-export function controlActionCompatible(command: string, instruction: string): boolean {
-  const name = (command ?? '').trim().toLowerCase()
-  const text = (instruction ?? '').trim()
-  if (!name) return true
-  if (/^(?:clear|reset|wipe|erase)(?:[-_]|$)/.test(name)) {
-    return /清空|清除|清掉|擦掉|擦除|抹掉|抹除|重置|删除|删掉|删了|去掉|清理|归零/.test(text)
-  }
-  // 计算类命令（如计算器 calculate）只接受算术/求值指令，不能拿「清空」或其它同应用控制动作套用。
-  if (/^(?:calculate|calc)(?:[-_]|$)/.test(name)) {
-    return /计算一下|计算下|算一下|算一算|算算|乘以|除以|加上|减去|等于多少|得多少|计算结果/.test(text)
-      || /[\d０-９零一二三四五六七八九十]+\s*(?:[×xX*÷/+＋\-－]|乘以|除以|加上|减去)\s*[\d０-９零一二三四五六七八九十]+/.test(text)
-  }
-  if (/^(?:new|open)[-_]?(?:tab|tabs|window)$/.test(name)) {
-    return /(?:再|新|多|额外)?开(?:一个|个)?(?:新的?)?标签页|(?:新建|创建|增加|添加|加)(?:一个|个)?(?:新的?)?标签页|打开(?:一个|个)?(?:新的?)?标签页|ctrl\s*\+\s*t/i.test(text)
-  }
-  if (/^close[-_]?(?:tab|tabs|window)$/.test(name)) {
-    return /关闭|关掉|关标签/.test(text)
-  }
-  if (/^(?:reload|refresh)(?:[-_]|$)/.test(name)) {
-    return /刷新|重新加载|重新载入|ctrl\s*\+\s*r/i.test(text)
-  }
-  if (/^next[-_]?(?:tab|tabs|window)?$/.test(name)) {
-    return /下一个|下个|下一张|下页|向后|往后|右侧|右边|ctrl\s*\+\s*tab/i.test(text)
-  }
-  if (/^(?:prev|previous)[-_]?(?:tab|tabs|window)?$/.test(name)) {
-    return /上一个|上个|上一张|上页|向前|往前|左侧|左边|ctrl\s*\+\s*shift\s*\+\s*tab/i.test(text)
-  }
-  if (/^switch[-_]?(?:tab|tabs|window)?$/.test(name)) {
-    return /切换|下一个|上一个/.test(text)
-  }
-  return true
+// ---------------------------------------------------------------------------
+// 命令语义锚点（通用、由目录描述派生，不按单个应用/动作硬编码词表）
+// ---------------------------------------------------------------------------
+
+/** 动作同义词归一：只用于检索特征，不改变指令原语义。 */
+const ACTION_SYNONYM_RULES: Array<[RegExp, string]> = [
+  [/开启|启动|启用|打开/g, '打开'],
+  [/关掉|关闭|停用|退出/g, '关闭'],
+  [/看一下|看下|看看|读取|显示|列出|查看/g, '查看'],
+  [/清除|清空|清掉|擦除|抹掉|重置/g, '清空'],
+  [/新建|新开|新加|创建|新增/g, '新建'],
+  [/切到|切换到|换到|切换/g, '切换'],
+  [/重新加载|重新载入|刷新页面|刷新一下|刷新/g, '刷新'],
+  [/写上|写下|写入|输入|打字/g, '写入'],
+]
+
+export function normalizeDeclarativeSynonyms(text: string): string {
+  let out = String(text ?? '')
+  for (const [pattern, replacement] of ACTION_SYNONYM_RULES) out = out.replace(pattern, replacement)
+  return out
 }
 
-function pickWindowCliCommand(app: WindowCliAppInfo, instruction: string, intentHint?: WindowCliIntent): WindowCliCommandInfo | undefined {
+const ACTION_TOKEN_STOP_PHRASES = /请帮我|帮我|麻烦|看一下|看看|查看|读取|告诉我|当前|现在|里面|里的|里都|有哪些|有什么|都有哪些|是什么|一下子|一下|内容|文字|文本/g
+
+/** 提取检索特征：拉丁/数字词 + 中文连续二字切分（去口语停用短语与标点）。 */
+export function extractDeclarativeKeywords(instruction: string): string[] {
+  const cleaned = normalizeDeclarativeSynonyms(String(instruction ?? ''))
+    .replace(/[，。；：、,.!?！？:;「」『』“”"'()（）\[\]【】\s]/g, ' ')
+    .replace(ACTION_TOKEN_STOP_PHRASES, ' ')
+  const grams = new Set<string>()
+  for (const part of cleaned.split(/\s+/).filter(Boolean)) {
+    const latin = part.match(/[A-Za-z0-9_.-]{2,}/g) ?? []
+    for (const word of latin) grams.add(word.toLowerCase())
+    const cjk = part.replace(/[A-Za-z0-9_.-]+/g, '')
+    const chars = Array.from(cjk)
+    if (chars.length === 1) grams.add(chars[0])
+    for (let i = 0; i + 1 < chars.length; i += 1) grams.add(`${chars[i]}${chars[i + 1]}`)
+  }
+  return [...grams].slice(0, 32)
+}
+
+/** 通用界面语境词：几乎出现在所有指令里，不作为命令动作锚点。 */
+const GENERIC_UI_TOKENS = new Set([
+  '窗口', '界面', '屏幕', '页面', '当前', '现在', '一下', '一个', '这个', '那个', '然后', '以及', '进行', '操作', '应用', '程序', '功能', '按钮', '控件',
+])
+
+/** 英文命令名动词 → 中文动作特征（通用动词表，覆盖常见窗口 CLI 命令命名）。 */
+const COMMAND_VERB_HINTS: Record<string, string[]> = {
+  clear: ['清空'], reset: ['清空'], wipe: ['清空'], erase: ['清空'], delete: ['删除'], remove: ['删除'],
+  calculate: ['计算'], calc: ['计算'], compute: ['计算'], evaluate: ['计算'],
+  inspect: ['查看'], read: ['查看'], list: ['列出'], show: ['查看'], view: ['查看'], get: ['查看'], query: ['查看'],
+  send: ['发送'], reply: ['回复'], type: ['写入'], write: ['写入'], input: ['写入'], append: ['追加'], set: ['设置'],
+  open: ['打开'], new: ['新建'], create: ['新建'], close: ['关闭'], reload: ['刷新'], refresh: ['刷新'],
+  next: ['下一个'], prev: ['上一个'], previous: ['上一个'], switch: ['切换'], tab: ['标签页'], tabs: ['标签页'],
+  toggle: ['切换'], click: ['点击'], press: ['按下'], scroll: ['滚动'], drag: ['拖动'], save: ['保存'], copy: ['复制'], paste: ['粘贴'],
+}
+
+type CommandSemanticApp = Pick<WindowCliAppInfo, 'id' | 'name' | 'processes' | 'commands'> & { windowApp?: string }
+
+function escapeRegExpText(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 应用身份字面串（窗口应用名/清单名/进程/id）：匹配前从指令与描述中剔除，避免应用名本身充当动作证据。 */
+export function appIdentityStrings(app?: Partial<CommandSemanticApp>): string[] {
+  if (!app) return []
+  const raw = [app.windowApp, app.name, ...(app.processes ?? []), app.id]
+  const out: string[] = []
+  for (const item of raw) {
+    const text = (item ?? '').trim()
+    if (!text || text.length < 2) continue
+    out.push(text)
+    if (/\.exe$/i.test(text)) out.push(text.replace(/\.exe$/i, ''))
+  }
+  return [...new Set(out)]
+}
+
+/** 去掉文本中的字面应用身份串（大小写不敏感）。 */
+export function stripAppIdentity(text: string, identities: string[]): string {
+  let out = String(text ?? '')
+  for (const identity of identities) {
+    if (!identity) continue
+    out = out.replace(new RegExp(escapeRegExpText(identity), 'gi'), ' ')
+  }
+  return out
+}
+
+function rawCommandVerbTokens(name: string): Set<string> {
+  const tokens = new Set<string>()
+  for (const part of String(name ?? '').toLowerCase().split(/[-_]+/).filter(Boolean)) {
+    for (const hint of COMMAND_VERB_HINTS[part] ?? []) {
+      for (const token of extractDeclarativeKeywords(hint)) tokens.add(token)
+    }
+  }
+  for (const token of GENERIC_UI_TOKENS) tokens.delete(token)
+  return tokens
+}
+
+/** 命令名动词特征：同一应用里多个命令共有的命名动词（如 reload-tab/new-tab 的 tab）不具区分度，剔除。 */
+function commandVerbTokens(name: string, app?: Partial<CommandSemanticApp>): Set<string> {
+  const own = rawCommandVerbTokens(name)
+  const appCommands = app?.commands ?? []
+  if (appCommands.length < 2) return own
+  for (const token of [...own]) {
+    const shared = appCommands.some(item => item.name !== name && rawCommandVerbTokens(item.name).has(token))
+    if (shared) own.delete(token)
+  }
+  return own
+}
+
+/**
+ * 命令动作锚点：从命令自身的名称/描述/用法提取特征（先剔除应用身份串与通用界面词，
+ * 再去掉该应用所有命令描述都出现的模板词），供指令-命令语义匹配使用。
+ */
+export function commandAnchorTokens(command: WindowCliCommandInfo, app?: Partial<CommandSemanticApp>): string[] {
+  const identities = appIdentityStrings(app)
+  // 单字中文特征（在/的/并/和 等）噪声大，不作为命令动作锚点；拉丁词/数字词至少两字符天然保留。
+  const raw = (item: WindowCliCommandInfo) => extractDeclarativeKeywords(
+    stripAppIdentity(`${item.name} ${item.description ?? ''} ${item.usage ?? ''}`, identities),
+  ).filter(token => Array.from(token).length >= 2)
+  const tokens = new Set(raw(command))
+  const appCommands = app?.commands ?? []
+  if (appCommands.length >= 2) {
+    const perCommand = appCommands.map(item => new Set(raw(item)))
+    for (const token of [...tokens]) {
+      if (perCommand.every(set => set.has(token))) tokens.delete(token)
+    }
+  }
+  for (const token of GENERIC_UI_TOKENS) tokens.delete(token)
+  const verbs = commandVerbTokens(command.name, app)
+  return [...new Set([...tokens, ...verbs])]
+}
+
+export interface CommandSemanticMatch {
+  matched: boolean
+  score: number
+  overlap: string[]
+}
+
+/**
+ * 指令与命令自身语义的锚点重合判定（通用跨应用）：
+ * 应用身份词被剔除、命令名动词命中权重更高；无重合即不匹配（由调用方弃权而非猜测）。
+ */
+export function commandSemantics(
+  instruction: string,
+  command: WindowCliCommandInfo,
+  app?: Partial<CommandSemanticApp>,
+): CommandSemanticMatch {
+  const identities = appIdentityStrings(app)
+  const wanted = new Set(
+    extractDeclarativeKeywords(stripAppIdentity(instruction, identities))
+      .filter(token => Array.from(token).length >= 2),
+  )
+  for (const token of GENERIC_UI_TOKENS) wanted.delete(token)
+  if (!wanted.size) return { matched: false, score: 0, overlap: [] }
+  const anchors = commandAnchorTokens(command, app)
+  const verbs = commandVerbTokens(command.name, app)
+  const overlap = anchors.filter(token => wanted.has(token))
+  const score = overlap.reduce((sum, token) => sum + (verbs.has(token) ? 3 : 1), 0)
+  return { matched: overlap.length > 0, score, overlap }
+}
+
+/** 应用内与指令语义最匹配的命令（无重合返回 undefined）。 */
+export function bestSemanticCommand(
+  app: WindowCliAppInfo,
+  instruction: string,
+): { command: WindowCliCommandInfo; score: number } | undefined {
+  let best: { command: WindowCliCommandInfo; score: number } | undefined
+  for (const command of app.commands) {
+    const result = commandSemantics(instruction, command, app)
+    if (result.score <= 0) continue
+    if (!best || result.score > best.score) best = { command, score: result.score }
+  }
+  return best
+}
+
+export function pickWindowCliCommand(app: WindowCliAppInfo, instruction: string, intentHint?: WindowCliIntent): WindowCliCommandInfo | undefined {
   if (!app.commands.length) return undefined
   const intent = intentHint && intentHint !== 'unknown' ? intentHint : inferWindowCliIntent(instruction)
   // 写任务但窗口 CLI 还没有写命令：不要推荐只读命令凑答案（没有 return 让调用方走写脚本模板）。
   if (intent === 'write' && !app.commands.some(command => command.risk === 'write')) return undefined
   const lower = (instruction ?? '').toLowerCase()
-  let best = app.commands[0]
-  let bestScore = -Infinity
+  let best: WindowCliCommandInfo | undefined
+  let bestScore = 0
   for (const command of app.commands) {
     const text = `${command.name} ${command.description} ${command.usage}`.toLowerCase()
-    const nameLower = command.name.toLowerCase()
-    let score = 0
-    // 按命令名语义给同应用多命令场景定向加权（计算器 calculate / clear-calculator 这类名字不共享中文词）。
-    if (/(?:计算一下|计算下|算一下|算一算|算算|乘以|除以|加上|减去|等于多少|得多少)/.test(lower)
-      && /^(?:calculate|calc)(?:[-_]|$)/.test(nameLower)) score += 40
-    if (/清空|清除|清掉|擦掉|擦除|抹掉|抹除|重置|归零/.test(lower)
-      && /^(?:clear|reset|wipe|erase)(?:[-_]|$)/.test(nameLower)) score += 40
+    let score = commandSemantics(instruction, command, app).score * 10
     if (intent === 'write') {
       if (command.risk === 'write') score += 100
       else score -= 20
@@ -161,6 +294,8 @@ export interface WindowCliAppInfo {
   name: string
   processes: string[]
   windowClasses?: string[]
+  /** 清单 source.windowApp：共用宿主（ApplicationFrameHost）下按窗口标题隔离的应用身份（如「计算器」）。 */
+  windowApp?: string
   version?: number
   /** 窗口脚本内容 SHA-256（方案 §2.1 绑定脚本摘要）：契约/卡片用于识别同版本号下的脚本内容变化。 */
   scriptSha256?: string
@@ -311,6 +446,7 @@ function mergeApps(base: WindowCliAppInfo | undefined, override: WindowCliAppInf
     name: override.name || base?.name || override.id,
     processes,
     ...(windowClasses.length ? { windowClasses } : {}),
+    ...(override.windowApp || base?.windowApp ? { windowApp: override.windowApp || base?.windowApp } : {}),
     ...(override.version !== undefined ? { version: override.version } : {}),
     ...(override.scriptSha256 ? { scriptSha256: override.scriptSha256 } : {}),
     ...(override.verified !== undefined ? { verified: override.verified } : {}),
@@ -385,6 +521,7 @@ export function syncWindowCliOverrides(apps: WindowCliAppInfo[]): void {
       name: typeof app.name === 'string' && app.name.trim() ? app.name.trim() : app.id,
       processes,
       ...(windowClasses.length ? { windowClasses } : {}),
+      ...(typeof app.windowApp === 'string' && app.windowApp.trim() ? { windowApp: app.windowApp.trim() } : {}),
       ...(Number.isFinite(Number(app.version)) && Number(app.version) > 0 ? { version: Number(app.version) } : {}),
       ...(typeof app.scriptSha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(app.scriptSha256.trim())
         ? { scriptSha256: app.scriptSha256.trim().toLowerCase() }
@@ -539,7 +676,9 @@ export function formatWindowCliNote(
   const preferred = preferredCommand
     ? app.commands.find(command => command.name === preferredCommand
       && (controlInstruction ? command.risk !== 'read'
-        : intent === 'write' ? command.risk === 'write' : intent === 'read' ? command.risk !== 'write' : true))
+        : intent === 'write' ? command.risk === 'write' : intent === 'read' ? command.risk !== 'write' : true)
+      // 非只读任务：教师命中命令也必须与指令有命令语义锚点重合，不能把旧只读/其它动作命令硬塞进任务书。
+      && (intent === 'read' || commandSemantics(instruction, command, app).matched))
     : undefined
   const recommended = preferred ?? pickWindowCliCommand(app, instruction, intent)
   const teacherPick = Boolean(preferred && recommended === preferred)
