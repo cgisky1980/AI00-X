@@ -23,10 +23,12 @@ export const emotionInstructs: Record<IslandEmotion, string> = {
  */
 export const emotionPrompt = [
   '你的回复会直接送进语音合成（TTS）朗读给用户听，所以只写能自然朗读的口语文本。',
+  '回答要简要扣题：先给结论，最多补充一两句关键信息，整体不超过三句话（约 80 字）；不要分段、不要列清单、不要展开背景或举例，需要长内容时用一句话说明可以到工作台继续。',
   // 旧协议让模型在句末输出 [neutral] 等标签；现在情绪由宿主分类器判定，
   // 再让模型输出标签会漏进字幕并被 TTS 念出来。
   '不要输出情绪标签、方括号标记或动作描述，情绪由宿主判断。',
   '不要写括号注释、引号、书名号、斜杠、省略号、波浪号和 emoji；需要停顿时用逗号或句号，转述别人的话用「说」引出，不要加引号。',
+  '整段写成一段口语，不要用回车换行分行，不要写 Markdown 标题或列表符号。',
   // 实测「嗯，xxxx」这类「单字+标点」开头会让本地 TTS 从一开始就卡顿/读错；
   // 生成侧直接规避，播报前 cleanSpeechText 还会再兜底清理一次。
   '不要用单个字加标点开头或单独成句（例如「嗯，」「啊，」「哦，」），直接写完整的口语分句。',
@@ -382,9 +384,20 @@ export function cleanSpeechText(text: string) {
     .replace(/\p{Extended_Pictographic}/gu, '')
     .replace(/\s+/g, ' ')
     .trim()
-  return stripFillerClauses(cleaned)
+  const noFiller = stripFillerClauses(cleaned)
     .trim()
     .replace(LEADING_SINGLE_CHAR_PUNCT, '$1')
+    .trim()
+  // 送 TTS 前再去掉所有标点与回车换行：本地 TTS 遇到部分标点/换行会读错或卡顿；
+  // 先保住数字语义（范围/负数/百分比转成可读口语），其余标点统一换空格保留停顿，再折叠空白。
+  const spoken = noFiller
+    .replace(/(\d)\s*[-—–~]\s*(\d)/g, '$1到$2')
+    .replace(/(^|\s)[-—–](\d)/g, '$1负$2')
+    .replace(/(\d+(?:\.\d+)?)\s*%/g, '百分之$1')
+    .replace(/([A-Za-z])['’]([A-Za-z])/g, '$1$2')
+  return spoken
+    .replace(/[，。！？；：、,.!?;:"'“”‘’\-—–_+/\\|@#$%^&*()\[\]{}<>《》〈〉「」『』【】…·~`]/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim()
 }
 

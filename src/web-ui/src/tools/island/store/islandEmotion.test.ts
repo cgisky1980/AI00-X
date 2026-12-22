@@ -67,12 +67,14 @@ describe('jevEmotion TTS mapping', () => {
 
 describe('cleanSpeechText TTS input', () => {
   it('drops quotes, brackets, markdown and ellipsis that break TTS', () => {
-    expect(cleanSpeechText('「你好」（微笑）**加粗**…再见！')).toBe('你好微笑加粗，再见！')
+    expect(cleanSpeechText('「你好」（微笑）**加粗**…再见！')).toBe('你好微笑加粗 再见')
   })
 
-  it('keeps normal sentence punctuation and English words intact', () => {
-    expect(cleanSpeechText('今天 3-6℃，有小雨。')).toBe('今天 3-6℃，有小雨。')
-    expect(cleanSpeechText("It's fine, thanks.")).toBe("It's fine, thanks.")
+  it('strips punctuation and line breaks from TTS input while keeping number meaning', () => {
+    expect(cleanSpeechText('今天 3-6℃，有小雨。')).toBe('今天 3到6℃ 有小雨')
+    expect(cleanSpeechText("It's fine, thanks.")).toBe('Its fine thanks')
+    expect(cleanSpeechText('第一行，有标点：\n第二行（括号）；第三行！')).toBe('第一行 有标点 第二行括号 第三行')
+    expect(cleanSpeechText('温度 -5℃，涨幅 40%。')).toBe('温度 负5℃ 涨幅 百分之40')
   })
 })
 

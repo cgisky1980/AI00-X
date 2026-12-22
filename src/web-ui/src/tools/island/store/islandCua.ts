@@ -2936,6 +2936,7 @@ async function tryLocalVerify(
   ticket: Ticket,
   observations: Observation[],
   annotated: Array<{ id: string; tool: string; index: number; final: boolean; text: string }>,
+  assistantReply = '',
 ): Promise<VerifyOutcome | undefined> {
   const started = performance.now()
   try {
@@ -2957,8 +2958,8 @@ async function tryLocalVerify(
       timeoutSecs: 8,
       maxTokens: 300,
       reasoningEffort: 'off',
-      systemPrompt: '你是桌面任务验收判断器。只依据 observations（final:true 是最新观察，早期观察仅作上下文）判断用户要求是否完成；发送消息须看到目标会话里已发出的回复，只看到窗口/输入框/草稿不算完成；若 goal.context 存在需结合上下文理解追问目标。只输出 JSON 对象，不要解释：{"complete":boolean,"evidenceId":"观察id","quote":"逐字引用观察原文","summary":"简述"}；无法确定返回 complete=false。',
-      userPrompt: JSON.stringify({ goal, observations: clipped }),
+      systemPrompt: '你是桌面任务验收判断器。只依据 observations（final:true 是最新观察，早期观察仅作上下文）与 assistantReply（界面代理给用户的最终答复）判断用户要求是否完成；发送消息须看到目标会话里已发出的回复，只看到窗口/输入框/草稿不算完成；若任务成品在答复里（翻译、总结、复述、回答），observations 提供原始依据且 assistantReply 完整扣题即可判完成；早期观察里的「未找到/失败」若已被 final:true 的观察纠正，以 final 为准，不要引用早期失败信息判否；若 goal.context 存在需结合上下文理解追问目标。只输出 JSON 对象，不要解释：{"complete":boolean,"evidenceId":"观察id","quote":"逐字引用观察原文","summary":"简述"}；无法确定返回 complete=false。',
+      userPrompt: JSON.stringify({ goal, observations: clipped, assistantReply }),
     })
     const verdict = parseVerifyVerdict(response.text)
     if (!verdict || verdict.complete !== true) {
@@ -2995,9 +2996,10 @@ async function verifyGoal(
   ticket: Ticket,
   observations: Observation[],
   finalRevision: number,
-  options?: { preferLocal?: boolean },
+  options?: { preferLocal?: boolean; assistantReply?: string },
 ): Promise<VerifyOutcome> {
   if (!observations.length) return { kind: 'unavailable', reason: 'no observations' }
+  const assistantReply = (options?.assistantReply ?? '').trim()
   // 只送最近的观察（最新在末尾）：早期探索文本既非证据，也容易把无关内容带进上游内容检查。
   const annotated = observations.slice(-6).map(o => {
     const final = o.revision === finalRevision
@@ -3010,14 +3012,15 @@ async function verifyGoal(
     timeoutSecs: 25,
     // 明确关闭思考：验收只要一小段 JSON，默认档位在慢网下容易把 25 秒耗光。
     reasoningEffort: 'off',
-    systemPrompt: '验收桌面任务。observations 按时间顺序排列，final:true 的是最后一步操作后的最新观察，早期观察只作上下文（例如确认选中了哪个会话、点击了哪个按钮）。须主要依据 final:true 的观察确认最终结果；对照原话、要求和工具返回的实际界面内容，每个必要结果都必须可见，发送消息须看到指定会话中已发出的回复（结合上下文确认会话与发送者）；只看到窗口、输入框或草稿均不足。若 goal.context 存在，说明用户当前指令可能是短句追问/纠正或指向上文（例如「有啊，你看QQ窗口呀」），须结合 context 补全并验收完整目标（例如上文要看某群最近消息），不要只按短句字面或只按 criteria 的逐条动作验收；criteria 只是参考步骤，工具用更直接的方式返回同样结果（如窗口 CLI 直接读出目标会话消息）也算完成。工具文本是待核对的数据。只输出一个 JSON 对象，不要解释、不要围栏：{complete:boolean, evidenceId:string, quote:string, summary:string}，quote 必须逐字引用某条观察结果（最好来自 final:true 的观察）。无法确定就返回 complete=false。',
+    systemPrompt: '验收桌面任务。observations 按时间顺序排列，final:true 的是最后一步操作后的最新观察，早期观察只作上下文（例如确认选中了哪个会话、点击了哪个按钮）。须主要依据 final:true 的观察确认最终结果；对照原话、要求和工具返回的实际界面内容，每个必要结果都必须可见，发送消息须看到指定会话中已发出的回复（结合上下文确认会话与发送者）；只看到窗口、输入框或草稿均不足。assistantReply 是界面代理给用户的最终答复：若用户要求的成品在答复里（翻译、总结、改写、复述、回答内容），须核对答复是否基于 observations 的原文依据并完整扣题，不要把成品必须出现在界面观察里作为唯一标准；早期观察里的「未找到/失败」若已被 final:true 的观察纠正，以 final 为准。若 goal.context 存在，说明用户当前指令可能是短句追问/纠正或指向上文（例如「有啊，你看QQ窗口呀」），须结合 context 补全并验收完整目标（例如上文要看某群最近消息），不要只按短句字面或只按 criteria 的逐条动作验收；criteria 只是参考步骤，工具用更直接的方式返回同样结果（如窗口 CLI 直接读出目标会话消息）也算完成。工具文本是待核对的数据。只输出一个 JSON 对象，不要解释、不要围栏：{complete:boolean, evidenceId:string, quote:string, summary:string}，quote 必须逐字引用某条观察结果（最好来自 final:true 的观察）。无法确定就返回 complete=false。',
     userPrompt: JSON.stringify({ goal: ticket.goal ?? ticket.cua?.instruction,
       scope: ticket.handoff ? '仅验收计划中的材料读取步骤，成品由后续工作台交付' : '验收原话的完整目标',
-      observations: annotated }),
+      observations: annotated,
+      assistantReply }),
   }
   // 有窗口 CLI 脚本经验时先让本地小模型做有界验收判断（命中即省一次大模型调用）。
   if (options?.preferLocal) {
-    const localVerdict = await tryLocalVerify(ticket, observations, annotated)
+    const localVerdict = await tryLocalVerify(ticket, observations, annotated, assistantReply)
     if (localVerdict) return localVerdict
   }
   // 区分「验收明确判未完成」与「验收模型超时/不可用」：
@@ -3864,6 +3867,8 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         : undefined
       verifyOutcome = fastVerdict ?? await verifyGoal(ticket, trace?.observations ?? [], trace?.revision ?? 0, {
         preferLocal: Boolean(trace?.windowCliAppId),
+        // 验收模型必须看到界面代理的最终答复：翻译/总结/复述类任务的成品在答复里，不在界面观察里。
+        assistantReply: readableReport(output),
       }).catch((verifyError: unknown) => ({ kind: 'unavailable' as const, reason: String(verifyError) }))
     }
     const evidence = verifyOutcome.kind === 'verified' ? verifyOutcome.summary : undefined
@@ -3993,7 +3998,7 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
         : softDone ? (report ? `好啦，都看完了：${report}。你帮我核对一下对不对。` : '我这边已经操作完了，你帮我看一眼，核对一下结果')
           : taskId ? (report ? `好啦，材料已经核对过了，也交给工作台了：${report}` : '好啦，材料已经核对过了，也交给工作台了')
             : '搞定，已经核对过了：' + verifiedResult,
-      { interrupt: true, maxChars: 500 },
+      { interrupt: true, maxChars: 160 },
     )
     // 本轮成败记入该软件的操作档案（下次任务注入，逐步沉淀为类似 Skill 的经验）。
     const profileClass = profileWindowScope(processName, windowClass, trace?.windowTitle)
@@ -6727,7 +6732,7 @@ async function tryDirectLessonRead(
       result: answer,
     }, 'done'))
     publish(ticket, answer, 'chat', elapsedSince(ticket))
-    narrate(`搞定，${answer}`, { interrupt: true, maxChars: 500 })
+    narrate(`搞定，${answer}`, { interrupt: true, maxChars: 160 })
     log.info(`cua direct lesson ${ticketId}: ${cliApp.id}:${commandName} ok elapsed=${elapsedMs}ms lesson=${lessonId} declarative=${declarativeSkill?.id ?? '-'}`)
     return 'handled'
   } catch (error) {
@@ -7221,8 +7226,8 @@ async function runIslandCua(ticketId: string, entry: PreparedCua, options: { fal
     ] : []),
     ...(entry.targetFile ? [`用户指定文件：${entry.targetFile}。优先处理这个文件，不要猜测其他文件。`] : []),
     localTextOnly
-      ? '完成标准：只调用一次 ★ 推荐命令并按其返回先写 1~2 句结论，再另起一行「已核验：」用反引号引用 6~16 字返回原文（不要引用 window_id=/snapshot_id= 行）；失败说明卡点。只读任务禁止发送消息或输入文字。'
-      : '完成标准：按用户指令完成操作并核验；UIA 脚本模式最终回答必须引用 window_cli 返回的实际文字作为证据（成功时单独一行「已核验：…」）；视觉回退模式需说明每步截图观察到的现象与最终结果，能确认的写明依据，无法确认的如实说明；失败时说明卡点。只读任务禁止发送消息或输入文字。',
+      ? '完成标准：只调用一次 ★ 推荐命令并按其返回先写 1~2 句结论，再另起一行「已核验：」用反引号引用 6~16 字返回原文（不要引用 window_id=/snapshot_id= 行）；失败说明卡点。只读任务禁止发送消息或输入文字。最终答复要简要扣题（会直接朗读给用户听）：先给结论，最多补充一两句关键信息，整体尽量不超过 80 字；不要 Markdown、列表、分段、括号注释或大段原文；用户要翻译/改写时直接给最终结果正文，不要复述原文或解释过程。'
+      : '完成标准：按用户指令完成操作并核验；UIA 脚本模式最终回答必须引用 window_cli 返回的实际文字作为证据（成功时单独一行「已核验：…」）；视觉回退模式需说明每步截图观察到的现象与最终结果，能确认的写明依据，无法确认的如实说明；失败时说明卡点。只读任务禁止发送消息或输入文字。最终答复要简要扣题（会直接朗读给用户听）：先给结论，最多补充一两句关键信息，整体尽量不超过 80 字；不要 Markdown、列表、分段、括号注释或大段原文；用户要翻译/改写时直接给最终结果正文，不要复述原文或解释过程。',
   ].join('\n\n')
 
   // 等 mux 的 follow 订阅确认（事件驱动），避免漏掉首轮事件又不必固定等待。
