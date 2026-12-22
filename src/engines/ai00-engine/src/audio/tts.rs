@@ -11,6 +11,7 @@ use crate::backend::{Backend, Buf, GpuTensor};
 use crate::gguf::Gguf;
 use crate::ops::Sampler;
 use crate::quant::GgmlType;
+use crate::weights::Tensor;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::io::Write;
@@ -86,6 +87,8 @@ struct TtsRequest {
 }
 
 struct Assets {
+    /// Leaked asset GGUF (the GPU text embedding table uploads a view of its `text_embd` bytes).
+    g: &'static Gguf,
     tts_pad: Vec<f32>,
     proj_w: Vec<f32>,
     proj_b: Vec<f32>,
@@ -101,17 +104,17 @@ fn flat_tensor(g: &Gguf, name: &str, expect_len: usize) -> Result<Vec<f32>> {
 
 impl Assets {
     fn load(path: &Path) -> Result<Self> {
-        let g = Gguf::open(path).with_context(|| format!("opening assets {}", path.display()))?;
-        let proj_w = flat_tensor(&g, "proj.weight", 1024 * 2048)?;
-        let proj_b = flat_tensor(&g, "proj.bias", 1024)?;
-        let text = flat_tensor(&g, "text_embd", 151936 * 2048)?;
+        let g: &'static Gguf = Box::leak(Box::new(Gguf::open(path).with_context(|| format!("opening assets {}", path.display()))?));
+        let proj_w = flat_tensor(g, "proj.weight", 1024 * 2048)?;
+        let proj_b = flat_tensor(g, "proj.bias", 1024)?;
+        let text = flat_tensor(g, "text_embd", 151936 * 2048)?;
         let mut codec = Vec::with_capacity(16);
-        codec.push(flat_tensor(&g, "codec_embd.0", 3072 * 2048)?);
+        codec.push(flat_tensor(g, "codec_embd.0", 3072 * 2048)?);
         for q in 1..16 {
-            codec.push(flat_tensor(&g, &format!("codec_embd.{q}"), 2048 * 2048)?);
+            codec.push(flat_tensor(g, &format!("codec_embd.{q}"), 2048 * 2048)?);
         }
         let tts_pad = text[TEXT_AUDIO_MARKER * 2048..(TEXT_AUDIO_MARKER + 1) * 2048].to_vec();
-        Ok(Self { tts_pad, proj_w, proj_b, codec, text })
+        Ok(Self { g, tts_pad, proj_w, proj_b, codec, text })
     }
 
     fn text_emb(&self, id: usize) -> Vec<f32> {
@@ -268,6 +271,172 @@ fn build_prompt(assets: &Assets, hf: &tokenizers::Tokenizer, text: &str, voice: 
     add_block(assets, hf, text, voice, instruct, Some(body))
 }
 
+#[derive(Default)]
+struct PlanBuilder {
+    plan: Vec<[i32; 4]>,
+    map: std::collections::HashMap<usize, u32>,
+    unique: Vec<u32>,
+}
+
+impl PlanBuilder {
+    /// Slot 0 is the tts_pad/marker row (`text_embd[TEXT_AUDIO_MARKER]`); every other text token gets its own slot.
+    fn slot(&mut self, id: usize) -> i32 {
+        if id == TEXT_AUDIO_MARKER {
+            return 0;
+        }
+        if let Some(&s) = self.map.get(&id) {
+            return s as i32;
+        }
+        self.unique.push(id as u32);
+        let s = self.unique.len() as u32;
+        self.map.insert(id, s);
+        s as i32
+    }
+
+    /// A pure text row (no audio component): audio kind 4.
+    fn push_text(&mut self, id: usize) {
+        self.push_row(Some(id), 4, 0);
+    }
+
+    fn push_row(&mut self, text: Option<usize>, kind: i32, arg: i32) {
+        let s = text.map_or(0, |id| self.slot(id));
+        self.plan.push([s, kind, arg, 0]);
+    }
+}
+
+/// Plan for the GPU prompt builder; mirrors `build_prompt` row by row.
+fn add_block_plan(pb: &mut PlanBuilder, hf: &tokenizers::Tokenizer, text: &str, voice: &VoiceReq, instruct: Option<&str>, voice_body: Option<(&[u32], usize)>) -> Result<()> {
+    let text_ids = encode(hf, text)?;
+    ensure!(!text_ids.is_empty(), "text is empty or contains only unsupported characters");
+    if let Some(ins) = instruct.map(str::trim).filter(|s| !s.is_empty()) {
+        for id in [151644usize, 872, 198] {
+            pb.push_text(id);
+        }
+        for id in encode(hf, ins)? {
+            pb.push_text(id as usize);
+        }
+        for id in [151645usize, 198] {
+            pb.push_text(id);
+        }
+    }
+    for id in [151644usize, 77091, 198] {
+        pb.push_text(id);
+    }
+    for cid in [THINK, THINK_BOS, LANG_EN as i32, THINK_EOS] {
+        pb.push_row(None, 1, cid);
+    }
+    ensure!(voice.speaker_embedding.len() >= 2048, "voice.speaker_embedding must have 2048 values");
+    pb.push_row(None, 3, 0);
+    if let Some((text_pool_ids, n_steps)) = voice_body {
+        let max_len = text_pool_ids.len().max(1 + n_steps);
+        for i in 0..max_len {
+            let tid = text_pool_ids.get(i).map(|&id| id as usize);
+            let (kind, arg) = if i == 0 {
+                (1, BOS)
+            } else if i <= n_steps {
+                (2, (i - 1) as i32)
+            } else {
+                (0, 0)
+            };
+            pb.push_row(tid, kind, arg);
+        }
+    } else {
+        pb.push_row(Some(BOS_TOKEN), 1, PAD);
+        for &id in &text_ids {
+            pb.push_row(Some(id as usize), 1, PAD);
+        }
+        pb.push_row(Some(EOS_TOKEN), 1, PAD);
+        pb.push_row(None, 1, BOS);
+    }
+    Ok(())
+}
+
+fn build_prompt_plan(hf: &tokenizers::Tokenizer, text: &str, voice: &VoiceReq, instruct: Option<&str>) -> Result<(Vec<[i32; 4]>, Vec<u32>)> {
+    let mut pb = PlanBuilder::default();
+    if voice.audio_codes.is_empty() {
+        add_block_plan(&mut pb, hf, text, voice, instruct, None)?;
+        return Ok((pb.plan, pb.unique));
+    }
+    let text_ids = encode(hf, text)?;
+    ensure!(!text_ids.is_empty(), "text is empty or contains only unsupported characters");
+    let mut text_pool_ids = encode(hf, &voice.ref_text)?;
+    text_pool_ids.extend(text_ids);
+    text_pool_ids.push(EOS_TOKEN as u32);
+    let n_steps = voice.audio_codes.len() / 16;
+    add_block_plan(&mut pb, hf, text, voice, instruct, Some((&text_pool_ids, n_steps)))?;
+    Ok((pb.plan, pb.unique))
+}
+
+/// Device-resident Qwen3-TTS talker prompt builder: text `text_embd` table (Q8_0), codec table pointers, the text
+/// rows needed by one request, the plan, voice codes, speaker row and the assembled prompt buffer.
+struct TtsPromptGpu {
+    text_emb: GpuTensor,
+    codec_ptrs: Buf,
+    prompt_buf: Buf,
+    compact_buf: Buf,
+    plan_buf: Buf,
+    voice_buf: Buf,
+    speaker_buf: Buf,
+    max_rows: usize,
+}
+
+impl TtsPromptGpu {
+    fn build(be: &dyn Backend, assets: &Assets, codec: &[GpuTensor], ctx: usize) -> Result<Self> {
+        ensure!(ctx > 1 && codec.len() == 16, "tts prompt GPU: bad shape");
+        let raw = super::tensor(assets.g, "text_embd").context("tts assets: text_embd")?;
+        let total = raw.cols * raw.rows;
+        ensure!(total % 2048 == 0 && total / 2048 > TEXT_AUDIO_MARKER, "tts assets: text_embd shape");
+        // The assets file stores a flat PyTorch row-major stream; 2048-wide rows keep the Q8_0 blocks aligned.
+        let rows = total / 2048;
+        let text_t = Tensor { ty: raw.ty, cols: 2048, rows, data: raw.data, scale: raw.scale };
+        let text_emb = be.upload(&text_t).context("tts: upload text_embd")?;
+        ensure!(text_emb.cols == 2048 && text_emb.rows == rows, "tts: text_embd layout");
+        let ptrs: Vec<u64> = codec.iter().map(|t| t.ptr).collect();
+        let codec_ptrs = be.alloc(ptrs.len() * 8)?;
+        // SAFETY: u64 has no padding; hosts are little-endian.
+        let pbytes = unsafe { std::slice::from_raw_parts(ptrs.as_ptr().cast::<u8>(), ptrs.len() * 8) };
+        be.htod(pbytes, &codec_ptrs, 0)?;
+        let max_rows = ctx;
+        let prompt_buf = be.alloc(max_rows * 2048 * 4)?;
+        let compact_buf = be.alloc(max_rows * 2048 * 4)?;
+        let plan_buf = be.alloc(max_rows * 16)?;
+        let voice_buf = be.alloc(max_rows * 16 * 4)?;
+        let speaker_buf = be.alloc(2048 * 4)?;
+        // compact row 0 is the tts_pad / marker row.
+        be.dequant(&text_emb.row_view(TEXT_AUDIO_MARKER), 1, compact_buf.addr())?;
+        Ok(Self { text_emb, codec_ptrs, prompt_buf, compact_buf, plan_buf, voice_buf, speaker_buf, max_rows })
+    }
+
+    /// Queue the prompt assembly for `req` on the backend's stream and return the prompt row count.
+    fn prepare_prompt(&self, be: &dyn Backend, hf: &tokenizers::Tokenizer, req: &TtsRequest) -> Result<usize> {
+        let (plan, unique) = build_prompt_plan(hf, &req.text, &req.voice, req.instruct.as_deref())?;
+        let rows = plan.len();
+        ensure!(rows > 0, "empty TTS prompt");
+        ensure!(rows <= self.max_rows && unique.len() < self.max_rows, "TTS prompt too long: {rows} tokens (ctx {})", self.max_rows);
+        ensure!(req.voice.speaker_embedding.len() >= 2048, "voice.speaker_embedding must have 2048 values");
+        let flat: Vec<i32> = plan.iter().flatten().copied().collect();
+        be.put(&flat, &self.plan_buf, 0)?;
+        be.put(&req.voice.speaker_embedding[..2048], &self.speaker_buf, 0)?;
+        let n_steps = req.voice.audio_codes.len() / 16;
+        if n_steps > 0 {
+            ensure!(n_steps <= self.max_rows, "voice audio_codes too long");
+            be.put(&req.voice.audio_codes[..n_steps * 16], &self.voice_buf, 0)?;
+        }
+        for (i, &tok) in unique.iter().enumerate() {
+            let row = i + 1;
+            let id = tok as usize;
+            if id < self.text_emb.rows {
+                be.dequant(&self.text_emb.row_view(id), 1, self.compact_buf.addr() + (row * 2048 * 4) as u64)?;
+            } else {
+                let fake: Vec<f32> = (0..2048).map(|j| ((id * 17 + j) as f32 % 2.0) - 1.0).collect();
+                be.put(&fake, &self.compact_buf, row * 2048)?;
+            }
+        }
+        be.tts_prompt_embed(self.compact_buf.addr(), self.plan_buf.addr(), rows, 2048, self.voice_buf.addr(), self.codec_ptrs.addr(), 3072, 2048, self.speaker_buf.addr(), self.prompt_buf.addr())?;
+        Ok(rows)
+    }
+}
+
 pub struct TtsServer {
     assets: Assets,
     tokenizer: tokenizers::Tokenizer,
@@ -305,10 +474,12 @@ struct TtsDev {
     pred_in: Buf,
     /// Device token ids of the predictor's 15 codebooks, written by the GPU sampling chain without host waits.
     pred_codes: Buf,
+    /// GPU talker prompt builder; `None` falls back to the host prompt path.
+    prompt: Option<TtsPromptGpu>,
 }
 
 impl TtsDev {
-    fn build(talker: &TextLlm, predictor: &TextLlm, assets: &Assets) -> Result<Option<Self>> {
+    fn build(talker: &TextLlm, predictor: &TextLlm, assets: &Assets, ctx: usize) -> Result<Option<Self>> {
         if !(talker.device_embeds_ok() && predictor.device_embeds_ok()) {
             return Ok(None);
         }
@@ -348,10 +519,17 @@ impl TtsDev {
         let feedback = be_t.alloc(2048 * 4)?;
         let pred_in = be_t.alloc(2 * 1024 * 4)?;
         let pred_codes = be_t.alloc(16 * 4)?;
+        let prompt = match TtsPromptGpu::build(be_t.as_ref(), assets, &codec, ctx) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                crate::say!("TTS prompt on GPU unavailable ({e:#}); keeping the host prompt");
+                None
+            }
+        };
         be_t.sync()?;
         let codec_mib = (3072 + 15 * 2048) * 2048 * 4 / (1 << 20);
-        crate::say!("TTS device assets uploaded: codec={codec_mib} MiB, proj={} MiB", 1024 * 2048 * 4 / (1 << 20));
-        Ok(Some(Self { be_t, be_p, proj, proj_b, codec, tts_pad, talker_norm_w, hidden_norm, tmp, feedback, pred_in, pred_codes }))
+        crate::say!("TTS device assets uploaded: codec={codec_mib} MiB, proj={} MiB, prompt_gpu={}", 1024 * 2048 * 4 / (1 << 20), prompt.is_some());
+        Ok(Some(Self { be_t, be_p, proj, proj_b, codec, tts_pad, talker_norm_w, hidden_norm, tmp, feedback, pred_in, pred_codes, prompt }))
     }
 
     /// Gather codec row for codebook `q` using a token id stored in device buffer `codes` at byte offset `code_off`
@@ -416,7 +594,7 @@ impl TtsServer {
         let c2w = Code2Wav::open(&mmproj_path)?;
         let c2w_state = C2wState::new(&c2w);
         crate::say!("TTS code2wav loaded");
-        let dev = match TtsDev::build(&talker, &predictor, &assets) {
+        let dev = match TtsDev::build(&talker, &predictor, &assets, ctx) {
             Ok(d) => d,
             Err(e) => {
                 crate::say!("TTS device assets unavailable ({e:#}); keeping host embeddings");
@@ -491,9 +669,19 @@ impl TtsServer {
 
     fn synthesize<F: FnMut(&[f32]) -> Result<()>>(&mut self, req: &TtsRequest, mut emit: F) -> Result<Vec<f32>> {
         let t_syn = std::time::Instant::now();
-        let prompt = build_prompt(&self.assets, &self.tokenizer, &req.text, &req.voice, req.instruct.as_deref())?;
+        // The talker prompt is assembled on the GPU from the device text/codec tables unless unavailable or the
+        // host prompt path is forced for A/B checks.
+        let gpu_prompt = self.dev.as_ref().and_then(|d| d.prompt.as_ref()).is_some()
+            && std::env::var_os("STRATA_TTS_CPU_PROMPT").is_none_or(|v| v == "0");
+        let mut prompt: Vec<Vec<f32>> = Vec::new();
+        let n_prompt = if gpu_prompt {
+            let dev = self.dev.as_ref().unwrap();
+            dev.prompt.as_ref().unwrap().prepare_prompt(dev.be_t.as_ref(), &self.tokenizer, req)?
+        } else {
+            prompt = build_prompt(&self.assets, &self.tokenizer, &req.text, &req.voice, req.instruct.as_deref())?;
+            prompt.len()
+        };
         let prompt_time = t_syn.elapsed();
-        let n_prompt = prompt.len();
         ensure!(n_prompt > 0, "empty TTS prompt");
         ensure!(n_prompt < self.ctx, "TTS prompt too long: {n_prompt} tokens (ctx {})", self.ctx);
         let ids = vec![0u32; n_prompt];
@@ -529,7 +717,13 @@ impl TtsServer {
         let batch_pred = std::env::var_os("STRATA_TTS_NO_PREFILL_BATCH").is_none_or(|v| v == "0");
         self.talker.reset()?;
         let t_pre = std::time::Instant::now();
-        let (mut next_code, mut hidden) = self.talker.prefill_embeds_next(&prompt, &ids, &mut talk_smp, !dev_mode)?;
+        let (mut next_code, mut hidden) = if gpu_prompt {
+            let dev = self.dev.as_ref().unwrap();
+            let pg = dev.prompt.as_ref().unwrap();
+            self.talker.prefill_embeds_dev_next(&pg.prompt_buf, 0, &ids, &mut talk_smp, false)?
+        } else {
+            self.talker.prefill_embeds_next(&prompt, &ids, &mut talk_smp, !dev_mode)?
+        };
         let prefill_time = t_pre.elapsed();
         self.c2w_state.reset(&self.c2w);
         if let Some(g) = self.c2w_dev.as_mut() { g.reset()?; }

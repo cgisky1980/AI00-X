@@ -507,6 +507,20 @@ pub trait Backend: Send {
     fn gather_row_by_code(&self, _table: u64, _rows: usize, _code: u64, _dst: u64, _cols: usize) -> anyhow::Result<()> {
         anyhow::bail!("{}: gather_row_by_code not implemented", self.name())
     }
+    /// Whether the device Whisper log-mel kernels (`asr_mel_forward`) are available.
+    fn asr_mel_supported(&self) -> bool { false }
+    /// Whisper log-mel of `pcm_len` 16 kHz samples (`pcm`) into window-major `mel` (`128 * n_eff` floats) using the
+    /// table buffers `cos/sin/hann/bank` and scratch `pow` (`n_eff * 201` floats).
+    #[allow(clippy::too_many_arguments)]
+    fn asr_mel_forward(&self, _pcm: u64, _pcm_len: usize, _cos: u64, _sin: u64, _hann: u64, _bank: u64, _pow: u64, _mel: u64, _n_eff: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: asr_mel_forward not implemented", self.name())
+    }
+    /// Assemble the Qwen3-TTS talker prompt rows on the device (`plan` rows of 4 i32, compact text rows, voice codes,
+    /// codec table pointer array, speaker row) into `dst`.
+    #[allow(clippy::too_many_arguments)]
+    fn tts_prompt_embed(&self, _compact: u64, _plan: u64, _rows: usize, _cols: usize, _voice_codes: u64, _tables: u64, _codec0_rows: usize, _codec_rest_rows: usize, _speaker: u64, _dst: u64) -> anyhow::Result<()> {
+        anyhow::bail!("{}: tts_prompt_embed not implemented", self.name())
+    }
     /// `rms_norm` that also writes its output quantized as `quant_xq` does to `xq` (when not 0), and first adds `res`
     /// (rows `x_stride` apart, when not 0) into x in place.
     fn rms_norm_q(&self, x: u64, x_stride: usize, w: u64, out: u64, out_stride: usize, n: usize, rows: usize, eps: f32, xq: u64, res: u64) -> anyhow::Result<()>;

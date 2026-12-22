@@ -136,13 +136,12 @@ impl AsrServer {
     pub fn transcribe_pcm(&mut self, pcm: &[f32], language: Option<&str>) -> Result<String> {
         ensure!(!pcm.is_empty(), "empty audio");
         let t_all = std::time::Instant::now();
-        let wins = mel::qwen3a_windows(pcm);
-        let t_mel = t_all.elapsed().as_secs_f64();
-        let n_audio_total: usize = wins
-            .iter()
-            .map(|w| mel::qwen3a_tokens_for_frames(w.n_frames).min(w.n_frames.div_ceil(100) * 13))
-            .sum();
-        let (ids, audio_start, prompt_dev, tok_dev, audio_embs) = if self.dev_embeds {
+        let gpu_pcm = self.dev_embeds && self.enc.gpu_mel_ok();
+        let (ids, audio_start, prompt_dev, tok_dev, audio_embs, t_mel) = if gpu_pcm {
+            // Whole front end on the GPU: Whisper log-mel + all encoder windows write straight into the device
+            // prompt buffer; no host mel is computed or uploaded.
+            let n_audio_total = mel::qwen3a_audio_tokens(pcm.len());
+            ensure!(n_audio_total > 0, "ASR: no audio tokens");
             let (ids, audio_start) = self.prompt_ids(n_audio_total, language)?;
             let ne = self.llm.n_embd();
             let prompt = self.llm.alloc_dev(ids.len() * ne * 4)?.context("ASR: device prompt buffer")?;
@@ -152,20 +151,42 @@ impl AsrServer {
                 }
                 self.llm.token_embed_dev(id, &prompt, i * ne * 4)?;
             }
-            let mut done = 0usize;
-            for w in &wins {
-                done += self.enc.encode_window_dev(w, &prompt, (audio_start + done) * ne * 4)?;
-            }
+            let done = self.enc.encode_pcm_dev(pcm, &prompt, audio_start * ne * 4)?;
             ensure!(done == n_audio_total, "ASR: encoder produced {done} audio tokens, expected {n_audio_total}");
             let tok = self.llm.alloc_dev(ne * 4)?.context("ASR: device token buffer")?;
-            (ids, audio_start, Some(prompt), Some(tok), Vec::new())
+            (ids, audio_start, Some(prompt), Some(tok), Vec::new(), 0.0)
         } else {
-            let mut audio_embs: Vec<Vec<f32>> = Vec::new();
-            for w in &wins {
-                audio_embs.extend(self.enc.encode_window(w)?);
+            let wins = mel::qwen3a_windows(pcm);
+            let t_mel = t_all.elapsed().as_secs_f64();
+            let n_audio_total: usize = wins
+                .iter()
+                .map(|w| mel::qwen3a_tokens_for_frames(w.n_frames).min(w.n_frames.div_ceil(100) * 13))
+                .sum();
+            if self.dev_embeds {
+                let (ids, audio_start) = self.prompt_ids(n_audio_total, language)?;
+                let ne = self.llm.n_embd();
+                let prompt = self.llm.alloc_dev(ids.len() * ne * 4)?.context("ASR: device prompt buffer")?;
+                for (i, &id) in ids.iter().enumerate() {
+                    if i >= audio_start && i < audio_start + n_audio_total {
+                        continue;
+                    }
+                    self.llm.token_embed_dev(id, &prompt, i * ne * 4)?;
+                }
+                let mut done = 0usize;
+                for w in &wins {
+                    done += self.enc.encode_window_dev(w, &prompt, (audio_start + done) * ne * 4)?;
+                }
+                ensure!(done == n_audio_total, "ASR: encoder produced {done} audio tokens, expected {n_audio_total}");
+                let tok = self.llm.alloc_dev(ne * 4)?.context("ASR: device token buffer")?;
+                (ids, audio_start, Some(prompt), Some(tok), Vec::new(), t_mel)
+            } else {
+                let mut audio_embs: Vec<Vec<f32>> = Vec::new();
+                for w in &wins {
+                    audio_embs.extend(self.enc.encode_window(w)?);
+                }
+                let (ids, audio_start) = self.prompt_ids(audio_embs.len(), language)?;
+                (ids, audio_start, None, None, audio_embs, t_mel)
             }
-            let (ids, audio_start) = self.prompt_ids(audio_embs.len(), language)?;
-            (ids, audio_start, None, None, audio_embs)
         };
         let t_enc = t_all.elapsed().as_secs_f64();
         let mut embs = Vec::new();

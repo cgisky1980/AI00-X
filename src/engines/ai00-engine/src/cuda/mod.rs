@@ -1039,6 +1039,7 @@ impl Gpu {
             "qwen3a_mel_im2col".to_string(), "qwen3a_conv_im2col".to_string(), "qwen3a_features".to_string(),
             "sample_apply_penalty".to_string(), "sample_commit".to_string(), "sample_full".to_string(), "sample_candidates".to_string(),
             "bias_add".to_string(), "fill_range_ids".to_string(), "tts_row_by_code".to_string(),
+            "asr_mel_dft".to_string(), "asr_mel_bank".to_string(), "asr_mel_norm".to_string(), "tts_prompt_embed".to_string(),
             "c2w_quant_decode".to_string(), "c2w_conv_im2col".to_string(), "c2w_convt_scatter".to_string(),
             "c2w_convt_finish".to_string(), "c2w_dwconv".to_string(), "c2w_snake".to_string(),
             "c2w_gelu_tanh".to_string(), "c2w_add_mul".to_string(), "c2w_attn".to_string(), "c2w_post_conv".to_string()]) {
@@ -2306,6 +2307,21 @@ impl Backend for Gpu {
     fn gather_row_by_code(&self, table: u64, rows: usize, code: u64, dst: u64, cols: usize) -> anyhow::Result<()> {
         if cols == 0 { return Ok(()); }
         launch!(self, "tts_row_by_code", Self::grid(cols), table, rows as i32, code, dst, cols as i32);
+        Ok(())
+    }
+    fn asr_mel_supported(&self) -> bool { true }
+    #[allow(clippy::too_many_arguments)]
+    fn asr_mel_forward(&self, pcm: u64, pcm_len: usize, cos: u64, sin: u64, hann: u64, bank: u64, pow: u64, mel: u64, n_eff: usize) -> anyhow::Result<()> {
+        if n_eff == 0 { return Ok(()); }
+        launch!(self, "asr_mel_dft", cfg((n_eff as u32, 1), 256, 0), pcm, pcm_len as i32, cos, sin, hann, pow, n_eff as i32);
+        launch!(self, "asr_mel_bank", cfg((n_eff as u32, 1), 128, 0), pow, bank, mel, n_eff as i32);
+        launch!(self, "asr_mel_norm", cfg((1, 1), 1024, 0), mel, (128 * n_eff) as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn tts_prompt_embed(&self, compact: u64, plan: u64, rows: usize, cols: usize, voice_codes: u64, tables: u64, codec0_rows: usize, codec_rest_rows: usize, speaker: u64, dst: u64) -> anyhow::Result<()> {
+        if rows == 0 { return Ok(()); }
+        launch!(self, "tts_prompt_embed", cfg((rows as u32, 1), 256, 0), compact, plan, rows as i32, cols as i32, voice_codes, tables, codec0_rows as i32, codec_rest_rows as i32, speaker, dst);
         Ok(())
     }
 

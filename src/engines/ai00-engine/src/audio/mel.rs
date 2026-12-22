@@ -149,6 +149,23 @@ pub fn qwen3a_windows(samples: &[f32]) -> Vec<MelWindow> {
     out
 }
 
+/// Tables for the GPU log-mel (`asr_mel_forward`): DFT cos/sin (400), Hann window (400) and the Slaney mel bank (`128 * 201`).
+pub(crate) fn gpu_mel_tables() -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+    let cos_tab: Vec<f32> = (0..N_FFT).map(|i| (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos()).collect();
+    let sin_tab: Vec<f32> = (0..N_FFT).map(|i| (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).sin()).collect();
+    (cos_tab, sin_tab, hann(N_FFT), mel_filterbank())
+}
+
+/// Total LLM audio tokens for a clip of `n_samples` 16 kHz samples, without computing mel on the host.
+pub fn qwen3a_audio_tokens(n_samples: usize) -> usize {
+    if n_samples == 0 { return 0; }
+    let n_eff = (n_samples / HOP).max(1);
+    let per = |frames: usize| qwen3a_tokens_for_frames(frames).min(frames.div_ceil(100) * 13);
+    let full = n_eff / WINDOW_FRAMES;
+    let tail = n_eff % WINDOW_FRAMES;
+    full * per(WINDOW_FRAMES) + if tail > 0 { per(tail) } else { 0 }
+}
+
 /// Number of LLM audio tokens a window of `frames` mel frames produces (`qwen3a_tokens_for_frames`).
 pub fn qwen3a_tokens_for_frames(frames: usize) -> usize {
     const CHUNK: usize = 100;

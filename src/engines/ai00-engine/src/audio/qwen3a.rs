@@ -192,12 +192,29 @@ struct Qwen3aGpu {
     layers: Vec<GpuBlock>,
     scratch: GpuScratch,
     fused: Option<FusedCtx>,
+    /// Whisper log-mel tables on the device (cos/sin DFT, Hann, mel bank) when the backend supports `asr_mel_forward`.
+    mel_tables: Option<MelTables>,
+}
+
+struct MelTables {
+    cos: Buf,
+    sin: Buf,
+    hann: Buf,
+    bank: Buf,
 }
 
 fn fused_push(p: &mut Vec<f32>, v: &[f32], n: usize) -> Result<()> {
     ensure!(v.len() == n, "qwen3a fused: vector of {} values, expected {n}", v.len());
     p.extend_from_slice(v);
     Ok(())
+}
+
+fn upload_f32_buf(be: &dyn Backend, v: &[f32]) -> Result<Buf> {
+    let b = be.alloc(v.len().max(1) * 4)?;
+    // SAFETY: f32 has no padding; hosts are little-endian.
+    let bytes = unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), v.len() * 4) };
+    be.htod(bytes, &b, 0)?;
+    Ok(b)
 }
 
 fn u64_meta(g: &Gguf, key: &str) -> Result<usize> {
@@ -335,7 +352,18 @@ impl Qwen3a {
         } else {
             None
         };
-        Ok(Qwen3aGpu { be, conv_out_w, layers, scratch, fused })
+        let mel_tables = if be.asr_mel_supported() {
+            let (cos, sin, hann, bank) = super::mel::gpu_mel_tables();
+            Some(MelTables {
+                cos: upload_f32_buf(be.as_ref(), &cos).context("qwen3a: mel cos table")?,
+                sin: upload_f32_buf(be.as_ref(), &sin).context("qwen3a: mel sin table")?,
+                hann: upload_f32_buf(be.as_ref(), &hann).context("qwen3a: mel hann table")?,
+                bank: upload_f32_buf(be.as_ref(), &bank).context("qwen3a: mel bank table")?,
+            })
+        } else {
+            None
+        };
+        Ok(Qwen3aGpu { be, conv_out_w, layers, scratch, fused, mel_tables })
     }
 
     /// Pack all vector parameters into one upload and upload the output MLP for `forward_gpu_fused`.
@@ -452,13 +480,15 @@ impl Qwen3a {
         })
     }
 
-    /// Fused GPU encode into `dst_addr`: the 3 conv2d layers (im2col + GEMM + fused bias/GELU), conv_out, the
-    /// 18-layer transformer, post_ln and the output MLP all stay in VRAM, with one upload of the mel window and the
-    /// `n_out x mlp2.rows` result written to `dst_addr` (includes the output bias). LayerNorm (plus residual bias
-    /// adds), bias+position, bias+GELU and bias+attention run as single kernels (`qwen3a_*` in `kernels.cu`).
-    fn forward_gpu_fused_into(&self, gpu: &Qwen3aGpu, fc: &FusedCtx, mel: &[f32], n_frames: usize, n_out: usize, dst_addr: u64) -> Result<()> {
+    /// Fused GPU encode into `dst_addr` from a mel window already in device memory at `mel_addr` (`[128][n_frames]`
+    /// window-major): the 3 conv2d layers (im2col + GEMM + fused bias/GELU), conv_out, the 18-layer transformer,
+    /// post_ln and the output MLP all stay in VRAM, with the `n_out x mlp2.rows` result written to `dst_addr` (includes
+    /// the output bias). LayerNorm (plus residual bias adds), bias+position, bias+GELU and bias+attention run as single
+    /// kernels (`qwen3a_*` in `kernels.cu`).
+    #[allow(clippy::too_many_arguments)]
+    fn forward_gpu_fused_mel(&self, gpu: &Qwen3aGpu, fc: &FusedCtx, mel_addr: u64, n_frames: usize, n_out: usize, dst_addr: u64) -> Result<()> {
         ensure!(n_out <= MAX_GPU_TOKENS, "qwen3a: {n_out} tokens exceed GPU scratch ({MAX_GPU_TOKENS})");
-        ensure!(n_frames <= MAX_MEL_FRAMES && mel.len() >= 128 * n_frames, "qwen3a fused: mel window too large ({n_frames} frames)");
+        ensure!(n_frames <= MAX_MEL_FRAMES, "qwen3a fused: mel window too large ({n_frames} frames)");
         let be = gpu.be.as_ref();
         let sc = &gpu.scratch;
         let (ne, nf, nh) = (self.n_embd, self.n_ff, self.n_head);
@@ -469,14 +499,13 @@ impl Qwen3a {
         let ls = fc.layer_stride;
         let down_b = |li: usize| 8 * ne + nf + li * ls;
 
-        Self::gpu_upload(be, &mel[..128 * n_frames], &fc.mel)?;
         let n_chunks = n_frames.div_ceil(100);
         let mut c0 = 0usize;
         while c0 < n_chunks {
             let ng = FUSED_CONV_CHUNKS.min(n_chunks - c0);
             // conv1 (mel 1x128x100 -> 480x64x50), conv2 (480x64x50 -> 480x32x25), conv3 (-> 480x16x13), then gather
             // the conv3 rows into the 7680-d frame features of `sc.xin` (same layout as the CPU path).
-            be.qwen3a_mel_im2col(fc.mel.addr(), fc.col.addr(), n_frames, c0, ng, CONV1_KPAD).context("qwen3a fused: mel im2col")?;
+            be.qwen3a_mel_im2col(mel_addr, fc.col.addr(), n_frames, c0, ng, CONV1_KPAD).context("qwen3a fused: mel im2col")?;
             let r1 = ng * 3200;
             be.gemm_dense(&fc.conv1_w, r1, fc.col.addr(), CONV1_KPAD, fc.c1.addr(), CONV_CH, 0).context("qwen3a fused: conv1")?;
             be.qwen3a_gelu_bias(fc.c1.addr(), at(fc.conv1_b_off), r1, CONV_CH).context("qwen3a fused: conv1 gelu")?;
@@ -522,6 +551,15 @@ impl Qwen3a {
         be.gemm_dense(&fc.mlp2_w, n_out, sc.up.addr(), mlp_h, dst_addr, dim, 0).context("qwen3a fused: mlp2")?;
         be.bias_add(dst_addr, at(fc.mlp2_b_off), n_out, dim).context("qwen3a fused: mlp2 bias")?;
         Ok(())
+    }
+
+    /// Upload one host mel window into `fc.mel` and run the fused encode into `dst_addr`.
+    #[allow(clippy::too_many_arguments)]
+    fn forward_gpu_fused_into(&self, gpu: &Qwen3aGpu, fc: &FusedCtx, mel: &[f32], n_frames: usize, n_out: usize, dst_addr: u64) -> Result<()> {
+        ensure!(n_frames <= MAX_MEL_FRAMES && mel.len() >= 128 * n_frames, "qwen3a fused: mel window too large ({n_frames} frames)");
+        ensure!(n_out <= MAX_GPU_TOKENS, "qwen3a: {n_out} tokens exceed GPU scratch ({MAX_GPU_TOKENS})");
+        Self::gpu_upload(gpu.be.as_ref(), &mel[..128 * n_frames], &fc.mel)?;
+        self.forward_gpu_fused_mel(gpu, fc, fc.mel.addr(), n_frames, n_out, dst_addr)
     }
 
     /// Fused GPU encode returning the embeddings on the host (downloads from `fc.out`).
@@ -686,6 +724,49 @@ impl Qwen3a {
     /// Embedding dimension of the encoder output (row width of the returned embeddings).
     pub fn output_dim(&self) -> usize {
         self.mlp2_w.rows
+    }
+
+    /// Whether the whole audio front end (Whisper log-mel + fused encoder) runs on the GPU (`encode_pcm_dev`).
+    pub fn gpu_mel_ok(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|g| g.fused.is_some() && g.mel_tables.is_some())
+    }
+
+    /// GPU audio front end: Whisper log-mel from host PCM (`pcm`) followed by every 800-frame window of the fused
+    /// encoder, writing all `qwen3a_audio_tokens(pcm.len())` embeddings straight into `dst` at byte offset `dst_off`.
+    /// The stream is synchronized before returning so another backend can read `dst`.
+    pub fn encode_pcm_dev(&self, pcm: &[f32], dst: &Buf, dst_off: usize) -> Result<usize> {
+        let gpu = self.gpu.as_ref().context("qwen3a: no GPU encoder")?;
+        let fc = gpu.fused.as_ref().context("qwen3a: fused GPU encoder unavailable")?;
+        let tables = gpu.mel_tables.as_ref().context("qwen3a: GPU mel unavailable")?;
+        ensure!(!pcm.is_empty(), "qwen3a: empty PCM");
+        let be = gpu.be.as_ref();
+        let n_eff = (pcm.len() / 160).max(1);
+        let dim = self.mlp2_w.rows;
+        let total = super::mel::qwen3a_audio_tokens(pcm.len());
+        ensure!(dst_off + total * dim * 4 <= dst.len(), "qwen3a: destination buffer too small ({total} rows)");
+        let pcm_buf = be.alloc(pcm.len() * 4).context("qwen3a: pcm buffer")?;
+        Self::gpu_upload(be, pcm, &pcm_buf)?;
+        let pow = be.alloc(n_eff * 201 * 4).context("qwen3a: mel power buffer")?;
+        let mel = be.alloc(128 * n_eff * 4).context("qwen3a: mel buffer")?;
+        be.asr_mel_forward(pcm_buf.addr(), pcm.len(), tables.cos.addr(), tables.sin.addr(), tables.hann.addr(), tables.bank.addr(), pow.addr(), mel.addr(), n_eff)
+            .context("qwen3a: GPU mel")?;
+        let mut off = 0usize;
+        let mut done = 0usize;
+        while off < n_eff {
+            let frames = MAX_MEL_FRAMES.min(n_eff - off);
+            let n_chunks = frames.div_ceil(100);
+            let n_out = qwen3a_tokens_for_frames(frames).min(n_chunks * 13);
+            // Window `w` starts at frame `off` in the window-major mel buffer: previous windows are all full 800
+            // frames, so its byte offset is `128 * off * 4`.
+            let mel_addr = mel.addr() + (128 * off * 4) as u64;
+            let out_addr = dst.addr() + dst_off as u64 + (done * dim * 4) as u64;
+            self.forward_gpu_fused_mel(gpu, fc, mel_addr, frames, n_out, out_addr)?;
+            done += n_out;
+            off += frames;
+        }
+        ensure!(done == total, "qwen3a: encoded {done} tokens, expected {total}");
+        be.sync()?;
+        Ok(done)
     }
 
     /// Encode one mel window and write its `n_out` output embeddings straight into device buffer `dst` at byte

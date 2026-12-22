@@ -10081,6 +10081,99 @@ extern "C" __global__ void tts_row_by_code(const float* table, int rows, const i
     dst[i] = (c >= 0 && c < rows) ? table[(size_t)c * cols + i] : 0.0f;
 }
 
+// ---- ASR audio front end: Whisper log-mel on the device ----
+
+// Hann-windowed 400-sample frames -> power spectrum [n_eff][201] (direct DFT with precomputed tables, same order
+// as the CPU reference). Grid = n_eff blocks, block = 256 (thread = frequency bin).
+extern "C" __global__ void asr_mel_dft(const float* pcm, int n, const float* cos_tab, const float* sin_tab,
+                                       const float* hann, float* pow_out, int n_eff) {
+    int t = blockIdx.x, k = threadIdx.x;
+    if (t >= n_eff || k >= 201) return;
+    float re = 0.0f, im = 0.0f;
+    for (int j = 0; j < 400; j++) {
+        int p = t * 160 + j;
+        int idx = p - 200;
+        float v;
+        if (idx >= 0 && idx < n) v = pcm[idx];
+        else if (idx < 0) { int s = -idx; v = s < n ? pcm[s] : 0.0f; }
+        else { int s = 2 * n + 198 - p; v = (s >= 0 && s < n) ? pcm[s] : 0.0f; }
+        float fv = hann[j] * v;
+        int ci = (j * k) % 400;
+        re += fv * cos_tab[ci];
+        im -= fv * sin_tab[ci];
+    }
+    pow_out[(size_t)t * 201 + k] = re * re + im * im;
+}
+
+// Mel filterbank (f64 accumulation like the CPU reference), log10, and the window-major layout
+// `[128][frames_w]` per 800-frame window starting at `128 * window_start`. Grid = n_eff blocks, block = 128.
+extern "C" __global__ void asr_mel_bank(const float* pow_in, const float* bank, float* mel, int n_eff) {
+    int t = blockIdx.x, m = threadIdx.x;
+    if (t >= n_eff || m >= 128) return;
+    double sum = 0.0;
+    const float* pr = pow_in + (size_t)t * 201;
+    const float* br = bank + (size_t)m * 201;
+    for (int k = 0; k < 201; k++) sum += (double)pr[k] * (double)br[k];
+    if (sum < 1e-10) sum = 1e-10;
+    float lv = (float)log10(sum);
+    int off = (t / 800) * 800;
+    int frames = n_eff - off;
+    if (frames > 800) frames = 800;
+    int local = t - off;
+    mel[(size_t)128 * off + (size_t)m * frames + local] = lv;
+}
+
+// Whisper log-mel scaling over the whole buffer: v = (max(v, mmax - 8) + 4) / 4. One block.
+extern "C" __global__ void asr_mel_norm(float* mel, int n) {
+    __shared__ float red[32];
+    int tid = threadIdx.x, nt = blockDim.x, lane = tid & 31, warp = tid >> 5, nw = nt >> 5;
+    float mx = -INFINITY;
+    for (int i = tid; i < n; i += nt) mx = fmaxf(mx, mel[i]);
+    for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, o));
+    if (lane == 0) red[warp] = mx;
+    __syncthreads();
+    if (warp == 0) {
+        float v = lane < nw ? red[lane] : -INFINITY;
+        for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffff, v, o));
+        if (lane == 0) red[0] = v;
+    }
+    __syncthreads();
+    float floor_v = red[0] - 8.0f;
+    for (int i = tid; i < n; i += nt) {
+        float v = mel[i];
+        mel[i] = (fmaxf(v, floor_v) + 4.0f) / 4.0f;
+    }
+}
+
+// Assemble the Qwen3-TTS talker prompt on the device: plan row `[text_slot, audio_kind, audio_arg, 0]` selects a
+// compact row (slot 0 = tts_pad/marker) and an audio component (0 = tts_pad, 1 = codec0 row `arg`, 2 = sum of the
+// 16 codec rows of voice frame `arg`, 3 = speaker embedding, 4 = none). The text component and the audio component are
+// accumulated separately so the float rounding matches the CPU prompt builder. Grid = rows, block = 256.
+extern "C" __global__ void tts_prompt_embed(const float* compact, const int* plan, int rows, int cols,
+                                            const int* voice_codes, const unsigned long long* tables,
+                                            int codec0_rows, int codec_rest_rows, const float* speaker, float* dst) {
+    int r = blockIdx.x;
+    if (r >= rows) return;
+    const int* pl = plan + (size_t)r * 4;
+    int tslot = pl[0], kind = pl[1], arg = pl[2];
+    for (int c = threadIdx.x; c < cols; c += blockDim.x) {
+        float tv = compact[(size_t)tslot * cols + c];
+        float av = 0.0f;
+        if (kind == 0) av = compact[c];
+        else if (kind == 1) {
+            if (arg >= 0 && arg < codec0_rows) av = ((const float*)(size_t)tables[0])[(size_t)arg * cols + c];
+        } else if (kind == 2) {
+            const int* codes = voice_codes + (size_t)arg * 16;
+            for (int q = 0; q < 16; q++) {
+                int code = codes[q];
+                int rr = q == 0 ? codec0_rows : codec_rest_rows;
+                if (code >= 0 && code < rr) av += ((const float*)(size_t)tables[q])[(size_t)code * cols + c];
+            }
+        } else if (kind == 3) av = speaker[c];
+        dst[(size_t)r * cols + c] = tv + av;
+    }
+}
+
 // In-place row-wise bias add: y[r][c] += bias[c] over rows x n (audio asset projections and encoder output MLP).
 extern "C" __global__ void bias_add(float* y, const float* bias, int rows, int n) {
     long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
