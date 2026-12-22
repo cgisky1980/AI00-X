@@ -320,6 +320,7 @@ mod tests {
 
     fn spark_meta(layers: u32, full_layers: u32, kv_heads: u32) -> LlmMeta {
         LlmMeta {
+            architecture: "spark".to_string(),
             n_layers: layers,
             n_kv_heads: kv_heads,
             head_dim: 256,

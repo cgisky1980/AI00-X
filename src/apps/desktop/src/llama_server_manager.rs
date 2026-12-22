@@ -594,6 +594,100 @@ fn find_server_exe() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+/// 自研 Rust 引擎（`ai00-engine`）原生加载的 GGUF 架构（`general.architecture`）。
+/// 其余架构回退 llama-server；ASR/TTS 仍走 llama.cpp FFI，与引擎进程无关。
+const ENGINE_ARCHS: &[&str] = &["qwen35", "qwen35moe", "qwen4exp"];
+
+/// 定位自研引擎可执行文件：`AI00_ENGINE_EXE` 覆盖 > exe 同目录 / `runtime/engine/` >
+/// 开发目录（`<client>/src/engines/ai00-engine/target/release`）。
+fn find_engine_exe() -> Option<PathBuf> {
+    let exe_name = if cfg!(target_os = "windows") {
+        "ai00-engine.exe"
+    } else {
+        "ai00-engine"
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(explicit) = std::env::var("AI00_ENGINE_EXE") {
+        let explicit = explicit.trim();
+        if !explicit.is_empty() {
+            candidates.push(PathBuf::from(explicit));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(exe_name));
+            candidates.push(dir.join("runtime").join("engine").join(exe_name));
+            if let Some(client_dir) = dir.parent().and_then(|p| p.parent()) {
+                candidates.push(
+                    client_dir
+                        .join("src")
+                        .join("engines")
+                        .join("ai00-engine")
+                        .join("target")
+                        .join("release")
+                        .join(exe_name),
+                );
+            }
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// 自研引擎启动参数（是否 MoE 决定是否启用 `--arena` 等）。
+struct EngineLaunch {
+    exe: PathBuf,
+    moe: bool,
+}
+
+/// 该 GGUF 是否交给自研引擎：引擎可执行文件存在且架构受支持。
+fn engine_for(gguf_path: &Path) -> Option<EngineLaunch> {
+    let exe = find_engine_exe()?;
+    let meta = crate::gguf_meta::read_llm_meta(gguf_path).ok()?;
+    let arch = meta.architecture.to_ascii_lowercase();
+    if !ENGINE_ARCHS.contains(&arch.as_str()) {
+        return None;
+    }
+    let moe = arch == "qwen4exp" || arch.ends_with("moe");
+    Some(EngineLaunch { exe, moe })
+}
+
+/// Windows WDDM 下为 MoE 引擎计算专家池显存预算（MB）。
+///
+/// WDDM 的 `cuMemGetInfo` 不计其他进程占用（桌面/浏览器/其他推理槽位），引擎自带的
+/// `--vram-margin` 预算会按虚高空闲把 10240 个专家全塞进 GPU，物理显存打满后
+/// WDDM 分页（实测 decode 从 80 tok/s 掉到 1~6 tok/s）。这里改用客户端 VRAM 监控
+/// 的真实空闲值显式给 `STRATA_EXPERT_MB`：真实空闲 − 桌面/其他应用余量 − 引擎固定开销。
+fn windows_moe_expert_budget_mb(
+    file_bytes: u64,
+    mmproj_bytes: u64,
+    kv_estimate: u64,
+) -> Option<u64> {
+    let mem = crate::vram_monitor::query_vram(None)?;
+    let total_mb = mem.total_bytes / (1024 * 1024);
+    let free_mb = mem.free_bytes / (1024 * 1024);
+    let headroom_mb = (total_mb / 16).clamp(1024, 2048);
+    let fixed_mb = (file_bytes / (1024 * 1024)) / 8
+        + mmproj_bytes / (1024 * 1024)
+        + kv_estimate / (1024 * 1024)
+        + 2200;
+    let expert_mb = free_mb.saturating_sub(headroom_mb.saturating_add(fixed_mb));
+    log::info!(
+        "[LlamaServer] MoE expert budget: free={}MB total={}MB headroom={}MB fixed≈{}MB -> experts={}MB",
+        free_mb,
+        total_mb,
+        headroom_mb,
+        fixed_mb,
+        expert_mb
+    );
+    Some(expert_mb)
+}
+
+/// 在独立 OS 线程执行阻塞逻辑（该线程无 tokio 运行时上下文），避免在 tokio
+/// 线程内 `Runtime::block_on` 触发 "Cannot start a runtime from within a runtime"。
+fn run_in_plain_thread<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
+    std::thread::scope(|scope| scope.spawn(f).join().ok())
+}
+
 /// 探测空闲端口。
 fn pick_free_port() -> Result<u16, String> {
     std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -601,16 +695,17 @@ fn pick_free_port() -> Result<u16, String> {
         .map_err(|e| format!("failed to pick free port: {e}"))
 }
 
-/// /health 就绪轮询。
-async fn wait_ready(port: u16) -> Result<(), String> {
+/// /health 就绪轮询。`timeout_secs`：llama-server 用 [`READY_TIMEOUT_SECS`]，
+/// 自研引擎冷启动（首次 NVRTC 编译 + 慢盘读大模型）给更宽余量。
+async fn wait_ready(port: u16, timeout_secs: u64) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}/health");
     let client = ai00_x_core::util::local_http_client();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(READY_TIMEOUT_SECS);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(
-                "llama-server not ready after {}s (model load may have failed)",
-                READY_TIMEOUT_SECS
+                "model server not ready after {}s (model load may have failed)",
+                timeout_secs
             ));
         }
         if let Ok(resp) = client.get(&url).send().await {
@@ -677,7 +772,14 @@ pub async fn ensure_llama_server(gguf_path: &str) -> Result<String, String> {
             // 加载失败驱逐重试（llama.cpp server PR #25326 模式）：至多重试一次。
             let cfg_enabled = crate::vram_manager::config_enabled();
             let engine_id = manager_for_path(gguf_path).engine_id;
-            if cfg_enabled && crate::vram_manager::evict_lru(Some(engine_id)).is_some() {
+            // evict 内部要建独立 runtime 跑阻塞停止逻辑，必须在无 tokio 上下文的
+            // 独立 OS 线程里执行（在 runtime 线程/spawn_blocking 里 block_on 会 panic）。
+            let evicted = if cfg_enabled {
+                run_in_plain_thread(|| crate::vram_manager::evict_lru(Some(engine_id))).flatten()
+            } else {
+                None
+            };
+            if evicted.is_some() {
                 log::info!(
                     "[LlamaServer] load failed ({first_err}); evicted LRU engine, retrying once"
                 );
@@ -714,13 +816,21 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
         }
     }
 
-    // 模型不同或未运行 → （重）启动
+    // 模型不同或未运行 → （重）启动。
+    // 对话/视觉两个槽位共用一把加载锁：两边同时加载会各自按「当前空闲显存」做预算，
+    // 并发占满后 WDDM 分页（实测 Qwen4 与 Spark 同时加载互相挤爆，decode 掉到 1 tok/s）。
+    static LOAD_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _load_guard = LOAD_LOCK.lock().await;
     if !Path::new(gguf_path).exists() {
         return Err(format!("GGUF file not found: {gguf_path}"));
     }
-    let exe = find_server_exe().ok_or_else(|| {
-        "llama-server not found (runtime/llama incomplete; reinstall runtimes)".to_string()
-    })?;
+    let engine = engine_for(Path::new(gguf_path));
+    let exe = match &engine {
+        Some(launch) => launch.exe.clone(),
+        None => find_server_exe().ok_or_else(|| {
+            "llama-server not found (runtime/llama incomplete; reinstall runtimes)".to_string()
+        })?,
+    };
     stop_internal(m).await;
 
     // VRAM 预算检查：-ngl 99 全量 offload，文件大小 ≈ 显存占用；
@@ -762,7 +872,44 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
         .map(|r| r.kv_bytes)
         .unwrap_or(1024 * 1024 * 1024);
     let estimate = file_bytes + mmproj_bytes + file_bytes / 7 + kv_estimate;
-    let budget = if cpu_experts {
+    if let Some(launch) = &engine {
+        // MoE 大模型（Qwen4-35B-A3B 等）与另一 GGUF 槽位在 22GB 卡上放不下：
+        // Windows WDDM 下引擎的 CUDA 空闲显存不含其他进程占用，共驻会打满物理显存；
+        // 加载 MoE 引擎时直接停掉另一 GGUF 槽位（对话/视觉互斥，后续请求按需懒启动）。
+        if launch.moe {
+            let other = if std::ptr::eq(m, manager()) {
+                vision_manager()
+            } else {
+                manager()
+            };
+            let other_running = other.child.lock().await.is_some();
+            if other_running {
+                log::info!(
+                    "[LlamaServer] MoE engine load: stopping other GGUF slot ({})",
+                    other.engine_id
+                );
+                stop_internal(other).await;
+            }
+        }
+        // 自研引擎按自身预算放置权重/专家（MoE 溢出专家跑 CPU），不走 -ngl；
+        // 再按预计 GPU 占用做一次 best-effort 容量腾退（驱逐低优先级常驻引擎）。
+        let need = if launch.moe {
+            let total = crate::vram_monitor::query_vram(None)
+                .map(|mem| mem.total_bytes)
+                .unwrap_or(file_bytes);
+            (file_bytes * 4 / 5)
+                .min(total * 85 / 100)
+                .saturating_add(mmproj_bytes)
+                .saturating_add(kv_estimate)
+        } else {
+            estimate
+        };
+        let _ =
+            tokio::task::spawn_blocking(move || crate::vram_manager::ensure_capacity(need, None))
+                .await;
+    }
+    // 自研引擎自行管理显存（含 MoE 专家分层到 CPU），不走 llama-server 的 -ngl 预算。
+    let budget = if cpu_experts || engine.is_some() {
         Ok(())
     } else {
         tokio::task::spawn_blocking(move || crate::vram_manager::ensure_capacity(estimate, None))
@@ -788,70 +935,114 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
 
     let port = pick_free_port()?;
     let mut cmd = process_manager::create_tokio_command(exe.to_string_lossy().as_ref());
-    cmd.arg("-m")
-        .arg(gguf_path)
-        .arg("--host")
-        .arg("127.0.0.1")
-        .arg("--port")
-        .arg(port.to_string())
-        // GPU 卸载层数：全量 99；显存不足时为计算出的部分卸载层数，
-        // 仍放不下时 llama-server 自行报错退出（错误透出）
-        .arg("-ngl")
-        .arg(ngl.to_string())
-        .arg("-c")
-        .arg(context_window.to_string())
-        .arg("--kv-unified")
-        // 宿主机内存 prompt cache 关闭（-cram 默认 8GiB）+ 空闲槽不落缓存：省内存；
-        // 活跃对话的显存 KV / prompt 复用不受影响。
-        .arg("-cram")
-        .arg("0")
-        .arg("--no-cache-idle-slots")
-        .arg("-ctk")
-        .arg("q8_0")
-        .arg("-ctv")
-        .arg("q8_0")
-        // 看门狗需要 /metrics（MTP 接受率崩塌检测）
-        .arg("--metrics")
-        // 完整 Jinja chat template 渲染：MiniCPM5 等 Think 模型模板复杂，
-        // legacy 简化转换会静默丢 reasoning 标签处理；简单模板无副作用。
-        // think 内容由 llama-server 提取到 reasoning_content（stream_processor 已支持）
-        .arg("--jinja");
-    if let Some(mmproj_path) = &mmproj {
-        // 多模态视觉模型（DeskForge / Qwen3-VL 等）：
-        // 投影权重上 GPU（--mmproj-offload，否则 CPU 视觉编码 ~22s/次）；
-        // 图像 token 档位 64~2048 为 2080 Ti 实测甜点（~0.3~1.4s/次）；
-        // -np 1 单槽位。不在这里全局关思考：同一模型兼作助手对话时可开思考，
-        // grounding 请求由 CUA-RSI 按请求传 chat_template_kwargs.enable_thinking=false。
-        cmd.arg("--mmproj")
-            .arg(mmproj_path)
-            .arg("--mmproj-offload")
-            .arg("--image-min-tokens")
-            .arg("64")
-            .arg("--image-max-tokens")
-            .arg("2048")
-            .arg("-np")
-            .arg("1");
-    }
-    if cpu_experts {
-        cmd.arg("--cpu-moe");
-    }
-    // MTP 投机解码：Qwen3.8 等 nextn 层模型内嵌 draft 权重。
-    // n_max=8 + KV q8_0 为 2080 Ti 22GB 实测甜点（23.3 tok/s @ IQ4_XS）；
-    // 默认 n_max=3 仅 8.4，n_max=12 接受率崩塌（2.3）。
-    // 仅对含 nextn 层的模型启用：b10837 起非 MTP 模型带 draft-mtp
-    // 会加载失败退出（Spark-X2.5 等）；视觉模型按 grounding 实测参数不挂 MTP。
-    if mmproj.is_none() && model_has_mtp_layers(Path::new(gguf_path)) {
-        cmd.arg("--spec-type")
-            .arg("draft-mtp")
-            .arg("--spec-draft-n-max")
-            .arg("8");
-    }
+    let engine_timeout_secs = if let Some(launch) = &engine {
+        // 自研引擎（`ai00-engine serve`）：OpenAI 兼容端点与 /health 与 llama-server 同构；
+        // 多模态投影权重走 --mmproj，图像 token 档位同 llama-server 配置。
+        // 显存由引擎内部预算（权重常驻 + MoE 溢出专家跑 CPU），无需 -ngl / MTP。
+        cmd.arg("serve")
+            .arg("--gpu")
+            .arg("--model")
+            .arg(gguf_path)
+            .arg("--addr")
+            .arg(format!("127.0.0.1:{port}"))
+            .arg("--ctx")
+            .arg(context_window.to_string())
+            .arg("--parallel")
+            .arg("1")
+            .arg("--no-webui")
+            .arg("--kv")
+            .arg("q8");
+        if launch.moe {
+            // MoE：主分片整体读入匿名内存（避免外部慢盘逐 token 随机读），
+            // PLE 表由引擎后台预热进页缓存（`STRATA_PRELOAD_PLE=1`）。
+            cmd.arg("--arena");
+        }
+        cmd.env("STRATA_PRELOAD_PLE", "1");
+        #[cfg(target_os = "windows")]
+        if launch.moe {
+            // WDDM：用真实空闲显存显式限专家池大小，避免物理显存打满后分页抖动。
+            // 不传 `--vram-margin`：其 floor 检查按引擎自己看到的（偏高的）空闲显存判断，
+            // 其他桌面应用占用多时会把正常请求误判 OOM。
+            if let Some(expert_mb) =
+                windows_moe_expert_budget_mb(file_bytes, mmproj_bytes, kv_estimate)
+            {
+                cmd.env("STRATA_EXPERT_MB", expert_mb.to_string());
+            }
+        }
+        if let Some(mmproj_path) = &mmproj {
+            cmd.arg("--mmproj")
+                .arg(mmproj_path)
+                .env("STRATA_IMAGE_MIN_TOKENS", "64")
+                .env("STRATA_IMAGE_MAX_TOKENS", "2048");
+        }
+        600
+    } else {
+        cmd.arg("-m")
+            .arg(gguf_path)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            // GPU 卸载层数：全量 99；显存不足时为计算出的部分卸载层数，
+            // 仍放不下时 llama-server 自行报错退出（错误透出）
+            .arg("-ngl")
+            .arg(ngl.to_string())
+            .arg("-c")
+            .arg(context_window.to_string())
+            .arg("--kv-unified")
+            // 宿主机内存 prompt cache 关闭（-cram 默认 8GiB）+ 空闲槽不落缓存：省内存；
+            // 活跃对话的显存 KV / prompt 复用不受影响。
+            .arg("-cram")
+            .arg("0")
+            .arg("--no-cache-idle-slots")
+            .arg("-ctk")
+            .arg("q8_0")
+            .arg("-ctv")
+            .arg("q8_0")
+            // 看门狗需要 /metrics（MTP 接受率崩塌检测）
+            .arg("--metrics")
+            // 完整 Jinja chat template 渲染：MiniCPM5 等 Think 模型模板复杂，
+            // legacy 简化转换会静默丢 reasoning 标签处理；简单模板无副作用。
+            // think 内容由 llama-server 提取到 reasoning_content（stream_processor 已支持）
+            .arg("--jinja");
+        if let Some(mmproj_path) = &mmproj {
+            // 多模态视觉模型（DeskForge / Qwen3-VL 等）：
+            // 投影权重上 GPU（--mmproj-offload，否则 CPU 视觉编码 ~22s/次）；
+            // 图像 token 档位 64~2048 为 2080 Ti 实测甜点（~0.3~1.4s/次）；
+            // -np 1 单槽位。不在这里全局关思考：同一模型兼作助手对话时可开思考，
+            // grounding 请求由 CUA-RSI 按请求传 chat_template_kwargs.enable_thinking=false。
+            cmd.arg("--mmproj")
+                .arg(mmproj_path)
+                .arg("--mmproj-offload")
+                .arg("--image-min-tokens")
+                .arg("64")
+                .arg("--image-max-tokens")
+                .arg("2048")
+                .arg("-np")
+                .arg("1");
+        }
+        if cpu_experts {
+            cmd.arg("--cpu-moe");
+        }
+        // MTP 投机解码：Qwen3.8 等 nextn 层模型内嵌 draft 权重。
+        // n_max=8 + KV q8_0 为 2080 Ti 22GB 实测甜点（23.3 tok/s @ IQ4_XS）；
+        // 默认 n_max=3 仅 8.4，n_max=12 接受率崩塌（2.3）。
+        // 仅对含 nextn 层的模型启用：b10837 起非 MTP 模型带 draft-mtp
+        // 会加载失败退出（Spark-X2.5 等）；视觉模型按 grounding 实测参数不挂 MTP。
+        if mmproj.is_none() && model_has_mtp_layers(Path::new(gguf_path)) {
+            cmd.arg("--spec-type")
+                .arg("draft-mtp")
+                .arg("--spec-draft-n-max")
+                .arg("8");
+        }
+        READY_TIMEOUT_SECS
+    };
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     cmd.kill_on_drop(true);
     let mut child = cmd
         .spawn()
-        .map_err(|e| format!("failed to spawn llama-server: {e}"))?;
+        .map_err(|e| format!("failed to spawn model server: {e}"))?;
     bind_to_kill_on_close_job(&child);
 
     // stderr 日志泵（llama-server 日志走 stderr；加载失败原因在此）
@@ -915,7 +1106,7 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
         }
     }
 
-    wait_ready(port).await?;
+    wait_ready(port, engine_timeout_secs).await?;
 
     *m.child.lock().await = Some(child);
     if let Ok(mut mp) = m.model_path.lock() {
@@ -925,8 +1116,13 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
     m.last_used_ms.store(now_ms(), Ordering::SeqCst);
     crate::vram_manager::notify_state(m.engine_id, m.display_name, true, "loaded");
     log::info!(
-        "[LlamaServer] ready: engine={} model={} mmproj={:?} port={} ctx={}",
+        "[LlamaServer] ready: engine={} backend={} model={} mmproj={:?} port={} ctx={}",
         m.engine_id,
+        if engine.is_some() {
+            "ai00-engine"
+        } else {
+            "llama-server"
+        },
         gguf_path,
         mmproj.as_deref(),
         port,
@@ -990,12 +1186,18 @@ impl crate::vram_manager::ManagedEngine for LlamaGgufGoverned {
     }
     fn evict(&self) -> Result<(), String> {
         // 同步等待确认：临时 current_thread runtime 执行 stop_internal。
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("evict runtime: {e}"))?;
-        rt.block_on(stop_internal(self.manager));
-        Ok(())
+        // 必须放到独立 OS 线程：调用方可能处于 tokio 运行时（含 spawn_blocking），
+        // 直接在当前线程 block_on 会 panic。
+        let mgr = self.manager;
+        run_in_plain_thread(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| format!("evict runtime: {e}"))?;
+            rt.block_on(stop_internal(mgr));
+            Ok::<(), String>(())
+        })
+        .unwrap_or_else(|| Err("evict thread panicked".to_string()))
     }
 }
 

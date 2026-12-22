@@ -10,6 +10,8 @@ use std::path::Path;
 
 /// 部分卸载 / 上下文估算所需的模型元数据。
 pub struct LlmMeta {
+    /// `general.architecture`（如 qwen35 / qwen4exp）。
+    pub architecture: String,
     /// transformer 层数（`<arch>.block_count`）
     pub n_layers: u32,
     /// KV 头数（`<arch>.attention.head_count_kv`，MHA 模型取数组首元素）
@@ -98,6 +100,7 @@ impl MetaScraper {
         let fit =
             |v: u64, what: &str| u32::try_from(v).map_err(|_| format!("gguf: {what} overflow"));
         Ok(LlmMeta {
+            architecture: arch,
             n_layers: fit(n_layers, "block_count")?,
             n_kv_heads: fit(n_kv_heads, "head_count_kv")?,
             head_dim: fit(head_dim, "head_dim")?,
