@@ -5,8 +5,8 @@
  *
  * 两个后端（CUA_RSI_VISUAL_BACKEND，默认 jev）：
  *   jev  SigLIP2 + 视觉样例记忆 + OCR + 几何融合头（client/scripts/jev/vision_probe/visual_jev_runtime.py）
- *   vl   Qwen3.5-2B/0.8B Q8 GGUF（llama.cpp llama-server OpenAI 兼容端点，直接输出 0-1000 边界框；
- *        client/scripts/jev/vision_probe/visual_vl_runtime.py）
+ *   vl   Qwen3.5-2B/0.8B 或 Qwen3-VL-4B 等 llama.cpp GGUF（llama-server OpenAI 兼容端点，直接输出
+ *        0-1000 边界框；client/scripts/jev/vision_probe/visual_vl_runtime.py）
  *
  * 入口命令解析优先级：
  *   1. CUA_RSI_VISUAL_CMD（完整命令字符串，支持引号；例如 "uv run ... python visual_jev_runtime.py --serve"）

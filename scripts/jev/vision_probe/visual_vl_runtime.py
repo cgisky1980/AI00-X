@@ -1,8 +1,10 @@
-"""Qwen3.5 VL 视觉定位运行时（CUA sidecar）：ground / remember / status。
+"""Qwen3.5 / Qwen3-VL 视觉定位运行时（CUA sidecar）：ground / remember / status。
 
 与 visual_jev_runtime.py 使用相同的 JSON-lines 协议（stdin 一行 JSON，stdout 一行 JSON），
-后端为 llama.cpp 的 OpenAI 兼容 llama-server（/v1/chat/completions），模型为
-Qwen3.5-2B/0.8B Q8 GGUF + F16 mmproj（默认 thinking 关闭、图片 0-1000 归一化 bbox 输出）。
+后端为 llama.cpp 的 OpenAI 兼容 llama-server（/v1/chat/completions），已验证模型：
+  Qwen3.5-2B / 0.8B Q8 GGUF + F16 mmproj（需 enable_thinking=false）
+  Qwen3-VL-4B-Instruct Q4_K_M + Q8 mmproj（本地 E:\\models\\flux3-klein\\text_encoders）
+模型输出 0-1000 归一化 bbox（或点），运行时折算像素坐标；带 candidates 时吸附到覆盖预测中心的候选。
 
 行为：
   ground   直接把整张截图发给 VL 模型，要求输出目标控件边界框 [x1,y1,x2,y2]（0-1000 整数），
@@ -240,7 +242,7 @@ class VisualVlRuntime:
     def status(self, req=None):
         healthy = self.health()
         return {
-            "ok": True, "action": "status", "backend": "qwen35-vl",
+            "ok": True, "action": "status", "backend": "vl",
             "model": {"backend": "llama.cpp llama-server", "url": self.url, "model": self.model,
                       "mmproj": self.mmproj, "managed": self._proc is not None},
             "server_healthy": healthy, "device": "llama-server",
@@ -304,7 +306,7 @@ class VisualVlRuntime:
         threshold = float(req.get("threshold", self.default_threshold))
         confidence = self.confidence
         return {
-            "ok": True, "action": "ground", "backend": "qwen35-vl",
+            "ok": True, "action": "ground", "backend": "vl",
             "target_text": target_text or instruction, "target_key": target_key,
             "selected": selected, "bbox": [round(float(v), 5) for v in bbox],
             "center_px": center_px,
@@ -328,7 +330,7 @@ class VisualVlRuntime:
         if not target_text:
             raise ValueError("remember 需要 target_text 或 instruction")
         return {
-            "ok": True, "action": "remember", "backend": "qwen35-vl",
+            "ok": True, "action": "remember", "backend": "vl",
             "stored": False, "key": target_key, "display": target_text,
             "deduplicated": False, "exemplars_for_name": 0,
             "memory_exemplars": 0, "memory_names": 0, "memory_path": "",
