@@ -515,6 +515,8 @@ impl TtsServer {
         let mut pred_smp = self.predictor.audio_sampler(ps, 0, 2048, -1)?;
 
         let dev_mode = self.dev.is_some();
+        // The predictor's 2-row prefill runs as one batched forward unless disabled for A/B checks.
+        let batch_pred = std::env::var_os("STRATA_TTS_NO_PREFILL_BATCH").is_none_or(|v| v == "0");
         self.talker.reset()?;
         let t_pre = std::time::Instant::now();
         let (mut next_code, mut hidden) = self.talker.prefill_embeds_next(&prompt, &ids, &mut talk_smp, !dev_mode)?;
@@ -579,11 +581,20 @@ impl TtsServer {
                 dev.be_t.add(dev.feedback.addr(), dev.tmp.addr(), 2048)?;
                 dev.be_t.sync()?; // `pred_in` is read on the predictor's stream
                 self.predictor.reset()?;
-                pred_smp.set_window(0, 2048, -1);
                 if self.predictor.head_sliced() {
                     self.predictor.set_head_slice(0)?;
                 }
-                code_q = self.predictor.prefill_embeds_dev_next(&dev.pred_in, 0, &[0, 0], &mut pred_smp, false)?.0;
+                // Both prefill rows run in one decode forward (each weight read once) when the head is sliced: row 1's
+                // logits start at float offset 2048, so sample with window base 2048 for this one call.
+                code_q = if batch_pred && self.predictor.head_sliced() {
+                    pred_smp.set_window(2048, 2048, -1);
+                    let q0 = self.predictor.step_embed_dev2_next(&dev.pred_in, 0, &mut pred_smp, false)?.0;
+                    pred_smp.set_window(0, 2048, -1);
+                    q0
+                } else {
+                    pred_smp.set_window(0, 2048, -1);
+                    self.predictor.prefill_embeds_dev_next(&dev.pred_in, 0, &[0, 0], &mut pred_smp, false)?.0
+                };
             } else {
                 let m_hidden = hidden.clone();
                 let m_h_1024 = self.assets.project(&m_hidden);

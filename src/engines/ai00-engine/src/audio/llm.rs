@@ -382,6 +382,22 @@ impl TextLlm {
         }
     }
 
+    /// Two device embedding rows (`emb` at byte offset `off`, contiguous) in one decode forward, sampling the next
+    /// token from the second row's logits slice (caller sets the sampler window base to the slice length).
+    pub fn step_embed_dev2_next(&mut self, emb: &Buf, off: usize, sampler: &mut AudioSampler, want_hidden: bool) -> Result<(u32, Vec<f32>)> {
+        anyhow::ensure!(!want_hidden, "step_embed_dev2_next: hidden state of the second row is not exposed");
+        let (base, n, extra) = (sampler.base, sampler.n, sampler.extra);
+        match &mut self.mode {
+            Mode::Cpu(_) => anyhow::bail!("step_embed_dev2_next on CPU model"),
+            Mode::Gpu(g) => {
+                anyhow::ensure!(sampler.is_gpu(), "step_embed_dev2_next needs a GPU sampler");
+                g.step_embed_dev2_run(emb, off)?;
+                let tok = sampler.sample_gpu(g, base, n, extra)?;
+                Ok((tok, Vec::new()))
+            }
+        }
+    }
+
     /// One embedding-input step from a device embedding row (`emb` at byte offset `off`), then sample the next token.
     pub fn step_embed_dev_next(&mut self, emb: &Buf, off: usize, id: u32, sampler: &mut AudioSampler, want_hidden: bool) -> Result<(u32, Vec<f32>)> {
         let (base, n, extra) = (sampler.base, sampler.n, sampler.extra);

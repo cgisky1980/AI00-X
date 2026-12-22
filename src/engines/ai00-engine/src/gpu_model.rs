@@ -4207,6 +4207,36 @@ impl<'a> GpuModel<'a> {
         Ok(())
     }
 
+    /// Two device embedding rows in one decode forward (each weight read once) at positions `pos, pos+1`: the
+    /// predictor's 2-row prefill. Requires the sliced head; row 1's logits start at float offset `slice_len`.
+    pub fn step_embed_dev2_run(&mut self, emb: &Buf, off: usize) -> anyhow::Result<()> {
+        let c = &self.m.cfg;
+        anyhow::ensure!(c.mrope_sections.is_none() && c.hc_n.max(1) == 1 && self.ple_ring.is_none(), "step_embed_dev2: unsupported model");
+        anyhow::ensure!(self.has_head_slice(), "step_embed_dev2: head slice required");
+        anyhow::ensure!(self.rows.is_empty() && self.rope_offset == 0, "step_embed_dev2: batched rows");
+        let nt = 2usize;
+        if self.pos + nt > self.ctx { bail!("context full ({} tokens; raise --ctx)", self.ctx); }
+        self.kv_need(self.cur, self.pos + nt)?;
+        let ne = c.n_embd;
+        anyhow::ensure!(off + nt * ne * 4 <= emb.len(), "step_embed_dev2: embeddings out of range");
+        let seq = self.begin_seq();
+        for k in 0..nt {
+            self.gpu.dtod(emb, off + k * ne * 4, &self.x, k * ne * 4, ne * 4)?;
+        }
+        let steps: Vec<i32> = (0..nt).flat_map(|t| [self.kv_row(self.pos + t) as i32, seq as i32]).collect();
+        let rope: Vec<i32> = (0..nt).flat_map(|t| [(self.pos + t) as i32 + self.rope_offset, seq as i32]).collect();
+        self.gpu.put(&steps, &self.step_buf, 0)?;
+        self.gpu.put(&rope, &self.rope_buf, 0)?;
+        self.mrope = false;
+        let r = self.pass(nt);
+        if self.worker.is_some() { self.gpu.sync()?; }
+        r?;
+        let t = self.tail();
+        let _ = t.finish(nt, gq_min(self.pos, nt), None)?;
+        self.after_forward(nt)?;
+        Ok(())
+    }
+
     /// Whether audio embeddings can stay in device memory for this model: single-row stacks, no PLE / dense Hadamard
     /// rotation, and a backend with the device sampling kernels.
     pub fn dev_embeds_ok(&self) -> bool {
