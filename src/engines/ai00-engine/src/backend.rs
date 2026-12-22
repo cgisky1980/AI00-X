@@ -541,6 +541,20 @@ pub trait Backend: Send {
     fn qwen3a_attn(&self, _q: u64, _k: u64, _v: u64, _qb: u64, _kb: u64, _vb: u64, _out: u64, _nt: usize, _nh: usize, _hd: usize, _scale: f32) -> anyhow::Result<()> {
         anyhow::bail!("{}: qwen3a_attn not implemented", self.name())
     }
+    /// First qwen3a conv im2col: mel window `[128][n_frames]` -> `col[ng * 3200][kpad]` for chunks `chunk0..`.
+    fn qwen3a_mel_im2col(&self, _mel: u64, _col: u64, _n_frames: usize, _chunk0: usize, _ng: usize, _kpad: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: qwen3a_mel_im2col not implemented", self.name())
+    }
+    /// Channel-last 3x3 stride-2 im2col: `src[ng][h_in * t_in][ic]` -> `col[ng * h_out * t_out][kpad]`.
+    #[allow(clippy::too_many_arguments)]
+    fn qwen3a_conv_im2col(&self, _src: u64, _col: u64, _ng: usize, _h_in: usize, _t_in: usize, _ic: usize, _kpad: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: qwen3a_conv_im2col not implemented", self.name())
+    }
+    /// Gather qwen3a conv3 output `[ng][h3 * t3][oc]` into `feat[p][f + h3 * oc]` for chunks `chunk0..`.
+    #[allow(clippy::too_many_arguments)]
+    fn qwen3a_features(&self, _src: u64, _feat: u64, _chunk0: usize, _ng: usize, _n_out: usize, _h3: usize, _t3: usize, _oc: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: qwen3a_features not implemented", self.name())
+    }
     /// g = silu(min(g, lim)) * clamp(u, -lim, lim).
     /// NemoChonk recurrent layer, one token, after the conv: `mixed` (q, then r updates of k, then r of v), the raw
     /// `al` (h), `be` (r * h) and `gt` (h * dv) projections; updates the state `s` (h * dv rows of dk) and writes the

@@ -10002,3 +10002,66 @@ extern "C" __global__ void qwen3a_attn(const float* q, const float* k, const flo
     orow[lane] = o0;
     orow[lane + 32] = o1;
 }
+
+// 3x3 stride-2 pad-1 im2col of the first qwen3a conv: mel window [128][n_frames] (one input channel, 100 frames a
+// chunk) -> col [ng * 64 * 50][kpad] with columns >= 9 zero.
+extern "C" __global__ void qwen3a_mel_im2col(const float* mel, float* col, int n_frames, int chunk0, int ng, int kpad) {
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    long long total = (long long)ng * 3200 * kpad;
+    if (idx >= total) return;
+    int k = (int)(idx % kpad);
+    long long row = idx / kpad;
+    int lc = (int)(row / 3200);
+    int rem = (int)(row % 3200);
+    int y = rem / 50, tx = rem % 50;
+    float val = 0.0f;
+    if (k < 9) {
+        int ky = k / 3, kx = k % 3;
+        int iy = 2 * y + ky - 1, ix = 2 * tx + kx - 1;
+        int frame = (chunk0 + lc) * 100 + ix;
+        if (iy >= 0 && iy < 128 && ix >= 0 && ix < 100 && frame < n_frames) val = mel[(size_t)iy * n_frames + frame];
+    }
+    col[idx] = val;
+}
+
+// Generic 3x3 stride-2 pad-1 im2col on channel-last activation maps `src[lc][h_in * t_in][ic]`:
+// col [ng * h_out * t_out][kpad], k = (ic * 3 + ky) * 3 + kx, columns >= ic * 9 zero.
+extern "C" __global__ void qwen3a_conv_im2col(const float* src, float* col, int ng, int h_in, int t_in, int ic, int kpad) {
+    int h_out = (h_in + 1) >> 1, t_out = (t_in + 1) >> 1;
+    int p = h_out * t_out;
+    int kdim = ic * 9;
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    long long total = (long long)ng * p * kpad;
+    if (idx >= total) return;
+    int k = (int)(idx % kpad);
+    long long row = idx / kpad;
+    int lc = (int)(row / p);
+    int rem = (int)(row % p);
+    int y = rem / t_out, tx = rem % t_out;
+    float val = 0.0f;
+    if (k < kdim) {
+        int ic_i = k / 9, kk = k % 9;
+        int ky = kk / 3, kx = kk % 3;
+        int iy = 2 * y + ky - 1, ix = 2 * tx + kx - 1;
+        if (iy >= 0 && iy < h_in && ix >= 0 && ix < t_in)
+            val = src[(((size_t)lc * h_in + iy) * t_in + ix) * ic + ic_i];
+    }
+    col[idx] = val;
+}
+
+// Gather qwen3a conv3 output `src[lc][h3 * t3][oc]` into the conv_out input `feat[p][f + h3 * oc]`,
+// p = (chunk0 + lc) * t3 + tl; rows with p >= n_out are skipped.
+extern "C" __global__ void qwen3a_features(const float* src, float* feat, int chunk0, int ng, int n_out, int h3, int t3, int oc) {
+    long long per = (long long)h3 * oc;
+    long long total = (long long)ng * t3 * per;
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= total) return;
+    int lr = (int)(idx / per);
+    int k = (int)(idx - (long long)lr * per);
+    int lc = lr / t3, tl = lr % t3;
+    int p = (chunk0 + lc) * t3 + tl;
+    if (p >= n_out) return;
+    int f = k % h3, o = k / h3;
+    int p3 = h3 * t3;
+    feat[(size_t)p * per + k] = src[(((size_t)lc * p3 + f * t3 + tl) * oc) + o];
+}

@@ -1035,7 +1035,8 @@ impl Gpu {
         let carveout_mode = carveout_mode();
         for n in kernel_names_with(i8_gemm, dp4a_gemm).into_iter().chain(["nemo_scores".to_string(), "nemo_select".to_string(), "nemo_attend".to_string(),
             "nemo_l2".to_string(), "nemo_scan".to_string(), "nemo_norm".to_string(), "nemo_relu_sqr".to_string(), "minicpm5_moe_route".to_string(), "minicpm5_router_topk".to_string(), "minicpm5_sigmoid_mul".to_string(),
-            "qwen3a_ln".to_string(), "qwen3a_conv_bias_pos".to_string(), "qwen3a_gelu_bias".to_string(), "qwen3a_attn".to_string()]) {
+            "qwen3a_ln".to_string(), "qwen3a_conv_bias_pos".to_string(), "qwen3a_gelu_bias".to_string(), "qwen3a_attn".to_string(),
+            "qwen3a_mel_im2col".to_string(), "qwen3a_conv_im2col".to_string(), "qwen3a_features".to_string()]) {
             let f = module.load_function(&n).with_context(|| format!("kernel {n}"))?;
             let stat = f.shared_size_bytes().with_context(|| format!("static shared memory of {n}"))?.max(0) as usize;
             let need = dyn_shmem_need(&n);
@@ -2483,6 +2484,26 @@ impl Backend for Gpu {
     fn qwen3a_attn(&self, q: u64, k: u64, v: u64, qb: u64, kb: u64, vb: u64, out: u64, nt: usize, nh: usize, hd: usize, scale: f32) -> anyhow::Result<()> {
         anyhow::ensure!(hd == 64 && nt > 0 && nt <= 128 && nh > 0, "qwen3a_attn: bad shape nt={nt} nh={nh} hd={hd}");
         launch!(self, "qwen3a_attn", cfg((nt as u32, nh as u32), 32, 0), q, k, v, qb, kb, vb, out, nt as i32, nh as i32, hd as i32, scale);
+        Ok(())
+    }
+    fn qwen3a_mel_im2col(&self, mel: u64, col: u64, n_frames: usize, chunk0: usize, ng: usize, kpad: usize) -> anyhow::Result<()> {
+        let total = ng * 3200 * kpad;
+        if total == 0 { return Ok(()); }
+        launch!(self, "qwen3a_mel_im2col", Self::grid(total), mel, col, n_frames as i32, chunk0 as i32, ng as i32, kpad as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn qwen3a_conv_im2col(&self, src: u64, col: u64, ng: usize, h_in: usize, t_in: usize, ic: usize, kpad: usize) -> anyhow::Result<()> {
+        let total = ng * h_in.div_ceil(2) * t_in.div_ceil(2) * kpad;
+        if total == 0 { return Ok(()); }
+        launch!(self, "qwen3a_conv_im2col", Self::grid(total), src, col, ng as i32, h_in as i32, t_in as i32, ic as i32, kpad as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn qwen3a_features(&self, src: u64, feat: u64, chunk0: usize, ng: usize, n_out: usize, h3: usize, t3: usize, oc: usize) -> anyhow::Result<()> {
+        let total = ng * t3 * h3 * oc;
+        if total == 0 { return Ok(()); }
+        launch!(self, "qwen3a_features", Self::grid(total), src, feat, chunk0 as i32, ng as i32, n_out as i32, h3 as i32, t3 as i32, oc as i32);
         Ok(())
     }
     fn swiglu_clamp(&self, g: u64, u: u64, n: usize, lim: f32) -> anyhow::Result<()> {

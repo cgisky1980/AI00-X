@@ -147,9 +147,20 @@ struct GpuScratch {
     down: Buf,
 }
 
-/// Packed fused-path state: all per-layer LayerNorm/bias vectors plus conv_out bias, position embeddings, post_ln and
-/// mlp1 bias live in one device buffer (`params`); layer `li` starts at float offset `li * layer_stride`:
-/// `[ln1_w, ln1_b, ln2_w, ln2_b, q_b, k_b, v_b, o_b, up_b(nf), down_b](ne)`.
+/// Number of qwen3a conv chunks encoded per GPU group (bounds the im2col/activation scratch).
+const FUSED_CONV_CHUNKS: usize = 2;
+/// Maximum mel frames in one window (`mel::WINDOW_FRAMES`).
+const MAX_MEL_FRAMES: usize = 800;
+/// Padded K widths of the 3x3 conv im2col matrices (multiple of 64 for the GEMM path; 4320 -> 4352).
+const CONV1_KPAD: usize = 64;
+const CONV_IC_KPAD: usize = 4352;
+const CONV_CH: usize = 480;
+
+/// Packed fused-path state: all per-layer LayerNorm/bias vectors plus conv_out bias, position embeddings, post_ln,
+/// mlp1 bias and the 3 conv biases live in one device buffer (`params`); layer `li` starts at float offset
+/// `li * layer_stride`: `[ln1_w, ln1_b, ln2_w, ln2_b, q_b, k_b, v_b, o_b, up_b(nf), down_b](ne)`.
+/// The 3 conv weights, output MLP and conv scratch (mel window, im2col, channel-last activations) live here too, so a
+/// window needs one upload (mel) and one download (final embeddings).
 struct FusedCtx {
     params: Buf,
     layer_stride: usize,
@@ -158,9 +169,20 @@ struct FusedCtx {
     post_ln_w_off: usize,
     post_ln_b_off: usize,
     mlp1_b_off: usize,
+    conv1_b_off: usize,
+    conv2_b_off: usize,
+    conv3_b_off: usize,
     mlp1_w: GpuTensor,
     mlp2_w: GpuTensor,
+    conv1_w: GpuTensor,
+    conv2_w: GpuTensor,
+    conv3_w: GpuTensor,
     out: Buf,
+    mel: Buf,
+    col: Buf,
+    c1: Buf,
+    c2: Buf,
+    c3: Buf,
 }
 
 struct Qwen3aGpu {
@@ -326,8 +348,13 @@ impl Qwen3a {
         ensure!(self.mlp2_w.cols == mlp_h && self.mlp2_b.len() == self.mlp2_w.rows, "qwen3a fused: mm.a.mlp.2 shape");
         ensure!(mlp_h <= nf && mlp_h.is_multiple_of(64), "qwen3a fused: mlp width {mlp_h}");
         ensure!(self.pos.len() >= 13 * ne, "qwen3a fused: position embeddings");
+        let conv_ok = |c: &Conv2d, ic: usize| c.kw == 3 && c.kh == 3 && c.ic == ic && c.oc == CONV_CH;
+        ensure!(
+            self.n_mel == 128 && conv_ok(&self.conv1, 1) && conv_ok(&self.conv2, CONV_CH) && conv_ok(&self.conv3, CONV_CH),
+            "qwen3a fused: unexpected conv shapes"
+        );
         let layer_stride = 9 * ne + nf;
-        let mut p: Vec<f32> = Vec::with_capacity(self.layers.len() * layer_stride + 16 * ne + mlp_h);
+        let mut p: Vec<f32> = Vec::with_capacity(self.layers.len() * layer_stride + 16 * ne + mlp_h + 3 * CONV_CH);
         for l in &self.layers {
             fused_push(&mut p, &l.ln1_w, ne)?;
             fused_push(&mut p, &l.ln1_b, ne)?;
@@ -354,21 +381,80 @@ impl Qwen3a {
         fused_push(&mut p, &self.post_ln_b, ne)?;
         let mlp1_b_off = p.len();
         fused_push(&mut p, &self.mlp1_b, mlp_h)?;
+        let conv1_b_off = p.len();
+        fused_push(&mut p, &self.conv1.b, CONV_CH)?;
+        let conv2_b_off = p.len();
+        fused_push(&mut p, &self.conv2.b, CONV_CH)?;
+        let conv3_b_off = p.len();
+        fused_push(&mut p, &self.conv3.b, CONV_CH)?;
         let params = be.alloc(p.len() * 4).context("qwen3a fused: params buffer")?;
         // SAFETY: f32 has no padding; hosts are little-endian.
         let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().cast::<u8>(), p.len() * 4) };
         be.htod(bytes, &params, 0).context("qwen3a fused: upload params")?;
         let mlp1_w = be.upload(&self.mlp1_w).context("qwen3a fused: upload mlp1")?;
         let mlp2_w = be.upload(&self.mlp2_w).context("qwen3a fused: upload mlp2")?;
+        let pad_weight = |c: &Conv2d, kpad: usize| -> Result<Vec<f32>> {
+            let kdim = c.ic * c.kh * c.kw;
+            ensure!(c.w.len() == c.oc * kdim, "qwen3a fused: conv weight size");
+            let mut v = vec![0f32; c.oc * kpad];
+            for o in 0..c.oc {
+                v[o * kpad..o * kpad + kdim].copy_from_slice(&c.w[o * kdim..(o + 1) * kdim]);
+            }
+            Ok(v)
+        };
+        let upload_f32 = |v: &[f32], rows: usize, cols: usize| -> Result<GpuTensor> {
+            // SAFETY: f32 has no padding; hosts are little-endian.
+            let bytes = unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), v.len() * 4) };
+            let t = Tensor { ty: crate::quant::GgmlType::F32, cols, rows, data: bytes, scale: 1.0 };
+            be.upload(&t).context("qwen3a fused: upload conv weight")
+        };
+        let w1 = pad_weight(&self.conv1, CONV1_KPAD)?;
+        let w2 = pad_weight(&self.conv2, CONV_IC_KPAD)?;
+        let w3 = pad_weight(&self.conv3, CONV_IC_KPAD)?;
+        let conv1_w = upload_f32(&w1, CONV_CH, CONV1_KPAD)?;
+        let conv2_w = upload_f32(&w2, CONV_CH, CONV_IC_KPAD)?;
+        let conv3_w = upload_f32(&w3, CONV_CH, CONV_IC_KPAD)?;
         let out = be.alloc(MAX_GPU_TOKENS * self.mlp2_w.rows * 4).context("qwen3a fused: out buffer")?;
-        Ok(FusedCtx { params, layer_stride, conv_out_b_off, pos_off, post_ln_w_off, post_ln_b_off, mlp1_b_off, mlp1_w, mlp2_w, out })
+        let alloc = |elems: usize, what: &str| -> Result<Buf> {
+            be.alloc(elems * 4).with_context(|| format!("qwen3a fused: {what} buffer"))
+        };
+        let mel = alloc(128 * MAX_MEL_FRAMES, "mel")?;
+        let col = alloc(FUSED_CONV_CHUNKS * 800 * CONV_IC_KPAD, "im2col")?;
+        let c1 = alloc(FUSED_CONV_CHUNKS * 3200 * CONV_CH, "conv1")?;
+        let c2 = alloc(FUSED_CONV_CHUNKS * 800 * CONV_CH, "conv2")?;
+        let c3 = alloc(FUSED_CONV_CHUNKS * 208 * CONV_CH, "conv3")?;
+        Ok(FusedCtx {
+            params,
+            layer_stride,
+            conv_out_b_off,
+            pos_off,
+            post_ln_w_off,
+            post_ln_b_off,
+            mlp1_b_off,
+            conv1_b_off,
+            conv2_b_off,
+            conv3_b_off,
+            mlp1_w,
+            mlp2_w,
+            conv1_w,
+            conv2_w,
+            conv3_w,
+            out,
+            mel,
+            col,
+            c1,
+            c2,
+            c3,
+        })
     }
 
-    /// Fused GPU encode: conv_out, the 18-layer transformer, post_ln and the output MLP all stay in VRAM, with one
-    /// upload of `feat` and one download of the `n_out x mlp2.rows` result. LayerNorm (plus residual bias adds),
-    /// bias+position, bias+GELU and bias+attention run as single kernels (`qwen3a_*` in `kernels.cu`).
-    fn forward_gpu_fused(&self, gpu: &Qwen3aGpu, fc: &FusedCtx, feat: &[f32], n_out: usize, t3: usize) -> Result<Vec<f32>> {
+    /// Fused GPU encode: the 3 conv2d layers (im2col + GEMM + fused bias/GELU), conv_out, the 18-layer transformer,
+    /// post_ln and the output MLP all stay in VRAM, with one upload of the mel window and one download of the
+    /// `n_out x mlp2.rows` result. LayerNorm (plus residual bias adds), bias+position, bias+GELU and bias+attention
+    /// run as single kernels (`qwen3a_*` in `kernels.cu`).
+    fn forward_gpu_fused(&self, gpu: &Qwen3aGpu, fc: &FusedCtx, mel: &[f32], n_frames: usize, n_out: usize) -> Result<Vec<f32>> {
         ensure!(n_out <= MAX_GPU_TOKENS, "qwen3a: {n_out} tokens exceed GPU scratch ({MAX_GPU_TOKENS})");
+        ensure!(n_frames <= MAX_MEL_FRAMES && mel.len() >= 128 * n_frames, "qwen3a fused: mel window too large ({n_frames} frames)");
         let be = gpu.be.as_ref();
         let sc = &gpu.scratch;
         let (ne, nf, nh) = (self.n_embd, self.n_ff, self.n_head);
@@ -379,7 +465,29 @@ impl Qwen3a {
         let ls = fc.layer_stride;
         let down_b = |li: usize| 8 * ne + nf + li * ls;
 
-        Self::gpu_upload(be, feat, &sc.xin)?;
+        Self::gpu_upload(be, &mel[..128 * n_frames], &fc.mel)?;
+        let n_chunks = n_frames.div_ceil(100);
+        let mut c0 = 0usize;
+        while c0 < n_chunks {
+            let ng = FUSED_CONV_CHUNKS.min(n_chunks - c0);
+            // conv1 (mel 1x128x100 -> 480x64x50), conv2 (480x64x50 -> 480x32x25), conv3 (-> 480x16x13), then gather
+            // the conv3 rows into the 7680-d frame features of `sc.xin` (same layout as the CPU path).
+            be.qwen3a_mel_im2col(fc.mel.addr(), fc.col.addr(), n_frames, c0, ng, CONV1_KPAD).context("qwen3a fused: mel im2col")?;
+            let r1 = ng * 3200;
+            be.gemm_dense(&fc.conv1_w, r1, fc.col.addr(), CONV1_KPAD, fc.c1.addr(), CONV_CH, 0).context("qwen3a fused: conv1")?;
+            be.qwen3a_gelu_bias(fc.c1.addr(), at(fc.conv1_b_off), r1, CONV_CH).context("qwen3a fused: conv1 gelu")?;
+            be.qwen3a_conv_im2col(fc.c1.addr(), fc.col.addr(), ng, 64, 50, CONV_CH, CONV_IC_KPAD).context("qwen3a fused: conv2 im2col")?;
+            let r2 = ng * 800;
+            be.gemm_dense(&fc.conv2_w, r2, fc.col.addr(), CONV_IC_KPAD, fc.c2.addr(), CONV_CH, 0).context("qwen3a fused: conv2")?;
+            be.qwen3a_gelu_bias(fc.c2.addr(), at(fc.conv2_b_off), r2, CONV_CH).context("qwen3a fused: conv2 gelu")?;
+            be.qwen3a_conv_im2col(fc.c2.addr(), fc.col.addr(), ng, 32, 25, CONV_CH, CONV_IC_KPAD).context("qwen3a fused: conv3 im2col")?;
+            let r3 = ng * 208;
+            be.gemm_dense(&fc.conv3_w, r3, fc.col.addr(), CONV_IC_KPAD, fc.c3.addr(), CONV_CH, 0).context("qwen3a fused: conv3")?;
+            be.qwen3a_gelu_bias(fc.c3.addr(), at(fc.conv3_b_off), r3, CONV_CH).context("qwen3a fused: conv3 gelu")?;
+            be.qwen3a_features(fc.c3.addr(), sc.xin.addr(), c0, ng, n_out, 16, 13, CONV_CH).context("qwen3a fused: frame features")?;
+            c0 += ng;
+        }
+        let t3 = 13usize;
         be.gemm_dense(&gpu.conv_out_w, n_out, sc.xin.addr(), 7680, sc.proj.addr(), ne, 0).context("qwen3a fused: conv_out")?;
         be.qwen3a_conv_bias_pos(sc.proj.addr(), at(fc.conv_out_b_off), at(fc.pos_off), n_out, ne, t3)
             .context("qwen3a fused: conv bias/pos")?;
@@ -569,6 +677,17 @@ impl Qwen3a {
     pub fn encode_window(&self, mel: &MelWindow) -> Result<Vec<Vec<f32>>> {
         let n_frames = mel.n_frames;
         let n_chunks = n_frames.div_ceil(100);
+        let n_out = qwen3a_tokens_for_frames(n_frames).min(n_chunks * 13);
+        if let Some((gpu, fc)) = self.gpu.as_ref().and_then(|g| g.fused.as_ref().map(|f| (g, f))) {
+            let t0 = std::time::Instant::now();
+            let out = self.forward_gpu_fused(gpu, fc, &mel.data, n_frames, n_out)?;
+            let dim = fc.mlp2_w.rows;
+            crate::say!(
+                "qwen3a window: frames={n_frames} chunks={n_chunks} tokens={n_out} gpu=true(fused) total={:.0}ms",
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
+            return Ok(out.chunks_exact(dim).map(<[f32]>::to_vec).collect());
+        }
         let (h0, t0) = (self.n_mel, 100usize);
         let mut inp = Vec::with_capacity(n_chunks);
         for c in 0..n_chunks {
@@ -596,8 +715,6 @@ impl Qwen3a {
         let (h3, t3) = (h2.div_ceil(2), t2.div_ceil(2)); // 16, 13
         ensure!(h3 == 16 && t3 == 13 && self.conv3.oc == 480, "qwen3a conv output {h3}x{t3}x{}, expected 16x13x480", self.conv3.oc);
 
-        let n_pos_all = n_chunks * t3;
-        let n_out = qwen3a_tokens_for_frames(n_frames).min(n_pos_all);
         // frame features: index = f + 16 * c (OH fastest, then OC), 7680 per position.
         let mut feat = vec![0f32; n_out * 7680];
         for p in 0..n_out {
@@ -609,28 +726,18 @@ impl Qwen3a {
                 }
             }
         }
-        let fused = match &self.gpu {
-            Some(gpu) if gpu.fused.is_some() => {
-                let fc = gpu.fused.as_ref().unwrap();
-                Some((self.forward_gpu_fused(gpu, fc, &feat, n_out, t3)?, fc.mlp2_w.rows))
-            }
-            _ => None,
-        };
-        let (x, dim) = if let Some(out) = fused {
-            out
+        let x = if let Some(gpu) = &self.gpu {
+            self.forward_gpu(gpu, &feat, n_out, t3)?
         } else {
-            let x = match &self.gpu {
-                Some(gpu) => self.forward_gpu(gpu, &feat, n_out, t3)?,
-                None => {
-                    let mut x = vec![0f32; n_out * self.n_embd];
-                    self.conv_out_w.matmul_tiled(&feat, n_out, &mut x);
-                    for (p, row) in x.chunks_exact_mut(self.n_embd).enumerate() {
-                        let tl = p % t3;
-                        let pos_row = &self.pos[tl * self.n_embd..(tl + 1) * self.n_embd];
-                        for (d, v) in row.iter_mut().enumerate() {
-                            *v += self.conv_out_b.get(d).copied().unwrap_or(0.0) + pos_row[d];
-                        }
-                    }
+            let mut x = vec![0f32; n_out * self.n_embd];
+            self.conv_out_w.matmul_tiled(&feat, n_out, &mut x);
+            for (p, row) in x.chunks_exact_mut(self.n_embd).enumerate() {
+                let tl = p % t3;
+                let pos_row = &self.pos[tl * self.n_embd..(tl + 1) * self.n_embd];
+                for (d, v) in row.iter_mut().enumerate() {
+                    *v += self.conv_out_b.get(d).copied().unwrap_or(0.0) + pos_row[d];
+                }
+            }
             // Transformer: non-causal full attention, pre-LayerNorm, GELU_erf FFN.
             let (nh, hd) = (self.n_head, self.n_embd / self.n_head);
             let scale = 1.0 / (hd as f32).sqrt();
@@ -688,16 +795,15 @@ impl Qwen3a {
                     *xv += dv;
                 }
             }
-                    x
-                }
-            };
-            let x = layer_norm_rows(&x, self.n_embd, &self.post_ln_w, &self.post_ln_b, self.eps);
-            let mut h = linear_batch(&self.mlp1_w, &self.mlp1_b, &x, n_out);
-            for v in h.iter_mut() {
-                *v = gelu_erf(*v);
-            }
-            (linear_batch(&self.mlp2_w, &self.mlp2_b, &h, n_out), self.mlp2_w.rows)
+            x
         };
+        let x = layer_norm_rows(&x, self.n_embd, &self.post_ln_w, &self.post_ln_b, self.eps);
+        let mut h = linear_batch(&self.mlp1_w, &self.mlp1_b, &x, n_out);
+        for v in h.iter_mut() {
+            *v = gelu_erf(*v);
+        }
+        let x = linear_batch(&self.mlp2_w, &self.mlp2_b, &h, n_out);
+        let dim = self.mlp2_w.rows;
         crate::say!(
             "qwen3a window: frames={n_frames} chunks={n_chunks} tokens={n_out} gpu={} conv={:.0}/{:.0}/{:.0}ms total={:.0}ms",
             self.gpu.is_some(),
