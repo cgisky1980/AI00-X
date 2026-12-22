@@ -4,7 +4,7 @@ use crate::asr::mtmd::MtmdContext;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub struct AsrEngine {
+pub struct LlamaAsrEngine {
     model: Arc<LlamaModel>,
     context: LlamaContext,
     mtmd: MtmdContext,
@@ -13,7 +13,7 @@ pub struct AsrEngine {
     id_im_end: i32,
 }
 
-impl AsrEngine {
+impl LlamaAsrEngine {
     pub fn load(model_dir: &Path, use_gpu: bool) -> Result<Self, String> {
         let (llm_path, mmproj_path) = Self::resolve_model_paths(model_dir)?;
 
@@ -386,6 +386,59 @@ impl AsrEngine {
     }
 }
 
+/// ASR engine facade: prefers the native pure-Rust `ai00-engine asr` sidecar and falls back to the old
+/// llama.cpp/mtmd implementation when the engine executable or model is unavailable.
+pub struct AsrEngine {
+    backend: Backend,
+}
+
+enum Backend {
+    Native(super::native::NativeAsr),
+    Llama(Box<LlamaAsrEngine>),
+}
+
+impl AsrEngine {
+    pub fn load(model_dir: &Path, use_gpu: bool) -> Result<Self, String> {
+        match super::native::NativeAsr::load(model_dir, use_gpu) {
+            Ok(n) => Ok(Self {
+                backend: Backend::Native(n),
+            }),
+            Err(e) => {
+                log::warn!("[ASR] native ai00-engine ASR unavailable ({e}); falling back to llama.cpp/mtmd");
+                LlamaAsrEngine::load(model_dir, use_gpu).map(|l| Self {
+                    backend: Backend::Llama(Box::new(l)),
+                })
+            }
+        }
+    }
+
+    pub fn transcribe(
+        &mut self,
+        audio_path: &Path,
+        language: Option<&str>,
+    ) -> Result<String, String> {
+        match &mut self.backend {
+            Backend::Native(n) => {
+                let (audio, sample_rate) = load_audio(audio_path)?;
+                let audio_16k = if sample_rate != 16000 {
+                    resample(&audio, sample_rate, 16000)
+                } else {
+                    audio
+                };
+                n.decode(&audio_16k, language)
+            }
+            Backend::Llama(l) => l.transcribe(audio_path, language),
+        }
+    }
+
+    pub fn decode(&mut self, audio_16k: &[f32], language: Option<&str>) -> Result<String, String> {
+        match &mut self.backend {
+            Backend::Native(n) => n.decode(audio_16k, language),
+            Backend::Llama(l) => l.decode(audio_16k, language),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,22 +446,22 @@ mod tests {
     #[test]
     fn test_compress_single_char_repeats() {
         let input: Vec<char> = "好好好好好".chars().collect();
-        let result = AsrEngine::compress_single_char_repeats(&input, 4);
+        let result = LlamaAsrEngine::compress_single_char_repeats(&input, 4);
         assert_eq!(result.into_iter().collect::<String>(), "好");
 
         let input2: Vec<char> = "哈哈哈".chars().collect();
-        let result2 = AsrEngine::compress_single_char_repeats(&input2, 4);
+        let result2 = LlamaAsrEngine::compress_single_char_repeats(&input2, 4);
         assert_eq!(result2.into_iter().collect::<String>(), "哈哈哈");
     }
 
     #[test]
     fn test_compress_repeats() {
         let input: Vec<char> = "的是的是的是的是".chars().collect();
-        let result = AsrEngine::compress_repeats(&input, 2, 3);
+        let result = LlamaAsrEngine::compress_repeats(&input, 2, 3);
         assert_eq!(result.into_iter().collect::<String>(), "的是");
 
         let input2: Vec<char> = "你好你好你好".chars().collect();
-        let result2 = AsrEngine::compress_repeats(&input2, 2, 3);
+        let result2 = LlamaAsrEngine::compress_repeats(&input2, 2, 3);
         assert_eq!(result2.into_iter().collect::<String>(), "你好");
     }
 
@@ -416,14 +469,14 @@ mod tests {
     fn test_detect_short_loop() {
         // Full sequence is a 3-token cycle: ABCABCABC -> truncate at 0
         let tokens = vec![1, 2, 3, 1, 2, 3, 1, 2, 3];
-        assert_eq!(AsrEngine::detect_short_loop(&tokens), Some(0));
+        assert_eq!(LlamaAsrEngine::detect_short_loop(&tokens), Some(0));
 
         // Prefix is non-loop, then ABABAB cycle -> truncate at 3
         let tokens2 = vec![0, 1, 2, 1, 2, 1, 2, 1, 2];
-        assert_eq!(AsrEngine::detect_short_loop(&tokens2), Some(3));
+        assert_eq!(LlamaAsrEngine::detect_short_loop(&tokens2), Some(3));
 
         // No loop
         let tokens3 = vec![1, 2, 3, 4, 5];
-        assert_eq!(AsrEngine::detect_short_loop(&tokens3), None);
+        assert_eq!(LlamaAsrEngine::detect_short_loop(&tokens3), None);
     }
 }

@@ -44,7 +44,7 @@ fn is_cjk_char(ch: char) -> bool {
 /// - 省略号（`...` / `……`）变逗号，连续相同标点折叠为一个
 /// - 去掉「嗯，xxxx」这类单字语气词分句 / 开头单字后的标点（避免本地 TTS 开头卡顿）
 /// - 限制重复字符次数，并处理单字+中文标点的情况
-fn normalize_text(text: &str) -> String {
+pub(super) fn normalize_text(text: &str) -> String {
     // 1. 清理不可见字符并合并空白
     let mut cleaned = String::with_capacity(text.len());
     let mut last_space = false;
@@ -336,7 +336,7 @@ pub struct SpeakerInfo {
 /// Rust drops fields in declaration order. Contexts MUST be declared before models
 /// because context destructors reference model memory. If models are dropped first,
 /// context destructors will access freed memory (ACCESS_VIOLATION).
-pub struct TtsEngine {
+pub struct LlamaTtsEngine {
     assets: Assets,
     tokenizer: Tokenizer,
     // Official Qwen3-TTS mmproj code2wav decoder (mtmd GEN_WAV, CUDA).
@@ -416,7 +416,7 @@ pub fn scan_preset_speakers(dir: impl AsRef<Path>) -> Vec<SpeakerInfo> {
     list
 }
 
-impl TtsEngine {
+impl LlamaTtsEngine {
     /// Initialize the TTS Engine from the specified model directory.
     ///
     /// This function loads all necessary models (GGUF, Onnx, Tokenizer) from the given directory.

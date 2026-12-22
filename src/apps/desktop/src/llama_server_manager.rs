@@ -600,7 +600,7 @@ const ENGINE_ARCHS: &[&str] = &["qwen35", "qwen35moe", "qwen4exp", "rwkv7"];
 
 /// 定位自研引擎可执行文件：`AI00_ENGINE_EXE` 覆盖 > exe 同目录 / `runtime/engine/` >
 /// 开发目录（`<client>/src/engines/ai00-engine/target/release`）。
-fn find_engine_exe() -> Option<PathBuf> {
+pub(crate) fn find_engine_exe() -> Option<PathBuf> {
     let exe_name = if cfg!(target_os = "windows") {
         "ai00-engine.exe"
     } else {
