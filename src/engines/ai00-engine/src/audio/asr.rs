@@ -73,7 +73,7 @@ impl AsrServer {
         let ctx = opts.ctx.max(2048);
         let llm = TextLlm::load(g, opts.gpu, ctx, 2048)?;
         crate::say!("ASR text model loaded (gpu={})", llm.is_gpu());
-        let enc = Qwen3a::open(&mmproj_path)?;
+        let enc = Qwen3a::open(&mmproj_path, opts.gpu)?;
         crate::say!("ASR audio encoder loaded: {} layers, {} dim, {} heads", enc.n_layer, enc.n_embd, enc.n_head);
         let name = text_path.file_stem().and_then(|s| s.to_str()).unwrap_or("qwen3-asr").to_string();
         Ok(Self { llm, tok, enc, sp, ctx, name })

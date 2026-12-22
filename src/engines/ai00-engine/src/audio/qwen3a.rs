@@ -4,9 +4,11 @@
 
 use super::mel::{MelWindow, qwen3a_tokens_for_frames};
 use super::{f32_vec, gelu_erf, layer_norm_rows, linear_batch, tensor};
+use crate::backend::{Backend, Buf, GpuTensor, SAME_X};
 use crate::gguf::Gguf;
 use crate::weights::Tensor;
 use anyhow::{Context, Result, ensure};
+use rayon::prelude::*;
 
 struct Conv2d {
     w: Vec<f32>,
@@ -32,7 +34,6 @@ impl Conv2d {
     /// Conv2d with kw=kh=3, stride (2,2), pad (1,1) on token-major per-chunk maps `[ic][h][t]`; adds bias and GELU_erf.
     /// Uses im2col + `sgemm_nt` (the raw weight layout `[oc][ic][kh][kw]` is already `[oc][kdim]`).
     fn forward(&self, xs: &[Vec<f32>], h_in: usize, t_in: usize) -> Vec<Vec<f32>> {
-        use rayon::prelude::*;
         let (kh, kw, oc) = (self.kh, self.kw, self.oc);
         let (h_out, t_out) = (h_in.div_ceil(2), t_in.div_ceil(2));
         let kdim = self.ic * kh * kw;
@@ -119,6 +120,38 @@ pub struct Qwen3a {
     mlp1_b: Vec<f32>,
     mlp2_w: Tensor<'static>,
     mlp2_b: Vec<f32>,
+    gpu: Option<Qwen3aGpu>,
+}
+
+const MAX_GPU_TOKENS: usize = 128;
+
+struct GpuBlock {
+    q: GpuTensor,
+    k: GpuTensor,
+    v: GpuTensor,
+    o: GpuTensor,
+    up: GpuTensor,
+    down: GpuTensor,
+}
+
+struct GpuScratch {
+    xin: Buf,
+    proj: Buf,
+    norm: Buf,
+    q: Buf,
+    k: Buf,
+    v: Buf,
+    attn: Buf,
+    o_out: Buf,
+    up: Buf,
+    down: Buf,
+}
+
+struct Qwen3aGpu {
+    be: Box<dyn Backend>,
+    conv_out_w: GpuTensor,
+    layers: Vec<GpuBlock>,
+    scratch: GpuScratch,
 }
 
 fn u64_meta(g: &Gguf, key: &str) -> Result<usize> {
@@ -126,7 +159,7 @@ fn u64_meta(g: &Gguf, key: &str) -> Result<usize> {
 }
 
 impl Qwen3a {
-    pub fn open(path: &std::path::Path) -> Result<Self> {
+    pub fn open(path: &std::path::Path, gpu: bool) -> Result<Self> {
         let g: &'static Gguf = Box::leak(Box::new(Gguf::open(path).with_context(|| format!("opening {}", path.display()))?));
         let ptype = g.get("clip.audio.projector_type").ok().and_then(|v| v.as_str()).unwrap_or("");
         ensure!(ptype == "qwen3a", "unsupported audio projector '{ptype}' (expected qwen3a)");
@@ -171,7 +204,7 @@ impl Qwen3a {
                 down_b: f32_vec(g, &p("ffn_down.bias"))?,
             });
         }
-        Ok(Self {
+        let mut model = Self {
             n_layer,
             n_embd,
             n_head,
@@ -191,7 +224,202 @@ impl Qwen3a {
             mlp1_b: f32_vec(g, "mm.a.mlp.1.bias")?,
             mlp2_w: tensor(g, "mm.a.mlp.2.weight")?,
             mlp2_b: f32_vec(g, "mm.a.mlp.2.bias")?,
-        })
+            gpu: None,
+        };
+        if gpu {
+            match model.build_gpu() {
+                Ok(g) => {
+                    crate::say!("qwen3a: transformer on GPU ({})", g.be.name());
+                    model.gpu = Some(g);
+                }
+                Err(e) => crate::say!("qwen3a: GPU unavailable ({e:#}), using the CPU transformer"),
+            }
+        }
+        Ok(model)
+    }
+
+    fn build_gpu(&self) -> Result<Qwen3aGpu> {
+        let be = crate::backend::open(None, 0).context("qwen3a: open GPU device 0")?;
+        let mut types = vec![crate::backend::upload_type(self.conv_out_w.ty)];
+        for l in &self.layers {
+            for t in [&l.q_w, &l.k_w, &l.v_w, &l.o_w, &l.up_w, &l.down_w] {
+                types.push(crate::backend::upload_type(t.ty));
+            }
+        }
+        types.sort_by_key(|t| *t as u32);
+        types.dedup();
+        be.preflight(&types, false).context("qwen3a: GPU preflight")?;
+        let up = |t: &Tensor| -> Result<GpuTensor> { be.upload(t).context("qwen3a: upload weight") };
+        let conv_out_w = up(&self.conv_out_w)?;
+        let mut layers = Vec::with_capacity(self.layers.len());
+        for l in &self.layers {
+            layers.push(GpuBlock {
+                q: up(&l.q_w)?,
+                k: up(&l.k_w)?,
+                v: up(&l.v_w)?,
+                o: up(&l.o_w)?,
+                up: up(&l.up_w)?,
+                down: up(&l.down_w)?,
+            });
+        }
+        let alloc = |elems: usize| -> Result<Buf> { be.alloc(elems * 4).context("qwen3a: GPU scratch") };
+        let scratch = GpuScratch {
+            xin: alloc(MAX_GPU_TOKENS * 7680)?,
+            proj: alloc(MAX_GPU_TOKENS * self.n_embd)?,
+            norm: alloc(MAX_GPU_TOKENS * self.n_embd)?,
+            q: alloc(MAX_GPU_TOKENS * self.n_embd)?,
+            k: alloc(MAX_GPU_TOKENS * self.n_embd)?,
+            v: alloc(MAX_GPU_TOKENS * self.n_embd)?,
+            attn: alloc(MAX_GPU_TOKENS * self.n_embd)?,
+            o_out: alloc(MAX_GPU_TOKENS * self.n_embd)?,
+            up: alloc(MAX_GPU_TOKENS * self.n_ff)?,
+            down: alloc(MAX_GPU_TOKENS * self.n_embd)?,
+        };
+        Ok(Qwen3aGpu { be, conv_out_w, layers, scratch })
+    }
+
+    fn gpu_upload(be: &dyn Backend, data: &[f32], dst: &Buf) -> Result<()> {
+        // SAFETY: f32 has no padding; hosts are little-endian.
+        let bytes = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), data.len() * 4) };
+        be.htod(bytes, dst, 0).context("qwen3a: htod")
+    }
+
+    fn gpu_download(be: &dyn Backend, src: &Buf, elems: usize, tmp: &mut Vec<u8>, out: &mut Vec<f32>) -> Result<()> {
+        tmp.resize(elems * 4, 0);
+        be.dtoh(src, 0, &mut tmp[..elems * 4]).context("qwen3a: dtoh")?;
+        out.clear();
+        out.extend(tmp[..elems * 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+        Ok(())
+    }
+
+    /// Project the 7680-d frame features, run the 18-layer transformer on GPU (with CPU attention/LayerNorm/GELU on the
+    /// tiny [tokens][896] activations), and return the residual stream before `post_ln`.
+    fn forward_gpu(&self, gpu: &Qwen3aGpu, feat: &[f32], n_out: usize, t3: usize) -> Result<Vec<f32>> {
+        ensure!(n_out <= MAX_GPU_TOKENS, "qwen3a: {n_out} tokens exceed GPU scratch ({MAX_GPU_TOKENS})");
+        let be = gpu.be.as_ref();
+        let sc = &gpu.scratch;
+        let (ne, nf, nh) = (self.n_embd, self.n_ff, self.n_head);
+        let hd = ne / nh;
+        let scale = 1.0 / (hd as f32).sqrt();
+        let mut tmp_bytes = Vec::new();
+        let mut x = Vec::new();
+
+        Self::gpu_upload(be, feat, &sc.xin)?;
+        be.gemm_dense(&gpu.conv_out_w, n_out, sc.xin.addr(), 7680, sc.proj.addr(), ne, 0).context("qwen3a: conv_out")?;
+        Self::gpu_download(be, &sc.proj, n_out * ne, &mut tmp_bytes, &mut x)?;
+        for (p, row) in x.chunks_exact_mut(ne).enumerate() {
+            let tl = p % t3;
+            let pos_row = &self.pos[tl * ne..(tl + 1) * ne];
+            for (d, v) in row.iter_mut().enumerate() {
+                *v += self.conv_out_b.get(d).copied().unwrap_or(0.0) + pos_row[d];
+            }
+        }
+
+        let mut q = Vec::new();
+        let mut k = Vec::new();
+        let mut v = Vec::new();
+        let mut attn = vec![0f32; n_out * ne];
+        let mut o = Vec::new();
+        let mut up = Vec::new();
+        let mut down = Vec::new();
+        for (li, layer) in self.layers.iter().enumerate() {
+            let gl = &gpu.layers[li];
+            let h = layer_norm_rows(&x, ne, &layer.ln1_w, &layer.ln1_b, self.eps);
+            Self::gpu_upload(be, &h, &sc.norm)?;
+            be.gemm_dense(&gl.q, n_out, sc.norm.addr(), ne, sc.q.addr(), ne, 0).context("qwen3a: attn_q")?;
+            be.gemm_dense(&gl.k, n_out, sc.norm.addr(), ne, sc.k.addr(), ne, SAME_X).context("qwen3a: attn_k")?;
+            be.gemm_dense(&gl.v, n_out, sc.norm.addr(), ne, sc.v.addr(), ne, SAME_X).context("qwen3a: attn_v")?;
+            Self::gpu_download(be, &sc.q, n_out * ne, &mut tmp_bytes, &mut q)?;
+            Self::gpu_download(be, &sc.k, n_out * ne, &mut tmp_bytes, &mut k)?;
+            Self::gpu_download(be, &sc.v, n_out * ne, &mut tmp_bytes, &mut v)?;
+            for row in q.chunks_exact_mut(ne) {
+                for (d, val) in row.iter_mut().enumerate() {
+                    *val += layer.q_b[d];
+                }
+            }
+            for row in k.chunks_exact_mut(ne) {
+                for (d, val) in row.iter_mut().enumerate() {
+                    *val += layer.k_b[d];
+                }
+            }
+            for row in v.chunks_exact_mut(ne) {
+                for (d, val) in row.iter_mut().enumerate() {
+                    *val += layer.v_b[d];
+                }
+            }
+            let heads: Vec<(usize, Vec<f32>)> = (0..nh)
+                .into_par_iter()
+                .map(|head| {
+                    let off = head * hd;
+                    let mut scores = vec![0f32; n_out * n_out];
+                    for i in 0..n_out {
+                        let qi = &q[i * ne + off..i * ne + off + hd];
+                        for j in 0..n_out {
+                            let kj = &k[j * ne + off..j * ne + off + hd];
+                            scores[i * n_out + j] = qi.iter().zip(kj).map(|(a, b)| a * b).sum::<f32>() * scale;
+                        }
+                    }
+                    let mut out = vec![0f32; n_out * hd];
+                    for i in 0..n_out {
+                        let row = &mut scores[i * n_out..(i + 1) * n_out];
+                        let mx = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                        let mut sum = 0f32;
+                        for s in row.iter_mut() {
+                            *s = (*s - mx).exp();
+                            sum += *s;
+                        }
+                        let dst = &mut out[i * hd..(i + 1) * hd];
+                        for j in 0..n_out {
+                            let w = row[j] / sum;
+                            if w == 0.0 {
+                                continue;
+                            }
+                            let vj = &v[j * ne + off..j * ne + off + hd];
+                            for d in 0..hd {
+                                dst[d] += w * vj[d];
+                            }
+                        }
+                    }
+                    (head, out)
+                })
+                .collect();
+            for (head, out) in heads {
+                let off = head * hd;
+                for i in 0..n_out {
+                    attn[i * ne + off..i * ne + off + hd].copy_from_slice(&out[i * hd..(i + 1) * hd]);
+                }
+            }
+            Self::gpu_upload(be, &attn, &sc.attn)?;
+            be.gemm_dense(&gl.o, n_out, sc.attn.addr(), ne, sc.o_out.addr(), ne, 0).context("qwen3a: attn_out")?;
+            Self::gpu_download(be, &sc.o_out, n_out * ne, &mut tmp_bytes, &mut o)?;
+            for (xv, ov) in x.iter_mut().zip(&o) {
+                *xv += *ov;
+            }
+            for row in x.chunks_exact_mut(ne) {
+                for (d, val) in row.iter_mut().enumerate() {
+                    *val += layer.o_b[d];
+                }
+            }
+            let h2 = layer_norm_rows(&x, ne, &layer.ln2_w, &layer.ln2_b, self.eps);
+            Self::gpu_upload(be, &h2, &sc.norm)?;
+            be.gemm_dense(&gl.up, n_out, sc.norm.addr(), ne, sc.up.addr(), nf, 0).context("qwen3a: ffn_up")?;
+            Self::gpu_download(be, &sc.up, n_out * nf, &mut tmp_bytes, &mut up)?;
+            for (i, val) in up.iter_mut().enumerate() {
+                *val = gelu_erf(*val + layer.up_b[i % nf]);
+            }
+            Self::gpu_upload(be, &up, &sc.up)?;
+            be.gemm_dense(&gl.down, n_out, sc.up.addr(), nf, sc.down.addr(), ne, 0).context("qwen3a: ffn_down")?;
+            Self::gpu_download(be, &sc.down, n_out * ne, &mut tmp_bytes, &mut down)?;
+            for (xv, dv) in x.iter_mut().zip(&down) {
+                *xv += *dv;
+            }
+            for row in x.chunks_exact_mut(ne) {
+                for (d, val) in row.iter_mut().enumerate() {
+                    *val += layer.down_b[d];
+                }
+            }
+        }
+        Ok(x)
     }
 
     /// Encode one mel window: returns `qwen3a_tokens_for_frames(n_frames)` rows of 1024-d embeddings.
@@ -238,72 +466,77 @@ impl Qwen3a {
                 }
             }
         }
-        let mut x = vec![0f32; n_out * self.n_embd];
-        self.conv_out_w.matmul_tiled(&feat, n_out, &mut x);
-        for (p, row) in x.chunks_exact_mut(self.n_embd).enumerate() {
-            let tl = p % t3;
-            let pos_row = &self.pos[tl * self.n_embd..(tl + 1) * self.n_embd];
-            for (d, v) in row.iter_mut().enumerate() {
-                *v += self.conv_out_b.get(d).copied().unwrap_or(0.0) + pos_row[d];
-            }
-        }
-        // Transformer: non-causal full attention, pre-LayerNorm, GELU_erf FFN.
-        let (nh, hd) = (self.n_head, self.n_embd / self.n_head);
-        let scale = 1.0 / (hd as f32).sqrt();
-        for layer in &self.layers {
-            let h = layer_norm_rows(&x, self.n_embd, &layer.ln1_w, &layer.ln1_b, self.eps);
-            let q = linear_batch(&layer.q_w, &layer.q_b, &h, n_out);
-            let k = linear_batch(&layer.k_w, &layer.k_b, &h, n_out);
-            let v = linear_batch(&layer.v_w, &layer.v_b, &h, n_out);
-            let mut attn = vec![0f32; n_out * self.n_embd];
-            for head in 0..nh {
-                let off = head * hd;
-                let mut scores = vec![0f32; n_out * n_out];
-                for i in 0..n_out {
-                    let qi = &q[i * self.n_embd + off..i * self.n_embd + off + hd];
-                    for j in 0..n_out {
-                        let kj = &k[j * self.n_embd + off..j * self.n_embd + off + hd];
-                        scores[i * n_out + j] = qi.iter().zip(kj).map(|(a, b)| a * b).sum::<f32>() * scale;
-                    }
-                }
-                for i in 0..n_out {
-                    let row = &mut scores[i * n_out..(i + 1) * n_out];
-                    let mx = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    let mut sum = 0f32;
-                    for s in row.iter_mut() {
-                        *s = (*s - mx).exp();
-                        sum += *s;
-                    }
-                    for s in row.iter_mut() {
-                        *s /= sum;
-                    }
-                    let dst = &mut attn[i * self.n_embd + off..i * self.n_embd + off + hd];
-                    for j in 0..n_out {
-                        let w = row[j];
-                        if w == 0.0 {
-                            continue;
-                        }
-                        let vj = &v[j * self.n_embd + off..j * self.n_embd + off + hd];
-                        for d in 0..hd {
-                            dst[d] += w * vj[d];
-                        }
-                    }
+        let x = if let Some(gpu) = &self.gpu {
+            self.forward_gpu(gpu, &feat, n_out, t3)?
+        } else {
+            let mut x = vec![0f32; n_out * self.n_embd];
+            self.conv_out_w.matmul_tiled(&feat, n_out, &mut x);
+            for (p, row) in x.chunks_exact_mut(self.n_embd).enumerate() {
+                let tl = p % t3;
+                let pos_row = &self.pos[tl * self.n_embd..(tl + 1) * self.n_embd];
+                for (d, v) in row.iter_mut().enumerate() {
+                    *v += self.conv_out_b.get(d).copied().unwrap_or(0.0) + pos_row[d];
                 }
             }
-            let o = linear_batch(&layer.o_w, &layer.o_b, &attn, n_out);
-            for (xv, ov) in x.iter_mut().zip(&o) {
-                *xv += ov;
+            // Transformer: non-causal full attention, pre-LayerNorm, GELU_erf FFN.
+            let (nh, hd) = (self.n_head, self.n_embd / self.n_head);
+            let scale = 1.0 / (hd as f32).sqrt();
+            for layer in &self.layers {
+                let h = layer_norm_rows(&x, self.n_embd, &layer.ln1_w, &layer.ln1_b, self.eps);
+                let q = linear_batch(&layer.q_w, &layer.q_b, &h, n_out);
+                let k = linear_batch(&layer.k_w, &layer.k_b, &h, n_out);
+                let v = linear_batch(&layer.v_w, &layer.v_b, &h, n_out);
+                let mut attn = vec![0f32; n_out * self.n_embd];
+                for head in 0..nh {
+                    let off = head * hd;
+                    let mut scores = vec![0f32; n_out * n_out];
+                    for i in 0..n_out {
+                        let qi = &q[i * self.n_embd + off..i * self.n_embd + off + hd];
+                        for j in 0..n_out {
+                            let kj = &k[j * self.n_embd + off..j * self.n_embd + off + hd];
+                            scores[i * n_out + j] = qi.iter().zip(kj).map(|(a, b)| a * b).sum::<f32>() * scale;
+                        }
+                    }
+                    for i in 0..n_out {
+                        let row = &mut scores[i * n_out..(i + 1) * n_out];
+                        let mx = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                        let mut sum = 0f32;
+                        for s in row.iter_mut() {
+                            *s = (*s - mx).exp();
+                            sum += *s;
+                        }
+                        for s in row.iter_mut() {
+                            *s /= sum;
+                        }
+                        let dst = &mut attn[i * self.n_embd + off..i * self.n_embd + off + hd];
+                        for j in 0..n_out {
+                            let w = row[j];
+                            if w == 0.0 {
+                                continue;
+                            }
+                            let vj = &v[j * self.n_embd + off..j * self.n_embd + off + hd];
+                            for d in 0..hd {
+                                dst[d] += w * vj[d];
+                            }
+                        }
+                    }
+                }
+                let o = linear_batch(&layer.o_w, &layer.o_b, &attn, n_out);
+                for (xv, ov) in x.iter_mut().zip(&o) {
+                    *xv += ov;
+                }
+                let h2 = layer_norm_rows(&x, self.n_embd, &layer.ln2_w, &layer.ln2_b, self.eps);
+                let mut up = linear_batch(&layer.up_w, &layer.up_b, &h2, n_out);
+                for v in up.iter_mut() {
+                    *v = gelu_erf(*v);
+                }
+                let down = linear_batch(&layer.down_w, &layer.down_b, &up, n_out);
+                for (xv, dv) in x.iter_mut().zip(&down) {
+                    *xv += dv;
+                }
             }
-            let h2 = layer_norm_rows(&x, self.n_embd, &layer.ln2_w, &layer.ln2_b, self.eps);
-            let mut up = linear_batch(&layer.up_w, &layer.up_b, &h2, n_out);
-            for v in up.iter_mut() {
-                *v = gelu_erf(*v);
-            }
-            let down = linear_batch(&layer.down_w, &layer.down_b, &up, n_out);
-            for (xv, dv) in x.iter_mut().zip(&down) {
-                *xv += dv;
-            }
-        }
+            x
+        };
         let mut x = layer_norm_rows(&x, self.n_embd, &self.post_ln_w, &self.post_ln_b, self.eps);
         let mut h = linear_batch(&self.mlp1_w, &self.mlp1_b, &x, n_out);
         for v in h.iter_mut() {
@@ -312,7 +545,8 @@ impl Qwen3a {
         x = linear_batch(&self.mlp2_w, &self.mlp2_b, &h, n_out);
         let dim = self.mlp2_w.rows;
         crate::say!(
-            "qwen3a window: frames={n_frames} chunks={n_chunks} tokens={n_out} conv={:.0}/{:.0}/{:.0}ms total={:.0}ms",
+            "qwen3a window: frames={n_frames} chunks={n_chunks} tokens={n_out} gpu={} conv={:.0}/{:.0}/{:.0}ms total={:.0}ms",
+            self.gpu.is_some(),
             t_conv1 * 1000.0,
             (t_conv2 - t_conv1) * 1000.0,
             (t_conv3 - t_conv2) * 1000.0,
