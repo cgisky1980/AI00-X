@@ -82,7 +82,7 @@ fn arch(name: &str) -> Option<Arch> {
         "qwen3next" => Arch { hybrid: true, q_gate: true, k_interleave: true, aliases: &[] },
         // Recursive Flint: Qwen-style attention with sliding windows, per-head QK norms and attention sinks.
         "flint" => Arch { hybrid: false, q_gate: false, k_interleave: false, aliases: FFN_NORM },
-        "qwen3" | "qwen3moe" | "minicpm5_moe" => Arch { hybrid: false, q_gate: false, k_interleave: false, aliases: FFN_NORM },
+        "qwen3" | "qwen3moe" | "minicpm5_moe" | "qwen3vl" => Arch { hybrid: false, q_gate: false, k_interleave: false, aliases: FFN_NORM },
         _ => return None,
     })
 }

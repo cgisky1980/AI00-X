@@ -1,0 +1,562 @@
+//! Qwen3-TTS native server (talker + predictor + assets + code2wav), mirroring the desk `TtsEngine`.
+//!
+//! `POST /v1/tts` takes a JSON request (`text`, optional `instruct`, `voice` payload from a preset speaker file,
+//! sampler params and `stream`) and returns raw little-endian f32 24 kHz mono PCM (chunked when `stream=true`).
+
+use super::code2wav::{C2wState, Code2Wav};
+use super::http::{read_request, respond, respond_error, respond_json};
+use super::llm::TextLlm;
+use super::f32_vec;
+use crate::gguf::Gguf;
+use crate::ops::Sampler;
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use std::io::Write;
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+
+const PAD: i32 = 2148;
+const BOS: i32 = 2149;
+const EOS: i32 = 2150;
+const BOS_TOKEN: usize = 151672;
+const EOS_TOKEN: usize = 151673;
+const THINK: i32 = 2154;
+const THINK_BOS: i32 = 2156;
+const THINK_EOS: i32 = 2157;
+const TEXT_AUDIO_MARKER: usize = 151671;
+const LANG_EN: usize = 2055;
+const MAX_STEPS: usize = 512;
+const MIN_NEW_TOKENS: usize = 2;
+const MAX_REPEATED_FRAMES: usize = 5;
+const ACOUSTIC_STUCK_WINDOW_FRAMES: usize = 8;
+const ACOUSTIC_STUCK_COLUMNS_THRESHOLD: usize = 8;
+const MAX_REPEATED_SEMANTIC_FRAMES: usize = 12;
+const SEMANTIC_WINDOW_FRAMES: usize = 20;
+const SEMANTIC_MIN_DISTINCT: usize = 3;
+
+pub struct TtsOptions {
+    pub addr: String,
+    pub model_dir: PathBuf,
+    pub quant: String,
+    pub gpu: bool,
+    pub ctx: usize,
+}
+
+#[derive(Deserialize, Default)]
+struct VoiceReq {
+    #[serde(default)]
+    ref_text: String,
+    #[serde(default)]
+    audio_codes: Vec<i32>,
+    #[serde(default)]
+    speaker_embedding: Vec<f32>,
+}
+
+#[derive(Deserialize)]
+struct TtsRequest {
+    text: String,
+    #[serde(default)]
+    instruct: Option<String>,
+    #[serde(default)]
+    voice: VoiceReq,
+    #[serde(default)]
+    seed: Option<u64>,
+    #[serde(default)]
+    sub_seed: Option<u64>,
+    #[serde(default)]
+    temperature: Option<f32>,
+    #[serde(default)]
+    top_k: Option<usize>,
+    #[serde(default)]
+    top_p: Option<f32>,
+    #[serde(default)]
+    min_p: Option<f32>,
+    #[serde(default)]
+    repeat_penalty: Option<f32>,
+    #[serde(default)]
+    frequency_penalty: Option<f32>,
+    #[serde(default)]
+    presence_penalty: Option<f32>,
+    #[serde(default)]
+    penalty_last_n: Option<i32>,
+    #[serde(default)]
+    stream: bool,
+}
+
+struct Assets {
+    tts_pad: Vec<f32>,
+    proj_w: Vec<f32>,
+    proj_b: Vec<f32>,
+    codec: Vec<Vec<f32>>,
+    text: Vec<f32>,
+}
+
+fn flat_tensor(g: &Gguf, name: &str, expect_len: usize) -> Result<Vec<f32>> {
+    let v = f32_vec(g, name).with_context(|| format!("assets: cannot read {name}"))?;
+    ensure!(v.len() >= expect_len, "assets: {name} has {} values, need {expect_len}", v.len());
+    Ok(v)
+}
+
+impl Assets {
+    fn load(path: &Path) -> Result<Self> {
+        let g = Gguf::open(path).with_context(|| format!("opening assets {}", path.display()))?;
+        let proj_w = flat_tensor(&g, "proj.weight", 1024 * 2048)?;
+        let proj_b = flat_tensor(&g, "proj.bias", 1024)?;
+        let text = flat_tensor(&g, "text_embd", 151936 * 2048)?;
+        let mut codec = Vec::with_capacity(16);
+        codec.push(flat_tensor(&g, "codec_embd.0", 3072 * 2048)?);
+        for q in 1..16 {
+            codec.push(flat_tensor(&g, &format!("codec_embd.{q}"), 2048 * 2048)?);
+        }
+        let tts_pad = text[TEXT_AUDIO_MARKER * 2048..(TEXT_AUDIO_MARKER + 1) * 2048].to_vec();
+        Ok(Self { tts_pad, proj_w, proj_b, codec, text })
+    }
+
+    fn text_emb(&self, id: usize) -> Vec<f32> {
+        if id * 2048 + 2048 <= self.text.len() {
+            self.text[id * 2048..(id + 1) * 2048].to_vec()
+        } else {
+            let mut r = vec![0f32; 2048];
+            for (i, v) in r.iter_mut().enumerate() {
+                *v = ((id * 17 + i) as f32 % 2.0) - 1.0;
+            }
+            r
+        }
+    }
+
+    fn codec_emb(&self, q: usize, code: i32) -> Vec<f32> {
+        if q < self.codec.len() {
+            let emb = &self.codec[q];
+            let start = code.max(0) as usize * 2048;
+            if start + 2048 <= emb.len() {
+                return emb[start..start + 2048].to_vec();
+            }
+        }
+        vec![0f32; 2048]
+    }
+
+    /// `y[o] = bias[o] + sum_i W[o][i] * x[i]` (`W` is `[1024][2048]` row-major).
+    fn project(&self, x2048: &[f32]) -> Vec<f32> {
+        let n_out = self.proj_b.len().min(1024);
+        let mut out = vec![0f32; n_out];
+        crate::weights::sgemm_nt(&x2048[..2048], &self.proj_w[..n_out * 2048], &mut out, 1, n_out, 2048, n_out, 1.0);
+        for (o, v) in out.iter_mut().enumerate() {
+            *v += self.proj_b[o];
+        }
+        out
+    }
+
+    fn codec_emb_1024(&self, q: usize, code: i32) -> Vec<f32> {
+        self.project(&self.codec_emb(q, code))
+    }
+}
+
+fn encode(hf: &tokenizers::Tokenizer, s: &str) -> Result<Vec<u32>> {
+    let enc = hf.encode(s, false).map_err(|e| anyhow::anyhow!("TTS tokenizer: {e}"))?;
+    Ok(enc.get_ids().to_vec())
+}
+
+fn find_quant_file(dir: &Path, quant: &str, name: &str) -> Result<PathBuf> {
+    let ql = quant.to_ascii_lowercase();
+    let alias = match ql.as_str() {
+        "q4km" | "q4_k_m" => "q4_k_m",
+        "q5km" | "q5_k_m" => "q5_k_m",
+        "q8_0" => "q8_0",
+        _ => ql.as_str(),
+    };
+    let cands = [
+        dir.join(format!("gguf_{alias}")).join(name),
+        dir.join(format!("gguf_{}", alias.to_uppercase())).join(name),
+        dir.join("gguf").join(name),
+        dir.join(name),
+    ];
+    cands.iter().find(|p| p.is_file()).cloned().with_context(|| format!("TTS model file {name} not found under {}", dir.display()))
+}
+
+fn find_mmproj(dir: &Path) -> Result<PathBuf> {
+    for sub in ["mtmd", "", "mmproj"] {
+        let d = if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) };
+        if let Ok(rd) = std::fs::read_dir(&d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if p.is_file() && n.ends_with(".gguf") && (n.contains("Qwen3-TTS") || n.contains("qwen3-tts") || n.starts_with("mmproj")) {
+                    return Ok(p);
+                }
+            }
+        }
+    }
+    bail!("TTS mmproj (qwen3tts_gen) not found under {}", dir.display())
+}
+
+fn add_block(assets: &Assets, hf: &tokenizers::Tokenizer, text: &str, voice: &VoiceReq, instruct: Option<&str>, clone_body: Option<Vec<Vec<f32>>>) -> Result<Vec<Vec<f32>>> {
+    let text_ids = encode(hf, text)?;
+    ensure!(!text_ids.is_empty(), "text is empty or contains only unsupported characters");
+    let marker = assets.text_emb(TEXT_AUDIO_MARKER);
+    let mut embeds: Vec<Vec<f32>> = Vec::new();
+    if let Some(ins) = instruct.map(str::trim).filter(|s| !s.is_empty()) {
+        for id in [151644usize, 872, 198] {
+            embeds.push(assets.text_emb(id));
+        }
+        for id in encode(hf, ins)? {
+            embeds.push(assets.text_emb(id as usize));
+        }
+        for id in [151645usize, 198] {
+            embeds.push(assets.text_emb(id));
+        }
+    }
+    for id in [151644usize, 77091, 198] {
+        embeds.push(assets.text_emb(id));
+    }
+    for cid in [THINK, THINK_BOS, LANG_EN as i32, THINK_EOS] {
+        let e = assets.codec_emb(0, cid);
+        embeds.push(marker.iter().zip(&e).map(|(a, b)| a + b).collect());
+    }
+    ensure!(voice.speaker_embedding.len() >= 2048, "voice.speaker_embedding must have 2048 values");
+    let se = &voice.speaker_embedding[..2048];
+    embeds.push(marker.iter().zip(se).map(|(a, b)| a + b).collect());
+
+    if let Some(body) = clone_body {
+        embeds.extend(body);
+    } else {
+        let text_pool_ids = text_ids;
+        let pad_0 = assets.codec_emb(0, PAD);
+        let add_pad = |id: usize| -> Vec<f32> { assets.text_emb(id).iter().zip(&pad_0).map(|(a, b)| a + b).collect() };
+        embeds.push(add_pad(BOS_TOKEN));
+        for &id in &text_pool_ids {
+            embeds.push(add_pad(id as usize));
+        }
+        embeds.push(add_pad(EOS_TOKEN));
+        let bos_e = assets.codec_emb(0, BOS);
+        embeds.push(marker.iter().zip(&bos_e).map(|(a, b)| a + b).collect());
+    }
+    Ok(embeds)
+}
+
+fn build_prompt(assets: &Assets, hf: &tokenizers::Tokenizer, text: &str, voice: &VoiceReq, instruct: Option<&str>) -> Result<Vec<Vec<f32>>> {
+    if voice.audio_codes.is_empty() {
+        return add_block(assets, hf, text, voice, instruct, None);
+    }
+    let text_ids = encode(hf, text)?;
+    ensure!(!text_ids.is_empty(), "text is empty or contains only unsupported characters");
+    let ref_ids = encode(hf, &voice.ref_text)?;
+    let mut text_pool_ids: Vec<u32> = ref_ids;
+    text_pool_ids.extend(text_ids);
+    text_pool_ids.push(EOS_TOKEN as u32);
+    let text_pool: Vec<Vec<f32>> = text_pool_ids.iter().map(|&id| assets.text_emb(id as usize)).collect();
+    let mut audio_pool: Vec<Vec<f32>> = vec![assets.codec_emb(0, BOS)];
+    let n_steps = voice.audio_codes.len() / 16;
+    for step in 0..n_steps {
+        let mut sum = vec![0f32; 2048];
+        for q in 0..16 {
+            let e = assets.codec_emb(q, voice.audio_codes[step * 16 + q]);
+            for i in 0..2048 {
+                sum[i] += e[i];
+            }
+        }
+        audio_pool.push(sum);
+    }
+    let max_len = text_pool.len().max(audio_pool.len());
+    let mut body = Vec::with_capacity(max_len);
+    for i in 0..max_len {
+        let tv = text_pool.get(i).unwrap_or(&assets.tts_pad);
+        let av = audio_pool.get(i).unwrap_or(&assets.tts_pad);
+        body.push(tv.iter().zip(av).map(|(a, b)| a + b).collect());
+    }
+    add_block(assets, hf, text, voice, instruct, Some(body))
+}
+
+pub struct TtsServer {
+    assets: Assets,
+    tokenizer: tokenizers::Tokenizer,
+    talker: TextLlm,
+    predictor: TextLlm,
+    c2w: Code2Wav,
+    c2w_state: C2wState,
+    ctx: usize,
+    pub name: String,
+}
+
+impl TtsServer {
+    pub fn load(opts: &TtsOptions) -> Result<Self> {
+        let talker_path = find_quant_file(&opts.model_dir, &opts.quant, "qwen3_tts_talker.gguf")?;
+        let predictor_path = find_quant_file(&opts.model_dir, &opts.quant, "qwen3_tts_predictor.gguf")?;
+        let assets_path = find_quant_file(&opts.model_dir, &opts.quant, "qwen3_assets.gguf")?;
+        let mmproj_path = find_mmproj(&opts.model_dir)?;
+        let tok_path = [
+            opts.model_dir.join("tokenizer").join("tokenizer.json"),
+            opts.model_dir.join("tokenizer.json"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+        .with_context(|| format!("TTS tokenizer.json not found under {}", opts.model_dir.display()))?;
+        crate::say!(
+            "loading TTS: talker={} predictor={} assets={} mmproj={}",
+            talker_path.display(),
+            predictor_path.display(),
+            assets_path.display(),
+            mmproj_path.display()
+        );
+        let assets = Assets::load(&assets_path)?;
+        let tokenizer = tokenizers::Tokenizer::from_file(&tok_path).map_err(|e| anyhow::anyhow!("loading {}: {e}", tok_path.display()))?;
+        let tg: &'static Gguf = Box::leak(Box::new(Gguf::open(&talker_path).with_context(|| format!("opening {}", talker_path.display()))?));
+        let pg: &'static Gguf = Box::leak(Box::new(Gguf::open(&predictor_path).with_context(|| format!("opening {}", predictor_path.display()))?));
+        let ctx = opts.ctx.max(2048);
+        let talker = TextLlm::load(tg, opts.gpu, ctx, 2048)?;
+        let predictor = TextLlm::load(pg, opts.gpu, 512, 256)?;
+        crate::say!("TTS talker/predictor loaded (gpu={}/{})", talker.is_gpu(), predictor.is_gpu());
+        let c2w = Code2Wav::open(&mmproj_path)?;
+        let c2w_state = C2wState::new(&c2w);
+        crate::say!("TTS code2wav loaded");
+        Ok(Self {
+            assets,
+            tokenizer,
+            talker,
+            predictor,
+            c2w,
+            c2w_state,
+            ctx,
+            name: "qwen3-tts".to_string(),
+        })
+    }
+
+    fn decode_windows<F: FnMut(&[f32]) -> Result<()>>(&mut self, all_codes: &[i32], decoded_frames: &mut usize, flush_tail: bool, out_audio: &mut Vec<f32>, emit: &mut F) -> Result<()> {
+        let total_frames = all_codes.len() / 16;
+        loop {
+            let avail = total_frames - *decoded_frames;
+            let take = if avail >= 72 { 72 } else if flush_tail && avail > 0 { avail } else { 0 };
+            if take == 0 {
+                break;
+            }
+            let start = *decoded_frames * 16;
+            let samples = self.c2w.decode_window(&mut self.c2w_state, &all_codes[start..start + take * 16], take)?;
+            emit(&samples)?;
+            out_audio.extend_from_slice(&samples);
+            *decoded_frames += take;
+        }
+        Ok(())
+    }
+
+    fn synthesize<F: FnMut(&[f32]) -> Result<()>>(&mut self, req: &TtsRequest, mut emit: F) -> Result<Vec<f32>> {
+        let prompt = build_prompt(&self.assets, &self.tokenizer, &req.text, &req.voice, req.instruct.as_deref())?;
+        let n_prompt = prompt.len();
+        ensure!(n_prompt > 0, "empty TTS prompt");
+        ensure!(n_prompt < self.ctx, "TTS prompt too long: {n_prompt} tokens (ctx {})", self.ctx);
+        let ids = vec![0u32; n_prompt];
+        let seed = req.seed.unwrap_or_else(|| {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
+        });
+        let pred_seed = req.sub_seed.unwrap_or(seed);
+        let mut ts = Sampler::greedy();
+        ts.temp = req.temperature.unwrap_or(0.9);
+        ts.top_k = req.top_k.unwrap_or(50);
+        ts.top_p = req.top_p.unwrap_or(1.0);
+        ts.min_p = req.min_p.unwrap_or(0.0);
+        ts.repeat = req.repeat_penalty.unwrap_or(1.05);
+        ts.frequency = req.frequency_penalty.unwrap_or(0.0);
+        ts.presence = req.presence_penalty.unwrap_or(0.0);
+        ts.last_n = req.penalty_last_n.unwrap_or(128);
+        ts.rng = crate::ops::seed(Some(seed));
+        let mut ps = Sampler::greedy();
+        ps.temp = 0.5;
+        ps.top_k = 50;
+        ps.top_p = 1.0;
+        ps.min_p = 0.0;
+        ps.repeat = 1.0;
+        ps.frequency = 0.0;
+        ps.presence = 0.0;
+        ps.last_n = 0;
+        ps.rng = crate::ops::seed(Some(pred_seed));
+
+        self.talker.reset()?;
+        let (mut logits, mut hidden) = self.talker.prefill_embeds(&prompt, &ids)?;
+        self.c2w_state.reset(&self.c2w);
+        let mut all_codes: Vec<i32> = Vec::new();
+        let mut talker_history: Vec<i32> = Vec::new();
+        let mut decoded_frames = 0usize;
+        let mut out_audio: Vec<f32> = Vec::new();
+        let mut previous_acoustic: Option<Vec<i32>> = None;
+        let mut consecutive_repeated = 0usize;
+        let mut acoustic_history: Vec<Vec<i32>> = Vec::new();
+        let mut previous_semantic: Option<i32> = None;
+        let mut consecutive_semantic = 0usize;
+
+        for step in 0..MAX_STEPS {
+            let allow_eos = step >= MIN_NEW_TOKENS;
+            for (i, v) in logits.iter_mut().enumerate() {
+                if !(i < 2048 || (allow_eos && i == EOS as usize)) {
+                    *v = f32::NEG_INFINITY;
+                }
+            }
+            let code0 = ts.pick_mut(&mut logits)? as i32;
+            talker_history.push(code0);
+            if code0 == EOS || code0 == 151673 {
+                break;
+            }
+            if previous_semantic == Some(code0) {
+                consecutive_semantic += 1;
+            } else {
+                previous_semantic = Some(code0);
+                consecutive_semantic = 1;
+            }
+            let window_stuck = if talker_history.len() >= SEMANTIC_WINDOW_FRAMES {
+                let start = talker_history.len() - SEMANTIC_WINDOW_FRAMES;
+                let mut distinct: Vec<i32> = talker_history[start..].to_vec();
+                distinct.sort_unstable();
+                distinct.dedup();
+                distinct.len() < SEMANTIC_MIN_DISTINCT
+            } else {
+                false
+            };
+            if consecutive_semantic >= MAX_REPEATED_SEMANTIC_FRAMES || window_stuck {
+                crate::say!("TTS semantic loop at step {step}");
+                break;
+            }
+            all_codes.push(code0);
+
+            // Predictor: [proj(talker hidden), codec(0, code0)] -> 15 acoustic codebooks.
+            let m_hidden = hidden.clone();
+            let m_h_1024 = self.assets.project(&m_hidden);
+            let c0_1024 = self.assets.codec_emb_1024(0, code0);
+            self.predictor.reset()?;
+            let (mut plogits, _) = self.predictor.prefill_embeds(&[m_h_1024, c0_1024], &[0, 0])?;
+            let mut step_embeds: Vec<Vec<f32>> = vec![self.assets.codec_emb(0, code0)];
+            let mut acoustic: Vec<i32> = Vec::with_capacity(15);
+            for q in 1..16 {
+                let start = (q - 1) * 2048;
+                let mut slice = plogits[start..start + 2048].to_vec();
+                let code_q = ps.pick_mut(&mut slice)? as i32;
+                all_codes.push(code_q);
+                acoustic.push(code_q);
+                let emb = self.assets.codec_emb(q, code_q);
+                step_embeds.push(emb);
+                if q < 15 {
+                    let e1024 = self.assets.codec_emb_1024(q, code_q);
+                    let (lp, _) = self.predictor.step_embed(&e1024, 0)?;
+                    plogits = lp;
+                }
+            }
+            let is_repeated = previous_acoustic.as_ref() == Some(&acoustic);
+            if is_repeated {
+                consecutive_repeated += 1;
+            } else {
+                consecutive_repeated = 0;
+            }
+            previous_acoustic = Some(acoustic.clone());
+            acoustic_history.push(acoustic.clone());
+            if acoustic_history.len() > ACOUSTIC_STUCK_WINDOW_FRAMES {
+                acoustic_history.remove(0);
+            }
+            let stuck_columns = if acoustic_history.len() == ACOUSTIC_STUCK_WINDOW_FRAMES {
+                let first = &acoustic_history[0];
+                (0..15).filter(|&col| acoustic_history[1..].iter().all(|f| f[col] == first[col])).count()
+            } else {
+                0
+            };
+            if consecutive_repeated >= MAX_REPEATED_FRAMES || stuck_columns >= ACOUSTIC_STUCK_COLUMNS_THRESHOLD {
+                crate::say!("TTS acoustic loop at step {step} (repeated={consecutive_repeated}, stuck_columns={stuck_columns})");
+                break;
+            }
+
+            // Decode every completed 72-frame window (>=4 frames are buffered as in the desk engine).
+            self.decode_windows(&all_codes, &mut decoded_frames, false, &mut out_audio, &mut emit)?;
+
+            // Feedback embedding for the talker: sum of 16 codec embeddings + tts_pad.
+            let mut feedback = vec![0f32; 2048];
+            for emb in &step_embeds {
+                for (i, v) in emb.iter().enumerate() {
+                    feedback[i] += *v;
+                }
+            }
+            for (i, v) in self.assets.tts_pad.iter().enumerate() {
+                feedback[i] += *v;
+            }
+            let (l, h) = self.talker.step_embed(&feedback, 0)?;
+            logits = l;
+            hidden = h;
+        }
+        self.decode_windows(&all_codes, &mut decoded_frames, true, &mut out_audio, &mut emit)?;
+        Ok(out_audio)
+    }
+}
+
+fn write_chunk(stream: &mut TcpStream, samples: &[f32]) -> Result<()> {
+    let mut bytes = Vec::with_capacity(samples.len() * 4);
+    for s in samples {
+        bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    write!(stream, "{:X}\r\n", bytes.len())?;
+    stream.write_all(&bytes)?;
+    stream.write_all(b"\r\n")?;
+    stream.flush()?;
+    Ok(())
+}
+
+fn handle(server: &mut TtsServer, stream: &mut TcpStream) -> Result<()> {
+    let req = read_request(stream)?;
+    let path = req.path.trim_end_matches('/');
+    if req.method == "GET" && path == "/health" {
+        return respond_json(stream, "200 OK", &serde_json::json!({"status": "ok", "model": server.name}));
+    }
+    if req.method == "POST" && path == "/v1/tts" {
+        let body: TtsRequest = match serde_json::from_slice(&req.body) {
+            Ok(b) => b,
+            Err(e) => {
+                respond_error(stream, "400 Bad Request", &format!("bad JSON: {e}"));
+                return Ok(());
+            }
+        };
+        let t0 = std::time::Instant::now();
+        if body.stream {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nX-Sample-Rate: 24000\r\nConnection: close\r\n\r\n";
+            stream.write_all(head.as_bytes())?;
+            stream.flush()?;
+            // Single-threaded handler: the raw pointer is only used during synthesize, with no other live borrow.
+            let ptr = stream as *mut TcpStream;
+            let res = server.synthesize(&body, |samples| {
+                // SAFETY: sole owner of `stream` for the duration of this call.
+                write_chunk(unsafe { &mut *ptr }, samples)
+            });
+            match res {
+                Ok(audio) => {
+                    let _ = write!(stream, "0\r\n\r\n");
+                    let _ = stream.flush();
+                    crate::say!("TTS stream: {} samples in {:.2}s", audio.len(), t0.elapsed().as_secs_f64());
+                }
+                Err(e) => crate::say!("TTS stream failed: {e:#}"),
+            }
+            return Ok(());
+        }
+        match server.synthesize(&body, |_| Ok(())) {
+            Ok(audio) => {
+                let mut bytes = Vec::with_capacity(audio.len() * 4);
+                for s in &audio {
+                    bytes.extend_from_slice(&s.to_le_bytes());
+                }
+                crate::say!("TTS: {} samples in {:.2}s", audio.len(), t0.elapsed().as_secs_f64());
+                respond(stream, "200 OK", "application/octet-stream", &bytes)
+            }
+            Err(e) => {
+                respond_error(stream, "500 Internal Server Error", &format!("{e:#}"));
+                Ok(())
+            }
+        }
+    } else {
+        respond_error(stream, "404 Not Found", "not found");
+        Ok(())
+    }
+}
+
+pub fn run(opts: TtsOptions) -> Result<()> {
+    let mut server = TtsServer::load(&opts)?;
+    let listener = TcpListener::bind(&opts.addr).with_context(|| format!("cannot listen on {}", opts.addr))?;
+    crate::say!("TTS server listening on http://{}/", listener.local_addr()?);
+    for conn in listener.incoming() {
+        let Ok(mut stream) = conn else { continue };
+        let _ = stream.set_nodelay(true);
+        if let Err(e) = handle(&mut server, &mut stream) {
+            crate::say!("TTS request failed: {e:#}");
+        }
+    }
+    Ok(())
+}

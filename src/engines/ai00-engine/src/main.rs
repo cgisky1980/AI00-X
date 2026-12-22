@@ -2195,6 +2195,34 @@ enum Cmd {
         #[arg(long)]
         check: bool,
     },
+    /// Qwen3-ASR server: POST /v1/asr (raw little-endian f32 16 kHz mono PCM -> JSON {"text": ...}).
+    Asr {
+        #[arg(long)]
+        model_dir: PathBuf,
+        #[arg(long)]
+        model: Option<PathBuf>,
+        #[arg(long)]
+        mmproj: Option<PathBuf>,
+        #[arg(long, default_value = "127.0.0.1:8091")]
+        addr: String,
+        #[arg(long)]
+        gpu: bool,
+        #[arg(long, default_value_t = 4096)]
+        ctx: usize,
+    },
+    /// Qwen3-TTS server: POST /v1/tts (JSON request -> raw f32le 24 kHz mono PCM, chunked when stream=true).
+    Tts {
+        #[arg(long)]
+        model_dir: PathBuf,
+        #[arg(long, default_value = "q4_k_m")]
+        quant: String,
+        #[arg(long, default_value = "127.0.0.1:8092")]
+        addr: String,
+        #[arg(long)]
+        gpu: bool,
+        #[arg(long, default_value_t = 8192)]
+        ctx: usize,
+    },
     /// OpenAI-compatible HTTP server: POST /v1/chat/completions (streaming or not), GET /v1/models, and the Anthropic
     /// POST /v1/messages. One request at a time unless `--parallel`; temperature, top_k, top_p and seed are honored;
     /// left out, the flags and then the GGUF's general.sampling defaults apply (greedy if neither sets a temperature).
@@ -2824,6 +2852,12 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             else { print!("{}", u.table()); println!("({})", f.display()); }
         }
         Cmd::Update { check } => ai00_engine::update::run(check)?,
+        Cmd::Asr { model_dir, model, mmproj, addr, gpu, ctx } => {
+            ai00_engine::audio::asr::run(ai00_engine::audio::asr::AsrOptions { addr, model_dir, model, mmproj, gpu, ctx })?;
+        }
+        Cmd::Tts { model_dir, quant, addr, gpu, ctx } => {
+            ai00_engine::audio::tts::run(ai00_engine::audio::tts::TtsOptions { addr, model_dir, quant, gpu, ctx })?;
+        }
         Cmd::RpcWorker { model, addr, mut engine } => {
             anyhow::ensure!(engine.device.len() == 1, "rpc-worker uses one GPU");
             anyhow::ensure!(engine.rpc.is_empty(), "rpc-worker does not take --rpc");

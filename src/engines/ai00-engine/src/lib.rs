@@ -37,6 +37,7 @@ pub mod update;
 pub mod mcp;
 pub mod sandbox;
 pub mod chats;
+pub mod audio;
 pub mod deepseek;
 pub mod gemma4;
 pub mod glm;

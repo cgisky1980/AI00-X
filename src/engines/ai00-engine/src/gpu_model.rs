@@ -2291,6 +2291,24 @@ impl<'a> GpuModel<'a> {
         Ok(logits)
     }
 
+    /// Feed a sequence of precomputed embeddings `embs` at positions `pos` under placeholder ids `ids`; returns the
+    /// logits after the last token and its hidden state after output_norm. M-RoPE models batch the rows through
+    /// `prefill_image_rows`; other models and short tails go through `step_embed`.
+    pub fn prefill_embeds_io(&mut self, embs: &[Vec<f32>], pos: &[[i32; 4]], ids: &[u32]) -> anyhow::Result<(Vec<f32>, Vec<f32>)> {
+        anyhow::ensure!(embs.len() == pos.len() && embs.len() == ids.len() && !embs.is_empty(), "prefill_embeds_io: bad input lengths");
+        let mut i = 0usize;
+        while i + 1 < embs.len() {
+            let n = self.prefill_image_rows(&embs[i..embs.len() - 1], &pos[i..], &ids[i..])?;
+            if n == 0 { break; }
+            i += n;
+        }
+        let mut logits = Vec::new();
+        for k in i..embs.len() {
+            logits = self.step_embed(&embs[k], pos[k], ids[k])?;
+        }
+        Ok((logits, self.hidden_normed()?))
+    }
+
     /// `step` for an image token: `x` is its embedding (a projector row), `pos` its M-RoPE positions [t, y, x, z],
     /// `id` the placeholder token, whose PLE input the model takes as `Model::step_embed` does.
     fn step_embed(&mut self, x: &[f32], pos: [i32; 4], id: u32) -> anyhow::Result<Vec<f32>> {
@@ -4048,6 +4066,23 @@ impl<'a> GpuModel<'a> {
 
     /// Last hidden state (before output_norm; the stack with hyper-connections) of the last `step`.
     pub fn hidden(&self) -> anyhow::Result<Vec<f32>> { let t = self.tail(); t.gpu.get::<f32>(&t.x, 0, self.row_width()) }
+
+    /// Last hidden state after output_norm (the embedding llama.cpp returns for a row).
+    pub fn hidden_normed(&self) -> anyhow::Result<Vec<f32>> {
+        let x = self.hidden()?;
+        let n = self.m.cfg.n_embd;
+        let w = self.m.w.get("output_norm.weight")?.to_f32();
+        let mut out = vec![0f32; n];
+        crate::ops::rms_norm(&x[..n], &w, self.m.cfg.eps, &mut out);
+        Ok(out)
+    }
+
+    /// Embedding-input step for audio models: feeds `x` at M-RoPE positions `pos` under placeholder token `id`;
+    /// returns the logits and the last hidden state after output_norm.
+    pub fn step_embed_io(&mut self, x: &[f32], pos: [i32; 4], id: u32) -> anyhow::Result<(Vec<f32>, Vec<f32>)> {
+        let logits = self.step_embed(x, pos, id)?;
+        Ok((logits, self.hidden_normed()?))
+    }
 
     /// MTP draft: logits for the token after `token`, from hidden state `row` of the last `step` or `verify` (the
     /// position that predicted `token`). Mirrors `Model::mtp_step`; the draft head keeps its own position and KV cache.
