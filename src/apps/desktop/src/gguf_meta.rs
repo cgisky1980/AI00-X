@@ -49,6 +49,29 @@ impl MetaScraper {
         let n_layers = self
             .u64_of(&format!("{arch}.block_count"))
             .ok_or_else(|| format!("gguf: missing {arch}.block_count"))?;
+        // RWKV-7（rwkv7）：递归状态模型，无 KV cache / attention head 字段；上下文取训练上下文，
+        // `full_attn_layers=0` 让自动上下文档位直接落到不超过训练上下文的最大档。
+        if arch == "rwkv7" {
+            if n_layers == 0 {
+                return Err("gguf: degenerate meta (layers=0)".to_string());
+            }
+            let head_dim = self.u64_of("rwkv7.wkv.head_size").unwrap_or(64);
+            let context_length = self
+                .u64_of("rwkv7.context_length")
+                .or_else(|| self.u64_of("general.context_length"))
+                .and_then(|v| u32::try_from(v).ok());
+            return Ok(LlmMeta {
+                architecture: arch,
+                n_layers: u32::try_from(n_layers)
+                    .map_err(|_| "gguf: block_count overflow".to_string())?,
+                n_kv_heads: 1,
+                head_dim: u32::try_from(head_dim)
+                    .map_err(|_| "gguf: head_dim overflow".to_string())?,
+                context_length,
+                sliding_window: None,
+                full_attn_layers: 0,
+            });
+        }
         let n_kv_heads = self
             .u64_of(&format!("{arch}.attention.head_count_kv"))
             .ok_or_else(|| format!("gguf: missing {arch}.attention.head_count_kv"))?;

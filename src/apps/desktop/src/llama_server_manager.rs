@@ -596,7 +596,7 @@ fn find_server_exe() -> Option<PathBuf> {
 
 /// 自研 Rust 引擎（`ai00-engine`）原生加载的 GGUF 架构（`general.architecture`）。
 /// 其余架构回退 llama-server；ASR/TTS 仍走 llama.cpp FFI，与引擎进程无关。
-const ENGINE_ARCHS: &[&str] = &["qwen35", "qwen35moe", "qwen4exp"];
+const ENGINE_ARCHS: &[&str] = &["qwen35", "qwen35moe", "qwen4exp", "rwkv7"];
 
 /// 定位自研引擎可执行文件：`AI00_ENGINE_EXE` 覆盖 > exe 同目录 / `runtime/engine/` >
 /// 开发目录（`<client>/src/engines/ai00-engine/target/release`）。
