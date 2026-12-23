@@ -659,12 +659,13 @@ pub trait Backend: Send {
     fn rwkv_imma_quant(&self, _x: u64, _x_stride: usize, _rows: usize, _n: usize, _kpad: usize, _qout: u64, _sout: u64, _act: i32) -> anyhow::Result<()> {
         anyhow::bail!("{}: rwkv_imma_quant not implemented", self.name())
     }
-    /// Packed Q8_0 batched GEMM: `y[batch][m] = x[batch][k] @ W[m][k]^T` (k a multiple of 128); split-K partials
-    /// use `part` (capacity `part_floats` floats, `[ksplit][batch][m]`).
+    /// GGUF Q8_0 batched GEMM reading `W[m][cols]` in place (34-byte blocks): `y[batch][m] = x[batch][k] @ W^T`
+    /// with `k` padded to a multiple of 128 (`cols <= k`, `cols % 32 == 0`); split-K partials use `part`
+    /// (capacity `part_floats` floats, `[ksplit][batch][m]`).
     #[allow(clippy::too_many_arguments)]
     fn rwkv_imma_gemm(
-        &self, _wq: u64, _ws: u64, _xq: u64, _xs: u64, _part: u64, _part_floats: usize, _y: u64,
-        _m: usize, _k: usize, _batch: usize,
+        &self, _wq: u64, _xq: u64, _xs: u64, _part: u64, _part_floats: usize, _y: u64,
+        _m: usize, _k: usize, _cols: usize, _batch: usize,
     ) -> anyhow::Result<()> {
         anyhow::bail!("{}: rwkv_imma_gemm not implemented", self.name())
     }

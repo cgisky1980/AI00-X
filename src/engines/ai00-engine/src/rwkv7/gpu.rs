@@ -9,6 +9,7 @@
 use super::{Config, GN_EPS, Layer};
 use crate::backend::{BATCHED, Backend, Buf, GEMM_BIG, GEMM_MD, GpuTensor, upload_type};
 use crate::deepseek::mat::{Mat, dev};
+use crate::quant::GgmlType;
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,21 +43,13 @@ struct Off {
     ffout: usize,
     /// Padded batched inputs for matrices whose column count is not a GEMM tile width.
     xp: usize,
-    /// Split-K partial sums for the packed int8 batched GEMM.
+    /// Split-K partial sums for the int8 batched GEMM.
     imma_part: usize,
     /// Quantized batched activations (int8 rows) and their float scales.
     imma_q: usize,
     imma_s: usize,
     h: usize,
     logits: usize,
-}
-
-/// Packed Q8_0 weight for the int8 tensor-core batched GEMM: int8 `[m][kpad]`, f16 scales `[m][kpad/32]`.
-#[derive(Clone, Copy)]
-struct Packed {
-    wq: u64,
-    ws: u64,
-    kpad: usize,
 }
 
 pub struct Rwkv7Gpu {
@@ -85,8 +78,8 @@ pub struct Rwkv7Gpu {
     slot_warm: std::sync::Mutex<Vec<usize>>,
     /// GPU tensor id -> its copy with columns padded to a multiple of 64 for the batched GEMM path.
     pad: HashMap<u32, u32>,
-    /// GPU tensor id -> packed Q8_0 weight (batched decode only, when the backend has the int8 tensor-core GEMM).
-    packed: HashMap<u32, Packed>,
+    /// Batched decode of Q8_0 weights runs on the int8 tensor cores straight from the uploaded GGUF Q8_0 layout.
+    imma: bool,
     /// Capacity of the split-K partial sums region in `scratch`, in floats.
     part_cap: usize,
     /// Batched-decode instances keep the RNN state ([H, N, N] a head) as f16 in VRAM, halving its traffic
@@ -215,44 +208,21 @@ impl Rwkv7Gpu {
                 max_pad = max_pad.max(cols_pad);
             }
         }
-        // Batched decode of Q8_0 weights: a packed copy (int8 matrix + f16 scales, columns padded to 128) runs
-        // on the int8 tensor cores (sm_75+ `mma.m8n8k16`), which is much faster than the f16 GEMM at these shapes.
-        let mut packed = HashMap::new();
+        // Batched decode of Q8_0 weights runs on the int8 tensor cores (sm_75+ `mma.m8n8k16`) directly from the
+        // uploaded GGUF Q8_0 layout: no second packed copy in VRAM.
+        let imma = slots > 1
+            && !std::env::var("STRATA_RWKV_IMMA").is_ok_and(|v| v == "0")
+            && guard.parts.get(part)?.be.rwkv_imma_supported();
         let mut max_kpad = 0usize;
-        if slots > 1 && guard.parts.get(part)?.be.rwkv_imma_supported() {
+        if imma {
             for m in &mats {
-                let id = m.gpu?;
-                if m.ty != crate::quant::GgmlType::Q8_0 || packed.contains_key(&id) {
-                    continue;
-                }
-                if guard.tensor(id).ty != m.ty {
-                    continue;
-                }
-                let kpad = m.cols.next_multiple_of(128);
-                let g32 = kpad / 32;
-                let (data_len, scale_len) = (m.rows * kpad, m.rows * g32 * 2);
-                let orig_rb = m.cols / 32 * 34;
-                let mut buf = vec![0u8; data_len + scale_len];
-                let (data_part, scale_part) = buf.split_at_mut(data_len);
-                for r in 0..m.rows {
-                    let src = &m.data[r * orig_rb..(r + 1) * orig_rb];
-                    let dq = &mut data_part[r * kpad..r * kpad + m.cols];
-                    let ds = &mut scale_part[r * g32 * 2..(r + 1) * g32 * 2];
-                    for bi in 0..m.cols / 32 {
-                        let b = &src[bi * 34..(bi + 1) * 34];
-                        ds[bi * 2..bi * 2 + 2].copy_from_slice(&b[0..2]);
-                        dq[bi * 32..(bi + 1) * 32].copy_from_slice(&b[2..34]);
-                    }
-                }
-                if let Some(pid) = guard.upload_raw_heap(&buf, m.ty, m.rows, kpad, m.scale)
-                    && dev::gpu_of(pid) == part
-                {
-                    let wq = guard.tensor(pid).ptr;
-                    packed.insert(id, Packed { wq, ws: wq + data_len as u64, kpad });
-                    max_kpad = max_kpad.max(kpad);
+                let t = guard.tensor(m.gpu?);
+                if t.ty == GgmlType::Q8_0 && t.rows == m.rows && t.cols == m.cols {
+                    max_kpad = max_kpad.max(m.cols.next_multiple_of(128));
                 }
             }
         }
+        let imma = imma && max_kpad > 0;
 
         let rows = CHUNK;
         let mut off = Off::default();
@@ -326,7 +296,7 @@ impl Rwkv7Gpu {
             slots,
             slot_warm: std::sync::Mutex::new(Vec::new()),
             pad,
-            packed,
+            imma,
             part_cap,
             state_f16,
         })
@@ -412,17 +382,19 @@ impl Rwkv7Gpu {
             0
         };
         // One matrix product for `rows` tokens: GEMV at one row, the multi-row GEMV below four rows or for a
-        // column count the GEMM tile cannot take, else the GEMM. Batched decode of packed Q8_0 weights runs on
-        // the int8 tensor cores; other batched shapes use a padded weight copy for columns not a multiple of 64.
+        // column count the GEMM tile cannot take, else the GEMM. Batched decode of Q8_0 weights runs on the int8
+        // tensor cores straight from the GGUF Q8_0 upload; other batched shapes use a padded weight copy for
+        // columns not a multiple of 64.
         let mv = |m: &Mat, x: u64, x_stride: usize, y: u64, y_stride: usize| -> Result<()> {
             let t = gpu_tensor(&guard, self.part, m)?;
             if rows == 1 {
                 be.gemv(t, x, y)?;
             } else if per_slot && rows > 4 {
-                if let Some(pk) = m.gpu.and_then(|id| self.packed.get(&id).copied()) {
-                    ensure!(y_stride == m.rows, "rwkv7 imma: y stride {y_stride} != rows {}", m.rows);
-                    be.rwkv_imma_quant(x, x_stride, rows, m.cols, pk.kpad, xq_addr, xs_addr, 0)?;
-                    be.rwkv_imma_gemm(pk.wq, pk.ws, xq_addr, xs_addr, part_addr, self.part_cap, y, m.rows, pk.kpad, rows)?;
+                if self.imma && t.ty == GgmlType::Q8_0 {
+                    let kpad = t.cols.next_multiple_of(128);
+                    ensure!(y_stride == t.rows, "rwkv7 imma: y stride {y_stride} != rows {}", t.rows);
+                    be.rwkv_imma_quant(x, x_stride, rows, t.cols, kpad, xq_addr, xs_addr, 0)?;
+                    be.rwkv_imma_gemm(t.ptr, xq_addr, xs_addr, part_addr, self.part_cap, y, t.rows, kpad, t.cols, rows)?;
                 } else if t.cols % 64 != 0 {
                     if let Some(pid) = m.gpu.and_then(|id| self.pad.get(&id).copied()) {
                         let pt = guard.tensor(pid);
@@ -589,9 +561,11 @@ impl Rwkv7Gpu {
             }
             let n_ff = layer.channel_mix_key.rows;
             mv(&layer.channel_mix_key, xb_addr, c, ffpre_addr, n_ff)?;
-            if per_slot && rows > 4 && let Some(pk) = layer.channel_mix_value.gpu.and_then(|id| self.packed.get(&id).copied()) {
-                be.rwkv_imma_quant(ffpre_addr, n_ff, rows, n_ff, pk.kpad, xq_addr, xs_addr, 1)?;
-                be.rwkv_imma_gemm(pk.wq, pk.ws, xq_addr, xs_addr, part_addr, self.part_cap, ffout_addr, c, pk.kpad, rows)?;
+            let cv = gpu_tensor(&guard, self.part, &layer.channel_mix_value)?;
+            if per_slot && rows > 4 && self.imma && cv.ty == GgmlType::Q8_0 {
+                let kpad = cv.cols.next_multiple_of(128);
+                be.rwkv_imma_quant(ffpre_addr, n_ff, rows, n_ff, kpad, xq_addr, xs_addr, 1)?;
+                be.rwkv_imma_gemm(cv.ptr, xq_addr, xs_addr, part_addr, self.part_cap, ffout_addr, cv.rows, kpad, cv.cols, rows)?;
             } else {
                 be.relu_sqr(ffpre_addr, rows * n_ff, 0.0)?;
                 mv(&layer.channel_mix_value, ffpre_addr, n_ff, ffout_addr, c)?;
@@ -607,9 +581,10 @@ impl Rwkv7Gpu {
                 be.rwkv_ln(x_addr, c, 0, ponw, ponb, h_addr, rows, c, eps)?;
                 if rows == 1 {
                     be.gemv(ht, h_addr, logits_addr)?;
-                } else if rows > 4 && let Some(pk) = head.and_then(|m| m.gpu).and_then(|id| self.packed.get(&id).copied()) {
-                    be.rwkv_imma_quant(h_addr, c, rows, c, pk.kpad, xq_addr, xs_addr, 0)?;
-                    be.rwkv_imma_gemm(pk.wq, pk.ws, xq_addr, xs_addr, part_addr, self.part_cap, logits_addr, ht.rows, pk.kpad, rows)?;
+                } else if rows > 4 && self.imma && ht.ty == GgmlType::Q8_0 {
+                    let kpad = ht.cols.next_multiple_of(128);
+                    be.rwkv_imma_quant(h_addr, c, rows, c, kpad, xq_addr, xs_addr, 0)?;
+                    be.rwkv_imma_gemm(ht.ptr, xq_addr, xs_addr, part_addr, self.part_cap, logits_addr, ht.rows, kpad, ht.cols, rows)?;
                 } else if rows <= 4 || ht.cols % 64 != 0 {
                     be.gemvn(ht, h_addr, c, logits_addr, ht.rows, rows)?;
                 } else {

@@ -11140,27 +11140,38 @@ extern "C" __global__ void rwkv_pad_rows(const float* x, int x_stride, float* ou
 // `mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32` exists from sm_75 (Turing): each warp multiplies an 8-row
 // x tile by an 8-row weight tile, 16 k per instruction. Symmetric Q8_0: both operands are signed int8 with one
 // scale per 32 elements, so every 32-k group is two mma into int32, converted and scaled into the float
-// accumulators (`wq` is `[m][k]` int8, `ws` `[m][k/32]` f16, `xq` `[batch][k]` int8, `xs` `[batch][k/32]` f32;
-// k is a multiple of 128). Split-K (`blockIdx.z`) writes partials `[ksplit][batch][m]` for rwkv_imma_reduce.
+// accumulators (`wq` is the GGUF Q8_0 weight `[m][cols]` read in place: 34-byte blocks of f16 scale + 32 int8,
+// row stride `(cols / 32) * 34`; `xq` is `[batch][k]` int8, `xs` `[batch][k/32]` f32, `k` padded to 128 and
+// `cols <= k`). Split-K (`blockIdx.z`) writes partials `[ksplit][batch][m]` for rwkv_imma_reduce.
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 750
 __device__ __forceinline__ void rwkv_mma_8816(int* c, u32 a, u32 b) {
     asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 {%0,%1}, {%2}, {%3}, {%0,%1};"
                  : "+r"(c[0]), "+r"(c[1]) : "r"(a), "r"(b));
 }
-// Stage one k-tile (128 k) of weights (64 rows), activations (BN rows) and activation scales (4 groups a row).
+// Stage one k-tile (128 k) of GGUF Q8_0 weights (64 rows), activations (BN rows) and activation scales (4 groups
+// a row). Weight columns past `cols` (the padded tail of the last k-tile) are staged as zero.
 template <int BN>
 __device__ __forceinline__ void rwkv_imma_stage(const u8* __restrict__ wq, const u8* __restrict__ xq,
                                                 const float* __restrict__ xs, u8* __restrict__ ws_buf,
                                                 u8* __restrict__ xs_buf, float4* __restrict__ xa_buf,
                                                 int tid, int lane, int wid, int row0, int col0,
-                                                int m, int batch, int k, int kt, int g32) {
+                                                int m, int batch, int k, int cols, int kt, int g32) {
     constexpr int BM = 64, BKT = 128, WS = BKT + 16;
     int kb = kt * BKT;
+    int nblocks = cols >> 5;
+    size_t wrb = (size_t)nblocks * 34;
+    int wblk = kt * 4 + (lane >> 3);
+    int woff = 2 + ((lane & 7) << 2);
 #pragma unroll
     for (int it = 0; it < BM / 8; it++) {
         int r = it * 8 + wid;
         int src = row0 + r; if (src >= m) src = m - 1;
-        *(u32*)(ws_buf + r * WS + lane * 4) = *(const u32*)(wq + (size_t)src * k + kb + lane * 4);
+        u32 word = 0;
+        if (wblk < nblocks) {
+            const u8* p = wq + (size_t)src * wrb + (size_t)wblk * 34 + woff;
+            word = ld16(p) | (ld16(p + 2) << 16);
+        }
+        *(u32*)(ws_buf + r * WS + lane * 4) = word;
     }
 #pragma unroll
     for (int it = 0; it < BN / 8; it++) {
@@ -11175,10 +11186,9 @@ __device__ __forceinline__ void rwkv_imma_stage(const u8* __restrict__ wq, const
 }
 #define RWKV_IMMA_GEMM(NAME, BN, NBUF)                                                                            \
     extern "C" __global__ void __launch_bounds__(256, 2) rwkv_imma_##NAME(                                        \
-        const u8* __restrict__ wq, const u16* __restrict__ ws,                                                    \
-        const u8* __restrict__ xq, const float* __restrict__ xs,                                                  \
+        const u8* __restrict__ wq, const u8* __restrict__ xq, const float* __restrict__ xs,                       \
         float* __restrict__ part, float* __restrict__ y,                                                          \
-        int m, int k, int batch, int ksplit) {                                                                    \
+        int m, int k, int cols, int batch, int ksplit) {                                                          \
         constexpr int BM = 64, BKT = 128, WS = BKT + 16, NST = (BN) / 8;                                         \
         __shared__ u8 ws_s[(NBUF) * BM * WS];                                                                     \
         __shared__ u8 xs_s[(NBUF) * (BN) * WS];                                                                   \
@@ -11187,31 +11197,40 @@ __device__ __forceinline__ void rwkv_imma_stage(const u8* __restrict__ wq, const
         int row0 = blockIdx.x * BM, col0 = blockIdx.y * (BN), wrow0 = row0 + wid * 8;                             \
         int ktiles = k >> 7, ksp = blockIdx.z, per = ktiles / ksplit, kt0 = ksp * per, kt1 = kt0 + per;           \
         int g32 = k >> 5;                                                                                         \
+        int nblocks = cols >> 5;                                                                                  \
+        size_t wrb = (size_t)nblocks * 34;                                                                        \
         float af[NST][2];                                                                                         \
         int ai[NST][2];                                                                                           \
         _Pragma("unroll")                                                                                         \
         for (int st = 0; st < NST; st++) { af[st][0] = 0.0f; af[st][1] = 0.0f; ai[st][0] = 0; ai[st][1] = 0; }   \
         if (kt0 < kt1) {                                                                                          \
-            rwkv_imma_stage<BN>(wq, xq, xs, ws_s, xs_s, xa_s, tid, lane, wid, row0, col0, m, batch, k, kt0, g32); \
+            rwkv_imma_stage<BN>(wq, xq, xs, ws_s, xs_s, xa_s, tid, lane, wid, row0, col0, m, batch, k, cols, kt0, g32); \
             __syncthreads();                                                                                      \
         }                                                                                                         \
         for (int kt = kt0; kt < kt1; kt++) {                                                                      \
             int cur = (NBUF) == 2 ? ((kt - kt0) & 1) : 0;                                                         \
             if ((NBUF) == 2 && kt + 1 < kt1)                                                                      \
                 rwkv_imma_stage<BN>(wq, xq, xs, ws_s + (cur ^ 1) * BM * WS, xs_s + (cur ^ 1) * (BN) * WS,          \
-                                    xa_s + (cur ^ 1) * (BN), tid, lane, wid, row0, col0, m, batch, k, kt + 1, g32); \
+                                    xa_s + (cur ^ 1) * (BN), tid, lane, wid, row0, col0, m, batch, k, cols, kt + 1, g32); \
             const u8* wsb = ws_s + cur * BM * WS;                                                                 \
             const u8* xsb = xs_s + cur * (BN) * WS;                                                               \
             const float4* xab = xa_s + cur * (BN);                                                                \
             int r0 = wrow0 + tig * 2, r1 = r0 + 1;                                                                \
             float w0[4] = {0.0f, 0.0f, 0.0f, 0.0f}, w1[4] = {0.0f, 0.0f, 0.0f, 0.0f};                            \
+            int g0 = kt * 4;                                                                                      \
             if (r0 < m) {                                                                                         \
-                u64 v = *(const u64*)(ws + (size_t)r0 * g32 + kt * 4);                                            \
-                w0[0] = h2f((u16)v); w0[1] = h2f((u16)(v >> 16)); w0[2] = h2f((u16)(v >> 32)); w0[3] = h2f((u16)(v >> 48));       \
+                const u8* p = wq + (size_t)r0 * wrb + (size_t)g0 * 34;                                            \
+                if (g0 < nblocks) w0[0] = ldh(p);                                                                 \
+                if (g0 + 1 < nblocks) w0[1] = ldh(p + 34);                                                        \
+                if (g0 + 2 < nblocks) w0[2] = ldh(p + 68);                                                        \
+                if (g0 + 3 < nblocks) w0[3] = ldh(p + 102);                                                       \
             }                                                                                                     \
             if (r1 < m) {                                                                                         \
-                u64 v = *(const u64*)(ws + (size_t)r1 * g32 + kt * 4);                                            \
-                w1[0] = h2f((u16)v); w1[1] = h2f((u16)(v >> 16)); w1[2] = h2f((u16)(v >> 32)); w1[3] = h2f((u16)(v >> 48));       \
+                const u8* p = wq + (size_t)r1 * wrb + (size_t)g0 * 34;                                            \
+                if (g0 < nblocks) w1[0] = ldh(p);                                                                 \
+                if (g0 + 1 < nblocks) w1[1] = ldh(p + 34);                                                        \
+                if (g0 + 2 < nblocks) w1[2] = ldh(p + 68);                                                        \
+                if (g0 + 3 < nblocks) w1[3] = ldh(p + 102);                                                       \
             }                                                                                                     \
             _Pragma("unroll")                                                                                     \
             for (int q = 0; q < 4; q++) {                                                                         \
@@ -11238,7 +11257,7 @@ __device__ __forceinline__ void rwkv_imma_stage(const u8* __restrict__ wq, const
             }                                                                                                     \
             __syncthreads();                                                                                      \
             if ((NBUF) == 1 && kt + 1 < kt1) {                                                                    \
-                rwkv_imma_stage<BN>(wq, xq, xs, ws_s, xs_s, xa_s, tid, lane, wid, row0, col0, m, batch, k, kt + 1, g32); \
+                rwkv_imma_stage<BN>(wq, xq, xs, ws_s, xs_s, xa_s, tid, lane, wid, row0, col0, m, batch, k, cols, kt + 1, g32); \
                 __syncthreads();                                                                                  \
             }                                                                                                     \
         }                                                                                                         \

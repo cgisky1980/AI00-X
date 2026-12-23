@@ -2645,11 +2645,12 @@ impl Backend for Gpu {
     }
     #[allow(clippy::too_many_arguments)]
     fn rwkv_imma_gemm(
-        &self, wq: u64, ws: u64, xq: u64, xs: u64, part: u64, part_floats: usize, y: u64,
-        m: usize, k: usize, batch: usize,
+        &self, wq: u64, xq: u64, xs: u64, part: u64, part_floats: usize, y: u64,
+        m: usize, k: usize, cols: usize, batch: usize,
     ) -> anyhow::Result<()> {
         if m == 0 || k == 0 || batch == 0 { return Ok(()); }
         anyhow::ensure!(k.is_multiple_of(128), "rwkv_imma: k {k} is not a multiple of 128");
+        anyhow::ensure!(cols.is_multiple_of(32) && cols <= k, "rwkv_imma: cols {cols} invalid for k {k}");
         let blocks_x = m.div_ceil(64);
         // Batch slots a block: the next 8-multiple width (8/16/32/64); past 32 shrink to fill the SMs.
         let mut bn = 8usize;
@@ -2674,7 +2675,7 @@ impl Backend for Gpu {
         anyhow::ensure!(ks == 1 || ks * batch * m <= part_floats, "rwkv_imma: split-K buffer too small");
         let kn = match bn { 8 => "rwkv_imma_b8", 16 => "rwkv_imma_b16", 32 => "rwkv_imma_b32", _ => "rwkv_imma_b64" };
         launch!(self, kn, LaunchConfig { grid_dim: (blocks_x as u32, gy as u32, ks as u32), block_dim: (256, 1, 1), shared_mem_bytes: 0 },
-            wq, ws, xq, xs, part, y, m as i32, k as i32, batch as i32, ks as i32);
+            wq, xq, xs, part, y, m as i32, k as i32, cols as i32, batch as i32, ks as i32);
         if ks > 1 {
             let total = batch * m;
             if total.is_multiple_of(4) {
