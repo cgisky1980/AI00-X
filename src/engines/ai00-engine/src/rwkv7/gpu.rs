@@ -296,9 +296,24 @@ impl Rwkv7Gpu {
             be.rwkv_ln(x_addr, c, res, pnorm_w, pnorm_b, ln_addr, rows, c, eps)?;
             be.rwkv_shift_lerp(ln_addr, stmix, plerp, x6_addr, rows, c, 6)?;
             let xset = |k: usize| x6_addr + 4 * (k * rows * c) as u64;
-            mv(&layer.receptance, xset(0), c, r_addr, c)?;
-            mv(&layer.key, xset(2), c, k_addr, c)?;
-            mv(&layer.value, xset(3), c, v_addr, c)?;
+            if rows == 1 {
+                let (tr, tk, tv) = (
+                    gpu_tensor(&guard, self.part, &layer.receptance)?,
+                    gpu_tensor(&guard, self.part, &layer.key)?,
+                    gpu_tensor(&guard, self.part, &layer.value)?,
+                );
+                if tr.ty == tk.ty && tr.ty == tv.ty && be.rwkv_proj_supported(tr.ty) {
+                    be.rwkv_proj3([tr, tk, tv], [xset(0), xset(2), xset(3)], [r_addr, k_addr, v_addr], c, c)?;
+                } else {
+                    mv(&layer.receptance, xset(0), c, r_addr, c)?;
+                    mv(&layer.key, xset(2), c, k_addr, c)?;
+                    mv(&layer.value, xset(3), c, v_addr, c)?;
+                }
+            } else {
+                mv(&layer.receptance, xset(0), c, r_addr, c)?;
+                mv(&layer.key, xset(2), c, k_addr, c)?;
+                mv(&layer.value, xset(3), c, v_addr, c)?;
+            }
             if li == 0 {
                 be.dtod(&self.scratch, 4 * o.v, &self.scratch, 4 * o.vfirst, 4 * rows * c)?;
             }
@@ -307,19 +322,57 @@ impl Rwkv7Gpu {
             let lo_a = lo_addr + 4 * (rows * wm) as u64;
             let lo_v = lo_addr + 4 * (rows * (wm + am)) as u64;
             let lo_g = lo_addr + 4 * (rows * (wm + am + vm)) as u64;
-            mv(&layer.w1, xset(1), c, lo_w, wm)?;
-            mv(&layer.a1, xset(4), c, lo_a, am)?;
-            if li > 0 {
+            let (tw1, ta1, tv1, tg1) = (
+                gpu_tensor(&guard, self.part, &layer.w1)?,
+                gpu_tensor(&guard, self.part, &layer.a1)?,
+                gpu_tensor(&guard, self.part, &layer.v1)?,
+                gpu_tensor(&guard, self.part, &layer.g1)?,
+            );
+            if rows == 1
+                && tw1.ty == ta1.ty && tw1.ty == tv1.ty && tw1.ty == tg1.ty
+                && tw1.cols == c && ta1.cols == c && tv1.cols == c && tg1.cols == c
+                && tw1.rows == wm && ta1.rows == am && tv1.rows == vm && tg1.rows == gm
+                && be.rwkv_proj_supported(tw1.ty)
+            {
+                be.rwkv_lora1(
+                    [tw1, ta1, tv1, tg1],
+                    [xset(1), xset(4), xset(3), xset(5)],
+                    [lo_w, lo_a, lo_v, lo_g],
+                    [wm, am, vm, gm],
+                    c,
+                )?;
+            } else {
+                mv(&layer.w1, xset(1), c, lo_w, wm)?;
+                mv(&layer.a1, xset(4), c, lo_a, am)?;
                 mv(&layer.v1, xset(3), c, lo_v, vm)?;
+                mv(&layer.g1, xset(5), c, lo_g, gm)?;
             }
-            mv(&layer.g1, xset(5), c, lo_g, gm)?;
             be.rwkv_mid_act(lo_addr, rows, wm, am, vm, gm)?;
-            mv(&layer.w2, lo_w, wm, wout_addr, c)?;
-            mv(&layer.a2, lo_a, am, aout_addr, c)?;
-            if li > 0 {
+            let (tw2, ta2, tv2, tg2) = (
+                gpu_tensor(&guard, self.part, &layer.w2)?,
+                gpu_tensor(&guard, self.part, &layer.a2)?,
+                gpu_tensor(&guard, self.part, &layer.v2)?,
+                gpu_tensor(&guard, self.part, &layer.g2)?,
+            );
+            if rows == 1
+                && tw2.ty == ta2.ty && tw2.ty == tv2.ty && tw2.ty == tg2.ty
+                && tw2.rows == c && ta2.rows == c && tv2.rows == c && tg2.rows == c
+                && tw2.cols == wm && ta2.cols == am && tv2.cols == vm && tg2.cols == gm
+                && be.rwkv_proj_supported(tw2.ty)
+            {
+                be.rwkv_lora2(
+                    [tw2, ta2, tv2, tg2],
+                    [lo_w, lo_a, lo_v, lo_g],
+                    [wout_addr, aout_addr, vout_addr, gout_addr],
+                    c,
+                    [wm, am, vm, gm],
+                )?;
+            } else {
+                mv(&layer.w2, lo_w, wm, wout_addr, c)?;
+                mv(&layer.a2, lo_a, am, aout_addr, c)?;
                 mv(&layer.v2, lo_v, vm, vout_addr, c)?;
+                mv(&layer.g2, lo_g, gm, gout_addr, c)?;
             }
-            mv(&layer.g2, lo_g, gm, gout_addr, c)?;
 
             be.rwkv_wkv(
                 r_addr, k_addr, v_addr, wout_addr, aout_addr,

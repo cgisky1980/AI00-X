@@ -1532,6 +1532,80 @@ __device__ __forceinline__ void gemv_row_dot_pair_q(const u8* __restrict__ wg, c
     }
 ITYPES(DEF_FGATE_UP)
 
+// RWKV decode projections fused across matrices: blockIdx.z selects the matrix; grid.x covers the rows (a warp a
+// row, `rows <= 40` blocks for the largest rank or C at 256 threads); each z slice has its own weight, input, output
+// and scale. Integer types quantize the slice's input vector into shared memory per block as gemv does.
+template <int T, int SBB>
+__device__ __forceinline__ void rwkv_slice_q(const u8* w, const float* x, float* y, int rows, int cols, float sc,
+                                             signed char* sx) {
+    int nw = blockDim.x >> 5;
+    if (rows <= 0 || (int)blockIdx.x * nw >= rows) return;
+    quant_x<true>(x, cols, sx, (float*)(sx + cols));
+    const signed char* qs = sx;
+    const float* xd = (const float*)(sx + cols);
+    int row = blockIdx.x * nw + (threadIdx.x >> 5);
+    if (row < rows)
+        gemv_row_q<T, SBB, true, QS<T>>(w + (size_t)row * ROWB(cols, SBB), qs, xd, y, row, cols, sc, 0.0f);
+}
+template <int T, int SBB>
+__device__ __forceinline__ void rwkv_slice_f(const u8* w, const float* x, float* y, int rows, int cols, float sc) {
+    int row = blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5);
+    if (row < rows) gemv_row<T, SBB, true>(w + (size_t)row * ROWB(cols, SBB), x, y, row, cols, 0, 0, sc, 1, 0, false);
+}
+#define RWKV_PICK3(a, b, c) (blockIdx.z == 0 ? (a) : blockIdx.z == 1 ? (b) : (c))
+#define RWKV_PICK4(a, b, c, d) (blockIdx.z == 0 ? (a) : blockIdx.z == 1 ? (b) : blockIdx.z == 2 ? (c) : (d))
+#define DEF_RWKV_PROJ_Q(T, NAME, SBB)                                                                                \
+    extern "C" __global__ void rwkv_proj3_##NAME(const u8* w0, const u8* w1, const u8* w2, const float* x0,        \
+            const float* x1, const float* x2, float* y0, float* y1, float* y2, int rows, int cols,                  \
+            float s0, float s1, float s2) {                                                                         \
+        extern __shared__ __align__(16) signed char sx[];                                                           \
+        QS<T>::load();                                                                                              \
+        rwkv_slice_q<T, SBB>(RWKV_PICK3(w0, w1, w2), RWKV_PICK3(x0, x1, x2), RWKV_PICK3(y0, y1, y2), rows, cols,     \
+                             RWKV_PICK3(s0, s1, s2), sx);                                                           \
+    }                                                                                                               \
+    extern "C" __global__ void rwkv_lora1_##NAME(const u8* w0, const u8* w1, const u8* w2, const u8* w3,             \
+            const float* x0, const float* x1, const float* x2, const float* x3, float* y0, float* y1, float* y2,      \
+            float* y3, int r0, int r1, int r2, int r3, int cols, float s0, float s1, float s2, float s3) {             \
+        extern __shared__ __align__(16) signed char sx[];                                                           \
+        QS<T>::load();                                                                                              \
+        rwkv_slice_q<T, SBB>(RWKV_PICK4(w0, w1, w2, w3), RWKV_PICK4(x0, x1, x2, x3),                                 \
+                             RWKV_PICK4(y0, y1, y2, y3), RWKV_PICK4(r0, r1, r2, r3), cols,                           \
+                             RWKV_PICK4(s0, s1, s2, s3), sx);                                                       \
+    }                                                                                                               \
+    extern "C" __global__ void rwkv_lora2_##NAME(const u8* w0, const u8* w1, const u8* w2, const u8* w3,             \
+            const float* x0, const float* x1, const float* x2, const float* x3, float* y0, float* y1, float* y2,      \
+            float* y3, int rows, int c0, int c1, int c2, int c3, float s0, float s1, float s2, float s3) {             \
+        extern __shared__ __align__(16) signed char sx[];                                                           \
+        QS<T>::load();                                                                                              \
+        rwkv_slice_q<T, SBB>(RWKV_PICK4(w0, w1, w2, w3), RWKV_PICK4(x0, x1, x2, x3),                                 \
+                             RWKV_PICK4(y0, y1, y2, y3), rows, RWKV_PICK4(c0, c1, c2, c3),                           \
+                             RWKV_PICK4(s0, s1, s2, s3), sx);                                                       \
+    }
+#define DEF_RWKV_PROJ_F(T, NAME, SBB)                                                                                \
+    extern "C" __global__ void rwkv_proj3_##NAME(const u8* w0, const u8* w1, const u8* w2, const float* x0,        \
+            const float* x1, const float* x2, float* y0, float* y1, float* y2, int rows, int cols,                  \
+            float s0, float s1, float s2) {                                                                         \
+        rwkv_slice_f<T, SBB>(RWKV_PICK3(w0, w1, w2), RWKV_PICK3(x0, x1, x2), RWKV_PICK3(y0, y1, y2), rows, cols,     \
+                             RWKV_PICK3(s0, s1, s2));                                                               \
+    }                                                                                                               \
+    extern "C" __global__ void rwkv_lora1_##NAME(const u8* w0, const u8* w1, const u8* w2, const u8* w3,             \
+            const float* x0, const float* x1, const float* x2, const float* x3, float* y0, float* y1, float* y2,      \
+            float* y3, int r0, int r1, int r2, int r3, int cols, float s0, float s1, float s2, float s3) {             \
+        rwkv_slice_f<T, SBB>(RWKV_PICK4(w0, w1, w2, w3), RWKV_PICK4(x0, x1, x2, x3),                                  \
+                             RWKV_PICK4(y0, y1, y2, y3), RWKV_PICK4(r0, r1, r2, r3), cols,                             \
+                             RWKV_PICK4(s0, s1, s2, s3));                                                               \
+    }                                                                                                               \
+    extern "C" __global__ void rwkv_lora2_##NAME(const u8* w0, const u8* w1, const u8* w2, const u8* w3,             \
+            const float* x0, const float* x1, const float* x2, const float* x3, float* y0, float* y1, float* y2,      \
+            float* y3, int rows, int c0, int c1, int c2, int c3, float s0, float s1, float s2, float s3) {             \
+        rwkv_slice_f<T, SBB>(RWKV_PICK4(w0, w1, w2, w3), RWKV_PICK4(x0, x1, x2, x3),                                  \
+                             RWKV_PICK4(y0, y1, y2, y3), rows, RWKV_PICK4(c0, c1, c2, c3),                            \
+                             RWKV_PICK4(s0, s1, s2, s3));                                                               \
+    }
+#define RWKV_FTYPES(X) X(0, f32, 1024) X(30, bf16, 512) X(43, f8_e4m3, 256)
+RWKV_FTYPES(DEF_RWKV_PROJ_F)
+ITYPES(DEF_RWKV_PROJ_Q)
+
 // gemvn: y[t] = W x[t] for t < nt <= 4 (x t at x + t * xs, y t at y + t * ys); each weight block is read once.
 // A given xq has its scales xdo bytes after it (a 4-row part of a larger quantized batch keeps that batch's layout).
 // grid.z = 2 also runs a second matrix of rows2 <= rows rows at byte offset w2 into output at byte offset y2, whose
@@ -10693,12 +10767,16 @@ extern "C" __global__ void rwkv_wkv(const float* r, const float* k, const float*
                                     int rows, int c, int h, int n, int first, float eps) {
     int hi = blockIdx.x, tid = threadIdx.x;
     if (hi >= h || n > 64 || tid >= 64) return;
-    __shared__ float S[64 * 64];
+    // State in shared memory, column-major with a +1 pad: S[j * LD + i] is row i, col j. The padded stride keeps
+    // both the per-lane row reads (fixed j, lanes = i) and the coalesced global copies bank-conflict free.
+    __shared__ float S[64 * 65];
     __shared__ float sv[6][64];
-    int base_c = hi * n;
+    int base_c = hi * n, LD = n + 1;
+    float* st = state + (size_t)hi * n * n;
     if (tid < n) {
-        float* st = state + ((size_t)hi * n * n) + (size_t)tid * n;
-        for (int j = 0; j < n; j++) S[tid * n + j] = st[j];
+        int j = tid;
+#pragma unroll 4
+        for (int i = 0; i < n; i++) S[j * LD + i] = st[(size_t)i * n + j];
     }
     __syncthreads();
     for (int t = 0; t < rows; t++) {
@@ -10739,11 +10817,11 @@ extern "C" __global__ void rwkv_wkv(const float* r, const float* k, const float*
         float yi = 0.0f, sk = 0.0f;
         if (tid < n) {
             float sa = 0.0f;
-            for (int j = 0; j < n; j++) sa += sv[3][j] * S[tid * n + j];
+            for (int j = 0; j < n; j++) sa += sv[3][j] * S[j * LD + tid];
             float vi = sv[2][tid];
-            for (int j = 0; j < n; j++) S[tid * n + j] = S[tid * n + j] * sv[0][j] + vi * sv[1][j] + sa * sv[4][j];
+            for (int j = 0; j < n; j++) S[j * LD + tid] = S[j * LD + tid] * sv[0][j] + vi * sv[1][j] + sa * sv[4][j];
             float yv = 0.0f;
-            for (int j = 0; j < n; j++) yv += S[tid * n + j] * sv[5][j];
+            for (int j = 0; j < n; j++) yv += S[j * LD + tid] * sv[5][j];
             yi = yv;
             sk = sv[5][tid] * sv[1][tid] * rk[base_c + tid];
         }
@@ -10761,8 +10839,9 @@ extern "C" __global__ void rwkv_wkv(const float* r, const float* k, const float*
         __syncthreads();
     }
     if (tid < n) {
-        float* st = state + ((size_t)hi * n * n) + (size_t)tid * n;
-        for (int j = 0; j < n; j++) st[j] = S[tid * n + j];
+        int j = tid;
+#pragma unroll 4
+        for (int i = 0; i < n; i++) st[(size_t)i * n + j] = S[j * LD + i];
     }
 }
 

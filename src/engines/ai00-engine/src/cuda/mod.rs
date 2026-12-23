@@ -1045,7 +1045,9 @@ impl Gpu {
             "c2w_gelu_tanh".to_string(), "c2w_add_mul".to_string(), "c2w_attn".to_string(), "c2w_post_conv".to_string(),
             "rwkv_ln".to_string(), "rwkv_shift_lerp".to_string(), "rwkv_mid_act".to_string(), "rwkv_wkv".to_string(),
             "rwkv_sum_rows".to_string()])
-            .chain(QTYPES.iter().filter(|t| !t.float_x()).flat_map(|&t| [kname("ffn_gu", t), kname("ffn_gu", t) + "_p"])) {
+            .chain(QTYPES.iter().filter(|t| !t.float_x()).flat_map(|&t| [kname("ffn_gu", t), kname("ffn_gu", t) + "_p"]))
+            .chain(QTYPES.iter().filter(|t| !matches!(t, GgmlType::TQ2T | GgmlType::TQK6 | GgmlType::TQK7))
+                .flat_map(|&t| ["rwkv_proj3", "rwkv_lora1", "rwkv_lora2"].map(|p| kname(p, t)))) {
             let f = module.load_function(&n).with_context(|| format!("kernel {n}"))?;
             let stat = f.shared_size_bytes().with_context(|| format!("static shared memory of {n}"))?.max(0) as usize;
             let need = dyn_shmem_need(&n);
@@ -1732,6 +1734,30 @@ impl DeviceTimer for CudaTimer {
         let mut ms = 0f32;
         unsafe { f(&mut ms, self.start.cu_event(), self.end.cu_event()) }.result()?;
         Ok(std::time::Duration::from_secs_f64(f64::from(ms).max(0.0) / 1000.0))
+    }
+}
+
+impl Gpu {
+    /// Whether the fused RWKV decode projections exist for `ty` (the non-trellis GPU types).
+    fn rwkv_proj_supported_ty(ty: GgmlType) -> bool {
+        QTYPES.contains(&ty) && !matches!(ty, GgmlType::TQ2T | GgmlType::TQK6 | GgmlType::TQK7)
+    }
+    /// Launch shape `(block, grid.x, shared bytes)` for a fused RWKV projection over `rows` x `cols` slices.
+    fn rwkv_proj_cfg(ty: GgmlType, rows: &[usize], cols: &[usize]) -> anyhow::Result<(u32, u32, u32)> {
+        let max_cols = cols.iter().copied().max().unwrap_or(0);
+        anyhow::ensure!(max_cols > 0 && rows.iter().all(|&r| r > 0), "rwkv_proj: empty shape");
+        let b = ty.block_elems().max(32);
+        anyhow::ensure!(cols.iter().all(|&c| c > 0 && c % b == 0), "rwkv_proj: cols not block aligned");
+        if Self::float_ty(ty) {
+            let wpb = if rows.iter().any(|&r| r >= 4096) { 8usize } else { 1 };
+            let gx = rows.iter().map(|&r| r.div_ceil(wpb)).max().unwrap_or(1);
+            Ok(((32 * wpb) as u32, gx as u32, 0))
+        } else {
+            let block = Self::gemv_block(1);
+            let nw = (block / 32) as usize;
+            let gx = rows.iter().map(|&r| r.div_ceil(nw)).max().unwrap_or(1);
+            Ok((block, gx as u32, Self::xq_smem(ty, max_cols)))
+        }
     }
 }
 
@@ -2514,13 +2540,16 @@ impl Backend for Gpu {
     #[allow(clippy::too_many_arguments)]
     fn rwkv_ln(&self, x: u64, x_stride: usize, res: u64, w: u64, b: u64, out: u64, rows: usize, n: usize, eps: f32) -> anyhow::Result<()> {
         if rows == 0 || n == 0 { return Ok(()); }
-        launch!(self, "rwkv_ln", cfg((rows as u32, 1), 256, 0), x, x_stride as i32, res, w, b, out, rows as i32, n as i32, eps);
+        // A decode row is one block: use more warps for the wider embeddings (rows > 4 spread rows across blocks).
+        let block = if rows <= 4 { if n >= 2048 { 1024 } else if n >= 512 { 512 } else { 256 } } else { 256 };
+        launch!(self, "rwkv_ln", cfg((rows as u32, 1), block, 0), x, x_stride as i32, res, w, b, out, rows as i32, n as i32, eps);
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]
     fn rwkv_shift_lerp(&self, ln: u64, state: u64, lerp: u64, out: u64, rows: usize, n: usize, nsets: usize) -> anyhow::Result<()> {
         if rows == 0 || n == 0 { return Ok(()); }
-        launch!(self, "rwkv_shift_lerp", cfg((rows as u32, 1), 256, 0), ln, state, lerp, out, rows as i32, n as i32, nsets as i32);
+        let block = if rows <= 4 { if n >= 2048 { 1024 } else if n >= 512 { 512 } else { 256 } } else { 256 };
+        launch!(self, "rwkv_shift_lerp", cfg((rows as u32, 1), block, 0), ln, state, lerp, out, rows as i32, n as i32, nsets as i32);
         Ok(())
     }
     fn rwkv_mid_act(&self, lo: u64, rows: usize, wm: usize, am: usize, vm: usize, gm: usize) -> anyhow::Result<()> {
@@ -2543,6 +2572,45 @@ impl Backend for Gpu {
     fn rwkv_sum_rows(&self, x: u64, acc: u64, rows: usize, n: usize, scale: f32) -> anyhow::Result<()> {
         if rows == 0 || n == 0 { return Ok(()); }
         launch!(self, "rwkv_sum_rows", Self::grid(n), x, acc, rows as i32, n as i32, scale);
+        Ok(())
+    }
+    fn rwkv_proj_supported(&self, ty: GgmlType) -> bool { Self::rwkv_proj_supported_ty(ty) }
+    fn rwkv_proj3(&self, w: [&GpuTensor; 3], x: [u64; 3], y: [u64; 3], rows: usize, cols: usize) -> anyhow::Result<()> {
+        let ty = w[0].ty;
+        anyhow::ensure!(w.iter().all(|t| t.ty == ty && t.rows == rows && t.cols == cols), "rwkv_proj3: shapes differ");
+        let (block, gx, smem) = Self::rwkv_proj_cfg(ty, &[rows], &[cols])?;
+        let kn = kname("rwkv_proj3", ty);
+        launch!(self, &kn, LaunchConfig { grid_dim: (gx, 1, 3), block_dim: (block, 1, 1), shared_mem_bytes: smem },
+            w[0].ptr, w[1].ptr, w[2].ptr, x[0], x[1], x[2], y[0], y[1], y[2], rows as i32, cols as i32,
+            w[0].scale, w[1].scale, w[2].scale);
+        Ok(())
+    }
+    fn rwkv_lora1(&self, w: [&GpuTensor; 4], x: [u64; 4], y: [u64; 4], rows: [usize; 4], cols: usize) -> anyhow::Result<()> {
+        let ty = w[0].ty;
+        anyhow::ensure!(
+            w.iter().all(|t| t.ty == ty && t.cols == cols) && w.iter().zip(rows).all(|(t, r)| t.rows == r),
+            "rwkv_lora1: shapes differ"
+        );
+        let (block, gx, smem) = Self::rwkv_proj_cfg(ty, &rows, &[cols])?;
+        let kn = kname("rwkv_lora1", ty);
+        launch!(self, &kn, LaunchConfig { grid_dim: (gx, 1, 4), block_dim: (block, 1, 1), shared_mem_bytes: smem },
+            w[0].ptr, w[1].ptr, w[2].ptr, w[3].ptr, x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3],
+            rows[0] as i32, rows[1] as i32, rows[2] as i32, rows[3] as i32, cols as i32,
+            w[0].scale, w[1].scale, w[2].scale, w[3].scale);
+        Ok(())
+    }
+    fn rwkv_lora2(&self, w: [&GpuTensor; 4], x: [u64; 4], y: [u64; 4], rows: usize, cols: [usize; 4]) -> anyhow::Result<()> {
+        let ty = w[0].ty;
+        anyhow::ensure!(
+            w.iter().all(|t| t.ty == ty && t.rows == rows) && w.iter().zip(cols).all(|(t, c)| t.cols == c),
+            "rwkv_lora2: shapes differ"
+        );
+        let (block, gx, smem) = Self::rwkv_proj_cfg(ty, &[rows], &cols)?;
+        let kn = kname("rwkv_lora2", ty);
+        launch!(self, &kn, LaunchConfig { grid_dim: (gx, 1, 4), block_dim: (block, 1, 1), shared_mem_bytes: smem },
+            w[0].ptr, w[1].ptr, w[2].ptr, w[3].ptr, x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3],
+            rows as i32, cols[0] as i32, cols[1] as i32, cols[2] as i32, cols[3] as i32,
+            w[0].scale, w[1].scale, w[2].scale, w[3].scale);
         Ok(())
     }
     fn qwen3a_fused(&self) -> bool { true }

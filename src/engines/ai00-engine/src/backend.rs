@@ -618,6 +618,22 @@ pub trait Backend: Send {
     fn rwkv_sum_rows(&self, _x: u64, _acc: u64, _rows: usize, _n: usize, _scale: f32) -> anyhow::Result<()> {
         anyhow::bail!("{}: rwkv_sum_rows not implemented", self.name())
     }
+    /// Whether the fused RWKV decode projection kernels exist for weight type `ty`.
+    fn rwkv_proj_supported(&self, _ty: crate::quant::GgmlType) -> bool { false }
+    /// Fused r/k/v projections for one token: `y[i] = w[i] x[i]`, all matrices `rows` x `cols`.
+    fn rwkv_proj3(&self, _w: [&GpuTensor; 3], _x: [u64; 3], _y: [u64; 3], _rows: usize, _cols: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_proj3 not implemented", self.name())
+    }
+    /// Fused low-rank first stage for one token: up to 4 matrices with a common `cols` and per-matrix `rows`.
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_lora1(&self, _w: [&GpuTensor; 4], _x: [u64; 4], _y: [u64; 4], _rows: [usize; 4], _cols: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_lora1 not implemented", self.name())
+    }
+    /// Fused low-rank second stage for one token: common `rows`, per-matrix input widths `cols`.
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_lora2(&self, _w: [&GpuTensor; 4], _x: [u64; 4], _y: [u64; 4], _rows: usize, _cols: [usize; 4]) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_lora2 not implemented", self.name())
+    }
     /// Whether the Qwen3-ASR fused encoder kernels are available (CUDA only; others keep the hybrid path).
     fn qwen3a_fused(&self) -> bool { false }
     /// Fused LayerNorm over rows of `n`; optional `bias` adds into `x` in place first (`bias == 0` skips).
