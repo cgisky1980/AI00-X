@@ -1473,6 +1473,65 @@ FTYPES(DEF_FGEMV)
     }
 ITYPES(DEF_IGEMV)
 
+// Fused dense FFN decode for one token: out = quant8(silu(Wg x) * Wu x), x pre-quantized as gemvq's xq
+// ([cols int8][cols/32 scales]) and out laid out as swiglu_q's ([rows int8][rows/32 scales]).
+// grid = rows / 32 blocks of 128 threads (4 warps): each warp computes 8 rows of both matrices, the block
+// quantizes its 32 rows as one group. Same arithmetic as gemvq2 + swiglu_q in one launch, no float round trip.
+// Both rows of a pair share every super-block's xq load and keep two weight loads in flight per warp, which
+// makes up for the lower thread occupancy of the 32-row quantization groups.
+template <int T, int SBB, bool P>
+__device__ __forceinline__ void gemv_row_dot_pair_q(const u8* __restrict__ wg, const u8* __restrict__ wu,
+                                                    const signed char* qs, const float* xd, int cols, float& g, float& u) {
+    int lane = threadIdx.x & 31;
+    float ag = 0.0f, au = 0.0f;
+    auto sb = [&](int s) {
+        int lg, hg, lu, hu; float dg, mg = 0.0f, du, mu = 0.0f;
+        QS<T>::get(wg + (size_t)s * SBB, lane, lg, hg, dg, mg);
+        QS<T>::get(wu + (size_t)s * SBB, lane, lu, hu, du, mu);
+        int2 xq = *(const int2*)(qs + s * 256 + lane * 8);
+        float dx = xd[s * 8 + (lane >> 2)];
+        ag += dg * dx * (float)__dp4a(lg, xq.x, __dp4a(hg, xq.y, 0));
+        au += du * dx * (float)__dp4a(lu, xq.x, __dp4a(hu, xq.y, 0));
+        if (QI<T>::MIN) {
+            ag -= mg * dx * (float)__dp4a(0x01010101, xq.x, __dp4a(0x01010101, xq.y, 0));
+            au -= mu * dx * (float)__dp4a(0x01010101, xq.x, __dp4a(0x01010101, xq.y, 0));
+        }
+    };
+#if !STRATA_HIP && defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 750
+#pragma unroll 2
+#else
+#pragma unroll 4
+#endif
+    for (int s = 0; s < cols >> 8; s++) sb(s);
+    if (P && (cols & 255) > lane * 8) sb(cols >> 8);
+    g = warp_sum(ag);
+    u = warp_sum(au);
+}
+#define DEF_FGATE_UP(T, NAME, SBB) DEF_FGATE_UP_(T, NAME, SBB, false) DEF_FGATE_UP_(T, NAME##_p, SBB, true)
+#define DEF_FGATE_UP_(T, NAME, SBB, P)                                                                              \
+    extern "C" __global__ void __launch_bounds__(128) ffn_gu_##NAME(const u8* wg, const u8* wu,                    \
+            const signed char* xq, signed char* out, int rows, int cols, float scg, float scu) {                    \
+        QS<T>::load();                                                                                              \
+        __syncthreads();                                                                                            \
+        __shared__ __align__(16) float sv[32];                                                                      \
+        const float* xd = (const float*)(xq + cols);                                                                \
+        int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, r0 = blockIdx.x * 32;                                 \
+        size_t rb = ROWB(cols, SBB);                                                                                \
+        for (int j = 0; j < 8; j++) {                                                                               \
+            int row = r0 + warp * 8 + j;                                                                            \
+            float g = 0.0f, u = 0.0f;                                                                               \
+            if (row < rows) gemv_row_dot_pair_q<T, SBB, P>(wg + (size_t)row * rb, wu + (size_t)row * rb, xq, xd,   \
+                                                           cols, g, u);                                             \
+            if (lane == 0) sv[warp * 8 + j] = row < rows ? silu(g * scg) * (u * scu) : 0.0f;                       \
+        }                                                                                                           \
+        __syncthreads();                                                                                            \
+        if (warp == 0 && lane < 4) {                                                                                \
+            float4 a = *(const float4*)(sv + lane * 8), c = *(const float4*)(sv + lane * 8 + 4);                    \
+            quant8(a, c, lane * 8, out + r0, (float*)(out + rows) + blockIdx.x, 0xFu);                              \
+        }                                                                                                           \
+    }
+ITYPES(DEF_FGATE_UP)
+
 // gemvn: y[t] = W x[t] for t < nt <= 4 (x t at x + t * xs, y t at y + t * ys); each weight block is read once.
 // A given xq has its scales xdo bytes after it (a 4-row part of a larger quantized batch keeps that batch's layout).
 // grid.z = 2 also runs a second matrix of rows2 <= rows rows at byte offset w2 into output at byte offset y2, whose
@@ -10562,4 +10621,156 @@ extern "C" __global__ void c2w_post_conv(const float* x, const float* st, const 
         float v = acc + bias[0];
         y[r] = v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v);
     }
+}
+
+// ---- RWKV-7 fused kernels ----
+// LayerNorm over rows of n (stride x_stride); when `res` is non-null x += res first (residual add fused).
+extern "C" __global__ void rwkv_ln(float* x, int x_stride, const float* res, const float* w, const float* b,
+                                   float* out, int rows, int n, float eps) {
+    int t = blockIdx.x, tid = threadIdx.x;
+    if (t >= rows) return;
+    float* xr = x + (size_t)t * x_stride;
+    const float* rr = res ? res + (size_t)t * x_stride : nullptr;
+    float* o = out + (size_t)t * n;
+    float sum = 0.0f;
+    for (int i = tid; i < n; i += blockDim.x) {
+        float v = xr[i];
+        if (rr) { v += rr[i]; xr[i] = v; }
+        sum += v;
+    }
+    float mean = block_sum(sum) / (float)n;
+    float var = 0.0f;
+    for (int i = tid; i < n; i += blockDim.x) {
+        float d = xr[i] - mean;
+        var += d * d;
+    }
+    float inv = rsqrtf(block_sum(var) / (float)n + eps);
+    for (int i = tid; i < n; i += blockDim.x) o[i] = (xr[i] - mean) * inv * w[i] + b[i];
+}
+
+// Token shift + lerp for `rows` tokens; out is nsets blocks of [rows][n]; state holds the previous row.
+extern "C" __global__ void rwkv_shift_lerp(const float* ln, float* state, const float* lerp, float* out,
+                                           int rows, int n, int nsets) {
+    int t = blockIdx.x, tid = threadIdx.x;
+    if (t >= rows) return;
+    const float* cur = ln + (size_t)t * n;
+    const float* prev = t == 0 ? state : ln + (size_t)(t - 1) * n;
+    float* o = out + (size_t)t * n;
+    for (int j = tid; j < n; j += blockDim.x) {
+        float c = cur[j], p = prev[j], d = p - c;
+        for (int k = 0; k < nsets; k++) o[(size_t)k * rows * n + j] = c + lerp[k * n + j] * d;
+    }
+    if (t == 0) {
+        const float* last = ln + (size_t)(rows - 1) * n;
+        for (int j = tid; j < n; j += blockDim.x) state[j] = last[j];
+    }
+}
+
+// In-place low-rank activations: w block tanh, g block sigmoid (a and v stay linear).
+extern "C" __global__ void rwkv_mid_act(float* lo, int rows, int wm, int am, int vm, int gm) {
+    long long total = (long long)rows * (wm + gm);
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= total) return;
+    long long nw = (long long)rows * wm;
+    if (idx < nw) {
+        lo[idx] = tanhf(lo[idx]);
+    } else {
+        long long gbase = (long long)rows * (wm + am + vm);
+        long long gi = idx - nw;
+        lo[gbase + gi] = 1.0f / (1.0f + expf(-lo[gbase + gi]));
+    }
+}
+
+// Fused time-mix tail: w/a/v gating, k_mod/kk_l2, DPLR recurrence (state in shared memory), group norm,
+// skip and output gate. One block per head, n <= 64 threads active.
+extern "C" __global__ void rwkv_wkv(const float* r, const float* k, const float* vraw,
+                                    const float* wout, const float* aout, const float* vout,
+                                    const float* vfirst, const float* gout,
+                                    const float* w0, const float* a0, const float* v0,
+                                    const float* ka, const float* kk, const float* rk,
+                                    const float* lnw, const float* lnb,
+                                    float* state, float* y,
+                                    int rows, int c, int h, int n, int first, float eps) {
+    int hi = blockIdx.x, tid = threadIdx.x;
+    if (hi >= h || n > 64 || tid >= 64) return;
+    __shared__ float S[64 * 64];
+    __shared__ float sv[6][64];
+    int base_c = hi * n;
+    if (tid < n) {
+        float* st = state + ((size_t)hi * n * n) + (size_t)tid * n;
+        for (int j = 0; j < n; j++) S[tid * n + j] = st[j];
+    }
+    __syncthreads();
+    for (int t = 0; t < rows; t++) {
+        size_t base = (size_t)t * c + base_c;
+        float w = 0.0f, km = 0.0f, v = 0.0f, kkv = 0.0f, a_reg = 0.0f, rv = 0.0f;
+        if (tid < n) {
+            int idx = base_c + tid;
+            float sw = 1.0f / (1.0f + expf(-(w0[idx] + wout[base + tid])));
+            w = expf(-0.6065306597f * sw);
+            float a = 1.0f / (1.0f + expf(-(a0[idx] + aout[base + tid])));
+            a_reg = a;
+            float vr = vraw[base + tid];
+            if (first) {
+                v = vr;
+            } else {
+                float gate = 1.0f / (1.0f + expf(-(v0[idx] + vout[base + tid])));
+                v = vr + (vfirst[base + tid] - vr) * gate;
+            }
+            float k0 = k[base + tid];
+            float ka_ = k0 * ka[idx];
+            km = k0 + (a * ka_ - ka_);
+            kkv = k0 * kk[idx];
+            rv = r[base + tid];
+            sv[0][tid] = w;
+            sv[1][tid] = km;
+            sv[2][tid] = v;
+            sv[5][tid] = rv;
+        }
+        float sq = kkv * kkv;
+        sq = block_sum(sq);
+        float inv_l2 = 1.0f / fmaxf(sqrtf(sq), 1e-12f);
+        if (tid < n) {
+            float kkl = kkv * inv_l2;
+            sv[3][tid] = kkl;
+            sv[4][tid] = -kkl * a_reg;
+        }
+        __syncthreads();
+        float yi = 0.0f, sk = 0.0f;
+        if (tid < n) {
+            float sa = 0.0f;
+            for (int j = 0; j < n; j++) sa += sv[3][j] * S[tid * n + j];
+            float vi = sv[2][tid];
+            for (int j = 0; j < n; j++) S[tid * n + j] = S[tid * n + j] * sv[0][j] + vi * sv[1][j] + sa * sv[4][j];
+            float yv = 0.0f;
+            for (int j = 0; j < n; j++) yv += S[tid * n + j] * sv[5][j];
+            yi = yv;
+            sk = sv[5][tid] * sv[1][tid] * rk[base_c + tid];
+        }
+        float mean = block_sum(yi) / (float)n;
+        // Threads past n hold yi = 0 and must not add mean^2 to the variance.
+        float dy = tid < n ? yi - mean : 0.0f;
+        float var = block_sum(dy * dy) / (float)n;
+        float inv = rsqrtf(var + eps);
+        float skip = block_sum(sk);
+        if (tid < n) {
+            int idx = base_c + tid;
+            float yn = (yi - mean) * inv * lnw[idx] + lnb[idx];
+            y[base + tid] = (yn + skip * sv[2][tid]) * gout[base + tid];
+        }
+        __syncthreads();
+    }
+    if (tid < n) {
+        float* st = state + ((size_t)hi * n * n) + (size_t)tid * n;
+        for (int j = 0; j < n; j++) st[j] = S[tid * n + j];
+    }
+}
+
+// acc[j] += scale * sum_t x[t * n + j].
+extern "C" __global__ void rwkv_sum_rows(const float* x, float* acc, int rows, int n, float scale) {
+    int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= n) return;
+    float s = 0.0f;
+    for (int t = 0; t < rows; t++) s += x[(size_t)t * n + j];
+    acc[j] += scale * s;
 }

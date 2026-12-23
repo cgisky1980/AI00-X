@@ -465,6 +465,14 @@ pub trait Backend: Send {
         self.gemvq(a, x, x_stride, xq, ya, a.rows, nt)?;
         self.gemvq(b, x, x_stride, xq, yb, b.rows, nt)
     }
+    /// Whether `ffn_gate_up_swiglu_q` is available.
+    fn ffn_gate_up_swiglu_supported(&self) -> bool { false }
+    /// Fused dense FFN decode (one token): `out = quant8(silu(gate x) * up x)` for the pre-quantized row
+    /// `xq` (`cols` int8 values then `cols / 32` scales, as `gemvq` reads); `out` receives `rows` int8 values
+    /// then `rows / 32` scales, the layout `swiglu_q` writes. `rows` and `cols` are multiples of 32.
+    fn ffn_gate_up_swiglu_q(&self, _gate: &GpuTensor, _up: &GpuTensor, _xq: u64, _out: u64, _cols: usize, _rows: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: ffn_gate_up_swiglu_q not implemented", self.name())
+    }
     /// Whether this backend supports indexed-row GEMV (`gemv_rows`).
     fn supports_gemv_rows(&self) -> bool { false }
     /// `y[i] = W[ids[i]] x` for `i < n_rows` (indexed subset of rows of `w`).
@@ -581,6 +589,35 @@ pub trait Backend: Send {
     fn add(&self, x: u64, y: u64, n: usize) -> anyhow::Result<()>;
     /// g = silu(g) * u.
     fn swiglu(&self, g: u64, u: u64, n: usize) -> anyhow::Result<()>;
+    /// Whether the fused RWKV-7 kernels are available (CUDA only; others keep the host path).
+    fn rwkv_supported(&self) -> bool { false }
+    /// RWKV-7 fused LayerNorm over rows: `x += res` (when `res != 0`) then `out = LN(x, w, b)`.
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_ln(&self, _x: u64, _x_stride: usize, _res: u64, _w: u64, _b: u64, _out: u64, _rows: usize, _n: usize, _eps: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_ln not implemented", self.name())
+    }
+    /// RWKV-7 token shift + lerp for `rows` tokens into `nsets` blocks of `[rows][n]`; `state` keeps the previous row.
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_shift_lerp(&self, _ln: u64, _state: u64, _lerp: u64, _out: u64, _rows: usize, _n: usize, _nsets: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_shift_lerp not implemented", self.name())
+    }
+    /// RWKV-7 low-rank activations in place: w block tanh, g block sigmoid.
+    fn rwkv_mid_act(&self, _lo: u64, _rows: usize, _wm: usize, _am: usize, _vm: usize, _gm: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_mid_act not implemented", self.name())
+    }
+    /// RWKV-7 fused time-mix tail (gates, DPLR recurrence over `rows` tokens, group norm, skip, output gate).
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_wkv(
+        &self, _r: u64, _k: u64, _vraw: u64, _wout: u64, _aout: u64, _vout: u64, _vfirst: u64, _gout: u64,
+        _w0: u64, _a0: u64, _v0: u64, _ka: u64, _kk: u64, _rk: u64, _lnw: u64, _lnb: u64,
+        _state: u64, _y: u64, _rows: usize, _c: usize, _h: usize, _n: usize, _first: bool, _eps: f32,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_wkv not implemented", self.name())
+    }
+    /// acc[j] += scale * sum_t x[t * n + j].
+    fn rwkv_sum_rows(&self, _x: u64, _acc: u64, _rows: usize, _n: usize, _scale: f32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_sum_rows not implemented", self.name())
+    }
     /// Whether the Qwen3-ASR fused encoder kernels are available (CUDA only; others keep the hybrid path).
     fn qwen3a_fused(&self) -> bool { false }
     /// Fused LayerNorm over rows of `n`; optional `bias` adds into `x` in place first (`bias == 0` skips).

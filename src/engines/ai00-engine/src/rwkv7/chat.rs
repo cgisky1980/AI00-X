@@ -92,7 +92,7 @@ pub fn serve<'a>(
         let mut logits = crate::serve::alive_prompt(c, q, name, ids.len(), || {
             crate::term::reused(keep);
             m.prefill(&ids[keep..])
-        });
+        })?;
         let prefill_s = t.elapsed().as_secs_f64();
         let n = q.max_tokens.unwrap_or(usize::MAX).min(max_ctx - ids.len());
         let eos = tok.eos_ids();
@@ -113,7 +113,7 @@ pub fn serve<'a>(
             out.push(next);
             crate::term::decoded(1);
             // Advance even on the last token so the cached state covers the whole reply.
-            logits = m.step(next);
+            logits = m.step(next)?;
             let s = tok.decode(&out).unwrap_or_default();
             if !s.ends_with('\u{FFFD}') && s.len() > shown && s.is_char_boundary(shown) {
                 let piece = &s[shown..];

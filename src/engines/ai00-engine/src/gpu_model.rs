@@ -5780,6 +5780,14 @@ impl<'a> GpuModel<'a> {
                         g.gemm_dense(gate, nt, p("h"), ne, p("ge"), down.cols, 0)?;
                         g.gemm_dense(up, nt, p("h"), ne, p("ge"), down.cols, 1 | crate::backend::SAME_X)?;
                         g.gemm_dense(down, nt, p("ge"), down.cols, p("ye"), ne, 0)?;
+                    } else if nt == 1 && dense.is_none() && g.ffn_gate_up_swiglu_supported() && !crate::cuda::llama_numerics()
+                        && gate.ty == up.ty && !gate.ty.float_x() && !down.ty.float_x()
+                        && gate.cols == ne && up.cols == ne && gate.rows == c.n_ff && up.rows == c.n_ff && down.cols == c.n_ff
+                        && c.n_ff % 32 == 0 && ne % 32 == 0
+                    {
+                        // Fused gate/up GEMV + SwiGLU + quantization: one launch, no float activation round trip.
+                        g.ffn_gate_up_swiglu_q(gate, up, p("hq"), p("ffq"), ne, c.n_ff)?;
+                        g.gemvq(down, p("ge"), down.cols, p("ffq"), p("ye"), ne, nt)?;
                     } else {
                         g.batch(&mut || mv2(gate, up, "ge", "ue"))?;
                         if let Some((s, r)) = dense {

@@ -1042,7 +1042,10 @@ impl Gpu {
             "asr_mel_dft".to_string(), "asr_mel_bank".to_string(), "asr_mel_norm".to_string(), "tts_prompt_embed".to_string(),
             "c2w_quant_decode".to_string(), "c2w_conv_im2col".to_string(), "c2w_convt_scatter".to_string(),
             "c2w_convt_finish".to_string(), "c2w_dwconv".to_string(), "c2w_snake".to_string(),
-            "c2w_gelu_tanh".to_string(), "c2w_add_mul".to_string(), "c2w_attn".to_string(), "c2w_post_conv".to_string()]) {
+            "c2w_gelu_tanh".to_string(), "c2w_add_mul".to_string(), "c2w_attn".to_string(), "c2w_post_conv".to_string(),
+            "rwkv_ln".to_string(), "rwkv_shift_lerp".to_string(), "rwkv_mid_act".to_string(), "rwkv_wkv".to_string(),
+            "rwkv_sum_rows".to_string()])
+            .chain(QTYPES.iter().filter(|t| !t.float_x()).flat_map(|&t| [kname("ffn_gu", t), kname("ffn_gu", t) + "_p"])) {
             let f = module.load_function(&n).with_context(|| format!("kernel {n}"))?;
             let stat = f.shared_size_bytes().with_context(|| format!("static shared memory of {n}"))?.max(0) as usize;
             let need = dyn_shmem_need(&n);
@@ -2225,6 +2228,15 @@ impl Backend for Gpu {
         let ((a, ya), (b, yb)) = if a.rows >= b.rows { ((a, ya), (b, yb)) } else { ((b, yb), (a, ya)) };
         self.gemvq_pair(a, x, x_stride, xq, ya, a.rows, nt, (b.ptr as i64 - a.ptr as i64, yb as i64 - ya as i64, b.rows as i32, b.scale), 2)
     }
+    fn ffn_gate_up_swiglu_supported(&self) -> bool { true }
+    fn ffn_gate_up_swiglu_q(&self, gate: &GpuTensor, up: &GpuTensor, xq: u64, out: u64, cols: usize, rows: usize) -> anyhow::Result<()> {
+        anyhow::ensure!(gate.ty == up.ty && gate.cols == cols && up.cols == cols && gate.rows == rows && up.rows == rows,
+            "ffn_gu: bad matrix shapes");
+        anyhow::ensure!(rows % 32 == 0, "ffn_gu: rows {rows} must be a multiple of 32");
+        let (_, kn) = Self::gemv_cols("ffn_gu", gate.ty, cols)?;
+        launch!(self, &kn, cfg(((rows / 32) as u32, 1), 128, 0), gate.ptr, up.ptr, xq, out, rows as i32, cols as i32, gate.scale, up.scale);
+        Ok(())
+    }
 
     fn moe_gemv(&self, ty: GgmlType, rows: usize, cols: usize, w: u64, stride: usize, ids: u64, k: usize, x: u64, x_stride: usize, xg: usize, y: u64, pair: Option<(i64, i64)>, xq: u64) -> anyhow::Result<()> {
         let (ncols, kn) = Self::gemv_cols("moe_gemv", ty, cols)?;
@@ -2496,6 +2508,41 @@ impl Backend for Gpu {
 
     fn swiglu(&self, g: u64, u: u64, n: usize) -> anyhow::Result<()> {
         launch!(self, "swiglu", Self::grid(n), g, u, n as i32);
+        Ok(())
+    }
+    fn rwkv_supported(&self) -> bool { true }
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_ln(&self, x: u64, x_stride: usize, res: u64, w: u64, b: u64, out: u64, rows: usize, n: usize, eps: f32) -> anyhow::Result<()> {
+        if rows == 0 || n == 0 { return Ok(()); }
+        launch!(self, "rwkv_ln", cfg((rows as u32, 1), 256, 0), x, x_stride as i32, res, w, b, out, rows as i32, n as i32, eps);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_shift_lerp(&self, ln: u64, state: u64, lerp: u64, out: u64, rows: usize, n: usize, nsets: usize) -> anyhow::Result<()> {
+        if rows == 0 || n == 0 { return Ok(()); }
+        launch!(self, "rwkv_shift_lerp", cfg((rows as u32, 1), 256, 0), ln, state, lerp, out, rows as i32, n as i32, nsets as i32);
+        Ok(())
+    }
+    fn rwkv_mid_act(&self, lo: u64, rows: usize, wm: usize, am: usize, vm: usize, gm: usize) -> anyhow::Result<()> {
+        let total = rows * (wm + gm);
+        if total == 0 { return Ok(()); }
+        launch!(self, "rwkv_mid_act", Self::grid(total), lo, rows as i32, wm as i32, am as i32, vm as i32, gm as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_wkv(
+        &self, r: u64, k: u64, vraw: u64, wout: u64, aout: u64, vout: u64, vfirst: u64, gout: u64,
+        w0: u64, a0: u64, v0: u64, ka: u64, kk: u64, rk: u64, lnw: u64, lnb: u64,
+        state: u64, y: u64, rows: usize, c: usize, h: usize, n: usize, first: bool, eps: f32,
+    ) -> anyhow::Result<()> {
+        if rows == 0 || h == 0 || n == 0 || n > 64 { anyhow::bail!("rwkv_wkv: unsupported shape h={h} n={n}"); }
+        launch!(self, "rwkv_wkv", cfg((h as u32, 1), 64, 0), r, k, vraw, wout, aout, vout, vfirst, gout,
+            w0, a0, v0, ka, kk, rk, lnw, lnb, state, y, rows as i32, c as i32, h as i32, n as i32, first as i32, eps);
+        Ok(())
+    }
+    fn rwkv_sum_rows(&self, x: u64, acc: u64, rows: usize, n: usize, scale: f32) -> anyhow::Result<()> {
+        if rows == 0 || n == 0 { return Ok(()); }
+        launch!(self, "rwkv_sum_rows", Self::grid(n), x, acc, rows as i32, n as i32, scale);
         Ok(())
     }
     fn qwen3a_fused(&self) -> bool { true }

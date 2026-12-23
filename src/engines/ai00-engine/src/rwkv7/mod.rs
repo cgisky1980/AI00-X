@@ -10,6 +10,7 @@ use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 
 pub mod chat;
+mod gpu;
 pub mod hidden;
 
 pub const ARCH: &str = "rwkv7";
@@ -301,6 +302,8 @@ pub struct Rwkv7Model<'a> {
     head: Mat<'a>,
     layers: Vec<Layer<'a>>,
     state: Vec<LayerState>,
+    /// Device-resident forward when a GPU holds every matrix; `None` runs the host forward.
+    gpu: Option<gpu::Rwkv7Gpu>,
     /// Tokens whose forward already ran (the state is after them).
     pub toks: Vec<u32>,
     last_logits: Vec<f32>,
@@ -335,15 +338,21 @@ impl<'a> Rwkv7Model<'a> {
             cfg.g_mid = layers[0].g1.rows;
         }
         let state = (0..cfg.n_layer).map(|_| LayerState::new(c, cfg.n_head, cfg.head_size)).collect();
+        let emb_norm_w = host_vec_n(g, "token_embd_norm.weight", c)?;
+        let emb_norm_b = host_vec_n(g, "token_embd_norm.bias", c)?;
+        let out_norm_w = host_vec_n(g, "output_norm.weight", c)?;
+        let out_norm_b = host_vec_n(g, "output_norm.bias", c)?;
+        let gpu = gpu::Rwkv7Gpu::new(&cfg, &layers, &head, &out_norm_w, &out_norm_b);
         Ok(Self {
-            emb_norm_w: host_vec_n(g, "token_embd_norm.weight", c)?,
-            emb_norm_b: host_vec_n(g, "token_embd_norm.bias", c)?,
-            out_norm_w: host_vec_n(g, "output_norm.weight", c)?,
-            out_norm_b: host_vec_n(g, "output_norm.bias", c)?,
+            emb_norm_w,
+            emb_norm_b,
+            out_norm_w,
+            out_norm_b,
             emb,
             head,
             layers,
             state,
+            gpu,
             toks: Vec::new(),
             last_logits: vec![0f32; cfg.n_vocab],
             cfg,
@@ -360,6 +369,28 @@ impl<'a> Rwkv7Model<'a> {
             st.reset();
         }
         self.toks.clear();
+        if let Some(g) = &self.gpu {
+            if let Err(e) = g.reset() {
+                crate::say!("rwkv7: GPU reset failed: {e:#}");
+            }
+        }
+    }
+
+    /// Embedding row + `token_embd_norm` for each id, laid out `[ids.len()][C]`.
+    fn embed_rows(&self, ids: &[u32]) -> Vec<f32> {
+        let c = self.cfg.n_embd;
+        let mut rows = vec![0f32; ids.len() * c];
+        let mut row = vec![0f32; c];
+        let mut normed = vec![0f32; c];
+        for (i, &id) in ids.iter().enumerate() {
+            row.fill(0.0);
+            if (id as usize) < self.emb.rows {
+                self.emb.row_into(id as usize, &mut row);
+            }
+            layer_norm(&row, &self.emb_norm_w, &self.emb_norm_b, self.cfg.eps, &mut normed);
+            rows[i * c..(i + 1) * c].copy_from_slice(&normed);
+        }
+        rows
     }
 
     /// Run one token through the layers and advance the state, returning the final residual `x`
@@ -519,7 +550,14 @@ impl<'a> Rwkv7Model<'a> {
     }
 
     /// Run one token through the network, advance the state, and return the logits.
-    pub fn step(&mut self, token: u32) -> Vec<f32> {
+    pub fn step(&mut self, token: u32) -> Result<Vec<f32>> {
+        if let Some(g) = &self.gpu {
+            let x = self.embed_rows(&[token]);
+            let logits = g.logits(&self.layers, &self.head, 1, &x)?;
+            self.toks.push(token);
+            self.last_logits = logits.clone();
+            return Ok(logits);
+        }
         let x = self.forward_host(token);
         let cfg = &self.cfg;
         let mut x_norm = vec![0f32; cfg.n_embd];
@@ -527,21 +565,33 @@ impl<'a> Rwkv7Model<'a> {
         let mut logits = vec![0f32; cfg.n_vocab];
         self.head.matvec(&x_norm, &mut logits);
         self.last_logits = logits.clone();
-        logits
+        Ok(logits)
     }
 
     /// Mean-pooled final-layer residual `x` over `ids` from a zero state (no output norm or head).
     /// Mirrors rwkv-rsv's `forward_seq_mean_hidden`, the JEV 0.1B intent feature.
     ///
-    /// Tokens run in chunks of up to 256: inside a chunk each layer projects every token with
-    /// batched GPU GEMMs (`matvec_rows_sets` / `matvec_rows_many` / `matvec_rows`) while the
-    /// per-head DPLR recurrence runs on the CPU in parallel over heads. This is ~10x faster than
-    /// feeding the prompt one decode step at a time.
-    pub fn mean_hidden(&mut self, ids: &[u32]) -> Vec<f32> {
+    /// On the GPU path tokens run in chunks of up to 256 through the fused CUDA kernels; on the
+    /// host path each chunk projects every token with batched GPU GEMMs while the per-head DPLR
+    /// recurrence runs on the CPU in parallel over heads.
+    pub fn mean_hidden(&mut self, ids: &[u32]) -> Result<Vec<f32>> {
         self.reset();
         let mut sum = vec![0f32; self.cfg.n_embd];
         if ids.is_empty() {
-            return sum;
+            return Ok(sum);
+        }
+        if let Some(g) = &self.gpu {
+            for chunk in ids.chunks(gpu::CHUNK) {
+                let x = self.embed_rows(chunk);
+                g.sum_rows(&self.layers, chunk.len(), &x)?;
+            }
+            self.toks.extend_from_slice(ids);
+            let acc = g.take_acc(self.cfg.n_embd)?;
+            let inv = 1.0 / ids.len() as f32;
+            for (a, v) in sum.iter_mut().zip(acc) {
+                *a = v * inv;
+            }
+            return Ok(sum);
         }
         for chunk in ids.chunks(256) {
             let part = self.forward_chunk_x_sum(chunk);
@@ -553,7 +603,7 @@ impl<'a> Rwkv7Model<'a> {
         for v in &mut sum {
             *v *= inv;
         }
-        sum
+        Ok(sum)
     }
 
     /// One chunk of the sequence-parallel mean-hidden pass: accumulate the final residual `x` over
@@ -780,14 +830,29 @@ impl<'a> Rwkv7Model<'a> {
     }
 
     /// Feed `ids` (continuing the current state) and return the logits after the last token.
-    pub fn prefill(&mut self, ids: &[u32]) -> Vec<f32> {
+    pub fn prefill(&mut self, ids: &[u32]) -> Result<Vec<f32>> {
         if ids.is_empty() {
-            return self.last_logits.clone();
+            return Ok(self.last_logits.clone());
+        }
+        if let Some(g) = &self.gpu {
+            let chunks = ids.len().div_ceil(gpu::CHUNK);
+            let mut logits = Vec::new();
+            for (ci, chunk) in ids.chunks(gpu::CHUNK).enumerate() {
+                let x = self.embed_rows(chunk);
+                if ci + 1 == chunks {
+                    logits = g.logits(&self.layers, &self.head, chunk.len(), &x)?;
+                } else {
+                    g.chunk(&self.layers, chunk.len(), &x)?;
+                }
+            }
+            self.toks.extend_from_slice(ids);
+            self.last_logits = logits.clone();
+            return Ok(logits);
         }
         let mut logits = Vec::new();
         for &id in ids {
-            logits = self.step(id);
+            logits = self.step(id)?;
         }
-        logits
+        Ok(logits)
     }
 }

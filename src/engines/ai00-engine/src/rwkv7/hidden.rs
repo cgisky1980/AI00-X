@@ -24,7 +24,7 @@ fn compute(model: &mut Rwkv7Model, tok: &Tokenizer, prompt: &str, max_tokens: us
     if ids.is_empty() {
         ids.push(0);
     }
-    let hidden = model.mean_hidden(&ids);
+    let hidden = model.mean_hidden(&ids)?;
     ensure!(hidden.iter().all(|v| v.is_finite()), "non-finite hidden");
     Ok((hidden, ids.len()))
 }
