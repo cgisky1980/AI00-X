@@ -11270,15 +11270,224 @@ RWKV_IMMA_GEMM(b16, 16, 2)
 RWKV_IMMA_GEMM(b32, 32, 2)
 RWKV_IMMA_GEMM(b64, 64, 1)
 
+// ---- RWKV batched decode GEMM for K-quant weights (Q4_K / Q5_K / Q6_K) on the same int8 tensor cores ----
+// Each 128-k tile is half of a 256-element K superblock; weight codes are unpacked to signed int8 in shared
+// memory (Q6_K centered by -32), plus the per-32 group affine scale/bias (Q4_K/Q5_K) or per-16 signed scale
+// (Q6_K). Activations keep the same per-32 symmetric int8 quantization as Q8_0; Q4_K/Q5_K also need sum(qx)
+// per group for the affine offset. Everything is scaled into the float accumulators after the mma.
+__device__ __forceinline__ u32 rwkv_ld32u(const u8* p) { return (u32)ld16(p) | ((u32)ld16(p + 2) << 16); }
+template <int T, int BN>
+__device__ __forceinline__ void rwkv_kimma_stage(const u8* __restrict__ wq, const u8* __restrict__ xq,
+                                                 const float* __restrict__ xs, const float* __restrict__ xsum,
+                                                 u8* __restrict__ ws_buf, u8* __restrict__ xs_buf,
+                                                 float4* __restrict__ xa_buf, float4* __restrict__ xm_buf,
+                                                 float* __restrict__ ws_scale, float* __restrict__ ws_bias,
+                                                 int tid, int lane, int wid, int row0, int col0,
+                                                 int m, int batch, int k, int cols, int kt, int g32) {
+    constexpr int BM = 64, BKT = 128, WS = BKT + 16;
+    constexpr int QBB = T == 12 ? 144 : (T == 13 ? 176 : 210);
+    const int kb = kt * BKT;
+    const int nblocks = cols >> 8;
+    const size_t wrb = (size_t)nblocks * QBB;
+    const int sb = kt >> 1, h = kt & 1;
+    const int pos = lane * 4, q = pos >> 5, l = pos & 31;
+#pragma unroll
+    for (int it = 0; it < BM / 8; it++) {
+        int r = it * 8 + wid;
+        int src = row0 + r; if (src >= m) src = m - 1;
+        const u8* b = wq + (size_t)src * wrb + (size_t)sb * QBB;
+        u32 word = 0;
+        if (T == 12) {
+            int c = q >> 1, low = q & 1;
+            u32 raw = *(const u32*)(b + 16 + 64 * h + 32 * c + l);
+#pragma unroll
+            for (int i = 0; i < 4; i++) word |= ((raw >> (8 * i + 4 * low)) & 15u) << (8 * i);
+        } else if (T == 13) {
+            int c = q >> 1, low = q & 1;
+            u32 qraw = *(const u32*)(b + 48 + 64 * h + 32 * c + l);
+            u32 hraw = *(const u32*)(b + 16 + l);
+            u32 bit = 1u << (4 * h + q);
+#pragma unroll
+            for (int i = 0; i < 4; i++) {
+                int nib = (qraw >> (8 * i + 4 * low)) & 15u;
+                int hi = ((hraw >> (8 * i)) & bit) ? 16 : 0;
+                word |= (u32)(nib + hi) << (8 * i);
+            }
+        } else {
+            u32 qraw = rwkv_ld32u(b + 64 * h + 32 * (q & 1) + l);
+            u32 hraw = rwkv_ld32u(b + 128 + 32 * h + l);
+            int qshift = (q >= 2) ? 4 : 0, hshift = 2 * q;
+#pragma unroll
+            for (int i = 0; i < 4; i++) {
+                int qb = (qraw >> (8 * i + qshift)) & 15u;
+                int hb = ((hraw >> (8 * i)) >> hshift) & 3u;
+                int code = (qb | (hb << 4)) - 32;
+                word |= (u32)(u8)(signed char)code << (8 * i);
+            }
+        }
+        *(u32*)(ws_buf + r * WS + pos) = word;
+    }
+    {
+        int rr = wid * 8 + (lane >> 2), g = lane & 3;
+        int src = row0 + rr; if (src >= m) src = m - 1;
+        const u8* b = wq + (size_t)src * wrb + (size_t)sb * QBB;
+        if (T == 14) {
+            float d = ldh(b + 208);
+            const signed char* sc = (const signed char*)(b + 192 + 8 * h);
+            ws_scale[rr * 8 + 2 * g] = d * (float)sc[2 * g];
+            ws_scale[rr * 8 + 2 * g + 1] = d * (float)sc[2 * g + 1];
+        } else {
+            int s, mn;
+            scale_min_k4(4 * h + g, b + 4, s, mn);
+            ws_scale[rr * 4 + g] = ldh(b) * (float)s;
+            ws_bias[rr * 4 + g] = -ldh(b + 2) * (float)mn;
+        }
+    }
+#pragma unroll
+    for (int it = 0; it < BN / 8; it++) {
+        int r = it * 8 + wid;
+        int src = col0 + r; if (src >= batch) src = batch - 1;
+        *(u32*)(xs_buf + r * WS + pos) = *(const u32*)(xq + (size_t)src * k + kb + pos);
+    }
+    for (int r = tid; r < BN; r += 256) {
+        int src = col0 + r; if (src >= batch) src = batch - 1;
+        xa_buf[r] = *(const float4*)(xs + (size_t)src * g32 + kt * 4);
+        if (T != 14) xm_buf[r] = *(const float4*)(xsum + (size_t)src * g32 + kt * 4);
+    }
+}
+#define RWKV_K_IMMA_GEMM(NAME, BN, NBUF, T)                                                                       \
+    extern "C" __global__ void __launch_bounds__(256, 2) rwkv_kimma_##NAME(                                       \
+        const u8* __restrict__ wq, const u8* __restrict__ xq, const float* __restrict__ xs,                       \
+        const float* __restrict__ xsum, float* __restrict__ part, float* __restrict__ y,                          \
+        int m, int k, int cols, int batch, int ksplit) {                                                          \
+        constexpr int BM = 64, BKT = 128, WS = BKT + 16, NST = (BN) / 8;                                         \
+        constexpr int NS = (T) == 14 ? 8 : 4, NBIAS = (T) == 14 ? 1 : 4;                                          \
+        __shared__ u8 ws_s[(NBUF) * BM * WS];                                                                     \
+        __shared__ u8 xs_s[(NBUF) * (BN) * WS];                                                                   \
+        __shared__ float4 xa_s[(NBUF) * (BN)];                                                                    \
+        __shared__ float4 xm_s[(T) == 14 ? 1 : (NBUF) * (BN)];                                                    \
+        __shared__ float ws_sc[(NBUF) * BM * NS];                                                                 \
+        __shared__ float ws_bs[(NBUF) * BM * NBIAS];                                                              \
+        int tid = threadIdx.x, lane = tid & 31, wid = tid >> 5, gID = lane >> 2, tig = lane & 3;                  \
+        int row0 = blockIdx.x * BM, col0 = blockIdx.y * (BN), wrow0 = row0 + wid * 8;                             \
+        int ktiles = k >> 7, ksp = blockIdx.z, per = ktiles / ksplit, kt0 = ksp * per, kt1 = kt0 + per;           \
+        int g32 = k >> 5;                                                                                         \
+        float af[NST][2];                                                                                         \
+        int ai[NST][2];                                                                                           \
+        _Pragma("unroll")                                                                                         \
+        for (int st = 0; st < NST; st++) { af[st][0] = 0.0f; af[st][1] = 0.0f; ai[st][0] = 0; ai[st][1] = 0; }   \
+        if (kt0 < kt1) {                                                                                          \
+            rwkv_kimma_stage<T, BN>(wq, xq, xs, xsum, ws_s, xs_s, xa_s, xm_s, ws_sc, ws_bs, tid, lane, wid,       \
+                                    row0, col0, m, batch, k, cols, kt0, g32);                                     \
+            __syncthreads();                                                                                      \
+        }                                                                                                         \
+        for (int kt = kt0; kt < kt1; kt++) {                                                                      \
+            int cur = (NBUF) == 2 ? ((kt - kt0) & 1) : 0;                                                         \
+            if ((NBUF) == 2 && kt + 1 < kt1)                                                                      \
+                rwkv_kimma_stage<T, BN>(wq, xq, xs, xsum, ws_s + (cur ^ 1) * BM * WS, xs_s + (cur ^ 1) * (BN) * WS, \
+                                        xa_s + (cur ^ 1) * (BN), xm_s + ((T) == 14 ? 0 : (cur ^ 1) * (BN)),       \
+                                        ws_sc + (cur ^ 1) * BM * NS, ws_bs + (cur ^ 1) * BM * NBIAS,               \
+                                        tid, lane, wid, row0, col0, m, batch, k, cols, kt + 1, g32);              \
+            const u8* wsb = ws_s + cur * BM * WS;                                                                 \
+            const u8* xsb = xs_s + cur * (BN) * WS;                                                               \
+            const float4* xab = xa_s + cur * (BN);                                                                \
+            const float4* xmb = xm_s + ((T) == 14 ? 0 : cur * (BN));                                              \
+            const float* scb = ws_sc + cur * BM * NS;                                                             \
+            const float* bsb = ws_bs + cur * BM * NBIAS;                                                          \
+            if ((T) == 14) {                                                                                      \
+                _Pragma("unroll")                                                                                 \
+                for (int q = 0; q < 4; q++) {                                                                     \
+                    _Pragma("unroll")                                                                             \
+                    for (int ks = 0; ks < 2; ks++) {                                                              \
+                        int ko = q * 32 + ks * 16 + tig * 4;                                                      \
+                        u32 bf = *(const u32*)(wsb + (wid * 8 + gID) * WS + ko);                                  \
+                        u32 afr[NST];                                                                             \
+                        _Pragma("unroll")                                                                         \
+                        for (int st = 0; st < NST; st++) afr[st] = *(const u32*)(xsb + (st * 8 + gID) * WS + ko); \
+                        _Pragma("unroll")                                                                         \
+                        for (int st = 0; st < NST; st++) rwkv_mma_8816(ai[st], afr[st], bf);                      \
+                        float wq0 = scb[(wid * 8 + tig * 2) * 8 + 2 * q + ks];                                    \
+                        float wq1 = scb[(wid * 8 + tig * 2 + 1) * 8 + 2 * q + ks];                                \
+                        _Pragma("unroll")                                                                         \
+                        for (int st = 0; st < NST; st++) {                                                        \
+                            float4 sx4 = xab[st * 8 + gID];                                                       \
+                            float sx = q == 0 ? sx4.x : q == 1 ? sx4.y : q == 2 ? sx4.z : sx4.w;                  \
+                            af[st][0] += wq0 * sx * (float)ai[st][0];                                             \
+                            af[st][1] += wq1 * sx * (float)ai[st][1];                                             \
+                            ai[st][0] = 0; ai[st][1] = 0;                                                         \
+                        }                                                                                         \
+                    }                                                                                             \
+                }                                                                                                 \
+            } else {                                                                                              \
+                float4 w0 = *(const float4*)(scb + (wid * 8 + tig * 2) * 4);                                      \
+                float4 w1 = *(const float4*)(scb + (wid * 8 + tig * 2 + 1) * 4);                                  \
+                float4 b0 = *(const float4*)(bsb + (wid * 8 + tig * 2) * 4);                                      \
+                float4 b1 = *(const float4*)(bsb + (wid * 8 + tig * 2 + 1) * 4);                                  \
+                _Pragma("unroll")                                                                                 \
+                for (int q = 0; q < 4; q++) {                                                                     \
+                    _Pragma("unroll")                                                                             \
+                    for (int ks = 0; ks < 2; ks++) {                                                              \
+                        int ko = q * 32 + ks * 16 + tig * 4;                                                      \
+                        u32 bf = *(const u32*)(wsb + (wid * 8 + gID) * WS + ko);                                  \
+                        u32 afr[NST];                                                                             \
+                        _Pragma("unroll")                                                                         \
+                        for (int st = 0; st < NST; st++) afr[st] = *(const u32*)(xsb + (st * 8 + gID) * WS + ko); \
+                        _Pragma("unroll")                                                                         \
+                        for (int st = 0; st < NST; st++) rwkv_mma_8816(ai[st], afr[st], bf);                      \
+                    }                                                                                             \
+                    float wq0 = q == 0 ? w0.x : q == 1 ? w0.y : q == 2 ? w0.z : w0.w;                             \
+                    float wq1 = q == 0 ? w1.x : q == 1 ? w1.y : q == 2 ? w1.z : w1.w;                             \
+                    float wb0 = q == 0 ? b0.x : q == 1 ? b0.y : q == 2 ? b0.z : b0.w;                             \
+                    float wb1 = q == 0 ? b1.x : q == 1 ? b1.y : q == 2 ? b1.z : b1.w;                             \
+                    _Pragma("unroll")                                                                             \
+                    for (int st = 0; st < NST; st++) {                                                            \
+                        float4 sx4 = xab[st * 8 + gID];                                                           \
+                        float sx = q == 0 ? sx4.x : q == 1 ? sx4.y : q == 2 ? sx4.z : sx4.w;                      \
+                        float4 sm4 = xmb[st * 8 + gID];                                                           \
+                        float sm = q == 0 ? sm4.x : q == 1 ? sm4.y : q == 2 ? sm4.z : sm4.w;                      \
+                        af[st][0] += (wq0 * (float)ai[st][0] + wb0 * sm) * sx;                                    \
+                        af[st][1] += (wq1 * (float)ai[st][1] + wb1 * sm) * sx;                                    \
+                        ai[st][0] = 0; ai[st][1] = 0;                                                             \
+                    }                                                                                             \
+                }                                                                                                 \
+            }                                                                                                     \
+            __syncthreads();                                                                                      \
+            if ((NBUF) == 1 && kt + 1 < kt1) {                                                                    \
+                rwkv_kimma_stage<T, BN>(wq, xq, xs, xsum, ws_s, xs_s, xa_s, xm_s, ws_sc, ws_bs, tid, lane, wid,   \
+                                        row0, col0, m, batch, k, cols, kt + 1, g32);                              \
+                __syncthreads();                                                                                  \
+            }                                                                                                     \
+        }                                                                                                         \
+        float* yp = ksplit > 1 ? part + (size_t)ksp * (size_t)batch * (size_t)m : y;                              \
+        _Pragma("unroll")                                                                                         \
+        for (int st = 0; st < NST; st++) {                                                                        \
+            int sb = col0 + st * 8 + gID;                                                                         \
+            if (sb >= batch) continue;                                                                            \
+            int r0 = wrow0 + tig * 2;                                                                             \
+            if (r0 < m) yp[(size_t)sb * m + r0] = af[st][0];                                                      \
+            if (r0 + 1 < m) yp[(size_t)sb * m + r0 + 1] = af[st][1];                                              \
+        }                                                                                                         \
+    }
+#define RWKV_K_IMMA_ALL(P, T) RWKV_K_IMMA_GEMM(P##_b8, 8, 2, T) RWKV_K_IMMA_GEMM(P##_b16, 16, 2, T) RWKV_K_IMMA_GEMM(P##_b32, 32, 2, T) RWKV_K_IMMA_GEMM(P##_b64, 64, 1, T)
+#define RWKV_K_IMMA_TYPE(P, T) RWKV_K_IMMA_ALL(P, T)
+RWKV_K_IMMA_TYPE(q4k, 12)
+RWKV_K_IMMA_TYPE(q5k, 13)
+RWKV_K_IMMA_TYPE(q6k, 14)
+#undef RWKV_K_IMMA_TYPE
+#undef RWKV_K_IMMA_ALL
+#undef RWKV_K_IMMA_GEMM
+
 // Quantize `rows` activations (row stride x_stride floats, n real columns, padded to kpad) to symmetric int8
-// groups of 32: int8 at qout + r * kpad, float scale at sout + r * (kpad / 32). `act == 1` applies relu^2 first
-// (fused channel-mix activation). Warps walk the 32-groups of their row grid-strided over blockIdx.y.
-extern "C" __global__ void rwkv_imma_quant(const float* x, int x_stride, u8* qout, float* sout, int n, int kpad, int act) {
+// groups of 32: int8 at qout + r * kpad, float scale at sout + r * (kpad / 32); optional float group sum at
+// xsum + r * (kpad / 32) for affine K-quant weights. `act == 1` applies relu^2 first (fused channel-mix
+// activation). Warps walk the 32-groups of their row grid-strided over blockIdx.y.
+extern "C" __global__ void rwkv_imma_quant(const float* x, int x_stride, u8* qout, float* sout, float* xsum, int n, int kpad, int act) {
     int row = blockIdx.x, warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     int ng = kpad >> 5, nw = (int)(blockDim.x >> 5);
     const float* xr = x + (size_t)row * x_stride;
     u8* qr = qout + (size_t)row * kpad;
     float* sr = sout + (size_t)row * ng;
+    float* sm = xsum ? xsum + (size_t)row * ng : nullptr;
     for (int g = blockIdx.y * nw + warp; g < ng; g += (int)gridDim.y * nw) {
         int o = g * 32;
         float v = o + lane < n ? xr[o + lane] : 0.0f;
@@ -11290,7 +11499,12 @@ extern "C" __global__ void rwkv_imma_quant(const float* x, int x_stride, u8* qou
         int qv = __float2int_rn(v * id);
         qv = qv < -127 ? -127 : (qv > 127 ? 127 : qv);
         qr[o + lane] = (u8)(signed char)qv;
-        if (lane == 0) sr[g] = d;
+        int sv = qv;
+        for (int sh = 16; sh > 0; sh >>= 1) sv += __shfl_xor_sync(0xffffffffu, sv, sh);
+        if (lane == 0) {
+            sr[g] = d;
+            if (sm) sm[g] = (float)sv;
+        }
     }
 }
 
@@ -11319,6 +11533,18 @@ extern "C" __global__ void rwkv_imma_b8() {}
 extern "C" __global__ void rwkv_imma_b16() {}
 extern "C" __global__ void rwkv_imma_b32() {}
 extern "C" __global__ void rwkv_imma_b64() {}
+extern "C" __global__ void rwkv_kimma_q4k_b8() {}
+extern "C" __global__ void rwkv_kimma_q4k_b16() {}
+extern "C" __global__ void rwkv_kimma_q4k_b32() {}
+extern "C" __global__ void rwkv_kimma_q4k_b64() {}
+extern "C" __global__ void rwkv_kimma_q5k_b8() {}
+extern "C" __global__ void rwkv_kimma_q5k_b16() {}
+extern "C" __global__ void rwkv_kimma_q5k_b32() {}
+extern "C" __global__ void rwkv_kimma_q5k_b64() {}
+extern "C" __global__ void rwkv_kimma_q6k_b8() {}
+extern "C" __global__ void rwkv_kimma_q6k_b16() {}
+extern "C" __global__ void rwkv_kimma_q6k_b32() {}
+extern "C" __global__ void rwkv_kimma_q6k_b64() {}
 extern "C" __global__ void rwkv_imma_quant() {}
 extern "C" __global__ void rwkv_imma_reduce() {}
 extern "C" __global__ void rwkv_imma_reduce4() {}

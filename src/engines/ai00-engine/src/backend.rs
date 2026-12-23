@@ -654,9 +654,10 @@ pub trait Backend: Send {
     /// Whether the int8 tensor-core batched GEMM for packed Q8_0 weights is available (CUDA sm_75+ with tensor cores).
     fn rwkv_imma_supported(&self) -> bool { false }
     /// Quantize `rows` rows of `x` (stride `x_stride`, `n` real columns, padded to `kpad`) to symmetric int8
-    /// groups of 32: int8 at `qout`, float scale at `sout`; `act == 1` applies relu^2 first.
+    /// groups of 32: int8 at `qout`, float scale at `sout`, optional float group sum at `sumout` (0 skips it);
+    /// `act == 1` applies relu^2 first.
     #[allow(clippy::too_many_arguments)]
-    fn rwkv_imma_quant(&self, _x: u64, _x_stride: usize, _rows: usize, _n: usize, _kpad: usize, _qout: u64, _sout: u64, _act: i32) -> anyhow::Result<()> {
+    fn rwkv_imma_quant(&self, _x: u64, _x_stride: usize, _rows: usize, _n: usize, _kpad: usize, _qout: u64, _sout: u64, _sumout: u64, _act: i32) -> anyhow::Result<()> {
         anyhow::bail!("{}: rwkv_imma_quant not implemented", self.name())
     }
     /// GGUF Q8_0 batched GEMM reading `W[m][cols]` in place (34-byte blocks): `y[batch][m] = x[batch][k] @ W^T`
@@ -668,6 +669,15 @@ pub trait Backend: Send {
         _m: usize, _k: usize, _cols: usize, _batch: usize,
     ) -> anyhow::Result<()> {
         anyhow::bail!("{}: rwkv_imma_gemm not implemented", self.name())
+    }
+    /// GGUF Q4_K/Q5_K/Q6_K batched GEMM reading `W[m][cols]` in place (256-element superblocks); `k` and `cols`
+    /// are multiples of 256; `xsum` holds the per-32 activation group sums (needed by Q4_K/Q5_K offsets).
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_imma_kgemm(
+        &self, _ty: crate::quant::GgmlType, _wq: u64, _xq: u64, _xs: u64, _xsum: u64, _part: u64,
+        _part_floats: usize, _y: u64, _m: usize, _k: usize, _cols: usize, _batch: usize,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_imma_kgemm not implemented", self.name())
     }
     /// Whether the fused RWKV decode projection kernels exist for weight type `ty`.
     fn rwkv_proj_supported(&self, _ty: crate::quant::GgmlType) -> bool { false }

@@ -1048,6 +1048,9 @@ impl Gpu {
             "rwkv_ln".to_string(), "rwkv_shift_lerp".to_string(), "rwkv_shift_lerp_slots".to_string(), "rwkv_mid_act".to_string(), "rwkv_wkv".to_string(),
             "rwkv_wkv_slots".to_string(), "rwkv_wkv_slots64".to_string(), "rwkv_wkv_slots64_f16".to_string(), "rwkv_sum_rows".to_string(), "rwkv_pad_rows".to_string(),
             "rwkv_imma_b8".to_string(), "rwkv_imma_b16".to_string(), "rwkv_imma_b32".to_string(), "rwkv_imma_b64".to_string(),
+            "rwkv_kimma_q4k_b8".to_string(), "rwkv_kimma_q4k_b16".to_string(), "rwkv_kimma_q4k_b32".to_string(), "rwkv_kimma_q4k_b64".to_string(),
+            "rwkv_kimma_q5k_b8".to_string(), "rwkv_kimma_q5k_b16".to_string(), "rwkv_kimma_q5k_b32".to_string(), "rwkv_kimma_q5k_b64".to_string(),
+            "rwkv_kimma_q6k_b8".to_string(), "rwkv_kimma_q6k_b16".to_string(), "rwkv_kimma_q6k_b32".to_string(), "rwkv_kimma_q6k_b64".to_string(),
             "rwkv_imma_quant".to_string(), "rwkv_imma_reduce".to_string(), "rwkv_imma_reduce4".to_string()])
             .chain(QTYPES.iter().filter(|t| !t.float_x()).flat_map(|&t| [kname("ffn_gu", t), kname("ffn_gu", t) + "_p"]))
             .chain(QTYPES.iter().filter(|t| !matches!(t, GgmlType::TQ2T | GgmlType::TQK6 | GgmlType::TQK7))
@@ -1752,6 +1755,32 @@ impl DeviceTimer for CudaTimer {
 }
 
 impl Gpu {
+    /// Launch plan `(bn, gy, ks)` for the RWKV IMMA batched GEMM: batch slots per block (8..=max_bn, at most 64)
+    /// and the split-K factor that fills the SMs without exceeding `part_floats`.
+    fn imma_plan(k: usize, m: usize, batch: usize, part_floats: usize, max_bn: usize) -> anyhow::Result<(usize, usize, usize)> {
+        let blocks_x = m.div_ceil(64);
+        let mut bn = 8usize;
+        while bn < batch && bn < max_bn.min(64) { bn *= 2; }
+        while bn > 32 && blocks_x * batch.div_ceil(bn) < 68 { bn /= 2; }
+        let gy = batch.div_ceil(bn);
+        let base_blocks = blocks_x * gy;
+        let ktiles = k / 128;
+        static TARGET: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("STRATA_RWKV_KSPLIT_BLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(272));
+        static MAX_KS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("STRATA_RWKV_KSPLIT_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
+        let (target, max_ks) = (*TARGET, *MAX_KS);
+        let mut ks = 1usize;
+        if ktiles > 1 && base_blocks < target {
+            let want = target.div_ceil(base_blocks).clamp(1, max_ks.max(1));
+            for d in (1..=want.min(ktiles)).rev() {
+                if ktiles.is_multiple_of(d) && d * batch * m <= part_floats {
+                    ks = d;
+                    break;
+                }
+            }
+        }
+        anyhow::ensure!(ks == 1 || ks * batch * m <= part_floats, "rwkv_imma: split-K buffer too small");
+        Ok((bn, gy, ks))
+    }
     /// Whether the fused RWKV decode projections exist for `ty` (the non-trellis GPU types, plus raw F16).
     fn rwkv_proj_supported_ty(ty: GgmlType) -> bool {
         (QTYPES.contains(&ty) || ty == GgmlType::F16)
@@ -2636,11 +2665,11 @@ impl Backend for Gpu {
     }
     fn rwkv_imma_supported(&self) -> bool { self.rwkv_imma }
     #[allow(clippy::too_many_arguments)]
-    fn rwkv_imma_quant(&self, x: u64, x_stride: usize, rows: usize, n: usize, kpad: usize, qout: u64, sout: u64, act: i32) -> anyhow::Result<()> {
+    fn rwkv_imma_quant(&self, x: u64, x_stride: usize, rows: usize, n: usize, kpad: usize, qout: u64, sout: u64, sumout: u64, act: i32) -> anyhow::Result<()> {
         if rows == 0 || kpad == 0 { return Ok(()); }
         let ng = kpad / 32;
         let gy = ng.div_ceil(8).min(272usize.div_ceil(rows.max(1)).max(1));
-        launch!(self, "rwkv_imma_quant", cfg((rows as u32, gy as u32), 256, 0), x, x_stride as i32, qout, sout, n as i32, kpad as i32, act);
+        launch!(self, "rwkv_imma_quant", cfg((rows as u32, gy as u32), 256, 0), x, x_stride as i32, qout, sout, sumout, n as i32, kpad as i32, act);
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]
@@ -2651,31 +2680,37 @@ impl Backend for Gpu {
         if m == 0 || k == 0 || batch == 0 { return Ok(()); }
         anyhow::ensure!(k.is_multiple_of(128), "rwkv_imma: k {k} is not a multiple of 128");
         anyhow::ensure!(cols.is_multiple_of(32) && cols <= k, "rwkv_imma: cols {cols} invalid for k {k}");
-        let blocks_x = m.div_ceil(64);
-        // Batch slots a block: the next 8-multiple width (8/16/32/64); past 32 shrink to fill the SMs.
-        let mut bn = 8usize;
-        while bn < batch && bn < 64 { bn *= 2; }
-        while bn > 32 && blocks_x * batch.div_ceil(bn) < 68 { bn /= 2; }
-        let gy = batch.div_ceil(bn);
-        let base_blocks = blocks_x * gy;
-        let ktiles = k / 128;
-        static TARGET: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("STRATA_RWKV_KSPLIT_BLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(272));
-        static MAX_KS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("STRATA_RWKV_KSPLIT_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
-        let (target, max_ks) = (*TARGET, *MAX_KS);
-        let mut ks = 1usize;
-        if ktiles > 1 && base_blocks < target {
-            let want = target.div_ceil(base_blocks).clamp(1, max_ks.max(1));
-            for d in (1..=want.min(ktiles)).rev() {
-                if ktiles.is_multiple_of(d) && d * batch * m <= part_floats {
-                    ks = d;
-                    break;
-                }
+        let (bn, gy, ks) = Self::imma_plan(k, m, batch, part_floats, 64)?;
+        let kn = match bn { 8 => "rwkv_imma_b8", 16 => "rwkv_imma_b16", 32 => "rwkv_imma_b32", _ => "rwkv_imma_b64" };
+        launch!(self, kn, LaunchConfig { grid_dim: (m.div_ceil(64) as u32, gy as u32, ks as u32), block_dim: (256, 1, 1), shared_mem_bytes: 0 },
+            wq, xq, xs, part, y, m as i32, k as i32, cols as i32, batch as i32, ks as i32);
+        if ks > 1 {
+            let total = batch * m;
+            if total.is_multiple_of(4) {
+                launch!(self, "rwkv_imma_reduce4", Self::grid(total / 4), part, y, ks as i32, total as i32);
+            } else {
+                launch!(self, "rwkv_imma_reduce", Self::grid(total), part, y, ks as i32, total as i32);
             }
         }
-        anyhow::ensure!(ks == 1 || ks * batch * m <= part_floats, "rwkv_imma: split-K buffer too small");
-        let kn = match bn { 8 => "rwkv_imma_b8", 16 => "rwkv_imma_b16", 32 => "rwkv_imma_b32", _ => "rwkv_imma_b64" };
-        launch!(self, kn, LaunchConfig { grid_dim: (blocks_x as u32, gy as u32, ks as u32), block_dim: (256, 1, 1), shared_mem_bytes: 0 },
-            wq, xq, xs, part, y, m as i32, k as i32, cols as i32, batch as i32, ks as i32);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_imma_kgemm(
+        &self, ty: GgmlType, wq: u64, xq: u64, xs: u64, xsum: u64, part: u64, part_floats: usize, y: u64,
+        m: usize, k: usize, cols: usize, batch: usize,
+    ) -> anyhow::Result<()> {
+        if m == 0 || k == 0 || batch == 0 { return Ok(()); }
+        anyhow::ensure!(k.is_multiple_of(256), "rwkv_imma_k: k {k} is not a multiple of 256");
+        anyhow::ensure!(cols.is_multiple_of(256) && cols <= k, "rwkv_imma_k: cols {cols} invalid for k {k}");
+        static MAX_BN: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+            std::env::var("STRATA_RWKV_KIMMA_BN").ok().and_then(|v| v.parse().ok()).unwrap_or(64)
+        });
+        let (bn, gy, ks) = Self::imma_plan(k, m, batch, part_floats, *MAX_BN)?;
+        let tyname = match ty { GgmlType::Q4K => "q4k", GgmlType::Q5K => "q5k", GgmlType::Q6K => "q6k", _ => anyhow::bail!("rwkv_imma_k: unsupported type {}", ty.name()) };
+        let bname = match bn { 8 => "b8", 16 => "b16", 32 => "b32", _ => "b64" };
+        let kn = format!("rwkv_kimma_{tyname}_{bname}");
+        launch!(self, &kn, LaunchConfig { grid_dim: (m.div_ceil(64) as u32, gy as u32, ks as u32), block_dim: (256, 1, 1), shared_mem_bytes: 0 },
+            wq, xq, xs, xsum, part, y, m as i32, k as i32, cols as i32, batch as i32, ks as i32);
         if ks > 1 {
             let total = batch * m;
             if total.is_multiple_of(4) {

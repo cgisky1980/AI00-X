@@ -45,9 +45,10 @@ struct Off {
     xp: usize,
     /// Split-K partial sums for the int8 batched GEMM.
     imma_part: usize,
-    /// Quantized batched activations (int8 rows) and their float scales.
+    /// Quantized batched activations (int8 rows), their float scales, and per-group sums for affine K-quants.
     imma_q: usize,
     imma_s: usize,
+    imma_sum: usize,
     h: usize,
     logits: usize,
 }
@@ -217,7 +218,12 @@ impl Rwkv7Gpu {
         if imma {
             for m in &mats {
                 let t = guard.tensor(m.gpu?);
-                if t.ty == GgmlType::Q8_0 && t.rows == m.rows && t.cols == m.cols {
+                let ok = match t.ty {
+                    GgmlType::Q8_0 => true,
+                    GgmlType::Q4K | GgmlType::Q5K | GgmlType::Q6K => t.cols.is_multiple_of(256),
+                    _ => false,
+                };
+                if ok && t.rows == m.rows && t.cols == m.cols {
                     max_kpad = max_kpad.max(m.cols.next_multiple_of(128));
                 }
             }
@@ -256,6 +262,7 @@ impl Rwkv7Gpu {
         if max_kpad > 0 {
             off.imma_q = take(rows * max_kpad / 4);
             off.imma_s = take(rows * max_kpad / 32);
+            off.imma_sum = take(rows * max_kpad / 32);
         }
         off.h = take(if slots > 1 { slots * c } else { c });
         off.logits = take(if slots > 1 { slots * cfg.n_vocab } else { cfg.n_vocab });
@@ -370,6 +377,7 @@ impl Rwkv7Gpu {
         let part_addr = paddr(o.imma_part);
         let xq_addr = paddr(o.imma_q);
         let xs_addr = paddr(o.imma_s);
+        let xsum_addr = paddr(o.imma_sum);
         let h_addr = paddr(o.h);
         let logits_addr = paddr(o.logits);
 
@@ -393,8 +401,16 @@ impl Rwkv7Gpu {
                 if self.imma && t.ty == GgmlType::Q8_0 {
                     let kpad = t.cols.next_multiple_of(128);
                     ensure!(y_stride == t.rows, "rwkv7 imma: y stride {y_stride} != rows {}", t.rows);
-                    be.rwkv_imma_quant(x, x_stride, rows, t.cols, kpad, xq_addr, xs_addr, 0)?;
+                    be.rwkv_imma_quant(x, x_stride, rows, t.cols, kpad, xq_addr, xs_addr, 0u64, 0)?;
                     be.rwkv_imma_gemm(t.ptr, xq_addr, xs_addr, part_addr, self.part_cap, y, t.rows, kpad, t.cols, rows)?;
+                } else if self.imma
+                    && matches!(t.ty, GgmlType::Q4K | GgmlType::Q5K | GgmlType::Q6K)
+                    && t.cols.is_multiple_of(256)
+                {
+                    ensure!(y_stride == t.rows, "rwkv7 kimma: y stride {y_stride} != rows {}", t.rows);
+                    let sum = if t.ty == GgmlType::Q6K { 0u64 } else { xsum_addr };
+                    be.rwkv_imma_quant(x, x_stride, rows, t.cols, t.cols, xq_addr, xs_addr, sum, 0)?;
+                    be.rwkv_imma_kgemm(t.ty, t.ptr, xq_addr, xs_addr, xsum_addr, part_addr, self.part_cap, y, t.rows, t.cols, t.cols, rows)?;
                 } else if t.cols % 64 != 0 {
                     if let Some(pid) = m.gpu.and_then(|id| self.pad.get(&id).copied()) {
                         let pt = guard.tensor(pid);
@@ -562,10 +578,16 @@ impl Rwkv7Gpu {
             let n_ff = layer.channel_mix_key.rows;
             mv(&layer.channel_mix_key, xb_addr, c, ffpre_addr, n_ff)?;
             let cv = gpu_tensor(&guard, self.part, &layer.channel_mix_value)?;
-            if per_slot && rows > 4 && self.imma && cv.ty == GgmlType::Q8_0 {
+            let cv_k = matches!(cv.ty, GgmlType::Q4K | GgmlType::Q5K | GgmlType::Q6K) && cv.cols.is_multiple_of(256);
+            if per_slot && rows > 4 && self.imma && (cv.ty == GgmlType::Q8_0 || cv_k) {
                 let kpad = cv.cols.next_multiple_of(128);
-                be.rwkv_imma_quant(ffpre_addr, n_ff, rows, n_ff, kpad, xq_addr, xs_addr, 1)?;
-                be.rwkv_imma_gemm(cv.ptr, xq_addr, xs_addr, part_addr, self.part_cap, ffout_addr, cv.rows, kpad, cv.cols, rows)?;
+                let sum = if cv.ty == GgmlType::Q4K || cv.ty == GgmlType::Q5K { xsum_addr } else { 0u64 };
+                be.rwkv_imma_quant(ffpre_addr, n_ff, rows, n_ff, kpad, xq_addr, xs_addr, sum, 1)?;
+                if cv.ty == GgmlType::Q8_0 {
+                    be.rwkv_imma_gemm(cv.ptr, xq_addr, xs_addr, part_addr, self.part_cap, ffout_addr, cv.rows, kpad, cv.cols, rows)?;
+                } else {
+                    be.rwkv_imma_kgemm(cv.ty, cv.ptr, xq_addr, xs_addr, xsum_addr, part_addr, self.part_cap, ffout_addr, cv.rows, kpad, cv.cols, rows)?;
+                }
             } else {
                 be.relu_sqr(ffpre_addr, rows * n_ff, 0.0)?;
                 mv(&layer.channel_mix_value, ffpre_addr, n_ff, ffout_addr, c)?;
@@ -579,12 +601,18 @@ impl Rwkv7Gpu {
             if per_slot {
                 // Every slot's last residual gets the output norm and the head into its own logits row.
                 be.rwkv_ln(x_addr, c, 0, ponw, ponb, h_addr, rows, c, eps)?;
+                let ht_k = matches!(ht.ty, GgmlType::Q4K | GgmlType::Q5K | GgmlType::Q6K) && ht.cols.is_multiple_of(256);
                 if rows == 1 {
                     be.gemv(ht, h_addr, logits_addr)?;
-                } else if rows > 4 && self.imma && ht.ty == GgmlType::Q8_0 {
+                } else if rows > 4 && self.imma && (ht.ty == GgmlType::Q8_0 || ht_k) {
                     let kpad = ht.cols.next_multiple_of(128);
-                    be.rwkv_imma_quant(h_addr, c, rows, c, kpad, xq_addr, xs_addr, 0)?;
-                    be.rwkv_imma_gemm(ht.ptr, xq_addr, xs_addr, part_addr, self.part_cap, logits_addr, ht.rows, kpad, ht.cols, rows)?;
+                    let sum = if ht.ty == GgmlType::Q4K || ht.ty == GgmlType::Q5K { xsum_addr } else { 0u64 };
+                    be.rwkv_imma_quant(h_addr, c, rows, c, kpad, xq_addr, xs_addr, sum, 0)?;
+                    if ht.ty == GgmlType::Q8_0 {
+                        be.rwkv_imma_gemm(ht.ptr, xq_addr, xs_addr, part_addr, self.part_cap, logits_addr, ht.rows, kpad, ht.cols, rows)?;
+                    } else {
+                        be.rwkv_imma_kgemm(ht.ty, ht.ptr, xq_addr, xs_addr, xsum_addr, part_addr, self.part_cap, logits_addr, ht.rows, kpad, ht.cols, rows)?;
+                    }
                 } else if rows <= 4 || ht.cols % 64 != 0 {
                     be.gemvn(ht, h_addr, c, logits_addr, ht.rows, rows)?;
                 } else {
