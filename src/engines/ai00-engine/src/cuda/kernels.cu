@@ -11300,30 +11300,22 @@ __device__ __forceinline__ void rwkv_kimma_stage(const u8* __restrict__ wq, cons
         if (T == 12) {
             int c = q >> 1, low = q & 1;
             u32 raw = *(const u32*)(b + 16 + 64 * h + 32 * c + l);
-#pragma unroll
-            for (int i = 0; i < 4; i++) word |= ((raw >> (8 * i + 4 * low)) & 15u) << (8 * i);
+            word = (raw >> (4 * low)) & 0x0F0F0F0Fu;
         } else if (T == 13) {
             int c = q >> 1, low = q & 1;
             u32 qraw = *(const u32*)(b + 48 + 64 * h + 32 * c + l);
             u32 hraw = *(const u32*)(b + 16 + l);
-            u32 bit = 1u << (4 * h + q);
-#pragma unroll
-            for (int i = 0; i < 4; i++) {
-                int nib = (qraw >> (8 * i + 4 * low)) & 15u;
-                int hi = ((hraw >> (8 * i)) & bit) ? 16 : 0;
-                word |= (u32)(nib + hi) << (8 * i);
-            }
+            u32 nib = (qraw >> (4 * low)) & 0x0F0F0F0Fu;
+            u32 hi = ((hraw >> (4 * h + q)) & 0x01010101u) << 4;
+            word = nib | hi;
         } else {
             u32 qraw = rwkv_ld32u(b + 64 * h + 32 * (q & 1) + l);
             u32 hraw = rwkv_ld32u(b + 128 + 32 * h + l);
-            int qshift = (q >= 2) ? 4 : 0, hshift = 2 * q;
-#pragma unroll
-            for (int i = 0; i < 4; i++) {
-                int qb = (qraw >> (8 * i + qshift)) & 15u;
-                int hb = ((hraw >> (8 * i)) >> hshift) & 3u;
-                int code = (qb | (hb << 4)) - 32;
-                word |= (u32)(u8)(signed char)code << (8 * i);
-            }
+            u32 qb = (qraw >> ((q >= 2) ? 4 : 0)) & 0x0F0F0F0Fu;
+            u32 hb = ((hraw >> (2 * q)) & 0x03030303u) << 4;
+            u32 qword = qb | hb;
+            u32 s = (~qword) & 0x20202020u;
+            word = (qword & 0x1F1F1F1Fu) | s | (s << 1) | (s << 2);
         }
         *(u32*)(ws_buf + r * WS + pos) = word;
     }
