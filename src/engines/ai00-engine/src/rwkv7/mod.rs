@@ -151,28 +151,65 @@ impl Config {
     }
 }
 
-/// Load an RWKV matrix, keeping F16 weights as F16 on the GPU when the backend runs them natively.
-fn rwkv_mat<'a>(g: &'a Gguf, name: &str, keep_f16: bool) -> Result<Mat<'a>> {
-    if keep_f16 {
-        let t = g.tensors.get(name).with_context(|| format!("missing tensor {name}"))?;
-        if GgmlType::from_u32(t.ty)? == GgmlType::F16 {
-            let mut m = Mat::load_host(g, name)?;
+/// Quantize an F16 matrix (`[rows][cols]`, row-major) to GGUF Q8_0 blocks: per row, `cols / 32` blocks of
+/// `[f16 d][32 int8]` with symmetric `d = amax / 127`. Requires `cols % 32 == 0`.
+fn quantize_f16_to_q8(data: &[u8], rows: usize, cols: usize) -> Vec<u8> {
+    let rb_in = cols * 2;
+    let nb = cols / 32;
+    let rb_out = nb * 34;
+    let mut out = vec![0u8; rows * rb_out];
+    out.par_chunks_mut(rb_out).enumerate().for_each(|(r, dst)| {
+        let mut v = vec![0f32; cols];
+        crate::quant::dequant_row(GgmlType::F16, &data[r * rb_in..(r + 1) * rb_in], &mut v);
+        for bi in 0..nb {
+            let g = &v[bi * 32..(bi + 1) * 32];
+            let mut amax = 0f32;
+            for &x in g {
+                amax = amax.max(x.abs());
+            }
+            let d = amax / 127.0;
+            let id = if amax > 0.0 { 127.0 / amax } else { 0.0 };
+            let blk = &mut dst[bi * 34..(bi + 1) * 34];
+            blk[..2].copy_from_slice(&half::f16::from_f32(d).to_bits().to_le_bytes());
+            for (j, &x) in g.iter().enumerate() {
+                blk[2 + j] = ((x * id).round().clamp(-127.0, 127.0) as i8) as u8;
+            }
+        }
+    });
+    out
+}
+
+/// Load an RWKV matrix. F16 tensors are uploaded as Q8_0 (`q8`, quantized here to GGUF Q8_0 blocks) or as
+/// native F16 (`f16`) when the backend runs those formats; otherwise `Mat::load` converts them to F32 as before.
+fn rwkv_mat<'a>(g: &'a Gguf, name: &str, q8: bool, f16: bool) -> Result<Mat<'a>> {
+    if (q8 || f16) && GgmlType::from_u32(g.tensors.get(name).with_context(|| format!("missing tensor {name}"))?.ty)? == GgmlType::F16 {
+        let mut m = Mat::load_host(g, name)?;
+        if q8 && m.cols % 32 == 0 {
+            let data = quantize_f16_to_q8(m.data, m.rows, m.cols);
             let lock = dev::get().context("rwkv7: GPU not open")?;
             let mut d = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let id = d
-                .upload_raw(m.data, m.ty, m.rows, m.cols, m.scale)
-                .with_context(|| format!("uploading {name} to GPU"))?;
-            m.gpu = Some(id);
-            return Ok(m);
+            if let Some(id) = d.upload_raw_heap(&data, GgmlType::Q8_0, m.rows, m.cols, m.scale) {
+                m.gpu = Some(id);
+                return Ok(m);
+            }
         }
+        if f16 {
+            let lock = dev::get().context("rwkv7: GPU not open")?;
+            let mut d = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(id) = d.upload_raw(m.data, m.ty, m.rows, m.cols, m.scale) {
+                m.gpu = Some(id);
+                return Ok(m);
+            }
+        }
+        return Ok(m);
     }
     Mat::load(g, name)
 }
 
-fn load_layer<'a>(g: &'a Gguf, i: usize, cfg: &Config, keep_f16: bool) -> Result<Layer<'a>> {
+fn load_layer<'a>(g: &'a Gguf, i: usize, cfg: &Config, q8: bool, f16: bool) -> Result<Layer<'a>> {
     let p = |s: &str| format!("blk.{i}.{s}");
     let c = cfg.n_embd;
-    let mat = |s: &str| rwkv_mat(g, &p(s), keep_f16);
+    let mat = |s: &str| rwkv_mat(g, &p(s), q8, f16);
     let w1 = mat("time_mix_w1.weight")?;
     let a1 = mat("time_mix_a1.weight")?;
     let v1 = mat("time_mix_v1.weight")?;
@@ -343,20 +380,31 @@ impl<'a> Rwkv7Model<'a> {
         crate::deepseek::chat::gpu_defaults();
         let cfg = Config::from_gguf(g)?;
         let c = cfg.n_embd;
-        // A backend that can read F16 weights directly keeps them as F16 on the GPU (half the VRAM and bandwidth of
-        // the F32 upload); otherwise Mat::load converts them to F32 as before.
-        let keep_f16 = !std::env::var("STRATA_RWKV_F16").is_ok_and(|v| v == "0")
-            && dev::get().is_some_and(|d| {
-                let g = d.lock().unwrap_or_else(|e| e.into_inner());
-                g.parts.first().is_some_and(|p| p.be.rwkv_proj_supported(GgmlType::F16))
-            });
+        // F16 weights upload as Q8_0 (quantized here, half the VRAM and bandwidth of F16 and a quarter of F32);
+        // `STRATA_RWKV_Q8=0` keeps native F16 upload, `STRATA_RWKV_F16=0` restores the old F16->F32 conversion.
+        let gpu_rwkv = !std::env::var("STRATA_RWKV_GPU").is_ok_and(|v| v == "0");
+        let (q8, f16) = if gpu_rwkv && !std::env::var("STRATA_RWKV_F16").is_ok_and(|v| v == "0") {
+            match dev::get() {
+                Some(d) => {
+                    let g = d.lock().unwrap_or_else(|e| e.into_inner());
+                    let ok = |ty| g.parts.first().is_some_and(|p| p.be.rwkv_proj_supported(ty));
+                    (
+                        !std::env::var("STRATA_RWKV_Q8").is_ok_and(|v| v == "0") && ok(GgmlType::Q8_0),
+                        ok(GgmlType::F16),
+                    )
+                }
+                None => (false, false),
+            }
+        } else {
+            (false, false)
+        };
         let emb = Mat::load_host(g, "token_embd.weight")?;
         ensure!(emb.cols == c && emb.rows == cfg.n_vocab, "token_embd.weight: bad shape");
-        let head = rwkv_mat(g, "output.weight", keep_f16)?;
+        let head = rwkv_mat(g, "output.weight", q8, f16)?;
         ensure!(head.cols == c && head.rows == cfg.n_vocab, "output.weight: bad shape");
         let mut layers = Vec::with_capacity(cfg.n_layer);
         for i in 0..cfg.n_layer {
-            layers.push(load_layer(g, i, &cfg, keep_f16).with_context(|| format!("loading rwkv7 layer {i}"))?);
+            layers.push(load_layer(g, i, &cfg, q8, f16).with_context(|| format!("loading rwkv7 layer {i}"))?);
         }
         // Derive a missing lora rank from the loaded matrices.
         let mut cfg = cfg;
