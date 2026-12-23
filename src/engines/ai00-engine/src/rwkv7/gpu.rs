@@ -7,9 +7,10 @@
 //! outputs match to within a few ulps, not bit for bit.
 
 use super::{Config, GN_EPS, Layer};
-use crate::backend::{Backend, Buf, GpuTensor, upload_type};
+use crate::backend::{BATCHED, Backend, Buf, GEMM_BIG, GEMM_MD, GpuTensor, upload_type};
 use crate::deepseek::mat::{Mat, dev};
 use anyhow::{Context, Result, ensure};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Tokens per scratch chunk (bounds the activation buffers).
@@ -39,8 +40,23 @@ struct Off {
     xb: usize,
     ffpre: usize,
     ffout: usize,
+    /// Padded batched inputs for matrices whose column count is not a GEMM tile width.
+    xp: usize,
+    /// Split-K partial sums for the packed int8 batched GEMM.
+    imma_part: usize,
+    /// Quantized batched activations (int8 rows) and their float scales.
+    imma_q: usize,
+    imma_s: usize,
     h: usize,
     logits: usize,
+}
+
+/// Packed Q8_0 weight for the int8 tensor-core batched GEMM: int8 `[m][kpad]`, f16 scales `[m][kpad/32]`.
+#[derive(Clone, Copy)]
+struct Packed {
+    wq: u64,
+    ws: u64,
+    kpad: usize,
 }
 
 pub struct Rwkv7Gpu {
@@ -54,7 +70,8 @@ pub struct Rwkv7Gpu {
     params: Buf,
     /// Float offset of `output_norm` (weight then bias) inside `params`.
     out_norm: usize,
-    /// Per layer: `[tmix_x (C), rnn (h*n*n), cmix_x (C)]`.
+    /// Per layer: `[tmix_x (C), rnn (h*n*n), cmix_x (C)]` per slot, slots contiguous per layer.
+    /// `slots == 1` is a single sequence; `slots > 1` is batched decode of that many independent slots.
     state: Buf,
     scratch: Buf,
     /// Mean-hidden accumulator (`C` floats).
@@ -62,6 +79,19 @@ pub struct Rwkv7Gpu {
     off: Off,
     /// CUDA graph key prefix for a one-token decode forward of this instance.
     graph_key: u64,
+    /// Concurrent sequences the state holds.
+    slots: usize,
+    /// Row counts whose batched-decode allocations are warmed (the first call runs uncaptured, later ones graph).
+    slot_warm: std::sync::Mutex<Vec<usize>>,
+    /// GPU tensor id -> its copy with columns padded to a multiple of 64 for the batched GEMM path.
+    pad: HashMap<u32, u32>,
+    /// GPU tensor id -> packed Q8_0 weight (batched decode only, when the backend has the int8 tensor-core GEMM).
+    packed: HashMap<u32, Packed>,
+    /// Capacity of the split-K partial sums region in `scratch`, in floats.
+    part_cap: usize,
+    /// Batched-decode instances keep the RNN state ([H, N, N] a head) as f16 in VRAM, halving its traffic
+    /// (the arithmetic stays fp32); layout per layer and slot is `[tmix_x C f32][cmix_x C f32][rnn f16]`.
+    state_f16: bool,
 }
 
 fn gpu_tensor<'g>(guard: &'g dev::Dev, part: usize, m: &Mat) -> Result<&'g GpuTensor> {
@@ -74,12 +104,12 @@ impl Rwkv7Gpu {
     /// Build the device state for `layers` and `head` on the GPU that holds them. `None` when the
     /// path is disabled (`STRATA_RWKV_GPU=0`), the backend has no RWKV kernels, the matrices are
     /// not all on one GPU, or the buffers do not fit: the caller falls back to the CPU forward.
-    pub fn new(cfg: &Config, layers: &[Layer], head: &Mat, out_norm_w: &[f32], out_norm_b: &[f32]) -> Option<Self> {
+    pub fn new(cfg: &Config, layers: &[Layer], head: &Mat, out_norm_w: &[f32], out_norm_b: &[f32], slots: usize) -> Option<Self> {
         if std::env::var("STRATA_RWKV_GPU").is_ok_and(|v| v == "0") {
             return None;
         }
         let (c, h, n) = (cfg.n_embd, cfg.n_head, cfg.head_size);
-        if n == 0 || n > 64 || h == 0 || layers.is_empty() {
+        if n == 0 || n > 64 || h == 0 || layers.is_empty() || slots == 0 || slots > CHUNK {
             return None;
         }
         let mut mats: Vec<&Mat> = Vec::with_capacity(layers.len() * 14 + 1);
@@ -146,6 +176,84 @@ impl Rwkv7Gpu {
         host_params[out_norm..out_norm + c].copy_from_slice(out_norm_w);
         host_params[out_norm + c..out_norm + 2 * c].copy_from_slice(out_norm_b);
 
+        let lock = dev::get()?;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.parts.get(part)?.be.rwkv_supported() {
+            return None;
+        }
+        // Matrices whose column count is not a multiple of 64 (the small low-rank second stages) take the slow
+        // per-4-token GEMV path when batched. A copy of the weight padded to a multiple of 64 columns lets them run
+        // the GEMM path with a zero-padded input instead; only raw GPU copies (F16 kept as F16, quantized types)
+        // are padded.
+        let mut pad = HashMap::new();
+        let mut max_pad = 0usize;
+        for m in &mats {
+            if m.cols % 64 == 0 {
+                continue;
+            }
+            let id = m.gpu?;
+            if pad.contains_key(&id) {
+                continue;
+            }
+            let gty = guard.tensor(id).ty;
+            if gty != m.ty || m.cols % gty.block_elems() != 0 || !guard.parts.get(part)?.be.rwkv_proj_supported(gty) {
+                continue;
+            }
+            let cols_pad = m.cols.next_multiple_of(64);
+            let (orb, prb) = (gty.row_bytes(m.cols as u64), gty.row_bytes(cols_pad as u64));
+            if orb == 0 || prb <= orb {
+                continue;
+            }
+            let mut buf = vec![0u8; m.rows * prb];
+            for r in 0..m.rows {
+                buf[r * prb..r * prb + orb].copy_from_slice(&m.data[r * orb..(r + 1) * orb]);
+            }
+            if let Some(pid) = guard.upload_raw_heap(&buf, gty, m.rows, cols_pad, m.scale)
+                && dev::gpu_of(pid) == part
+            {
+                pad.insert(id, pid);
+                max_pad = max_pad.max(cols_pad);
+            }
+        }
+        // Batched decode of Q8_0 weights: a packed copy (int8 matrix + f16 scales, columns padded to 128) runs
+        // on the int8 tensor cores (sm_75+ `mma.m8n8k16`), which is much faster than the f16 GEMM at these shapes.
+        let mut packed = HashMap::new();
+        let mut max_kpad = 0usize;
+        if slots > 1 && guard.parts.get(part)?.be.rwkv_imma_supported() {
+            for m in &mats {
+                let id = m.gpu?;
+                if m.ty != crate::quant::GgmlType::Q8_0 || packed.contains_key(&id) {
+                    continue;
+                }
+                if guard.tensor(id).ty != m.ty {
+                    continue;
+                }
+                let kpad = m.cols.next_multiple_of(128);
+                let g32 = kpad / 32;
+                let (data_len, scale_len) = (m.rows * kpad, m.rows * g32 * 2);
+                let orig_rb = m.cols / 32 * 34;
+                let mut buf = vec![0u8; data_len + scale_len];
+                let (data_part, scale_part) = buf.split_at_mut(data_len);
+                for r in 0..m.rows {
+                    let src = &m.data[r * orig_rb..(r + 1) * orig_rb];
+                    let dq = &mut data_part[r * kpad..r * kpad + m.cols];
+                    let ds = &mut scale_part[r * g32 * 2..(r + 1) * g32 * 2];
+                    for bi in 0..m.cols / 32 {
+                        let b = &src[bi * 34..(bi + 1) * 34];
+                        ds[bi * 2..bi * 2 + 2].copy_from_slice(&b[0..2]);
+                        dq[bi * 32..(bi + 1) * 32].copy_from_slice(&b[2..34]);
+                    }
+                }
+                if let Some(pid) = guard.upload_raw_heap(&buf, m.ty, m.rows, kpad, m.scale)
+                    && dev::gpu_of(pid) == part
+                {
+                    let wq = guard.tensor(pid).ptr;
+                    packed.insert(id, Packed { wq, ws: wq + data_len as u64, kpad });
+                    max_kpad = max_kpad.max(kpad);
+                }
+            }
+        }
+
         let rows = CHUNK;
         let mut off = Off::default();
         let mut at = 0usize;
@@ -171,22 +279,32 @@ impl Rwkv7Gpu {
         off.xb = take(rows * c);
         off.ffpre = take(rows * cfg.n_ff);
         off.ffout = take(rows * c);
-        off.h = take(c);
-        off.logits = take(cfg.n_vocab);
+        off.xp = take(rows * max_pad);
+        // split-K partials: worst case `max_ks * batch * m` over the matrices that can split at these widths
+        let part_cap = if max_kpad > 0 { (8 * slots.min(128) * cfg.n_ff).max(8 * slots * c) } else { 0 };
+        off.imma_part = take(part_cap);
+        if max_kpad > 0 {
+            off.imma_q = take(rows * max_kpad / 4);
+            off.imma_s = take(rows * max_kpad / 32);
+        }
+        off.h = take(if slots > 1 { slots * c } else { c });
+        off.logits = take(if slots > 1 { slots * cfg.n_vocab } else { cfg.n_vocab });
         if at > (1 << 30) {
             return None;
         }
 
-        let lock = dev::get()?;
-        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let p = guard.parts.get(part)?;
-        if !p.be.rwkv_supported() {
-            return None;
-        }
         let be = &*p.be;
         let params = be.alloc(total * 4).ok()?;
         be.put::<f32>(&host_params, &params, 0).ok()?;
-        let state = be.alloc(layers.len() * (2 * c + h * n * n) * 4).ok()?;
+        let rnn = h * n * n;
+        let state_f16 = slots > 1
+            && n == 64
+            && c % 4 == 0
+            && (8 * c + 2 * rnn) % 16 == 0
+            && std::env::var_os("STRATA_RWKV_STATE_F32").is_none();
+        let layer_bytes = if state_f16 { 8 * c + 2 * rnn } else { 4 * (2 * c + rnn) };
+        let state = be.alloc(layers.len() * slots * layer_bytes).ok()?;
         be.memset(&state).ok()?;
         let scratch = be.alloc(at * 4).ok()?;
         let acc = be.alloc(c * 4).ok()?;
@@ -205,8 +323,17 @@ impl Rwkv7Gpu {
             acc,
             off,
             graph_key: 0x8000_0000_0000_0000 | (NEXT_GRAPH_ID.fetch_add(1, Ordering::Relaxed) << 16),
+            slots,
+            slot_warm: std::sync::Mutex::new(Vec::new()),
+            pad,
+            packed,
+            part_cap,
+            state_f16,
         })
     }
+
+    /// Concurrent sequences the state holds.
+    pub fn slots(&self) -> usize { self.slots }
 
     /// Zero the recurrent state and the mean-hidden accumulator.
     pub fn reset(&self) -> Result<()> {
@@ -218,12 +345,24 @@ impl Rwkv7Gpu {
         Ok(())
     }
 
+    /// Wait for all queued work of this instance's stream.
+    pub fn sync(&self) -> Result<()> {
+        let lock = dev::get().context("rwkv7: GPU not open")?;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let p = guard.parts.get(self.part).context("rwkv7: GPU part gone")?;
+        p.be.sync()
+    }
+
     /// Run `rows` embedded tokens ([`Rwkv7Model::embed_rows`]) through the layers, continuing the
-    /// state. With `head`, returns the logits of the last row; with `sum_acc`, adds the final
-    /// residuals into the accumulator.
-    fn forward(&self, layers: &[Layer], head: Option<&Mat>, rows: usize, x_in: &[f32], sum_acc: bool) -> Result<Vec<f32>> {
+    /// state. With `head`, returns the logits of the last row (`[1][n_vocab]`), or with `per_slot` of
+    /// every row (`[rows][n_vocab]`, one slot each); with `sum_acc`, adds the final residuals into
+    /// the accumulator.
+    #[allow(clippy::too_many_arguments)]
+    fn forward(&self, layers: &[Layer], head: Option<&Mat>, rows: usize, x_in: &[f32], sum_acc: bool, per_slot: bool, read: bool) -> Result<Vec<f32>> {
         let (c, h, n, eps) = (self.c, self.h, self.n, self.eps);
         ensure!(rows > 0 && rows <= CHUNK, "rwkv7: rows {rows} out of range");
+        ensure!(!per_slot || rows <= self.slots, "rwkv7: {rows} rows for {} slots", self.slots);
+        ensure!(!self.state_f16 || per_slot, "rwkv7: prefill is not supported on a batched-decode (f16 state) instance");
         ensure!(x_in.len() == rows * c, "rwkv7: x has {} values, expected {}", x_in.len(), rows * c);
         let lock = dev::get().context("rwkv7: GPU not open")?;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -257,15 +396,44 @@ impl Rwkv7Gpu {
         let xb_addr = paddr(o.xb);
         let ffpre_addr = paddr(o.ffpre);
         let ffout_addr = paddr(o.ffout);
+        let xp_addr = paddr(o.xp);
+        let part_addr = paddr(o.imma_part);
+        let xq_addr = paddr(o.imma_q);
+        let xs_addr = paddr(o.imma_s);
         let h_addr = paddr(o.h);
         let logits_addr = paddr(o.logits);
 
-        // One matrix product for `rows` tokens: GEMV at one row, the multi-row GEMV below four
-        // rows or for a column count the GEMM tile cannot take, else the GEMM.
+        // Batched decode: the backend's batched GEMM path (split K / 64-position tile, also past 64 slots;
+        // `STRATA_RWKV_GEMM_BIG=1` swaps in the 128-position large tile instead). Prefill keeps the plain GEMM.
+        let big_tile = per_slot && std::env::var_os("STRATA_RWKV_GEMM_BIG").is_some();
+        let gemm_act = if per_slot && rows > 4 {
+            BATCHED | if rows > 64 { if big_tile { GEMM_BIG } else { GEMM_MD } } else { 0 }
+        } else {
+            0
+        };
+        // One matrix product for `rows` tokens: GEMV at one row, the multi-row GEMV below four rows or for a
+        // column count the GEMM tile cannot take, else the GEMM. Batched decode of packed Q8_0 weights runs on
+        // the int8 tensor cores; other batched shapes use a padded weight copy for columns not a multiple of 64.
         let mv = |m: &Mat, x: u64, x_stride: usize, y: u64, y_stride: usize| -> Result<()> {
             let t = gpu_tensor(&guard, self.part, m)?;
             if rows == 1 {
                 be.gemv(t, x, y)?;
+            } else if per_slot && rows > 4 {
+                if let Some(pk) = m.gpu.and_then(|id| self.packed.get(&id).copied()) {
+                    ensure!(y_stride == m.rows, "rwkv7 imma: y stride {y_stride} != rows {}", m.rows);
+                    be.rwkv_imma_quant(x, x_stride, rows, m.cols, pk.kpad, xq_addr, xs_addr, 0)?;
+                    be.rwkv_imma_gemm(pk.wq, pk.ws, xq_addr, xs_addr, part_addr, self.part_cap, y, m.rows, pk.kpad, rows)?;
+                } else if t.cols % 64 != 0 {
+                    if let Some(pid) = m.gpu.and_then(|id| self.pad.get(&id).copied()) {
+                        let pt = guard.tensor(pid);
+                        be.rwkv_pad_rows(x, x_stride, xp_addr, pt.cols, rows, t.cols, pt.cols)?;
+                        be.gemm_dense(pt, rows, xp_addr, pt.cols, y, y_stride, gemm_act)?;
+                    } else {
+                        be.gemvn(t, x, x_stride, y, y_stride, rows)?;
+                    }
+                } else {
+                    be.gemm_dense(t, rows, x, x_stride, y, y_stride, gemm_act)?;
+                }
             } else if rows <= 4 || t.cols % 64 != 0 {
                 be.gemvn(t, x, x_stride, y, y_stride, rows)?;
             } else {
@@ -276,6 +444,10 @@ impl Rwkv7Gpu {
 
         let rnn = h * n * n;
         let layer_state = 2 * c + rnn;
+        let layer_span = self.slots * layer_state;
+        let f16_layer_bytes = 8 * c + 2 * rnn;
+        let f16_span_bytes = self.slots * f16_layer_bytes;
+        let f16_stride_floats = f16_layer_bytes / 4;
         let run = || -> Result<()> {
         for (li, layer) in layers.iter().enumerate() {
             let pb = par + 4 * (li * self.per_layer) as u64;
@@ -286,15 +458,23 @@ impl Rwkv7Gpu {
             let plerp = pf(6);
             let (pw0, prk, pkk, pka, pa0, pv0) = (pf(12), pf(13), pf(14), pf(15), pf(16), pf(17));
             let pcmix_lerp = pf(18);
-            let sbase = st + 4 * (li * layer_state) as u64;
-            let stmix = sbase;
-            let srnn = sbase + 4 * c as u64;
-            let scmix = sbase + 4 * (c + rnn) as u64;
+            let (stmix, srnn, scmix) = if self.state_f16 {
+                let sb = st + (li * f16_span_bytes) as u64;
+                (sb, sb + 8 * c as u64, sb + 4 * c as u64)
+            } else {
+                let sb = st + (4 * li * layer_span) as u64;
+                (sb, sb + 4 * c as u64, sb + 4 * (c + rnn) as u64)
+            };
 
             // Time mixing: residual add + attn_norm, token shift + lerp.
             let res = if li == 0 { 0 } else { ffout_addr };
             be.rwkv_ln(x_addr, c, res, pnorm_w, pnorm_b, ln_addr, rows, c, eps)?;
-            be.rwkv_shift_lerp(ln_addr, stmix, plerp, x6_addr, rows, c, 6)?;
+            if per_slot {
+                let stride = if self.state_f16 { f16_stride_floats } else { layer_state };
+                be.rwkv_shift_lerp_slots(ln_addr, stmix, plerp, x6_addr, rows, c, 6, stride)?;
+            } else {
+                be.rwkv_shift_lerp(ln_addr, stmix, plerp, x6_addr, rows, c, 6)?;
+            }
             let xset = |k: usize| x6_addr + 4 * (k * rows * c) as u64;
             if rows == 1 {
                 let (tr, tk, tv) = (
@@ -374,31 +554,72 @@ impl Rwkv7Gpu {
                 mv(&layer.g2, lo_g, gm, gout_addr, c)?;
             }
 
-            be.rwkv_wkv(
-                r_addr, k_addr, v_addr, wout_addr, aout_addr,
-                if li == 0 { 0 } else { vout_addr }, vfirst_addr, gout_addr,
-                pw0, pa0, pv0, pka, pkk, prk, pln_w, pln_b,
-                srnn, yg_addr, rows, c, h, n, li == 0, GN_EPS,
-            )?;
+            let vout_used = if li == 0 { 0 } else { vout_addr };
+            if per_slot {
+                if self.state_f16 {
+                    be.rwkv_wkv_slots_f16(
+                        r_addr, k_addr, v_addr, wout_addr, aout_addr, vout_used, vfirst_addr, gout_addr,
+                        pw0, pa0, pv0, pka, pkk, prk, pln_w, pln_b,
+                        srnn, yg_addr, rows, c, h, li == 0, GN_EPS, f16_layer_bytes,
+                    )?;
+                } else {
+                    be.rwkv_wkv_slots(
+                        r_addr, k_addr, v_addr, wout_addr, aout_addr, vout_used, vfirst_addr, gout_addr,
+                        pw0, pa0, pv0, pka, pkk, prk, pln_w, pln_b,
+                        srnn, yg_addr, rows, c, h, n, li == 0, GN_EPS, layer_state,
+                    )?;
+                }
+            } else {
+                be.rwkv_wkv(
+                    r_addr, k_addr, v_addr, wout_addr, aout_addr, vout_used, vfirst_addr, gout_addr,
+                    pw0, pa0, pv0, pka, pkk, prk, pln_w, pln_b,
+                    srnn, yg_addr, rows, c, h, n, li == 0, GN_EPS,
+                )?;
+            }
             mv(&layer.output, yg_addr, c, yout_addr, c)?;
 
             // Channel mixing: residual add + attn_norm_2, token shift, key -> relu^2 -> value.
             // The residual is left in `ffout` for the next layer's `rwkv_ln` (or the final add).
             be.rwkv_ln(x_addr, c, yout_addr, pnorm2_w, pnorm2_b, ln_addr, rows, c, eps)?;
-            be.rwkv_shift_lerp(ln_addr, scmix, pcmix_lerp, xb_addr, rows, c, 1)?;
+            if per_slot {
+                let stride = if self.state_f16 { f16_stride_floats } else { layer_state };
+                be.rwkv_shift_lerp_slots(ln_addr, scmix, pcmix_lerp, xb_addr, rows, c, 1, stride)?;
+            } else {
+                be.rwkv_shift_lerp(ln_addr, scmix, pcmix_lerp, xb_addr, rows, c, 1)?;
+            }
             let n_ff = layer.channel_mix_key.rows;
             mv(&layer.channel_mix_key, xb_addr, c, ffpre_addr, n_ff)?;
-            be.relu_sqr(ffpre_addr, rows * n_ff, 0.0)?;
-            mv(&layer.channel_mix_value, ffpre_addr, n_ff, ffout_addr, c)?;
+            if per_slot && rows > 4 && let Some(pk) = layer.channel_mix_value.gpu.and_then(|id| self.packed.get(&id).copied()) {
+                be.rwkv_imma_quant(ffpre_addr, n_ff, rows, n_ff, pk.kpad, xq_addr, xs_addr, 1)?;
+                be.rwkv_imma_gemm(pk.wq, pk.ws, xq_addr, xs_addr, part_addr, self.part_cap, ffout_addr, c, pk.kpad, rows)?;
+            } else {
+                be.relu_sqr(ffpre_addr, rows * n_ff, 0.0)?;
+                mv(&layer.channel_mix_value, ffpre_addr, n_ff, ffout_addr, c)?;
+            }
         }
         be.add(x_addr, ffout_addr, rows * c)?;
 
         if let Some(ht) = ht {
-            let last = x_addr + 4 * ((rows - 1) * c) as u64;
             let ponw = par + 4 * self.out_norm as u64;
             let ponb = ponw + 4 * c as u64;
-            be.rwkv_ln(last, c, 0, ponw, ponb, h_addr, 1, c, eps)?;
-            be.gemv(ht, h_addr, logits_addr)?;
+            if per_slot {
+                // Every slot's last residual gets the output norm and the head into its own logits row.
+                be.rwkv_ln(x_addr, c, 0, ponw, ponb, h_addr, rows, c, eps)?;
+                if rows == 1 {
+                    be.gemv(ht, h_addr, logits_addr)?;
+                } else if rows > 4 && let Some(pk) = head.and_then(|m| m.gpu).and_then(|id| self.packed.get(&id).copied()) {
+                    be.rwkv_imma_quant(h_addr, c, rows, c, pk.kpad, xq_addr, xs_addr, 0)?;
+                    be.rwkv_imma_gemm(pk.wq, pk.ws, xq_addr, xs_addr, part_addr, self.part_cap, logits_addr, ht.rows, pk.kpad, rows)?;
+                } else if rows <= 4 || ht.cols % 64 != 0 {
+                    be.gemvn(ht, h_addr, c, logits_addr, ht.rows, rows)?;
+                } else {
+                    be.gemm_dense(ht, rows, h_addr, c, logits_addr, ht.rows, gemm_act)?;
+                }
+            } else {
+                let last = x_addr + 4 * ((rows - 1) * c) as u64;
+                be.rwkv_ln(last, c, 0, ponw, ponb, h_addr, 1, c, eps)?;
+                be.gemv(ht, h_addr, logits_addr)?;
+            }
         }
         if sum_acc {
             be.rwkv_sum_rows(x_addr, self.acc.addr(), rows, c, 1.0)?;
@@ -406,33 +627,55 @@ impl Rwkv7Gpu {
         Ok(())
         };
         // One-token decode repeats the same kernel chain at the same addresses every token: capture it as a
-        // CUDA graph (the ~670 launches become one) and keep the variable upload/readback outside.
-        if rows == 1 && !sum_acc {
+        // CUDA graph (the ~670 launches become one) and keep the variable upload/readback outside. Batched
+        // decode does the same per row count, after one uncaptured call has allocated the GEMM scratch.
+        let mut slot_warmed = false;
+        if per_slot && !sum_acc {
+            let mut w = self.slot_warm.lock().unwrap_or_else(|e| e.into_inner());
+            slot_warmed = w.contains(&rows);
+            if !slot_warmed {
+                w.push(rows);
+            }
+        }
+        if rows == 1 && !sum_acc && !per_slot {
             let key = self.graph_key | rows as u64;
+            be.graph(key, &mut || run())?;
+        } else if per_slot && slot_warmed {
+            let key = self.graph_key | rows as u64 | (1 << 15);
             be.graph(key, &mut || run())?;
         } else {
             run()?;
         }
         let logits = match ht {
-            Some(ht) => be.get::<f32>(&self.scratch, o.logits, ht.rows)?,
-            None => Vec::new(),
+            Some(ht) if read => be.get::<f32>(&self.scratch, o.logits, ht.rows * if per_slot { rows } else { 1 })?,
+            _ => Vec::new(),
         };
         Ok(logits)
     }
 
     /// Run `rows` embedded tokens and return the logits of the last row.
     pub fn logits(&self, layers: &[Layer], head: &Mat, rows: usize, x_in: &[f32]) -> Result<Vec<f32>> {
-        self.forward(layers, Some(head), rows, x_in, false)
+        self.forward(layers, Some(head), rows, x_in, false, false, true)
+    }
+
+    /// Batched decode: one token per slot (`rows == slots`), returning every row's logits `[rows][n_vocab]`.
+    pub fn slot_logits(&self, layers: &[Layer], head: &Mat, rows: usize, x_in: &[f32]) -> Result<Vec<f32>> {
+        self.forward(layers, Some(head), rows, x_in, false, true, true)
+    }
+
+    /// Batched decode without the host logits copy (the head still runs; for throughput measurement).
+    pub fn slot_step(&self, layers: &[Layer], head: &Mat, rows: usize, x_in: &[f32]) -> Result<()> {
+        self.forward(layers, Some(head), rows, x_in, false, true, false).map(|_| ())
     }
 
     /// Run `rows` embedded tokens, continuing the state, without a head.
     pub fn chunk(&self, layers: &[Layer], rows: usize, x_in: &[f32]) -> Result<()> {
-        self.forward(layers, None, rows, x_in, false).map(|_| ())
+        self.forward(layers, None, rows, x_in, false, false, false).map(|_| ())
     }
 
     /// Run `rows` embedded tokens and add their final residuals into the accumulator.
     pub fn sum_rows(&self, layers: &[Layer], rows: usize, x_in: &[f32]) -> Result<()> {
-        self.forward(layers, None, rows, x_in, true).map(|_| ())
+        self.forward(layers, None, rows, x_in, true, false, false).map(|_| ())
     }
 
     /// Read `n` floats of the accumulator.

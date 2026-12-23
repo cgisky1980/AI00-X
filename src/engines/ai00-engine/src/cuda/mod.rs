@@ -3,7 +3,7 @@
 
 use crate::quant::{GgmlType, tables::*};
 use anyhow::{Context, bail};
-use crate::backend::{BATCHED, Backend, Buf, DeviceTimer, GPU_SAMPLER_HIST, MAX_SAMPLE_CANDIDATES, MOE_GATE_X, PrefillRead, SAME_X, SampleArgs};
+use crate::backend::{BATCHED, Backend, Buf, DeviceTimer, GEMM_BIG, GEMM_MD, GPU_SAMPLER_HIST, MAX_SAMPLE_CANDIDATES, MOE_GATE_X, PrefillRead, SAME_X, SampleArgs};
 use cudarc::driver::{CudaContext, CudaEvent, CudaFunction, CudaGraph, CudaSlice, CudaStream, DevicePtr, PinnedHostSlice, LaunchConfig, PushKernelArg, result, sys};
 use cudarc::nvrtc::Ptx;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -182,6 +182,8 @@ pub struct Gpu {
     pub int8_mma: bool,
     /// sm_75: m16n8k8 mma, 64 KB of shared memory a block (no int8 mma, unlike sm_80+; unlike sm_70 it has no m8n8k4).
     turing: bool,
+    /// sm_75+ with tensor cores: the int8 `mma.m8n8k16` batched GEMM for RWKV is available.
+    rwkv_imma: bool,
     /// sm_61 (Pascal): the CUDA-core path of the GTX 16 cards, and 48 KB of shared memory a block.
     pascal: bool,
     /// The device's opt-in shared memory per block (96 KB on Ampere, 64 KB on Turing).
@@ -270,7 +272,7 @@ const ROPE_CS: usize = 1 << 17;
 const SPLITK_PER_SM: usize = 2;
 const SPLITK_SLOT: usize = 1 << 21;
 /// Halves in one slot of `xh`: 64 positions of 32768.
-const XH_SLOT: usize = 1 << 21;
+const XH_SLOT: usize = 1 << 22;
 /// Tiles a split gemmm_* launch may have (a split one has fewer than its target blocks).
 const SPLITK_TILES: usize = 256;
 const GEMMD_SLOT: usize = GEMMD_SPLIT_ROWS / 128 * 4 + 2 * 64 * GEMMD_SPLIT_ROWS * 4;
@@ -1043,11 +1045,17 @@ impl Gpu {
             "c2w_quant_decode".to_string(), "c2w_conv_im2col".to_string(), "c2w_convt_scatter".to_string(),
             "c2w_convt_finish".to_string(), "c2w_dwconv".to_string(), "c2w_snake".to_string(),
             "c2w_gelu_tanh".to_string(), "c2w_add_mul".to_string(), "c2w_attn".to_string(), "c2w_post_conv".to_string(),
-            "rwkv_ln".to_string(), "rwkv_shift_lerp".to_string(), "rwkv_mid_act".to_string(), "rwkv_wkv".to_string(),
-            "rwkv_sum_rows".to_string()])
+            "rwkv_ln".to_string(), "rwkv_shift_lerp".to_string(), "rwkv_shift_lerp_slots".to_string(), "rwkv_mid_act".to_string(), "rwkv_wkv".to_string(),
+            "rwkv_wkv_slots".to_string(), "rwkv_wkv_slots64".to_string(), "rwkv_wkv_slots64_f16".to_string(), "rwkv_sum_rows".to_string(), "rwkv_pad_rows".to_string(),
+            "rwkv_imma_b8".to_string(), "rwkv_imma_b16".to_string(), "rwkv_imma_b32".to_string(), "rwkv_imma_b64".to_string(),
+            "rwkv_imma_quant".to_string(), "rwkv_imma_reduce".to_string(), "rwkv_imma_reduce4".to_string()])
             .chain(QTYPES.iter().filter(|t| !t.float_x()).flat_map(|&t| [kname("ffn_gu", t), kname("ffn_gu", t) + "_p"]))
             .chain(QTYPES.iter().filter(|t| !matches!(t, GgmlType::TQ2T | GgmlType::TQK6 | GgmlType::TQK7))
-                .flat_map(|&t| ["rwkv_proj3", "rwkv_lora1", "rwkv_lora2"].map(|p| kname(p, t)))) {
+                .flat_map(|&t| ["rwkv_proj3", "rwkv_lora1", "rwkv_lora2"].map(|p| kname(p, t))))
+            .chain([
+                "dequant_f16", "gemv_f16", "gemv_f16_p", "moe_gemv_f16", "moe_gemv_f16_p", "gemvn_f16", "gemvn_f16_p",
+                "gemm_f16", "gemms_f16", "gemmm_f16", "rwkv_proj3_f16", "rwkv_lora1_f16", "rwkv_lora2_f16",
+            ].map(String::from)) {
             let f = module.load_function(&n).with_context(|| format!("kernel {n}"))?;
             let stat = f.shared_size_bytes().with_context(|| format!("static shared memory of {n}"))?.max(0) as usize;
             let need = dyn_shmem_need(&n);
@@ -1094,7 +1102,9 @@ impl Gpu {
         let wait_policy = WaitPolicy::from_env();
         let done = ctx.new_event(wait_policy.event_flags())?;
         let sms = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)? as usize;
-        let g = Gpu { ctx, side: stream.fork()?, copy: stream.fork()?, in_copy: Default::default(), copy_ev: Default::default(), stream, nb: AtomicUsize::new(usize::MAX), fns, i8_gemm, dp4a_gemm, q8, prefill_input: Default::default(), moe_gate_q8: Default::default(), gd: Default::default(), sk: Default::default(), xh: Default::default(), xk: Default::default(), skc: Default::default(), sms, kv_mode: if kv_k_mode == kv_v_mode { kv_k_mode } else { 10 }, kv_k_mode, kv_v_mode, qsa_policy, qsa_auto_log: Default::default(), flags, int8_mma, turing, pascal, max_smem: max_optin, am, tk_part: Default::default(), tk_out: Default::default(), graphs: Default::default(), graphs_full: Default::default(), capturing: Default::default(), ring, marks: Default::default(), done, wait_policy, lag: Default::default(), fr: Default::default(), cs: Default::default(), mla_part: Default::default(), pinned: Default::default(), margin: AtomicUsize::new(0) };
+        // `mma.m8n8k16.s8` (sm_75) needs tensor cores: the sm_75 cards without them (GTX 16 series) stay on the f16 path.
+        let rwkv_imma = (maj > 7 || (maj == 7 && min >= 5)) && !(maj == 7 && no_tensor_cores(&name));
+        let g = Gpu { ctx, side: stream.fork()?, copy: stream.fork()?, in_copy: Default::default(), copy_ev: Default::default(), stream, nb: AtomicUsize::new(usize::MAX), fns, i8_gemm, dp4a_gemm, q8, prefill_input: Default::default(), moe_gate_q8: Default::default(), gd: Default::default(), sk: Default::default(), xh: Default::default(), xk: Default::default(), skc: Default::default(), sms, kv_mode: if kv_k_mode == kv_v_mode { kv_k_mode } else { 10 }, kv_k_mode, kv_v_mode, qsa_policy, qsa_auto_log: Default::default(), flags, int8_mma, turing, rwkv_imma, pascal, max_smem: max_optin, am, tk_part: Default::default(), tk_out: Default::default(), graphs: Default::default(), graphs_full: Default::default(), capturing: Default::default(), ring, marks: Default::default(), done, wait_policy, lag: Default::default(), fr: Default::default(), cs: Default::default(), mla_part: Default::default(), pinned: Default::default(), margin: AtomicUsize::new(0) };
         LIVE_GPUS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(g)
     }
@@ -1184,9 +1194,12 @@ impl Gpu {
         // A dense GEMM of few blocks (hc_*_inject: 4 rows, 8 blocks) runs as gemms_*/gemmis_*, 32 positions a block
         // instead of 128: four times the blocks, the same sums.
         // So does one of at most 32 positions (batched decode): the same blocks, a quarter of the positions in each.
-        let sm = tiles == 0 && (grid.0 * grid.1 < 112 || nd <= 32);
+        // GEMM_BIG keeps the large tile (one weight read per tile, K split instead when few blocks).
+        let force_big = act & GEMM_BIG != 0;
+        let sm = tiles == 0 && !force_big && (grid.0 * grid.1 < 112 || nd <= 32);
         let grid = if sm { (grid.0, nd.div_ceil(32) as u32) } else { grid };
         let moe_gate = act & MOE_GATE_X != 0;
+        let act_raw = act;
         let (same, batched, act) = (act & SAME_X != 0, act & BATCHED != 0, act & 3);
         // Inside `batch` each launch takes the next stream (`st`). An op of several launches (split K and its sum,
         // x_to_f16 and gemmm) must keep them all on its first launch's stream, with that stream's scratch slot: else
@@ -1223,12 +1236,13 @@ impl Gpu {
             // gemm_splitk_sum adds the segments in a fixed order. The order differs from one segment's.
             // A batched step of 33 to 64 positions: one block of 64 (gemmm_*), not two of 32 (each weight read twice)
             // or the big tile of 128 (half its warps idle, 128 registers: two blocks a SM).
-            let md = batched && tiles == 0 && xrow == 0 && nd > 32 && nd <= 64 && nd * cols <= XH_SLOT;
-            let (kn, grid) = if md { ("gemmm", (grid.0, 1)) } else { (if sm { "gemms" } else { "gemm" }, grid) };
+            let force_md = act_raw & GEMM_MD != 0;
+            let md = batched && tiles == 0 && xrow == 0 && nd > 32 && (nd <= 64 || force_md) && nd * cols <= XH_SLOT;
+            let (kn, grid) = if md { ("gemmm", (grid.0, nd.div_ceil(64) as u32)) } else { (if sm { "gemms" } else { "gemm" }, grid) };
             // gemmm_* reads x as halves (X is a quarter of the L2 traffic of a 64-position step in f32, half in f16).
             let (x, x_stride) = if md {
                 if self.xh.get().is_none() {
-                    self.check_floor(2 * 2 * XH_SLOT)?;  // 8 MiB
+                    self.check_floor(2 * 2 * XH_SLOT)?;  // 16 MiB
                     let _ = self.xh.set(self.stream.alloc_zeros::<u16>(2 * XH_SLOT)?);
                 }
                 let xh = self.ptr(self.xh.get().unwrap()) + if odd { 2 * XH_SLOT as u64 } else { 0 };
@@ -1242,7 +1256,7 @@ impl Gpu {
                 }
                 (xh, cols)
             } else { (x, x_stride) };
-            let ks = if batched && (sm || md) && tiles == 0 && xrow == 0 {
+            let ks = if batched && (sm || md || force_big) && tiles == 0 && xrow == 0 {
                 let target = std::env::var("STRATA_SPLITK").ok().and_then(|v| v.parse().ok()).unwrap_or(SPLITK_PER_SM * self.sms);
                 target.div_ceil(grid.0 as usize * grid.1 as usize).min(8).min(cols / 64 / 4).min(SPLITK_SLOT / (nd * rows)).max(1)
             } else { 1 };
@@ -1359,7 +1373,7 @@ impl Gpu {
         if Self::float_ty(ty) { 0 } else { (cols + cols / 8) as u32 }
     }
 
-    fn float_ty(ty: GgmlType) -> bool { ty.float_x() }
+    fn float_ty(ty: GgmlType) -> bool { ty.float_x() || ty == GgmlType::F16 }
 
     /// Rows per warp for the integer GEMV. Experts: about 8 super-blocks of work per warp. Dense: 2 for 2048 and
     /// from 8192 rows, else 1 (measured per shape: the 4B's 2560 and 4096 rows are ~10% faster with 1, the default
@@ -1738,9 +1752,10 @@ impl DeviceTimer for CudaTimer {
 }
 
 impl Gpu {
-    /// Whether the fused RWKV decode projections exist for `ty` (the non-trellis GPU types).
+    /// Whether the fused RWKV decode projections exist for `ty` (the non-trellis GPU types, plus raw F16).
     fn rwkv_proj_supported_ty(ty: GgmlType) -> bool {
-        QTYPES.contains(&ty) && !matches!(ty, GgmlType::TQ2T | GgmlType::TQK6 | GgmlType::TQK7)
+        (QTYPES.contains(&ty) || ty == GgmlType::F16)
+            && !matches!(ty, GgmlType::TQ2T | GgmlType::TQK6 | GgmlType::TQK7)
     }
     /// Launch shape `(block, grid.x, shared bytes)` for a fused RWKV projection over `rows` x `cols` slices.
     fn rwkv_proj_cfg(ty: GgmlType, rows: &[usize], cols: &[usize]) -> anyhow::Result<(u32, u32, u32)> {
@@ -1798,6 +1813,7 @@ impl Backend for Gpu {
             qsa_auto_log: std::sync::OnceLock::new(),
             int8_mma: self.int8_mma,
             turing: self.turing,
+            rwkv_imma: self.rwkv_imma,
             pascal: self.pascal,
             max_smem: self.max_smem,
             am,
@@ -2552,6 +2568,14 @@ impl Backend for Gpu {
         launch!(self, "rwkv_shift_lerp", cfg((rows as u32, 1), block, 0), ln, state, lerp, out, rows as i32, n as i32, nsets as i32);
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_shift_lerp_slots(&self, ln: u64, state: u64, lerp: u64, out: u64, rows: usize, n: usize, nsets: usize, state_stride: usize) -> anyhow::Result<()> {
+        if rows == 0 || n == 0 { return Ok(()); }
+        let block = if rows <= 4 { if n >= 2048 { 1024 } else if n >= 512 { 512 } else { 256 } } else { 256 };
+        launch!(self, "rwkv_shift_lerp_slots", cfg((rows as u32, 1), block, 0), ln, state, lerp, out, rows as i32, n as i32,
+            nsets as i32, state_stride as i32);
+        Ok(())
+    }
     fn rwkv_mid_act(&self, lo: u64, rows: usize, wm: usize, am: usize, vm: usize, gm: usize) -> anyhow::Result<()> {
         let total = rows * (wm + gm);
         if total == 0 { return Ok(()); }
@@ -2569,9 +2593,96 @@ impl Backend for Gpu {
             w0, a0, v0, ka, kk, rk, lnw, lnb, state, y, rows as i32, c as i32, h as i32, n as i32, first as i32, eps);
         Ok(())
     }
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_wkv_slots(
+        &self, r: u64, k: u64, vraw: u64, wout: u64, aout: u64, vout: u64, vfirst: u64, gout: u64,
+        w0: u64, a0: u64, v0: u64, ka: u64, kk: u64, rk: u64, lnw: u64, lnb: u64,
+        state: u64, y: u64, rows: usize, c: usize, h: usize, n: usize, first: bool, eps: f32, state_stride: usize,
+    ) -> anyhow::Result<()> {
+        if rows == 0 || h == 0 || n == 0 || n > 64 { anyhow::bail!("rwkv_wkv_slots: unsupported shape h={h} n={n}"); }
+        let g = cfg((h as u32, rows as u32), 64, 0);
+        if n == 64 {
+            launch!(self, "rwkv_wkv_slots64", g, r, k, vraw, wout, aout, vout, vfirst, gout,
+                w0, a0, v0, ka, kk, rk, lnw, lnb, state, y, c as i32, h as i32, first as i32, eps, state_stride as i32);
+        } else {
+            launch!(self, "rwkv_wkv_slots", g, r, k, vraw, wout, aout, vout, vfirst, gout,
+                w0, a0, v0, ka, kk, rk, lnw, lnb, state, y, c as i32, h as i32, n as i32, first as i32, eps, state_stride as i32);
+        }
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_wkv_slots_f16(
+        &self, r: u64, k: u64, vraw: u64, wout: u64, aout: u64, vout: u64, vfirst: u64, gout: u64,
+        w0: u64, a0: u64, v0: u64, ka: u64, kk: u64, rk: u64, lnw: u64, lnb: u64,
+        state: u64, y: u64, rows: usize, c: usize, h: usize, first: bool, eps: f32, state_stride_b: usize,
+    ) -> anyhow::Result<()> {
+        if rows == 0 || h == 0 { anyhow::bail!("rwkv_wkv_slots_f16: unsupported shape h={h}"); }
+        let g = cfg((h as u32, rows as u32), 64, 0);
+        launch!(self, "rwkv_wkv_slots64_f16", g, r, k, vraw, wout, aout, vout, vfirst, gout,
+            w0, a0, v0, ka, kk, rk, lnw, lnb, state, y, c as i32, h as i32, first as i32, eps, state_stride_b as i32);
+        Ok(())
+    }
     fn rwkv_sum_rows(&self, x: u64, acc: u64, rows: usize, n: usize, scale: f32) -> anyhow::Result<()> {
         if rows == 0 || n == 0 { return Ok(()); }
         launch!(self, "rwkv_sum_rows", Self::grid(n), x, acc, rows as i32, n as i32, scale);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_pad_rows(&self, x: u64, x_stride: usize, out: u64, out_stride: usize, rows: usize, n: usize, n_pad: usize) -> anyhow::Result<()> {
+        if rows == 0 || n_pad == 0 { return Ok(()); }
+        let block = if n_pad >= 256 { 256 } else { 128 };
+        launch!(self, "rwkv_pad_rows", cfg((rows as u32, 1), block, 0), x, x_stride as i32, out, out_stride as i32, rows as i32, n as i32, n_pad as i32);
+        Ok(())
+    }
+    fn rwkv_imma_supported(&self) -> bool { self.rwkv_imma }
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_imma_quant(&self, x: u64, x_stride: usize, rows: usize, n: usize, kpad: usize, qout: u64, sout: u64, act: i32) -> anyhow::Result<()> {
+        if rows == 0 || kpad == 0 { return Ok(()); }
+        let ng = kpad / 32;
+        let gy = ng.div_ceil(8).min(272usize.div_ceil(rows.max(1)).max(1));
+        launch!(self, "rwkv_imma_quant", cfg((rows as u32, gy as u32), 256, 0), x, x_stride as i32, qout, sout, n as i32, kpad as i32, act);
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_imma_gemm(
+        &self, wq: u64, ws: u64, xq: u64, xs: u64, part: u64, part_floats: usize, y: u64,
+        m: usize, k: usize, batch: usize,
+    ) -> anyhow::Result<()> {
+        if m == 0 || k == 0 || batch == 0 { return Ok(()); }
+        anyhow::ensure!(k.is_multiple_of(128), "rwkv_imma: k {k} is not a multiple of 128");
+        let blocks_x = m.div_ceil(64);
+        // Batch slots a block: the next 8-multiple width (8/16/32/64); past 32 shrink to fill the SMs.
+        let mut bn = 8usize;
+        while bn < batch && bn < 64 { bn *= 2; }
+        while bn > 32 && blocks_x * batch.div_ceil(bn) < 68 { bn /= 2; }
+        let gy = batch.div_ceil(bn);
+        let base_blocks = blocks_x * gy;
+        let ktiles = k / 128;
+        static TARGET: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("STRATA_RWKV_KSPLIT_BLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(272));
+        static MAX_KS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("STRATA_RWKV_KSPLIT_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(8));
+        let (target, max_ks) = (*TARGET, *MAX_KS);
+        let mut ks = 1usize;
+        if ktiles > 1 && base_blocks < target {
+            let want = target.div_ceil(base_blocks).clamp(1, max_ks.max(1));
+            for d in (1..=want.min(ktiles)).rev() {
+                if ktiles.is_multiple_of(d) && d * batch * m <= part_floats {
+                    ks = d;
+                    break;
+                }
+            }
+        }
+        anyhow::ensure!(ks == 1 || ks * batch * m <= part_floats, "rwkv_imma: split-K buffer too small");
+        let kn = match bn { 8 => "rwkv_imma_b8", 16 => "rwkv_imma_b16", 32 => "rwkv_imma_b32", _ => "rwkv_imma_b64" };
+        launch!(self, kn, LaunchConfig { grid_dim: (blocks_x as u32, gy as u32, ks as u32), block_dim: (256, 1, 1), shared_mem_bytes: 0 },
+            wq, ws, xq, xs, part, y, m as i32, k as i32, batch as i32, ks as i32);
+        if ks > 1 {
+            let total = batch * m;
+            if total.is_multiple_of(4) {
+                launch!(self, "rwkv_imma_reduce4", Self::grid(total / 4), part, y, ks as i32, total as i32);
+            } else {
+                launch!(self, "rwkv_imma_reduce", Self::grid(total), part, y, ks as i32, total as i32);
+            }
+        }
         Ok(())
     }
     fn rwkv_proj_supported(&self, ty: GgmlType) -> bool { Self::rwkv_proj_supported_ty(ty) }

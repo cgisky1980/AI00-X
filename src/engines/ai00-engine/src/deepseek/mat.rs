@@ -972,6 +972,25 @@ pub(crate) mod dev {
         pub fn upload_on(&mut self, d: usize, data: &[u8], ty: GgmlType, rows: usize, cols: usize, scale: f32) -> Option<u32> {
             self.upload_to(d, data, ty, rows, cols, scale, false)
         }
+        /// Upload raw bytes of `ty` without [`Backend::upload`]'s conversion (an F16 matrix stays F16 on the GPU).
+        pub(crate) fn upload_raw(&mut self, data: &[u8], ty: GgmlType, rows: usize, cols: usize, scale: f32) -> Option<u32> {
+            self.upload_raw_kind(data, ty, rows, cols, scale, false)
+        }
+        /// `upload_raw` for a load-time copy on the heap (`cold_heap`, so its pages are not dropped while the Vec lives).
+        pub(crate) fn upload_raw_heap(&mut self, data: &[u8], ty: GgmlType, rows: usize, cols: usize, scale: f32) -> Option<u32> {
+            self.upload_raw_kind(data, ty, rows, cols, scale, true)
+        }
+        fn upload_raw_kind(&mut self, data: &[u8], ty: GgmlType, rows: usize, cols: usize, scale: f32, heap: bool) -> Option<u32> {
+            self.reclaim();
+            let d = self.pick(data.len());
+            let p = self.parts.get_mut(d)?;
+            let b = p.be.alloc(data.len()).ok()?;
+            p.be.htod(data, &b, 0).ok()?;
+            p.bytes += data.len();
+            p.ts.push(GpuTensor::new(ty, rows, cols, b).with_scale(scale));
+            if heap { crate::weights::cold_heap(data) } else { crate::weights::cold(data) }
+            Some((d as u32) << SHIFT | (p.ts.len() as u32 - 1))
+        }
         /// `upload_on`; `heap` bytes have no file behind them, so their pages are only marked cold (`weights::cold_heap`).
         #[allow(clippy::too_many_arguments)]
         fn upload_to(&mut self, d: usize, data: &[u8], ty: GgmlType, rows: usize, cols: usize, scale: f32, heap: bool) -> Option<u32> {

@@ -4,8 +4,9 @@
 //! channel mixing, token shift, group norm). Matrices reuse `deepseek::mat` so the GEMVs run on
 //! the GPU backend when one opens (and on CPU quantized dots otherwise).
 
-use crate::deepseek::mat::{Mat, matvec_many, matvec_rows, matvec_rows_many, matvec_rows_sets};
+use crate::deepseek::mat::{Mat, dev, matvec_many, matvec_rows, matvec_rows_many, matvec_rows_sets};
 use crate::gguf::Gguf;
+use crate::quant::GgmlType;
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 
@@ -150,10 +151,28 @@ impl Config {
     }
 }
 
-fn load_layer<'a>(g: &'a Gguf, i: usize, cfg: &Config) -> Result<Layer<'a>> {
+/// Load an RWKV matrix, keeping F16 weights as F16 on the GPU when the backend runs them natively.
+fn rwkv_mat<'a>(g: &'a Gguf, name: &str, keep_f16: bool) -> Result<Mat<'a>> {
+    if keep_f16 {
+        let t = g.tensors.get(name).with_context(|| format!("missing tensor {name}"))?;
+        if GgmlType::from_u32(t.ty)? == GgmlType::F16 {
+            let mut m = Mat::load_host(g, name)?;
+            let lock = dev::get().context("rwkv7: GPU not open")?;
+            let mut d = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let id = d
+                .upload_raw(m.data, m.ty, m.rows, m.cols, m.scale)
+                .with_context(|| format!("uploading {name} to GPU"))?;
+            m.gpu = Some(id);
+            return Ok(m);
+        }
+    }
+    Mat::load(g, name)
+}
+
+fn load_layer<'a>(g: &'a Gguf, i: usize, cfg: &Config, keep_f16: bool) -> Result<Layer<'a>> {
     let p = |s: &str| format!("blk.{i}.{s}");
     let c = cfg.n_embd;
-    let mat = |s: &str| Mat::load(g, &p(s));
+    let mat = |s: &str| rwkv_mat(g, &p(s), keep_f16);
     let w1 = mat("time_mix_w1.weight")?;
     let a1 = mat("time_mix_a1.weight")?;
     let v1 = mat("time_mix_v1.weight")?;
@@ -310,18 +329,34 @@ pub struct Rwkv7Model<'a> {
 }
 
 impl<'a> Rwkv7Model<'a> {
+    /// Most concurrent slots batched decode supports (one token per slot per step).
+    pub const MAX_SLOTS: usize = gpu::CHUNK;
+
     pub fn new(g: &'a Gguf) -> Result<Self> {
+        Self::new_with_slots(g, 1)
+    }
+
+    /// Like [`Self::new`], with GPU state for `slots` concurrent sequences (batched decode).
+    pub fn new_with_slots(g: &'a Gguf, slots: usize) -> Result<Self> {
+        let slots = slots.clamp(1, Self::MAX_SLOTS);
         // Own-forward models opt into `deepseek::mat`'s GPU path through this env default.
         crate::deepseek::chat::gpu_defaults();
         let cfg = Config::from_gguf(g)?;
         let c = cfg.n_embd;
+        // A backend that can read F16 weights directly keeps them as F16 on the GPU (half the VRAM and bandwidth of
+        // the F32 upload); otherwise Mat::load converts them to F32 as before.
+        let keep_f16 = !std::env::var("STRATA_RWKV_F16").is_ok_and(|v| v == "0")
+            && dev::get().is_some_and(|d| {
+                let g = d.lock().unwrap_or_else(|e| e.into_inner());
+                g.parts.first().is_some_and(|p| p.be.rwkv_proj_supported(GgmlType::F16))
+            });
         let emb = Mat::load_host(g, "token_embd.weight")?;
         ensure!(emb.cols == c && emb.rows == cfg.n_vocab, "token_embd.weight: bad shape");
-        let head = Mat::load(g, "output.weight")?;
+        let head = rwkv_mat(g, "output.weight", keep_f16)?;
         ensure!(head.cols == c && head.rows == cfg.n_vocab, "output.weight: bad shape");
         let mut layers = Vec::with_capacity(cfg.n_layer);
         for i in 0..cfg.n_layer {
-            layers.push(load_layer(g, i, &cfg).with_context(|| format!("loading rwkv7 layer {i}"))?);
+            layers.push(load_layer(g, i, &cfg, keep_f16).with_context(|| format!("loading rwkv7 layer {i}"))?);
         }
         // Derive a missing lora rank from the loaded matrices.
         let mut cfg = cfg;
@@ -342,7 +377,7 @@ impl<'a> Rwkv7Model<'a> {
         let emb_norm_b = host_vec_n(g, "token_embd_norm.bias", c)?;
         let out_norm_w = host_vec_n(g, "output_norm.weight", c)?;
         let out_norm_b = host_vec_n(g, "output_norm.bias", c)?;
-        let gpu = gpu::Rwkv7Gpu::new(&cfg, &layers, &head, &out_norm_w, &out_norm_b);
+        let gpu = gpu::Rwkv7Gpu::new(&cfg, &layers, &head, &out_norm_w, &out_norm_b, slots);
         Ok(Self {
             emb_norm_w,
             emb_norm_b,
@@ -547,6 +582,36 @@ impl<'a> Rwkv7Model<'a> {
         }
         self.toks.push(token as u32);
         x
+    }
+
+    /// Concurrent sequences the GPU state holds (`1` without the GPU path).
+    pub fn slots(&self) -> usize {
+        self.gpu.as_ref().map_or(1, |g| g.slots())
+    }
+
+    /// Wait for all queued GPU work of this model.
+    pub fn sync(&self) -> Result<()> {
+        if let Some(g) = &self.gpu {
+            g.sync()?;
+        }
+        Ok(())
+    }
+
+    /// Batched decode: one token per slot (`tokens.len() <= slots()`), advancing every slot's state
+    /// independently and returning all logits laid out `[tokens.len()][n_vocab]`.
+    pub fn slot_step_logits(&mut self, tokens: &[u32]) -> Result<Vec<f32>> {
+        let g = self.gpu.as_ref().context("batched RWKV decode needs the CUDA backend")?;
+        ensure!(!tokens.is_empty() && tokens.len() <= g.slots(), "rwkv7: {} tokens for {} slots", tokens.len(), g.slots());
+        let x = self.embed_rows(tokens);
+        g.slot_logits(&self.layers, &self.head, tokens.len(), &x)
+    }
+
+    /// Like [`Self::slot_step_logits`] without the host logits copy (throughput measurement).
+    pub fn slot_step(&mut self, tokens: &[u32]) -> Result<()> {
+        let g = self.gpu.as_ref().context("batched RWKV decode needs the CUDA backend")?;
+        ensure!(!tokens.is_empty() && tokens.len() <= g.slots(), "rwkv7: {} tokens for {} slots", tokens.len(), g.slots());
+        let x = self.embed_rows(tokens);
+        g.slot_step(&self.layers, &self.head, tokens.len(), &x)
     }
 
     /// Run one token through the network, advance the state, and return the logits.
@@ -855,4 +920,71 @@ impl<'a> Rwkv7Model<'a> {
         }
         Ok(logits)
     }
+}
+
+/// Aggregate throughput of `batch` concurrent RWKV-7 slots: `steps` batched decode steps per rep,
+/// printing the mean step time and tokens/s per width after checking the batched logits against
+/// single-stream decode on the first and last slot.
+pub fn bench_batch(g: &'static Gguf, batch: &[usize], steps: usize, reps: usize, check: usize) -> Result<()> {
+    ensure!(!batch.is_empty() && steps > 0, "bench-rwkv: empty batch or zero steps");
+    let max_slots = batch.iter().copied().max().unwrap_or(1).clamp(1, Rwkv7Model::MAX_SLOTS);
+    let mut model = Rwkv7Model::new_with_slots(g, max_slots)?;
+    ensure!(model.slots() >= max_slots, "bench-rwkv needs the CUDA backend (STRATA_RWKV_GPU=0 or unsupported model)");
+    let nv = model.cfg.n_vocab;
+    let tok = |slot: usize, step: usize| -> u32 { ((1 + slot * 97 + step * 13) % nv) as u32 };
+    crate::say!("rwkv7 batched decode: {max_slots} slots of state, vocab {nv}, {steps} steps x {reps} reps");
+    for &b in batch {
+        let b = b.clamp(1, max_slots);
+        let mut mismatch = 0usize;
+        let mut worst = 0f32;
+        if check > 0 && b > 1 {
+            model.reset();
+            let mut batched: Vec<Vec<f32>> = Vec::with_capacity(check);
+            for k in 0..check {
+                let ids: Vec<u32> = (0..b).map(|s| tok(s, k)).collect();
+                let all = model.slot_step_logits(&ids)?;
+                ensure!(all.len() == b * nv, "batched logits have {} values, expected {}", all.len(), b * nv);
+                batched.push(all);
+            }
+            for s in [0usize, b - 1] {
+                model.reset();
+                for (k, all) in batched.iter().enumerate() {
+                    let r = model.slot_step_logits(&[tok(s, k)])?;
+                    let row = &all[s * nv..(s + 1) * nv];
+                    if crate::ops::argmax(&r) != crate::ops::argmax(row) {
+                        mismatch += 1;
+                    }
+                    let d = r.iter().zip(row).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+                    worst = worst.max(d);
+                }
+            }
+        }
+        // Warm up: the first call runs uncaptured (and allocates GEMM scratch), the second captures.
+        model.reset();
+        for k in 0..2 {
+            let ids: Vec<u32> = (0..b).map(|s| tok(s, k)).collect();
+            model.slot_step(&ids)?;
+        }
+        let (mut tps, mut ms) = (Vec::with_capacity(reps), Vec::with_capacity(reps));
+        for _ in 0..reps {
+            model.sync()?;
+            let t = std::time::Instant::now();
+            for k in 0..steps {
+                let ids: Vec<u32> = (0..b).map(|s| tok(s, k + 2)).collect();
+                model.slot_step(&ids)?;
+            }
+            model.sync()?;
+            let dt = t.elapsed().as_secs_f64();
+            tps.push(b as f64 * steps as f64 / dt);
+            ms.push(dt * 1e3 / steps as f64);
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let check_msg = if b > 1 && check > 0 {
+            format!(" | check: greedy mismatch {mismatch}/{} maxdiff {worst:.2e}", 2 * check)
+        } else {
+            String::new()
+        };
+        println!("B={b:3}: step {:.2} ms  aggregate {:.1} tok/s{check_msg}", mean(&ms), mean(&tps));
+    }
+    Ok(())
 }

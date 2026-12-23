@@ -153,6 +153,11 @@ pub const SAME_X: i32 = 4;
 pub const BATCHED: i32 = 8;
 /// Cache a MoE layer's gate/up input separately from the staged down projections on CUDA.
 pub const MOE_GATE_X: i32 = 16;
+/// `gemm_dense` `act` flag: keep the large tile (a whole 128-position block per weight tile) even when few blocks
+/// would run, instead of the 32-position tile that re-reads the weights for each block of positions.
+pub const GEMM_BIG: i32 = 32;
+/// `gemm_dense` `act` flag: take the 64-position batched tile (`gemmm_*`) for any batch width, not only 33 to 64.
+pub const GEMM_MD: i32 = 64;
 
 /// Runs of `pos` (M-RoPE positions, one a token) in which each section stays or moves by one a token: (first token,
 /// tokens, whether section s moves). One row of an image grid is one run.
@@ -601,6 +606,11 @@ pub trait Backend: Send {
     fn rwkv_shift_lerp(&self, _ln: u64, _state: u64, _lerp: u64, _out: u64, _rows: usize, _n: usize, _nsets: usize) -> anyhow::Result<()> {
         anyhow::bail!("{}: rwkv_shift_lerp not implemented", self.name())
     }
+    /// `rwkv_shift_lerp` for `rows` independent slots: row `t` shifts its own previous row at `state + t * state_stride`.
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_shift_lerp_slots(&self, _ln: u64, _state: u64, _lerp: u64, _out: u64, _rows: usize, _n: usize, _nsets: usize, _state_stride: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_shift_lerp_slots not implemented", self.name())
+    }
     /// RWKV-7 low-rank activations in place: w block tanh, g block sigmoid.
     fn rwkv_mid_act(&self, _lo: u64, _rows: usize, _wm: usize, _am: usize, _vm: usize, _gm: usize) -> anyhow::Result<()> {
         anyhow::bail!("{}: rwkv_mid_act not implemented", self.name())
@@ -614,9 +624,49 @@ pub trait Backend: Send {
     ) -> anyhow::Result<()> {
         anyhow::bail!("{}: rwkv_wkv not implemented", self.name())
     }
+    /// `rwkv_wkv` for batched decode: one token per row, each row its own head state at `state + row * state_stride`.
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_wkv_slots(
+        &self, _r: u64, _k: u64, _vraw: u64, _wout: u64, _aout: u64, _vout: u64, _vfirst: u64, _gout: u64,
+        _w0: u64, _a0: u64, _v0: u64, _ka: u64, _kk: u64, _rk: u64, _lnw: u64, _lnb: u64,
+        _state: u64, _y: u64, _rows: usize, _c: usize, _h: usize, _n: usize, _first: bool, _eps: f32, _state_stride: usize,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_wkv_slots not implemented", self.name())
+    }
+    /// `rwkv_wkv_slots` with each head state stored as f16 (`state_stride_b` bytes a slot, n == 64).
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_wkv_slots_f16(
+        &self, _r: u64, _k: u64, _vraw: u64, _wout: u64, _aout: u64, _vout: u64, _vfirst: u64, _gout: u64,
+        _w0: u64, _a0: u64, _v0: u64, _ka: u64, _kk: u64, _rk: u64, _lnw: u64, _lnb: u64,
+        _state: u64, _y: u64, _rows: usize, _c: usize, _h: usize, _first: bool, _eps: f32, _state_stride_b: usize,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_wkv_slots_f16 not implemented", self.name())
+    }
     /// acc[j] += scale * sum_t x[t * n + j].
     fn rwkv_sum_rows(&self, _x: u64, _acc: u64, _rows: usize, _n: usize, _scale: f32) -> anyhow::Result<()> {
         anyhow::bail!("{}: rwkv_sum_rows not implemented", self.name())
+    }
+    /// `out[t * out_stride + j] = x[t * x_stride + j]` for `j < n`, else 0.
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_pad_rows(&self, _x: u64, _x_stride: usize, _out: u64, _out_stride: usize, _rows: usize, _n: usize, _n_pad: usize) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_pad_rows not implemented", self.name())
+    }
+    /// Whether the int8 tensor-core batched GEMM for packed Q8_0 weights is available (CUDA sm_75+ with tensor cores).
+    fn rwkv_imma_supported(&self) -> bool { false }
+    /// Quantize `rows` rows of `x` (stride `x_stride`, `n` real columns, padded to `kpad`) to symmetric int8
+    /// groups of 32: int8 at `qout`, float scale at `sout`; `act == 1` applies relu^2 first.
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_imma_quant(&self, _x: u64, _x_stride: usize, _rows: usize, _n: usize, _kpad: usize, _qout: u64, _sout: u64, _act: i32) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_imma_quant not implemented", self.name())
+    }
+    /// Packed Q8_0 batched GEMM: `y[batch][m] = x[batch][k] @ W[m][k]^T` (k a multiple of 128); split-K partials
+    /// use `part` (capacity `part_floats` floats, `[ksplit][batch][m]`).
+    #[allow(clippy::too_many_arguments)]
+    fn rwkv_imma_gemm(
+        &self, _wq: u64, _ws: u64, _xq: u64, _xs: u64, _part: u64, _part_floats: usize, _y: u64,
+        _m: usize, _k: usize, _batch: usize,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("{}: rwkv_imma_gemm not implemented", self.name())
     }
     /// Whether the fused RWKV decode projection kernels exist for weight type `ty`.
     fn rwkv_proj_supported(&self, _ty: crate::quant::GgmlType) -> bool { false }

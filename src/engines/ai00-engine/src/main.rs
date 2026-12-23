@@ -2241,6 +2241,24 @@ enum Cmd {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// RWKV-7 batched decode throughput: `B` concurrent slots (one token each per step), printing
+    /// the step time and aggregate tokens/s per width, checked against single-stream decode.
+    BenchRwkv {
+        #[arg(long)]
+        model: PathBuf,
+        /// Concurrent sequences, comma separated (at most 256).
+        #[arg(long, value_delimiter = ',', default_value = "1,8,32,64,128,256")]
+        batch: Vec<usize>,
+        #[arg(long, default_value_t = 32)]
+        steps: usize,
+        #[arg(long, default_value_t = 2, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+        reps: usize,
+        /// Steps whose logits are checked against single-stream decode (first and last slot).
+        #[arg(long, default_value_t = 4)]
+        check: usize,
+        #[command(flatten)]
+        engine: Engine,
+    },
     /// Qwen3-TTS server: POST /v1/tts (JSON request -> raw f32le 24 kHz mono PCM, chunked when stream=true).
     Tts {
         #[arg(long)]
@@ -2894,6 +2912,11 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
         }
         Cmd::Features { model, data, out } => {
             ai00_engine::rwkv7::hidden::run_features(ai00_engine::rwkv7::hidden::FeaturesOptions { model, data, out })?;
+        }
+        Cmd::BenchRwkv { model, batch, steps, reps, check, mut engine } => {
+            let g: &'static ai00_engine::gguf::Gguf = Box::leak(Box::new(engine.open_model(&model)?));
+            engine.ds_env()?;
+            ai00_engine::rwkv7::bench_batch(g, &batch, steps, reps, check)?;
         }
         Cmd::Tts { model_dir, quant, addr, gpu, ctx } => {
             ai00_engine::audio::tts::run(ai00_engine::audio::tts::TtsOptions { addr, model_dir, quant, gpu, ctx })?;
