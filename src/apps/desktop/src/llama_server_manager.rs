@@ -516,7 +516,7 @@ async fn stop_internal(m: &LlamaServerManager) {
 const ENGINE_ARCHS: &[&str] = &["qwen35", "qwen35moe", "qwen4exp", "rwkv7"];
 
 /// 定位自研引擎可执行文件：`AI00_ENGINE_EXE` 覆盖 > exe 同目录 / `runtime/engine/` >
-/// 开发目录（`<client>/src/engines/ai00-engine/target/release`）。
+/// 开发目录（工作区独立仓库 `<workspace>/engines/ai00-engine/target/release`，兼容旧 `<client>/src/engines/...`）。
 pub(crate) fn find_engine_exe() -> Option<PathBuf> {
     let exe_name = if cfg!(target_os = "windows") {
         "ai00-engine.exe"
@@ -535,6 +535,16 @@ pub(crate) fn find_engine_exe() -> Option<PathBuf> {
             candidates.push(dir.join(exe_name));
             candidates.push(dir.join("runtime").join("engine").join(exe_name));
             if let Some(client_dir) = dir.parent().and_then(|p| p.parent()) {
+                if let Some(workspace) = client_dir.parent() {
+                    candidates.push(
+                        workspace
+                            .join("engines")
+                            .join("ai00-engine")
+                            .join("target")
+                            .join("release")
+                            .join(exe_name),
+                    );
+                }
                 candidates.push(
                     client_dir
                         .join("src")

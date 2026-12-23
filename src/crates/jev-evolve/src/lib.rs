@@ -544,13 +544,17 @@ fn extract_features(texts: &[String], client: &Path, cache_root: &Path) -> R<Vec
         let _ = fs::remove_file(&features_path);
     }
     let extractor = env_path("JEV_EVOLVE_EXTRACTOR").unwrap_or_else(|| {
-        [
-            client.join("src/engines/ai00-engine/target/release/ai00-engine.exe"),
-            client.join("target/release/ai00-engine.exe"),
-        ]
-        .into_iter()
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| client.join("src/engines/ai00-engine/target/release/ai00-engine.exe"))
+        let mut candidates = Vec::new();
+        if let Some(workspace) = client.parent() {
+            candidates.push(workspace.join("engines/ai00-engine/target/release/ai00-engine.exe"));
+        }
+        candidates.push(client.join("src/engines/ai00-engine/target/release/ai00-engine.exe"));
+        candidates.push(client.join("target/release/ai00-engine.exe"));
+        candidates
+            .iter()
+            .find(|path| path.is_file())
+            .cloned()
+            .unwrap_or_else(|| candidates[0].clone())
     });
     if !extractor.is_file() {
         return Err(format!(
