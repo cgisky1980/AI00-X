@@ -10,9 +10,14 @@ use super::{Config, GN_EPS, Layer};
 use crate::backend::{Backend, Buf, GpuTensor, upload_type};
 use crate::deepseek::mat::{Mat, dev};
 use anyhow::{Context, Result, ensure};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Tokens per scratch chunk (bounds the activation buffers).
 pub(super) const CHUNK: usize = 256;
+
+/// Per-instance graph key salt: keeps a model's captured graphs apart from other models and from
+/// the LLM graphs in the same process.
+static NEXT_GRAPH_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Float offsets of the scratch regions inside `Rwkv7Gpu::scratch`.
 #[derive(Default, Clone, Copy)]
@@ -55,6 +60,8 @@ pub struct Rwkv7Gpu {
     /// Mean-hidden accumulator (`C` floats).
     acc: Buf,
     off: Off,
+    /// CUDA graph key prefix for a one-token decode forward of this instance.
+    graph_key: u64,
 }
 
 fn gpu_tensor<'g>(guard: &'g dev::Dev, part: usize, m: &Mat) -> Result<&'g GpuTensor> {
@@ -197,6 +204,7 @@ impl Rwkv7Gpu {
             scratch,
             acc,
             off,
+            graph_key: 0x8000_0000_0000_0000 | (NEXT_GRAPH_ID.fetch_add(1, Ordering::Relaxed) << 16),
         })
     }
 
@@ -228,6 +236,10 @@ impl Rwkv7Gpu {
         let o = &self.off;
 
         be.put::<f32>(x_in, &self.scratch, o.x)?;
+        let ht = match head {
+            Some(h) => Some(gpu_tensor(&guard, self.part, h)?),
+            None => None,
+        };
         let x_addr = paddr(o.x);
         let ln_addr = paddr(o.ln);
         let x6_addr = paddr(o.x6);
@@ -264,6 +276,7 @@ impl Rwkv7Gpu {
 
         let rnn = h * n * n;
         let layer_state = 2 * c + rnn;
+        let run = || -> Result<()> {
         for (li, layer) in layers.iter().enumerate() {
             let pb = par + 4 * (li * self.per_layer) as u64;
             let pf = |k: usize| pb + 4 * (k * c) as u64;
@@ -327,19 +340,30 @@ impl Rwkv7Gpu {
         }
         be.add(x_addr, ffout_addr, rows * c)?;
 
-        let mut logits = Vec::new();
-        if let Some(head) = head {
+        if let Some(ht) = ht {
             let last = x_addr + 4 * ((rows - 1) * c) as u64;
             let ponw = par + 4 * self.out_norm as u64;
             let ponb = ponw + 4 * c as u64;
             be.rwkv_ln(last, c, 0, ponw, ponb, h_addr, 1, c, eps)?;
-            let ht = gpu_tensor(&guard, self.part, head)?;
             be.gemv(ht, h_addr, logits_addr)?;
-            logits = be.get::<f32>(&self.scratch, o.logits, ht.rows)?;
         }
         if sum_acc {
             be.rwkv_sum_rows(x_addr, self.acc.addr(), rows, c, 1.0)?;
         }
+        Ok(())
+        };
+        // One-token decode repeats the same kernel chain at the same addresses every token: capture it as a
+        // CUDA graph (the ~670 launches become one) and keep the variable upload/readback outside.
+        if rows == 1 && !sum_acc {
+            let key = self.graph_key | rows as u64;
+            be.graph(key, &mut || run())?;
+        } else {
+            run()?;
+        }
+        let logits = match ht {
+            Some(ht) => be.get::<f32>(&self.scratch, o.logits, ht.rows)?,
+            None => Vec::new(),
+        };
         Ok(logits)
     }
 
