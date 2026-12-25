@@ -1309,3 +1309,59 @@ export function formatCompositionStepPreview(
     return `${step.command}(${clipped})`
   }).join(' → ')
 }
+
+/**
+ * 视觉回退（window_vision）重复动作键：坐标按网格量化、按键归一化小写，
+ * 避免模型用「坐标轻微抖动 / 组合键大小写不同」绕过重复操作检测（如反复点同一个输入框）。
+ * 截图/等待/ground/remember 属于观察类，返回 undefined 不计入重复。
+ */
+export function visionActionRepeatKey(
+  toolName: string,
+  args: Record<string, unknown>,
+  grid = 16,
+): string | undefined {
+  if (!/(?:^|__)window_vision$/i.test(toolName)) return undefined
+  const action = String(args.action ?? '').trim().toLowerCase()
+  if (!action || action === 'screenshot' || action === 'wait' || action === 'ground' || action === 'remember') {
+    return undefined
+  }
+  const round = (value: unknown): number | undefined => {
+    const n = Number(value)
+    return Number.isFinite(n) ? Math.round(n / grid) : undefined
+  }
+  const normalizeKey = (raw: unknown): string => String(raw ?? '')
+    .split('+')
+    .flatMap(piece => piece.trim().split(/\s+/))
+    .map(piece => piece.toLowerCase())
+    .filter(Boolean)
+    .join('+')
+  if (action === 'click' || action === 'double_click' || action === 'right_click') {
+    const x = round(args.x)
+    const y = round(args.y)
+    if (x === undefined || y === undefined) return undefined
+    return `window_vision:${action}@${x},${y}`
+  }
+  if (action === 'scroll') {
+    const direction = String(args.direction ?? 'down').trim().toLowerCase()
+    const amount = Number.isFinite(Number(args.amount))
+      ? Math.max(1, Math.min(20, Math.trunc(Number(args.amount))))
+      : ''
+    const x = round(args.x)
+    const y = round(args.y)
+    return `window_vision:scroll:${direction}:${amount}@${x ?? '-'},${y ?? '-'}`
+  }
+  if (action === 'drag') {
+    const points = ['from_x', 'from_y', 'to_x', 'to_y'].map(key => round(args[key]))
+    if (points.some(point => point === undefined)) return undefined
+    return `window_vision:drag@${points.join(',')}`
+  }
+  if (action === 'press_key' || action === 'hotkey') {
+    const raw = Array.isArray(args.keys) ? args.keys.join('+') : (args.keys ?? args.key ?? '')
+    const key = normalizeKey(raw)
+    return key ? `window_vision:${action}:${key}` : undefined
+  }
+  if (action === 'type_text') {
+    return `window_vision:type_text:${String(args.text ?? '').trim()}`
+  }
+  return `window_vision:${action}:${JSON.stringify(args)}`
+}

@@ -36,7 +36,7 @@ import {
   isCuaStopCommand, isDeliveryHint, isTeacherLessonVersionStale, mergeCuaCase, mergeCuaGuide, mergeCuaSkill,
   mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs,
   parseDeliveryHint, parsedSteps, runStepsOkCount, toolActionLabel, toolNarration, toolSummary,
-  updateVisionInference,
+  updateVisionInference, visionActionRepeatKey,
   type CuaAppProfile, type CuaCase, type CuaGuide, type CuaLessonKind, type CuaSkill,
 } from './islandCuaPolicy'
 import {
@@ -3604,9 +3604,11 @@ async function handleFrame(frame: DshMuxFrame, rpcId: string) {
     // 按本轮已完成的步数轮换语气：先…、接下来…、然后…，不再每步都是「正在…」。
     const narration = name ? toolNarration(name, args, trace?.tools.length ?? 0) : ''
     // 重复判定要带上具体参数/坐标：不同按钮的点击都叫「点一下界面上的控件」，
-    // 不能把点刘潇、点表情、点发送误算成同一操作；视觉回退的 screenshot/wait 是正常观察，不计重复。
-    const visionPassive = /(?:^|__)window_vision$/i.test(name) && /^(?:screenshot|wait)$/i.test(String(args.action ?? ''))
-    const actionKey = actionLabel && !observeTool.test(name) && !visionPassive ? `${actionLabel}|${JSON.stringify(args)}` : undefined
+    // 不能把点刘潇、点表情、点发送误算成同一操作；视觉回退的 screenshot/wait/ground/remember 是正常观察，不计重复；
+    // 视觉坐标动作按网格量化、组合键归一化，避免坐标轻微抖动或按键大小写差异绕过重复检测。
+    const visionKey = /(?:^|__)window_vision$/i.test(name) ? visionActionRepeatKey(name, args) : undefined
+    const actionKey = visionKey
+      ?? (actionLabel && !observeTool.test(name) && !/(?:^|__)window_vision$/i.test(name) ? `${actionLabel}|${JSON.stringify(args)}` : undefined)
     if (trace && actionKey) {
       const count = (trace.actionRepeats.get(actionKey) ?? 0) + 1
       trace.actionRepeats.set(actionKey, count)

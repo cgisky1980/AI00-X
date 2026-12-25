@@ -8,6 +8,7 @@ import {
   isTeacherLessonVersionStale, mergeCuaCase, mergeCuaGuide, mergeCuaSkill,
   mergeProfileLesson, mergeProfileRun, mergeQueryHint, mergeRecipe, parseArgs, parseDeliveryHint, parsedSteps,
   requiresApproval, runStepsOkCount, toolActionLabel, toolNarration, toolSummary, updateVisionInference,
+  visionActionRepeatKey,
   type CuaAppProfile,
 } from './islandCuaPolicy'
 
@@ -662,5 +663,50 @@ describe('教师示范卡脚本版本过期判定', () => {
     expect(isTeacherLessonVersionStale({}, 2, digestB)).toBe(false)
     // 版本一致但摘要不一致同样过期
     expect(isTeacherLessonVersionStale({ appVersion: 2, scriptSha256: digestA }, 2, digestB)).toBe(true)
+  })
+})
+
+describe('视觉回退重复动作键（防坐标抖动绕过重复检测）', () => {
+  it('同一目标坐标轻微抖动归为同一动作，不同按钮/远距离点击不混淆', () => {
+    const a = visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'click', x: 134.8, y: 78.2 })
+    const b = visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'click', x: 133.2, y: 76.9 })
+    const other = visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'click', x: 300, y: 400 })
+    expect(a).toBeDefined()
+    expect(a).toBe(b)
+    expect(a).not.toBe(other)
+    // 单击/双击/右键是不同动作
+    expect(visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'double_click', x: 134.8, y: 78.2 })).not.toBe(a)
+  })
+
+  it('组合键大小写/写法归一，同键重复可检出；输入文字按文本区分', () => {
+    const upper = visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'hotkey', keys: ['Ctrl', 'A'] })
+    const lower = visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'hotkey', keys: ['ctrl', 'a'] })
+    const pressed = visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'press_key', key: 'Ctrl+A' })
+    expect(upper).toBe('window_vision:hotkey:ctrl+a')
+    expect(upper).toBe(lower)
+    expect(pressed).toBe('window_vision:press_key:ctrl+a')
+    expect(visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'type_text', text: ' 文件传输助手 ' }))
+      .toBe('window_vision:type_text:文件传输助手')
+    expect(visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'type_text', text: '小鱼儿' }))
+      .not.toBe('window_vision:type_text:文件传输助手')
+  })
+
+  it('滚动按方向/数量/网格坐标归一，拖拽按起点终点网格归一', () => {
+    const s1 = visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'scroll', direction: 'down', amount: 3, x: 100, y: 500 })
+    const s2 = visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'scroll', direction: 'DOWN', amount: 3, x: 103, y: 498 })
+    const up = visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'scroll', direction: 'up', amount: 3, x: 100, y: 500 })
+    expect(s1).toBe(s2)
+    expect(s1).not.toBe(up)
+    const d1 = visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'drag', from_x: 100, from_y: 196, to_x: 300, to_y: 380 })
+    const d2 = visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'drag', from_x: 102, from_y: 194, to_x: 303, to_y: 377 })
+    expect(d1).toBe(d2)
+  })
+
+  it('观察类动作（screenshot/wait/ground/remember）不计重复，非视觉工具返回 undefined', () => {
+    for (const action of ['screenshot', 'wait', 'ground', 'remember']) {
+      expect(visionActionRepeatKey('mcp__cua_driver__window_vision', { action })).toBeUndefined()
+    }
+    expect(visionActionRepeatKey('mcp__cua_driver__click', { x: 10, y: 20 })).toBeUndefined()
+    expect(visionActionRepeatKey('mcp__cua_driver__window_vision', { action: 'click' })).toBeUndefined()
   })
 })
