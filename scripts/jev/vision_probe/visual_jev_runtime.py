@@ -14,6 +14,10 @@
   {"action":"remember","target_text":"Save","instruction":"点击保存",
    "image_path":... , "bbox":[..] | "box_px":[..] | "click":{"x":..,"y":..,"width":48,"height":48},
    "source":"teacher"}
+  {"action":"list","filter":"可选子串","limit":200}                      # 列出记忆条目（按目标名聚合）
+  {"action":"forget","target_text":"Save" | "key":"save" | "all":true}    # 删除某目标/全部记忆
+  {"action":"export","path":"backup.npz"}                               # 导出记忆副本（原子写）
+  {"action":"import","path":"backup.npz","mode":"merge"|"replace"}      # 导入记忆（默认 merge 去重）
 运行模式：
   单次：stdin 读一个 JSON，stdout 输出一个 JSON。
   常驻：`--serve`（stdout 每行一个 JSON 响应，带原样 id；stderr 为日志）。
@@ -375,6 +379,7 @@ class VisualJevRuntime:
         out = []
         if cands:
             for item in cands:
+                source = ""
                 if isinstance(item, (list, tuple)) and len(item) == 4:
                     bbox = [float(v) for v in item]
                     text = ""
@@ -387,15 +392,17 @@ class VisualJevRuntime:
                     else:
                         continue
                     text = str(item.get("text") or "")
+                    # 候选来源（如 uia / ocr）：原样透传，区分 UIA 控件 bounds 与 OCR 文本框。
+                    source = str(item.get("source") or item.get("kind") or "").strip()[:24]
                 else:
                     continue
                 if bbox[2] > bbox[0] and bbox[3] > bbox[1]:
-                    out.append({"bbox": [max(0.0, min(1.0, v)) for v in bbox], "text": text})
+                    out.append({"bbox": [max(0.0, min(1.0, v)) for v in bbox], "text": text, "source": source})
             narrowed = self._narrow(out, target_text, ocr_boxes, max_candidates)
             meta = {"source": "provided", "raw": len(cands), "merged": len(out), "selected": len(narrowed)}
             return narrowed, meta
         merged = self._merge_ocr_boxes(ocr_boxes)
-        auto = [{"bbox": b["box"], "text": b["text"]} for b in merged]
+        auto = [{"bbox": b["box"], "text": b["text"], "source": "ocr_auto"} for b in merged]
         narrowed = self._narrow(auto, target_text, ocr_boxes, max_candidates)
         meta = {"source": "ocr_auto", "ocr_boxes": len(ocr_boxes),
                 "filtered_len": sum(1 for b in ocr_boxes
@@ -543,12 +550,14 @@ class VisualJevRuntime:
         for j in order:
             bb = cands[int(j)]["bbox"]
             x0, y0, x1, y1 = bb
+            cand_source = cands[int(j)].get("source") or ""
             out_cands.append({
                 "index": int(j), "bbox": [round(float(v), 5) for v in bb],
                 "center_px": [round(float((x0 + x1) / 2 * W), 1), round(float((y0 + y1) / 2 * H), 1)],
                 "bbox_px": [round(float(x0 * W), 1), round(float(y0 * H), 1), round(float(x1 * W), 1), round(float(y1 * H), 1)],
                 "prob": round(float(probs[int(j)]), 4),
                 "ocr_text": cand_ocr_texts[int(j)][:160],
+                **({"source": cand_source} if cand_source else {}),
                 "evidence": {"mem": round(float(debug_rows[int(j)]["mem"]), 4),
                              "ocr": round(float(debug_rows[int(j)]["ocr"]), 4),
                              "textsim_q": round(float(debug_rows[int(j)]["tsq"]), 4)},
@@ -623,6 +632,147 @@ class VisualJevRuntime:
             "memory_path": str(self.memory_path),
         }
 
+    # ---------- memory management (P2: list / forget / export / import) ----------
+    def _memory_entries(self) -> list[dict]:
+        counts: dict[str, int] = {}
+        displays: dict[str, str] = {}
+        sources: dict[str, list[str]] = {}
+        for key, display, source in zip(self._name, self._display, self._sources):
+            counts[key] = counts.get(key, 0) + 1
+            displays.setdefault(key, display)
+            bucket = sources.setdefault(key, [])
+            if source not in bucket:
+                bucket.append(source)
+        return [
+            {"key": key, "name": displays.get(key, key), "exemplars": count, "sources": sources.get(key, [])}
+            for key, count in sorted(counts.items())
+        ]
+
+    def list_memory(self, req: dict) -> dict:
+        req = req or {}
+        entries = self._memory_entries()
+        needle = str(req.get("filter") or "").strip().lower()
+        if needle:
+            entries = [e for e in entries if needle in e["key"] or needle in e["name"].lower()]
+        total = len(entries)
+        limit = req.get("limit")
+        if limit is not None:
+            try:
+                limit = max(1, int(limit))
+            except (TypeError, ValueError):
+                limit = None
+        return {
+            "ok": True, "action": "list",
+            "memory_path": str(self.memory_path),
+            "memory_exemplars": len(self._name), "memory_names": len(self._bank),
+            "total": total, "items": entries[:limit] if limit else entries,
+        }
+
+    def forget_memory(self, req: dict) -> dict:
+        req = req or {}
+        if req.get("all"):
+            removed = len(self._name)
+            self._name, self._display, self._sources = [], [], []
+            self._crops = np.zeros((0, 0), np.float16)
+        else:
+            if req.get("key"):
+                target_key = str(req["key"]).strip()
+            else:
+                target_text, target_key = self._target_text(req)
+                if not target_text:
+                    raise ValueError("forget 需要 target_text / instruction / key 或 all:true")
+            keep = [i for i, key in enumerate(self._name) if key != target_key]
+            removed = len(self._name) - len(keep)
+            if removed:
+                self._name = [self._name[i] for i in keep]
+                self._display = [self._display[i] for i in keep]
+                self._sources = [self._sources[i] for i in keep]
+                self._crops = self._crops[keep] if keep else np.zeros((0, 0), np.float16)
+        if removed:
+            self._rebuild_bank()
+            self._save_memory()
+        return {
+            "ok": True, "action": "forget", "removed": removed,
+            "memory_exemplars": len(self._name), "memory_names": len(self._bank),
+            "memory_path": str(self.memory_path),
+        }
+
+    def export_memory(self, req: dict) -> dict:
+        req = req or {}
+        out = str(req.get("path") or "").strip()
+        if not out:
+            raise ValueError("export 需要 path（导出目标 npz 路径）")
+        out_path = Path(out).expanduser()
+        if out_path.resolve() == self.memory_path.resolve():
+            raise ValueError("export path 不能与当前记忆文件相同")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out_path.with_name(out_path.name + ".tmp.npz")
+        np.savez(tmp, names=np.array(self._name, dtype=str),
+                 display=np.array(self._display, dtype=str),
+                 crops=self._crops.astype(np.float16),
+                 sources=np.array(self._sources, dtype=str))
+        os.replace(tmp, out_path)
+        return {
+            "ok": True, "action": "export", "path": str(out_path),
+            "memory_exemplars": len(self._name), "memory_names": len(self._bank),
+        }
+
+    def import_memory(self, req: dict) -> dict:
+        req = req or {}
+        src = str(req.get("path") or "").strip()
+        if not src:
+            raise ValueError("import 需要 path（要导入的 npz 路径）")
+        src_path = Path(src).expanduser()
+        if not src_path.is_file():
+            raise ValueError(f"import 文件不存在：{src_path}")
+        mode = str(req.get("mode") or "merge").strip().lower()
+        if mode not in ("merge", "replace"):
+            raise ValueError("import mode 只能是 merge 或 replace")
+        z = np.load(src_path, allow_pickle=False)
+        names = [str(x) for x in z["names"].tolist()]
+        display = [str(x) for x in z["display"].tolist()] if "display" in z else names
+        crops = z["crops"].astype(np.float16)
+        sources = [str(x) for x in z["sources"].tolist()] if "sources" in z else ["import"] * len(names)
+        if len(names) != len(crops):
+            raise ValueError(f"import 文件损坏：names {len(names)} != crops {len(crops)}")
+        added, skipped = 0, 0
+        if mode == "replace" or not len(self._name):
+            self._name, self._display, self._crops, self._sources = names, display, crops, sources
+            added = len(names)
+        else:
+            if crops.ndim != 2 or self._crops.ndim != 2 or crops.shape[1] != self._crops.shape[1]:
+                raise ValueError(f"import 维度不匹配：{crops.shape[1] if crops.ndim == 2 else 0} != {self._crops.shape[1] if self._crops.ndim == 2 else 0}")
+            existing_norm = norm_l2(self._crops.astype(np.float32))
+            by_key: dict[str, list[np.ndarray]] = {}
+            for idx, key in enumerate(self._name):
+                by_key.setdefault(key, []).append(existing_norm[idx])
+            new_names, new_display, new_sources, new_crops = [], [], [], []
+            for idx, key in enumerate(names):
+                vec = norm_l2(crops[idx:idx + 1].astype(np.float32))[0]
+                bank = by_key.setdefault(key, [])
+                if any(float(prev @ vec) > 0.9999 for prev in bank):
+                    skipped += 1
+                    continue
+                bank.append(vec)
+                new_names.append(key)
+                new_display.append(display[idx])
+                new_sources.append(sources[idx])
+                new_crops.append(crops[idx])
+                added += 1
+            if added:
+                self._name.extend(new_names)
+                self._display.extend(new_display)
+                self._sources.extend(new_sources)
+                self._crops = np.concatenate([self._crops, np.stack(new_crops).astype(np.float16)], axis=0)
+        if added or mode == "replace":
+            self._rebuild_bank()
+            self._save_memory()
+        return {
+            "ok": True, "action": "import", "mode": mode, "added": added, "skipped": skipped,
+            "memory_exemplars": len(self._name), "memory_names": len(self._bank),
+            "memory_path": str(self.memory_path),
+        }
+
     def dispatch(self, req: dict) -> dict:
         action = str((req or {}).get("action") or "").lower()
         if action == "status":
@@ -631,6 +781,14 @@ class VisualJevRuntime:
             return self.ground(req)
         if action == "remember":
             return self.remember(req)
+        if action == "list":
+            return self.list_memory(req)
+        if action == "forget":
+            return self.forget_memory(req)
+        if action == "export":
+            return self.export_memory(req)
+        if action == "import":
+            return self.import_memory(req)
         return {"ok": False, "error": f"unknown action: {action or '(empty)'}"}
 
 

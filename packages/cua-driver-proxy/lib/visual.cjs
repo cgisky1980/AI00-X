@@ -41,8 +41,9 @@ const VISUAL_ACTION_DESCRIPTION = [
   'Vision fallback for a window whose UIA tree is empty/unusable (Qt/QML/custom-rendered windows such as Weixin 4.x; window_cli inspect shows elements=0 or only empty Panes).',
   'Call with { pid, window_id, action, ... }. Start with action:"screenshot": the screenshot image is returned with the tool result — view it and use screenshot pixel coordinates for click x/y. When a control is unclear or needs precise localization, use action:"ground" with instruction/target_text to get center_px:[x,y], then click x/y=center_px. Re-screenshot/re-ground after actions and verify each step.',
   'Actions: screenshot {}; ground {instruction|target_text, candidates?, threshold?}; focus {}; click {x,y, delivery_mode?}; double_click {x,y}; right_click {x,y}; type_text {text, delivery_mode?}; press_key {key}; hotkey {keys:["ctrl","c"]} (Windows uses ctrl, not cmd); scroll {direction, amount?, x?, y?}; drag {from_x,from_y,to_x,to_y}; wait {ms};',
-  'ground {instruction, target_text?, candidates?, threshold?, max_candidates?} — LOCAL visual grounding (no remote model), backend selected by CUA_RSI_VISUAL_BACKEND: (default vl) DeskForge-Qwen3.5-4B Q4_K_M via llama.cpp (desktop: local AI gateway -> Rust-managed llama-server with mmproj; standalone: direct llama-server) reads the full screenshot and outputs a pyautogui click (0~1 coordinates converted to bbox/center_px/bbox_px; optional candidates are snapped); (jev) memory+OCR+SigLIP fusion ranks candidate controls (OCR text boxes filtered+line-merged if candidates omitted; candidates > max_candidates default 8 narrowed by target-text relevance) with confidence/needs_teacher. Use when UIA lacks the target; for jev, if needs_teacher is true, take over (vision model clicks, or ask user) and then teach via remember.',
+  'ground {instruction, target_text?, candidates?, threshold?, max_candidates?} — LOCAL visual grounding (no remote model), backend selected by CUA_RSI_VISUAL_BACKEND: (default vl) DeskForge-Qwen3.5-4B Q4_K_M via llama.cpp (desktop: local AI gateway -> Rust-managed llama-server with mmproj; standalone: direct llama-server) reads the full screenshot and outputs a pyautogui click (0~1 coordinates converted to bbox/center_px/bbox_px; optional candidates are snapped); (jev) memory+OCR+SigLIP fusion ranks candidate controls (OCR text boxes filtered+line-merged if candidates omitted; candidates > max_candidates default 8 narrowed by target-text relevance) with confidence/needs_teacher. candidates items: {bbox:[x0,y0,x1,y1] normalized | box_px:[x0,y0,x1,y1], text?, source?} — pass UIA element bounds (source:"uia") or OCR text boxes (source:"ocr"); each returned candidate echoes source (uia/ocr/ocr_auto/provided) so UIA candidates can be told apart from OCR boxes. Use when UIA lacks the target; for jev, if needs_teacher is true, take over (vision model clicks, or ask user) and then teach via remember.',
   'remember {target_text, instruction?, bbox? (normalized x0,y0,x1,y1) | box_px? | x,y[,width,height], source?} — store a verified target crop as a visual exemplar for target_text so the local visual JEV recognizes it next time (no script saved, no retrain).',
+  'Visual memory management (jev backend only; vl keeps no exemplar memory): list {filter?, limit?} — list stored targets with exemplar counts/sources; forget {target_text|key|all:true} — remove a target (or all) from memory; export {path} — write a copy of memory.npz; import {path, mode?:"merge"|"replace"} — import exemplars (merge dedupes by crop vector).',
   'Background delivery is the default; if the driver returns background_unavailable or a verified no-op, retry the same action once with delivery_mode:"foreground". Mutating actions auto-raise the target window first to avoid clicks landing on an overlapping window. Never save a vision flow as a window_cli script.',
 ].join('\n')
 
@@ -58,7 +59,7 @@ function windowVisionTool() {
         action: {
           type: 'string',
           enum: ['screenshot', 'focus', 'click', 'double_click', 'right_click', 'type_text', 'press_key',
-            'hotkey', 'scroll', 'drag', 'wait', 'ground', 'remember'],
+            'hotkey', 'scroll', 'drag', 'wait', 'ground', 'remember', 'list', 'forget', 'export', 'import'],
         },
         x: { type: 'number' },
         y: { type: 'number' },
@@ -77,6 +78,12 @@ function windowVisionTool() {
         width: { type: 'number' },
         height: { type: 'number' },
         source: { type: 'string' },
+        path: { type: 'string' },
+        mode: { type: 'string', enum: ['merge', 'replace'] },
+        all: { type: 'boolean' },
+        filter: { type: 'string' },
+        limit: { type: 'integer' },
+        key: { type: 'string' },
         key: { type: 'string' },
         keys: { type: 'array', items: { type: 'string' } },
         direction: { type: 'string' },
@@ -84,7 +91,7 @@ function windowVisionTool() {
         delivery_mode: { type: 'string', enum: ['background', 'foreground'] },
         ms: { type: 'integer' },
       },
-      required: ['pid', 'window_id', 'action'],
+      required: ['action'],
     },
   }
 }
@@ -555,6 +562,7 @@ function parseCandidateList(req, W, H) {
   for (const item of Array.isArray(req.candidates) ? req.candidates : []) {
     let bbox
     let text = ''
+    let source = ''
     if (Array.isArray(item) && item.length === 4) {
       bbox = item.map(Number)
     } else if (item && typeof item === 'object') {
@@ -568,12 +576,14 @@ function parseCandidateList(req, W, H) {
       } else {
         continue
       }
+      // 候选来源（如 uia / ocr / ocr_auto）：原样透传给教师，区分 UIA 控件 bounds 与 OCR 文本框。
+      source = String(item.source || item.kind || '').trim().slice(0, 24)
     } else {
       continue
     }
     if (!bbox.every(Number.isFinite)) continue
     if (bbox[2] > bbox[0] && bbox[3] > bbox[1]) {
-      out.push({ bbox: bbox.map(value => clamp01(value)), text })
+      out.push({ bbox: bbox.map(value => clamp01(value)), text, source })
     }
   }
   return out
@@ -809,6 +819,7 @@ async function vlGround(payload, { env = process.env } = {}) {
       bbox_px: [roundTo(x0 * W, 1), roundTo(y0 * H, 1), roundTo(x1 * W, 1), roundTo(y1 * H, 1)],
       prob: idx === selected ? cfg.confidence : 0.0,
       ocr_text: candidate.text.slice(0, 160),
+      ...(candidate.source ? { source: candidate.source } : {}),
       evidence: { source: 'vl' },
     }
   })
@@ -876,6 +887,27 @@ async function vlRemember(payload, { env = process.env } = {}) {
     memory_path: '',
     note: 'VL 后端无样例记忆（依赖模型本身泛化）；remember 不存储，继续使用 ground 即可。',
   }
+}
+
+const VL_MEMORY_NOTE = 'VL 后端无样例记忆（依赖模型本身泛化）；切回 jev 后端（CUA_RSI_VISUAL_BACKEND=jev）才使用记忆管理。'
+
+function vlList() {
+  return {
+    ok: true, action: 'list', backend: 'vl',
+    memory_path: '', memory_exemplars: 0, memory_names: 0, total: 0, items: [],
+    note: VL_MEMORY_NOTE,
+  }
+}
+
+function vlForget() {
+  return {
+    ok: true, action: 'forget', backend: 'vl', removed: 0,
+    memory_exemplars: 0, memory_names: 0, memory_path: '', note: VL_MEMORY_NOTE,
+  }
+}
+
+function vlMemoryUnsupported(action) {
+  throw new Error(`VL 后端无样例记忆，无法 ${action}（${VL_MEMORY_NOTE}）`)
 }
 
 // ---------------------------------------------------------------------------
@@ -1022,6 +1054,31 @@ async function visualRemember(payload, opts = {}) {
   return request({ action: 'remember', ...(payload || {}) }, opts)
 }
 
+/** 视觉记忆管理（P2）：list / forget / export / import；仅 jev 后端有样例记忆。 */
+async function visualList(payload, opts = {}) {
+  const env = (opts && opts.env) || process.env
+  if (useInProcessVl(env)) return vlList()
+  return request({ action: 'list', ...(payload || {}) }, opts)
+}
+
+async function visualForget(payload, opts = {}) {
+  const env = (opts && opts.env) || process.env
+  if (useInProcessVl(env)) return vlForget()
+  return request({ action: 'forget', ...(payload || {}) }, opts)
+}
+
+async function visualExport(payload, opts = {}) {
+  const env = (opts && opts.env) || process.env
+  if (useInProcessVl(env)) return vlMemoryUnsupported('export')
+  return request({ action: 'export', ...(payload || {}) }, opts)
+}
+
+async function visualImport(payload, opts = {}) {
+  const env = (opts && opts.env) || process.env
+  if (useInProcessVl(env)) return vlMemoryUnsupported('import')
+  return request({ action: 'import', ...(payload || {}) }, opts)
+}
+
 process.on('exit', shutdown)
 
 module.exports = {
@@ -1031,5 +1088,9 @@ module.exports = {
   visualStatus,
   visualGround,
   visualRemember,
+  visualList,
+  visualForget,
+  visualExport,
+  visualImport,
   shutdown,
 }

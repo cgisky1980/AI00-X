@@ -436,8 +436,10 @@ function makeVisualResponse(res) {
     lines.push(`target="${res.target_text}" bbox_px=[${res.bbox_px.join(', ')}] center_px=[${res.center_px.join(', ')}] screenshot=${res.image_size.join('x')}`)
     lines.push('top candidates (click center_px with window_vision action:"click", x/y are screenshot pixels):')
     for (const cand of res.candidates || []) {
-      lines.push(`  #${cand.index} prob=${(cand.prob * 100).toFixed(1)}% center_px=[${cand.center_px.join(', ')}] bbox_px=[${cand.bbox_px.join(', ')}] ocr="${String(cand.ocr_text || '').slice(0, 80)}"`)
+      const src = cand.source ? ` source=${cand.source}` : ''
+      lines.push(`  #${cand.index} prob=${(cand.prob * 100).toFixed(1)}% center_px=[${cand.center_px.join(', ')}] bbox_px=[${cand.bbox_px.join(', ')}]${src} ocr="${String(cand.ocr_text || '').slice(0, 80)}"`)
     }
+    if (res.candidate_info && res.candidate_info.source) lines.push(`candidate_source=${res.candidate_info.source}`)
     if (res.memory) lines.push(`memory: seen=${res.memory.seen} exemplars=${res.memory.exemplars} names=${res.memory.names}`)
     if (res.vl_bbox) lines.push(`vl_bbox(normalized)=[${res.vl_bbox.join(', ')}] raw="${String(res.raw_response || '').slice(0, 80)}"`)
     if (res.needs_teacher) lines.push('needs_teacher=true → verify/click manually; after verified success call window_vision action:"remember" with target_text + bbox_px/center to teach local visual JEV.')
@@ -447,6 +449,19 @@ function makeVisualResponse(res) {
     } else {
       lines.push(`stored target="${res.display}" exemplars_for_name=${res.exemplars_for_name} deduplicated=${res.deduplicated} memory=${res.memory_exemplars} exemplars/${res.memory_names} names`)
     }
+  } else if (res.action === 'list') {
+    lines.push(`memory ${res.memory_exemplars} exemplars / ${res.memory_names} names (${res.total} shown items) @ ${res.memory_path || '(none)'}`)
+    for (const item of (res.items || []).slice(0, 40)) {
+      lines.push(`  ${item.name} [${item.key}] exemplars=${item.exemplars} sources=${(item.sources || []).join(',')}`)
+    }
+    if (res.note) lines.push(res.note)
+  } else if (res.action === 'forget') {
+    lines.push(`removed=${res.removed} → memory ${res.memory_exemplars} exemplars / ${res.memory_names} names`)
+    if (res.note) lines.push(res.note)
+  } else if (res.action === 'export') {
+    lines.push(`exported ${res.memory_exemplars} exemplars / ${res.memory_names} names → ${res.path}`)
+  } else if (res.action === 'import') {
+    lines.push(`imported mode=${res.mode} added=${res.added} skipped=${res.skipped} → memory ${res.memory_exemplars} exemplars / ${res.memory_names} names`)
   }
   lines.push(JSON.stringify(res))
   return lines.join('\n')
@@ -473,10 +488,30 @@ function normalizeVisionKeys(rawKeys) {
 async function handleWindowVisionMessage(msg) {
   try {
     const params = msg.params.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {}
+    const action = String(params.action || '').trim().toLowerCase()
+    if (action === 'list' || action === 'forget' || action === 'export' || action === 'import') {
+      const payload = {}
+      if (params.filter !== undefined) payload.filter = params.filter
+      if (params.limit !== undefined) payload.limit = params.limit
+      if (params.target_text !== undefined) payload.target_text = params.target_text
+      if (params.instruction !== undefined) payload.instruction = params.instruction
+      if (params.key !== undefined) payload.key = params.key
+      if (params.all !== undefined) payload.all = params.all
+      if (params.path !== undefined) payload.path = params.path
+      if (params.mode !== undefined) payload.mode = params.mode
+      const res = action === 'list' ? await visual.visualList(payload)
+        : action === 'forget' ? await visual.visualForget(payload)
+          : action === 'export' ? await visual.visualExport(payload)
+            : await visual.visualImport(payload)
+      writeOut({
+        jsonrpc: '2.0', id: msg.id,
+        result: { resultType: 'complete', content: [{ type: 'text', text: makeVisualResponse(res) }] },
+      })
+      return
+    }
     const pid = Number(params.pid) || 0
     const windowId = Number(params.window_id) || 0
     if (pid <= 0 || windowId <= 0) throw new Error('window_vision 需要 pid 和 window_id')
-    const action = String(params.action || '').trim().toLowerCase()
     const delivery = params.delivery_mode === 'foreground'
       ? 'foreground'
       : params.delivery_mode === 'background' ? 'background' : undefined
