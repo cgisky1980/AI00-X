@@ -417,14 +417,32 @@ async function handleWindowCliSaveMessage(msg) {
   }
 }
 
+function hasImageContent(content) {
+  return Array.isArray(content) && content.some(item => item && item.type === 'image' && typeof item.data === 'string')
+}
+
+/**
+ * 读取窗口状态（含截图）；窗口最小化/被遮挡导致首次没有图片时，自动置前并等待后重试一次。
+ * 返回 { result, recovered }（recovered 表示重试后才拿到图片）。
+ */
+async function getWindowStateWithScreenshot(pid, windowId) {
+  const args = { pid, window_id: windowId, include_screenshot: true, max_elements: 30, max_depth: 4 }
+  const first = await callUpstream('get_window_state', args)
+  if (hasImageContent(first.content)) return { result: first, recovered: false }
+  await callUpstream('bring_to_front', { pid, window_id: windowId }).catch(() => {})
+  await new Promise(resolve => setTimeout(resolve, 350))
+  const second = await callUpstream('get_window_state', args)
+  return { result: second, recovered: hasImageContent(second.content) }
+}
+
 /** 取目标窗口最新截图（base64 PNG）供视觉 JEV 本地推理使用。 */
 async function fetchWindowScreenshot(pid, windowId) {
-  const result = await callUpstream('get_window_state', {
-    pid, window_id: windowId, include_screenshot: true, max_elements: 30, max_depth: 4,
-  })
+  const { result } = await getWindowStateWithScreenshot(pid, windowId)
   const content = Array.isArray(result.content) ? result.content : []
   const image = content.find(item => item && item.type === 'image' && typeof item.data === 'string')
-  if (!image) throw new Error('视觉 JEV 需要截图，但 get_window_state 未返回 image（请确认窗口可见）')
+  if (!image) {
+    throw new Error('视觉 JEV 需要截图，但 get_window_state 未返回 image（窗口可能已最小化或不可见；已尝试置前重试）')
+  }
   return image.data
 }
 
@@ -700,7 +718,9 @@ async function handleWindowVisionMessage(msg) {
     if (action !== 'screenshot' && action !== 'focus') {
       await callUpstream('bring_to_front', { pid, window_id: windowId }).catch(() => {})
     }
-    const result = await callUpstream(tool, args)
+    const result = action === 'screenshot'
+      ? (await getWindowStateWithScreenshot(pid, windowId)).result
+      : await callUpstream(tool, args)
     const content = Array.isArray(result.content) && result.content.length
       ? [...result.content]
       : [{ type: 'text', text: result.text || 'ok' }]
