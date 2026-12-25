@@ -31,6 +31,14 @@ const CORE_FILES = [
   'window-cli/lib/tree.cjs',
 ]
 
+/**
+ * Windows 上 client 仓库 core.autocrlf=true 会把检出文件转成 CRLF，而 CUA-RSI 源是 LF；
+ * 比较时统一换行，避免「内容一致但行尾不同」被误报为漂移（写回仍用源文件字节）。
+ */
+function normalizeEol(bytes) {
+  return Buffer.from(bytes.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')
+}
+
 function parseArgs(argv) {
   const args = { check: false, source: '' }
   for (let i = 0; i < argv.length; i += 1) {
@@ -83,7 +91,7 @@ for (const relative of CORE_FILES) {
   }
   const srcBytes = fs.readFileSync(src)
   const dstBytes = fs.existsSync(dst) ? fs.readFileSync(dst) : null
-  if (dstBytes && srcBytes.equals(dstBytes)) continue
+  if (dstBytes && normalizeEol(srcBytes).equals(normalizeEol(dstBytes))) continue
   changed.push(relative)
   if (!args.check) {
     fs.mkdirSync(path.dirname(dst), { recursive: true })
