@@ -90,6 +90,7 @@ impl NativeTts {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("spawn ai00-engine tts: {e}"))?;
+        crate::llama_server_manager::bind_std_child_to_kill_on_close_job(&child);
         let deadline = Instant::now() + Duration::from_secs(240);
         loop {
             if let Ok(Some(status)) = child.try_wait() {

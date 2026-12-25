@@ -2996,6 +2996,12 @@ async function verifyGoal(
   options?: { preferLocal?: boolean; assistantReply?: string },
 ): Promise<VerifyOutcome> {
   if (!observations.length) return { kind: 'unavailable', reason: 'no observations' }
+  // 纯视觉观察（window_vision 截图/坐标动作）只有图片与元数据，文本验收模型看不到截图，
+  // 必然判 rejected（实测微信只读任务白等 23.7s 后 verify-rejected，而 UI 实际走 softDone）。
+  // 直接按 unavailable 交回上层 softDone 弱经验通道：不浪费调用，也不把已完成的视觉任务记成失败。
+  if (observations.every(o => /(?:^|__)window_vision$/i.test(o.tool))) {
+    return { kind: 'unavailable', reason: 'vision-only observations (screenshot evidence)' }
+  }
   const assistantReply = (options?.assistantReply ?? '').trim()
   // 只送最近的观察（最新在末尾）：早期探索文本既非证据，也容易把无关内容带进上游内容检查。
   const annotated = observations.slice(-6).map(o => {

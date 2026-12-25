@@ -470,20 +470,29 @@ try {
     c.close();
   } else if (step === 'island-send') {
     // 在灵动岛输入框填入文本并回车提交：island-send <text>
+    // 用 CDP Input 域派发真实输入/按键事件（合成 input/keydown 事件不会让 React 受控输入更新）。
     const target = await findTarget((t) => /\/main\/$/.test(t.url));
     if (!target) throw new Error('no overlay window');
     const c = await attach(target);
-    const result = await c.ev(`(() => {
+    const focused = await c.ev(`(() => {
       const input = document.querySelector('.island-chat__form input');
-      if (!input) return 'no-input';
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      setter.call(input, ${JSON.stringify(arg)});
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (!input) return false;
       input.focus();
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-      return 'sent';
+      input.select();
+      return true;
     })()`);
-    console.log(result);
+    if (!focused) throw new Error('no island input');
+    await c.send('Input.insertText', { text: arg });
+    await sleep(150);
+    await c.send('Input.dispatchKeyEvent', {
+      type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r',
+    });
+    await c.send('Input.dispatchKeyEvent', {
+      type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+    });
+    await sleep(300);
+    const value = await c.ev(`document.querySelector('.island-chat__form input')?.value ?? null`);
+    console.log(JSON.stringify({ sent: true, value }));
     c.close();
   } else {
     console.log('unknown step');

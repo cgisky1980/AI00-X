@@ -95,6 +95,7 @@ impl NativeAsr {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("spawn ai00-engine asr: {e}"))?;
+        crate::llama_server_manager::bind_std_child_to_kill_on_close_job(&child);
         let deadline = Instant::now() + Duration::from_secs(180);
         loop {
             if let Ok(Some(status)) = child.try_wait() {

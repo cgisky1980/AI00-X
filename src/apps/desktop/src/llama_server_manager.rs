@@ -72,18 +72,36 @@ fn kill_on_close_job() -> isize {
 
 /// 把引擎子进程绑定到 kill-on-close job（幂等；失败仅告警不阻断）。
 pub(crate) fn bind_to_kill_on_close_job(child: &Child) {
+    if let Some(h) = child.raw_handle() {
+        bind_raw_handle_to_job(h);
+    }
+}
+
+/// 阻塞式 `std::process::Child`（TTS/ASR 引擎）的同类绑定。
+/// 这些子进程不走 tokio，客户端被强杀时 `Drop` 不会执行，必须由 Job 兜底回收；
+/// 实测漏绑会导致 TTS/ASR 孤儿进程常驻并占满显存，下次启动本地模型加载失败。
+pub(crate) fn bind_std_child_to_kill_on_close_job(child: &std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        bind_raw_handle_to_job(child.as_raw_handle());
+    }
+    #[cfg(not(windows))]
+    let _ = child;
+}
+
+#[cfg(windows)]
+fn bind_raw_handle_to_job(h: std::os::windows::io::RawHandle) {
     let job = kill_on_close_job();
     if job == 0 {
         return;
     }
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::JobObjects::AssignProcessToJobObject;
-    if let Some(h) = child.raw_handle() {
-        unsafe {
-            match AssignProcessToJobObject(HANDLE(job as *mut _), HANDLE(h)) {
-                Ok(()) => log::info!("[ai00-engine] child bound to kill-on-close job"),
-                Err(e) => log::warn!("[ai00-engine] AssignProcessToJobObject failed: {e}"),
-            }
+    unsafe {
+        match AssignProcessToJobObject(HANDLE(job as *mut _), HANDLE(h)) {
+            Ok(()) => log::info!("[ai00-engine] child bound to kill-on-close job"),
+            Err(e) => log::warn!("[ai00-engine] AssignProcessToJobObject failed: {e}"),
         }
     }
 }
@@ -630,11 +648,18 @@ fn pick_free_port() -> Result<u16, String> {
 }
 
 /// /health 就绪轮询。`timeout_secs` 覆盖引擎冷启动（首次 NVRTC 编译 + 慢盘读大模型）。
-async fn wait_ready(port: u16, timeout_secs: u64) -> Result<(), String> {
+/// 同时监听子进程退出：模型加载失败（显存不足等）时引擎会立刻退出，
+/// 不能盲等满 600s（实测会让灵动岛请求静默挂起 10 分钟）。
+async fn wait_ready(port: u16, timeout_secs: u64, child: &mut Child) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}/health");
     let client = ai00_x_core::util::local_http_client();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "ai00-engine exited before ready ({status}); model load likely failed (see app log)"
+            ));
+        }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(
                 "model server not ready after {}s (model load may have failed)",
@@ -896,7 +921,7 @@ async fn ensure_once(gguf_path: &str) -> Result<String, String> {
         }
     }
 
-    wait_ready(port, engine_timeout_secs).await?;
+    wait_ready(port, engine_timeout_secs, &mut child).await?;
 
     *m.child.lock().await = Some(child);
     if let Ok(mut mp) = m.model_path.lock() {
