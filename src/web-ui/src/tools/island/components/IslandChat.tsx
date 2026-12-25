@@ -3550,7 +3550,11 @@ export function IslandChat({ visible, target, select, asks, onOpenAsk, onVoiceMo
       }}>
         <input ref={input} aria-label={destination} placeholder={destination} value={draft}
           onChange={e => { directedTicket.current = undefined; setDraft(e.target.value) }} onKeyDown={e => {
-            if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) e.preventDefault()
+            if (e.key !== 'Enter') return
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) { e.preventDefault(); return }
+            // 显式提交：不依赖浏览器对回车事件的隐式表单提交（CDP 自动化与部分 WebView2 场景下合成事件不会触发）。
+            e.preventDefault()
+            if (draft.trim()) void sendTyped(draft)
           }} />
       </form> : <Tooltip content={talkLabel} placement="top" disabled={!talkStopsCua && voice.mode !== 'idle'}><button className="island-chat__talk" type="button" aria-pressed={listening} aria-label={talkLabel}
         data-stop={talkStopsCua ? 'true' : undefined}

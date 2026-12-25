@@ -12,7 +12,23 @@
  *   send <text>    — type into chat composer and submit
  *   watch <sec>    — watch chat messages grow for N seconds
  */
-const BASE = process.env.CDP_BASE || 'http://127.0.0.1:9223';
+let BASE = process.env.CDP_BASE || '';
+const CDP_PROBE_PORTS = [9223, 9224, 9225, 9226, 9227, 9228, 9229, 9230];
+/** 自动探测 Ai00-X 的调试端口：9223 可能被其它 WebView2 应用（如 zditor）占用。 */
+async function resolveBase() {
+  if (BASE) return BASE;
+  for (const port of CDP_PROBE_PORTS) {
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const res = await fetch(`${base}/json/list`, { signal: AbortSignal.timeout(800) });
+      const targets = await res.json();
+      if (targets.some((t) => t.type === 'page' && /\/main\/|workbench\.html|tauri\.localhost/.test(t.url || ''))) return base;
+    } catch {
+      // 端口未监听或不是 CDP：继续探测下一个。
+    }
+  }
+  return 'http://127.0.0.1:9223';
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -81,6 +97,7 @@ async function findTarget(match) {
 
 const step = process.argv[2];
 const arg = process.argv.slice(3).join(' ');
+BASE = await resolveBase();
 
 try {
   if (step === 'targets') {
@@ -431,6 +448,42 @@ try {
         await sleep(2000);
       }
     }
+    c.close();
+  } else if (step === 'island-open') {
+    // 打开灵动岛浮层并切到键盘输入：island-open
+    const target = await findTarget((t) => /\/main\/$/.test(t.url));
+    if (!target) throw new Error('no overlay window');
+    const c = await attach(target);
+    const opened = await c.ev(`(() => {
+      const eyes = document.querySelector('.island-eyes-action');
+      if (eyes && !document.querySelector('.island-chat')) eyes.click();
+      return Boolean(eyes);
+    })()`);
+    await sleep(500);
+    const keyboard = await c.ev(`(() => {
+      const btn = document.querySelector('.island-chat__keyboard');
+      if (btn && btn.getAttribute('aria-pressed') !== 'true') btn.click();
+      return Boolean(btn);
+    })()`);
+    await sleep(300);
+    console.log(JSON.stringify({ opened, keyboard }));
+    c.close();
+  } else if (step === 'island-send') {
+    // 在灵动岛输入框填入文本并回车提交：island-send <text>
+    const target = await findTarget((t) => /\/main\/$/.test(t.url));
+    if (!target) throw new Error('no overlay window');
+    const c = await attach(target);
+    const result = await c.ev(`(() => {
+      const input = document.querySelector('.island-chat__form input');
+      if (!input) return 'no-input';
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(input, ${JSON.stringify(arg)});
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      return 'sent';
+    })()`);
+    console.log(result);
     c.close();
   } else {
     console.log('unknown step');
