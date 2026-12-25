@@ -19,12 +19,13 @@
  *          CUA_RSI_VL_MMPROJ_OFFLOAD / CUA_RSI_VL_CONFIDENCE / CUA_RSI_VISUAL_THRESHOLD /
  *          CUA_RSI_VL_TIMEOUT
  *   jev  SigLIP2 + 视觉样例记忆 + OCR + 几何融合头（client/scripts/jev/vision_probe/visual_jev_runtime.py；
- *        CUA_RSI_VISUAL_BACKEND=jev 时启用，保留原 Python JSON-lines 子进程路径）
+ *        CUA_RSI_VISUAL_BACKEND=jev 时启用，可选 Python JSON-lines 子进程路径）
  *
  * 子进程入口命令解析（仅 jev 或显式设置 CUA_RSI_VISUAL_CMD 的旧自定义 sidecar）：
- *   1. CUA_RSI_VISUAL_CMD（完整命令字符串，支持引号；例如 "uv run ... python visual_jev_runtime.py --serve"）
- *   2. CUA_RSI_VISUAL_PYTHON + CUA_RSI_VISUAL_SCRIPT
- *   3. 仓库相邻的 client/scripts/jev/vision_probe/visual_jev_runtime.py（自动用 uv 启动）
+ *   1. CUA_RSI_VISUAL_CMD（完整命令字符串，支持引号；例如 "C:\\path\\python.exe visual_jev_runtime.py --serve"）
+ *   2. CUA_RSI_VISUAL_PYTHON（显式 Python 解释器，需已装 torch/transformers/rapidocr 等依赖）+ 可选 CUA_RSI_VISUAL_SCRIPT
+ *   运行时不再自动调用 uv、不联网解析依赖；未显式配置时直接报错并提示改用默认 vl 后端。
+ *   默认 vl 后端纯 Node 进程内调用 OpenAI 兼容端点，无需 Python/uv。
  *
  * 环境变量透传给 Python 运行时：
  *   jev: CUA_RSI_VISUAL_VISION_DIR / CUA_RSI_VISUAL_CHECKPOINT / CUA_RSI_VISUAL_MEMORY /
@@ -33,7 +34,7 @@
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { spawn, spawnSync } = require('node:child_process')
+const { spawn } = require('node:child_process')
 
 const PKG_ROOT = path.resolve(__dirname, '..')
 
@@ -126,23 +127,6 @@ function splitCommand(line) {
   return out
 }
 
-function findOnPath(command, env) {
-  const dirs = String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean)
-  const win = process.platform === 'win32'
-  const exts = win ? (env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').map(ext => ext.trim()).filter(Boolean) : ['']
-  for (const dir of dirs) {
-    for (const ext of exts) {
-      const candidate = win && !path.extname(command) ? path.join(dir, command + ext) : path.join(dir, command)
-      try {
-        if (fs.statSync(candidate).isFile()) return candidate
-      } catch {
-        // 继续查找。
-      }
-    }
-  }
-  return null
-}
-
 function visualBackend(env = process.env) {
   return String(env.CUA_RSI_VISUAL_BACKEND || 'vl').trim().toLowerCase() === 'jev' ? 'jev' : 'vl'
 }
@@ -166,56 +150,14 @@ function resolveVisualCommand(env = process.env) {
   const script = scriptEnv ? path.resolve(scriptEnv) : defaultScript
   if (!fs.existsSync(script)) {
     throw new Error(
-      `visual ${backend} runtime not found at ${script}; set CUA_RSI_VISUAL_CMD (e.g. "python /path/to/${path.basename(script)} --serve") or CUA_RSI_VISUAL_SCRIPT`,
+      `visual ${backend} runtime not found at ${script}; set CUA_RSI_VISUAL_PYTHON + optional CUA_RSI_VISUAL_SCRIPT, or CUA_RSI_VISUAL_CMD`,
     )
   }
   if (env.CUA_RSI_VISUAL_PYTHON) return [env.CUA_RSI_VISUAL_PYTHON, script, '--serve']
-  const uv = findOnPath('uv', env)
-  if (uv) {
-    return uvRunArgs(uv, script, uvDepsCached(uv, env))
-  }
-  const py = findOnPath(process.platform === 'win32' ? 'python' : 'python3', env) || (process.platform === 'win32' ? 'python' : 'python3')
-  return [py, script, '--serve']
-}
-
-const UV_VISUAL_DEPS = ['torch', 'torchvision', 'transformers', 'safetensors', 'pillow', 'numpy', 'rapidocr-onnxruntime']
-const UV_OFFLINE_PROBE_TTL_MS = 10 * 60 * 1000
-let uvOfflineCache = null
-
-function uvRunArgs(uv, script, offline) {
-  return [
-    uv, 'run', '--no-project',
-    ...(offline ? ['--offline'] : []),
-    ...UV_VISUAL_DEPS.flatMap(dep => ['--with', dep]),
-    '--default-index', 'https://pypi.org/simple',
-    '--index', 'https://download.pytorch.org/whl/cu128',
-    'python', script, '--serve',
-  ]
-}
-
-/**
- * 依赖已缓存时优先 `uv run --offline`：避免每次启动都访问 pypi/download.pytorch.org
- * （网络抖动/TLS 失败会让 JEV 运行时直接启动失败）；探测失败则回退在线解析。
- */
-function uvDepsCached(uv, env) {
-  if (uvOfflineCache && uvOfflineCache.uv === uv && Date.now() - uvOfflineCache.at < UV_OFFLINE_PROBE_TTL_MS) {
-    return uvOfflineCache.cached
-  }
-  let cached = false
-  try {
-    const probe = spawnSync(uv, [
-      'run', '--offline', '--no-project',
-      ...UV_VISUAL_DEPS.flatMap(dep => ['--with', dep]),
-      '--default-index', 'https://pypi.org/simple',
-      '--index', 'https://download.pytorch.org/whl/cu128',
-      'python', '-c', 'import torch, torchvision, transformers, safetensors, PIL, numpy, rapidocr_onnxruntime',
-    ], { env, timeout: 30000, stdio: 'ignore', windowsHide: true })
-    cached = probe.status === 0
-  } catch {
-    cached = false
-  }
-  uvOfflineCache = { uv, at: Date.now(), cached }
-  return cached
+  // 不自动调用 uv / 系统 python，也不联网解析依赖：jev 后端必须显式给出 Python 解释器或完整命令。
+  throw new Error(
+    'visual jev backend requires an explicit Python runtime: set CUA_RSI_VISUAL_PYTHON to a Python interpreter with torch/torchvision/transformers/safetensors/pillow/numpy/rapidocr-onnxruntime, or set CUA_RSI_VISUAL_CMD to a full command line (the runtime never invokes uv or resolves dependencies from the network). The default vl backend needs no Python/uv — unset CUA_RSI_VISUAL_BACKEND=jev to use it.',
+  )
 }
 
 // ---------------------------------------------------------------------------

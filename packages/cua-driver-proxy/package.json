@@ -1,6 +1,6 @@
 {
   "name": "@ai00-x/cua-driver-proxy",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "private": true,
   "description": "Ai00-X internal library mirror of CUA-RSI (https://github.com/cgisky1980/CUA-RSI). Core files are synced from that repo via `pnpm run sync:cua-rsi` / checked by `pnpm run check:cua-rsi`. Cua Driver MCP proxy + window-cli engine: narrows the upstream cua-driver tool catalog to window_cli / window_cli_save_script / window_vision, with an optional MCP elicitation write-approval gate (host-side approval in Ai00-X keeps it off).",
   "homepage": "https://github.com/cgisky1980/CUA-RSI",

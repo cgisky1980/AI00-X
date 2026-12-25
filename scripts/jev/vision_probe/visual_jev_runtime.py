@@ -30,7 +30,9 @@
   vision_dir = client/.ai00-x-dev/eval/vision-probe/weights/siglip2-base-patch16-384
   checkpoint = client/.ai00-x-dev/eval/vision-probe/jev/fusion_osatlas_all_ocr_check/fusion_head.pt
   memory     = ~/.cua/visual/memory.npz
-效率提示：在 client/ 下用 uv 运行：
+运行说明：CUA-RSI 运行时不会自动调用 uv / 系统 python（默认 vl 视觉后端纯 Node 进程内调用，无需 Python/uv）；
+  只有显式设置 CUA_RSI_VISUAL_BACKEND=jev 且提供 CUA_RSI_VISUAL_PYTHON（已装依赖的解释器）或 CUA_RSI_VISUAL_CMD 时才会启动本脚本。
+离线调试（开发环境）可用 uv 手动运行：
   uv run --no-project --with torch --with torchvision --with transformers --with safetensors \
     --with pillow --with numpy --with rapidocr-onnxruntime --default-index https://pypi.org/simple \
     --index https://download.pytorch.org/whl/cu128 python scripts/jev/vision_probe/visual_jev_runtime.py --serve
