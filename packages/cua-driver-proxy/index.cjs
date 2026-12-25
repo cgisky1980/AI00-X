@@ -440,23 +440,34 @@ function makeVisualResponse(res) {
       lines.push(`  #${cand.index} prob=${(cand.prob * 100).toFixed(1)}% center_px=[${cand.center_px.join(', ')}] bbox_px=[${cand.bbox_px.join(', ')}]${src} ocr="${String(cand.ocr_text || '').slice(0, 80)}"`)
     }
     if (res.candidate_info && res.candidate_info.source) lines.push(`candidate_source=${res.candidate_info.source}`)
-    if (res.memory) lines.push(`memory: seen=${res.memory.seen} exemplars=${res.memory.exemplars} names=${res.memory.names}`)
+    if (res.memory) {
+      const scope = res.memory.app || res.memory.window
+        ? ` scope=${res.memory.app || '*'}/${res.memory.window || '*'}`
+        : ''
+      lines.push(`memory: seen=${res.memory.seen} exemplars=${res.memory.exemplars} names=${res.memory.names}${scope}`)
+    }
     if (res.vl_bbox) lines.push(`vl_bbox(normalized)=[${res.vl_bbox.join(', ')}] raw="${String(res.raw_response || '').slice(0, 80)}"`)
     if (res.needs_teacher) lines.push('needs_teacher=true → verify/click manually; after verified success call window_vision action:"remember" with target_text + bbox_px/center to teach local visual JEV.')
   } else if (res.action === 'remember') {
     if (res.stored === false) {
       lines.push(`stored target="${res.display}" stored=false (${backend} backend keeps no exemplar memory; ${res.note || 'no-op'})`)
     } else {
-      lines.push(`stored target="${res.display}" exemplars_for_name=${res.exemplars_for_name} deduplicated=${res.deduplicated} memory=${res.memory_exemplars} exemplars/${res.memory_names} names`)
+      const scope = res.app || res.window ? ` scope=${res.app || '*'}/${res.window || '*'}` : ''
+      lines.push(`stored target="${res.display}"${scope} exemplars_for_name=${res.exemplars_for_name} deduplicated=${res.deduplicated} memory=${res.memory_exemplars} exemplars/${res.memory_names} names${res.pruned ? ` pruned=${res.pruned}` : ''}`)
     }
   } else if (res.action === 'list') {
-    lines.push(`memory ${res.memory_exemplars} exemplars / ${res.memory_names} names (${res.total} shown items) @ ${res.memory_path || '(none)'}`)
+    lines.push(`memory ${res.memory_exemplars} exemplars / ${res.memory_names} names${res.memory_stale ? ` (stale ${res.memory_stale})` : ''} ttl=${res.ttl_days ?? '?'}d (${res.total} shown items) @ ${res.memory_path || '(none)'}`)
     for (const item of (res.items || []).slice(0, 40)) {
-      lines.push(`  ${item.name} [${item.key}] exemplars=${item.exemplars} sources=${(item.sources || []).join(',')}`)
+      const scope = item.app || item.window ? ` scope=${item.app || '*'}/${item.window || '*'}` : ''
+      const stale = item.stale ? ' STALE' : ''
+      lines.push(`  ${item.name} [${item.key}]${scope} exemplars=${item.exemplars} uses=${item.uses ?? 0} sources=${(item.sources || []).join(',')}${stale}`)
     }
     if (res.note) lines.push(res.note)
   } else if (res.action === 'forget') {
     lines.push(`removed=${res.removed} → memory ${res.memory_exemplars} exemplars / ${res.memory_names} names`)
+    if (res.note) lines.push(res.note)
+  } else if (res.action === 'prune') {
+    lines.push(`pruned=${res.removed} (stale=${res.removed_stale} overflow=${res.removed_overflow})${res.dry_run ? ' [dry-run]' : ''} → memory ${res.memory_exemplars} exemplars / ${res.memory_names} names`)
     if (res.note) lines.push(res.note)
   } else if (res.action === 'export') {
     lines.push(`exported ${res.memory_exemplars} exemplars / ${res.memory_names} names → ${res.path}`)
@@ -471,15 +482,67 @@ function makeVisualResponse(res) {
  * 视觉回退通道：直接转发 cua-driver 的截图/坐标动作（不走脚本引擎），
  * 供 UIA 树为空的 Qt/QML/自定义绘制窗口（如微信 4.x）使用；
  * action:"ground"/"remember" 调用本地视觉定位 sidecar（不消耗远端模型），
- * list/forget/export/import 管理视觉样例记忆（jev 后端）。
+ * list/forget/prune/export/import 管理视觉样例记忆（jev 后端）。
  */
 const normalizeVisionKeys = visual.normalizeVisionKeys
+
+/** 目标窗口 → 作用域缓存（app 归一化，5 分钟有效），供视觉记忆按 app/window 隔离。 */
+const visionScopeCache = new Map()
+const VISION_SCOPE_TTL_MS = 5 * 60 * 1000
+
+function parseWindowLinesForScope(text) {
+  const windows = []
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const match = /^\s*-\s+(.+?)\s+\(pid\s+(\d+)\)(?:\s+"([^"]*)")?(.*)$/.exec(line)
+    if (!match) continue
+    const windowMatch = /\[window_id:\s*(\d+)\]/.exec(match[4] || '')
+    windows.push({
+      app: match[1].trim(),
+      pid: Number(match[2]),
+      windowId: windowMatch ? Number(windowMatch[1]) : 0,
+    })
+  }
+  return windows
+}
+
+/**
+ * 解析视觉记忆作用域：显式 params.app / params.window 优先；缺 app 时从 list_windows 按 pid/window_id 反查进程名。
+ * 解析失败返回空作用域（只用全局样例，不阻塞视觉操作）。
+ */
+async function resolveVisionScope(pid, windowId, params = {}) {
+  const normalizeApp = value => String(value || '').trim().toLowerCase().replace(/\.exe$/i, '').slice(0, 64)
+  const normalizeWindow = value => String(value || '').trim().toLowerCase().slice(0, 64)
+  let app = normalizeApp(params.app)
+  const win = normalizeWindow(params.window || params.window_class || params.windowClass)
+  if (!app) {
+    const key = `${pid}|${windowId}`
+    const cached = visionScopeCache.get(key)
+    if (cached && Date.now() - cached.at < VISION_SCOPE_TTL_MS) {
+      app = cached.app
+    } else {
+      try {
+        const listed = await callUpstream('list_windows', { pid })
+        const windows = parseWindowLinesForScope(listed && typeof listed.text === 'string' ? listed.text : '')
+        const hit = windows.find(item => item.pid === pid && item.windowId === windowId)
+          || windows.find(item => item.pid === pid)
+        const found = normalizeApp(hit ? hit.app : '')
+        if (found) {
+          visionScopeCache.set(key, { app: found, at: Date.now() })
+          app = found
+        }
+      } catch {
+        // 作用域解析失败按无 app 处理（仅全局样例）。
+      }
+    }
+  }
+  return { app, window: win }
+}
 
 async function handleWindowVisionMessage(msg) {
   try {
     const params = msg.params.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {}
     const action = String(params.action || '').trim().toLowerCase()
-    if (action === 'list' || action === 'forget' || action === 'export' || action === 'import') {
+    if (action === 'list' || action === 'forget' || action === 'prune' || action === 'export' || action === 'import') {
       const payload = {}
       if (params.filter !== undefined) payload.filter = params.filter
       if (params.limit !== undefined) payload.limit = params.limit
@@ -489,10 +552,18 @@ async function handleWindowVisionMessage(msg) {
       if (params.all !== undefined) payload.all = params.all
       if (params.path !== undefined) payload.path = params.path
       if (params.mode !== undefined) payload.mode = params.mode
+      if (params.app !== undefined) payload.app = params.app
+      if (params.window !== undefined) payload.window = params.window
+      if (params.ttl_days !== undefined) payload.ttl_days = params.ttl_days
+      if (params.max_per_name !== undefined) payload.max_per_name = params.max_per_name
+      if (params.max_exemplars !== undefined) payload.max_exemplars = params.max_exemplars
+      if (params.dry_run !== undefined) payload.dry_run = params.dry_run
+      if (params.stale !== undefined) payload.stale = params.stale
       const res = action === 'list' ? await visual.visualList(payload)
         : action === 'forget' ? await visual.visualForget(payload)
-          : action === 'export' ? await visual.visualExport(payload)
-            : await visual.visualImport(payload)
+          : action === 'prune' ? await visual.visualPrune(payload)
+            : action === 'export' ? await visual.visualExport(payload)
+              : await visual.visualImport(payload)
       writeOut({
         jsonrpc: '2.0', id: msg.id,
         result: { resultType: 'complete', content: [{ type: 'text', text: makeVisualResponse(res) }] },
@@ -506,6 +577,7 @@ async function handleWindowVisionMessage(msg) {
       ? 'foreground'
       : params.delivery_mode === 'background' ? 'background' : undefined
     if (action === 'ground' || action === 'remember') {
+      const scope = await resolveVisionScope(pid, windowId, params)
       const imageBase64 = params.image_base64 && typeof params.image_base64 === 'string'
         ? params.image_base64
         : await fetchWindowScreenshot(pid, windowId)
@@ -518,6 +590,8 @@ async function handleWindowVisionMessage(msg) {
           candidates: params.candidates,
           threshold: params.threshold,
           max_candidates: params.max_candidates,
+          ...(scope.app ? { app: scope.app } : {}),
+          ...(scope.window ? { window: scope.window } : {}),
         })
       } else {
         res = await visual.visualRemember({
@@ -532,6 +606,8 @@ async function handleWindowVisionMessage(msg) {
           width: params.width,
           height: params.height,
           source: params.source || 'teacher',
+          ...(scope.app ? { app: scope.app } : {}),
+          ...(scope.window ? { window: scope.window } : {}),
         })
       }
       writeOut({

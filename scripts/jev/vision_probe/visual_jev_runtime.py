@@ -8,16 +8,21 @@
   {"action":"ground","instruction":"点击保存按钮","target_text":"保存",
    "image_path":"...png" | "image_base64":"...",
    "candidates":[{"bbox":[x0,y0,x1,y1] 归一化} | {"box_px":[..]}],   # 省略则全图 OCR 过滤+同线合并后自动作候选
+   "app":"weixin","window":"main",   # 可选作用域：只用同作用域或全局记忆
    "threshold":0.6, "max_candidates":8}
   说明：自动 OCR 候选会过滤低置信/单字/长段落(>28 字)并按同一行近邻合并；候选数 > max_candidates（默认 8，
   与训练 K=8 对齐）时按目标文本 OCR 相似度收窄（显式传入的 UIA/bbox 候选同样适用）。
   {"action":"remember","target_text":"Save","instruction":"点击保存",
    "image_path":... , "bbox":[..] | "box_px":[..] | "click":{"x":..,"y":..,"width":48,"height":48},
-   "source":"teacher"}
-  {"action":"list","filter":"可选子串","limit":200}                      # 列出记忆条目（按目标名聚合）
-  {"action":"forget","target_text":"Save" | "key":"save" | "all":true}    # 删除某目标/全部记忆
+   "app":"weixin","window":"main","source":"teacher"}   # 作用域可选；省略为全局样例
+  {"action":"list","filter":"可选子串","limit":200,"app":"weixin","window":"main","stale":true}
+  {"action":"forget","target_text":"Save" | "key":"save" | "app":"weixin" | "window":"main" | "all":true}
+  {"action":"prune","ttl_days":30,"max_per_name":8,"max_exemplars":5000,"dry_run":false}
   {"action":"export","path":"backup.npz"}                               # 导出记忆副本（原子写）
   {"action":"import","path":"backup.npz","mode":"merge"|"replace"}      # 导入记忆（默认 merge 去重）
+失效淘汰：每条记忆带 scope_app/scope_window/created_at/last_verified_at/last_used_at/uses；
+  last_verified_at 超过 TTL（CUA_RSI_VISUAL_MEMORY_TTL_DAYS，默认 30 天）视为失效——ground 不再使用、list 标 stale、prune/remember 时清理；
+  每个 (key, app, window) 最多 CUA_RSI_VISUAL_MEMORY_MAX_PER_NAME（默认 8）条，全局最多 CUA_RSI_VISUAL_MEMORY_MAX_EXEMPLARS（默认 5000）条，超额淘汰最久未验证的。
 运行模式：
   单次：stdin 读一个 JSON，stdout 输出一个 JSON。
   常驻：`--serve`（stdout 每行一个 JSON 响应，带原样 id；stderr 为日志）。
@@ -63,6 +68,34 @@ def norm_l2(x: np.ndarray) -> np.ndarray:
 
 def name_key(text: str) -> str:
     return str(text).strip().lower().replace("_", " ")
+
+
+def norm_scope(value, strip_exe: bool = False) -> str:
+    """归一化记忆作用域（app / window）：小写、去空白、截断；app 额外去掉 .exe 后缀。"""
+    text = str(value or "").strip().lower()
+    if strip_exe and text.endswith(".exe"):
+        text = text[:-4]
+    return text[:64]
+
+
+def memory_now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+DEFAULT_MEMORY_TTL_DAYS = 30.0
+DEFAULT_MEMORY_MAX_EXEMPLARS = 5000
+DEFAULT_MEMORY_MAX_PER_NAME = 8
+
+
+def env_number(name: str, default: float, cast=float):
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = cast(float(raw))
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
 
 
 class FusionHeadRuntime(nn.Module):
@@ -121,9 +154,20 @@ class VisualJevRuntime:
         self._display = []       # list[str] original display text per exemplar
         self._crops = np.zeros((0, 0), dtype=np.float16)  # (M,D) l2-normalized
         self._sources = []
+        self._app = []           # list[str] app scope ('' = global)
+        self._win = []           # list[str] window scope ('' = any window of the app)
+        self._created = []       # list[int] created unix ms
+        self._verified = []      # list[int] last verified unix ms
+        self._used = []          # list[int] last used (matched by ground) unix ms
+        self._uses = []          # list[int] matched-by-ground count
         self._bank: dict[str, np.ndarray] = {}
         self._bank_display: dict[str, str] = {}
         self._name_emb: dict[str, np.ndarray] | None = None
+        self._memory_ttl_days = env_number("CUA_RSI_VISUAL_MEMORY_TTL_DAYS", DEFAULT_MEMORY_TTL_DAYS, float)
+        self._memory_max_exemplars = env_number("CUA_RSI_VISUAL_MEMORY_MAX_EXEMPLARS", DEFAULT_MEMORY_MAX_EXEMPLARS, int)
+        self._memory_max_per_name = env_number("CUA_RSI_VISUAL_MEMORY_MAX_PER_NAME", DEFAULT_MEMORY_MAX_PER_NAME, int)
+        self._memory_dirty = False
+        self._memory_saved_at = 0.0
         self._load_memory()
         self._log(f"ready device={self.device} load={time.perf_counter() - t0:.1f}s "
                   f"feat={len(self.feature_names)} memory_ex={len(self._name)} names={len(self._bank)}")
@@ -192,10 +236,25 @@ class VisualJevRuntime:
         return boxes
 
     # ---------- memory ----------
+    @staticmethod
+    def _memory_column(z, key: str, length: int, default):
+        """读取可选列：旧版记忆文件缺列或列长不符时回退默认值（向后兼容）。"""
+        if key not in z:
+            return [default() for _ in range(length)] if callable(default) else [default] * length
+        try:
+            values = z[key].tolist()
+        except Exception:
+            return [default() for _ in range(length)] if callable(default) else [default] * length
+        if not isinstance(values, list) or len(values) != length:
+            return [default() for _ in range(length)] if callable(default) else [default] * length
+        return values
+
     def _load_memory(self) -> None:
         p = self.memory_path
+        now_ms = memory_now_ms()
         if not p.exists():
             self._name, self._display, self._crops, self._sources = [], [], np.zeros((0, 0), np.float16), []
+            self._app, self._win, self._created, self._verified, self._used, self._uses = [], [], [], [], [], []
             self._rebuild_bank()
             return
         z = np.load(p, allow_pickle=False)
@@ -205,7 +264,18 @@ class VisualJevRuntime:
         sources = [str(x) for x in z["sources"].tolist()] if "sources" in z else ["memory"] * len(names)
         if len(names) != len(crops):
             raise ValueError(f"memory file corrupt: names {len(names)} != crops {len(crops)}")
+        n = len(names)
+        app = [norm_scope(x, strip_exe=True) for x in self._memory_column(z, "scope_app", n, "")]
+        win = [norm_scope(x) for x in self._memory_column(z, "scope_window", n, "")]
+        created = [int(x) for x in self._memory_column(z, "created_at", n, now_ms)]
+        verified = [int(x) for x in self._memory_column(z, "last_verified_at", n, 0)]
+        used = [int(x) for x in self._memory_column(z, "last_used_at", n, 0)]
+        uses = [int(x) for x in self._memory_column(z, "uses", n, 0)]
+        # 旧版记忆没有时间戳：加载时以当前时间起步，给已有样例一个完整 TTL 宽限，不立刻判失效。
+        created = [c if c > 0 else now_ms for c in created]
+        verified = [v if v > 0 else c for v, c in zip(verified, created)]
         self._name, self._display, self._crops, self._sources = names, display, crops, sources
+        self._app, self._win, self._created, self._verified, self._used, self._uses = app, win, created, verified, used, uses
         self._rebuild_bank()
 
     def _rebuild_bank(self) -> None:
@@ -228,8 +298,138 @@ class VisualJevRuntime:
         np.savez(tmp, names=np.array(self._name, dtype=str),
                  display=np.array(self._display, dtype=str),
                  crops=self._crops.astype(np.float16),
-                 sources=np.array(self._sources, dtype=str))
+                 sources=np.array(self._sources, dtype=str),
+                 scope_app=np.array(self._app, dtype=str),
+                 scope_window=np.array(self._win, dtype=str),
+                 created_at=np.array(self._created, dtype=np.int64),
+                 last_verified_at=np.array(self._verified, dtype=np.int64),
+                 last_used_at=np.array(self._used, dtype=np.int64),
+                 uses=np.array(self._uses, dtype=np.int64))
         os.replace(tmp, self.memory_path)
+        self._memory_dirty = False
+        self._memory_saved_at = time.monotonic()
+
+    def _flush_memory(self, force: bool = True) -> None:
+        if not self._memory_dirty:
+            return
+        if not force and time.monotonic() - self._memory_saved_at < 30.0:
+            return
+        self._save_memory()
+
+    def _ttl_ms(self, ttl_days: float | None = None) -> int:
+        days = self._memory_ttl_days if ttl_days is None else float(ttl_days)
+        return int(max(days, 0.0) * 86400 * 1000)
+
+    def _is_stale(self, idx: int, now_ms: int | None = None, ttl_days: float | None = None) -> bool:
+        """失效判定：最后验证时间超过 TTL 的记忆视为过期（不参与匹配，可被 prune 清理）。"""
+        now = memory_now_ms() if now_ms is None else now_ms
+        ttl = self._ttl_ms(ttl_days)
+        return now - int(self._verified[idx]) > ttl
+
+    def _scope_ok(self, idx: int, app: str, win: str) -> bool:
+        """作用域匹配：空作用域条目是全局样例（任何应用/窗口可用）；指定作用域必须一致。"""
+        entry_app = self._app[idx]
+        entry_win = self._win[idx]
+        if entry_app and entry_app != app:
+            return False
+        if entry_win and entry_win != win:
+            return False
+        return True
+
+    def _scoped_bank(self, app: str, win: str, now_ms: int | None = None, ttl_days: float | None = None):
+        """返回按 app/window 作用域与 TTL 过滤后的记忆视图：{key: 归一化裁剪矩阵}。"""
+        now = memory_now_ms() if now_ms is None else now_ms
+        active = [
+            idx for idx in range(len(self._name))
+            if self._scope_ok(idx, app, win) and not self._is_stale(idx, now, ttl_days)
+        ]
+        if not active:
+            return {}
+        crops = norm_l2(self._crops.astype(np.float32))
+        view: dict[str, list[int]] = {}
+        for idx in active:
+            view.setdefault(self._name[idx], []).append(idx)
+        return {key: crops[idxs] for key, idxs in view.items()}
+
+    def _touch_used(self, key: str, app: str, win: str, now_ms: int | None = None) -> None:
+        now = memory_now_ms() if now_ms is None else now_ms
+        changed = False
+        for idx, entry_key in enumerate(self._name):
+            if entry_key != key or not self._scope_ok(idx, app, win) or self._is_stale(idx, now):
+                continue
+            self._used[idx] = now
+            self._uses[idx] = int(self._uses[idx]) + 1
+            changed = True
+        if changed:
+            self._memory_dirty = True
+            self._flush_memory(force=False)
+
+    def _drop_indices(self, drop: set[int]) -> int:
+        if not drop:
+            return 0
+        keep = [i for i in range(len(self._name)) if i not in drop]
+        self._name = [self._name[i] for i in keep]
+        self._display = [self._display[i] for i in keep]
+        self._sources = [self._sources[i] for i in keep]
+        self._app = [self._app[i] for i in keep]
+        self._win = [self._win[i] for i in keep]
+        self._created = [self._created[i] for i in keep]
+        self._verified = [self._verified[i] for i in keep]
+        self._used = [self._used[i] for i in keep]
+        self._uses = [self._uses[i] for i in keep]
+        self._crops = self._crops[keep] if keep else np.zeros((0, 0), np.float16)
+        return len(drop)
+
+    def _prune_impl(self, now_ms: int | None = None, ttl_days: float | None = None,
+                    max_per_name: int | None = None, max_exemplars: int | None = None,
+                    app: str | None = None, win: str | None = None) -> dict:
+        """失效淘汰：清理过期条目 + 每 (key, app, window) 超额条目 + 全局超额条目。"""
+        now = memory_now_ms() if now_ms is None else now_ms
+        ttl = self._memory_ttl_days if ttl_days is None else float(ttl_days)
+        per_name = self._memory_max_per_name if max_per_name is None else max(1, int(max_per_name))
+        total_max = self._memory_max_exemplars if max_exemplars is None else max(1, int(max_exemplars))
+        app_filter = None if app is None else norm_scope(app, strip_exe=True)
+        win_filter = None if win is None else norm_scope(win)
+        scope_idx = [
+            idx for idx in range(len(self._name))
+            if (app_filter is None or self._app[idx] == app_filter)
+            and (win_filter is None or self._win[idx] == win_filter)
+        ]
+        drop: set[int] = set()
+        stale = [idx for idx in scope_idx if self._is_stale(idx, now, ttl)]
+        drop.update(stale)
+        # 每 (key, app, window) 保留最近验证的 per_name 条
+        groups: dict[tuple[str, str, str], list[int]] = {}
+        for idx in scope_idx:
+            if idx in drop:
+                continue
+            groups.setdefault((self._name[idx], self._app[idx], self._win[idx]), []).append(idx)
+        for idxs in groups.values():
+            if len(idxs) <= per_name:
+                continue
+            order = sorted(idxs, key=lambda i: (int(self._verified[i]), int(self._created[i]), i), reverse=True)
+            drop.update(order[per_name:])
+        # 全局上限：保留最近验证的 total_max 条（仅在未指定局部 app/window 过滤时按全局执行）
+        if app_filter is None and win_filter is None:
+            remaining = [idx for idx in range(len(self._name)) if idx not in drop]
+            if len(remaining) > total_max:
+                order = sorted(remaining, key=lambda i: (int(self._verified[i]), int(self._created[i]), i), reverse=True)
+                drop.update(order[total_max:])
+        removed = len(drop)
+        if removed:
+            self._drop_indices(drop)
+            self._rebuild_bank()
+            self._memory_dirty = True
+        return {
+            "removed": removed,
+            "removed_stale": len(stale),
+            "removed_overflow": removed - len(stale),
+            "remaining_exemplars": len(self._name),
+            "remaining_names": len({(k, a, w) for k, a, w in zip(self._name, self._app, self._win)}),
+            "ttl_days": ttl,
+            "max_per_name": per_name,
+            "max_exemplars": total_max,
+        }
 
     def _ensure_name_emb(self) -> None:
         if self._name_emb is not None:
@@ -412,22 +612,23 @@ class VisualJevRuntime:
         return narrowed, meta
 
     def _feature_vector(self, cands, crop_norm, target_text, target_key, instruction,
-                        ocr_boxes, tsq, tsf, ocr_scores):
+                        ocr_boxes, tsq, tsf, ocr_scores, bank_view=None):
         K = len(cands)
         mem = np.zeros(K, np.float32)
         top3 = np.zeros(K, np.float32)
         n_ex = 0
-        seen = target_key in self._bank
+        bank_map = self._bank if bank_view is None else bank_view
+        seen = target_key in bank_map
         if seen:
-            bank = self._bank[target_key]
+            bank = bank_map[target_key]
             s = crop_norm @ bank.T
             mem = s.max(axis=1)
             kk = min(3, s.shape[1])
             top3 = np.sort(s, axis=1)[:, -kk:].mean(axis=1)
             n_ex = int(len(bank))
         sem = np.zeros(K, np.float32)
-        if self._bank and self._name_emb:
-            names = [k for k in self._bank.keys() if k in self._name_emb]
+        if bank_map and self._name_emb:
+            names = [k for k in bank_map.keys() if k in self._name_emb]
             if names:
                 E = np.stack([self._name_emb[k] for k in names])
                 q = self.encode_texts([target_text])[0]
@@ -440,7 +641,7 @@ class VisualJevRuntime:
                     w = np.array([float(sims[j]) ** 2 for j in order], dtype=np.float32)
                     w = w / max(float(w.sum()), 1e-9)
                     for j, wj in zip(order, w):
-                        sb = crop_norm @ self._bank[names[j]].T
+                        sb = crop_norm @ bank_map[names[j]].T
                         sem += wj * sb.max(axis=1)
 
         ocr = np.asarray(ocr_scores, dtype=np.float32)
@@ -487,14 +688,26 @@ class VisualJevRuntime:
 
     # ---------- actions ----------
     def status(self, req=None):
+        now = memory_now_ms()
+        stale = sum(1 for idx in range(len(self._name)) if self._is_stale(idx, now))
         return {
             "ok": True, "action": "status",
             "model": self.model_meta, "device": self.device,
             "vision_dir": str(self.vision_dir), "memory_path": str(self.memory_path),
             "memory_exemplars": len(self._name), "memory_names": len(self._bank),
+            "memory_stale": stale,
+            "memory_ttl_days": self._memory_ttl_days,
+            "memory_max_exemplars": self._memory_max_exemplars,
+            "memory_max_per_name": self._memory_max_per_name,
             "ocr_enabled": bool(self.ocr_enabled), "default_threshold": self.default_threshold,
             "feature_names": self.feature_names,
         }
+
+    @staticmethod
+    def _scope_from_req(req: dict) -> tuple[str, str]:
+        app = norm_scope(req.get("app") or req.get("scope_app"), strip_exe=True)
+        win = norm_scope(req.get("window") or req.get("scope_window"))
+        return app, win
 
     def ground(self, req: dict):
         torch = self.torch
@@ -505,6 +718,7 @@ class VisualJevRuntime:
         target_text, target_key = self._target_text(req)
         if not target_text:
             raise ValueError("ground 需要 instruction 或 target_text")
+        scope_app, scope_win = self._scope_from_req(req)
         work = img.copy()
         work.thumbnail((self.max_side, self.max_side))
         ocr_boxes = self._ocr_boxes(img)
@@ -533,8 +747,12 @@ class VisualJevRuntime:
             ocr_scores.append(score)
 
         self._ensure_name_emb()
+        bank_view = self._scoped_bank(scope_app, scope_win)
         X, debug_rows, mem_info = self._feature_vector(
-            cands, crop_norm, target_text, target_key, instruction, ocr_boxes, tsq, tsf, ocr_scores)
+            cands, crop_norm, target_text, target_key, instruction, ocr_boxes, tsq, tsf, ocr_scores,
+            bank_view=bank_view)
+        if mem_info["seen"]:
+            self._touch_used(target_key, scope_app, scope_win)
         Xn = (X - self.feat_mean[None, :]) / np.maximum(self.feat_std[None, :], 1e-6)
         with torch.no_grad():
             logits = self.head(torch.from_numpy(Xn.astype(np.float32)).to(self.device)).float().cpu().numpy()
@@ -576,7 +794,8 @@ class VisualJevRuntime:
             "image_size": [W, H], "num_candidates": len(cands),
             "candidate_info": cand_meta,
             "memory": {"seen": bool(mem_info["seen"]), "exemplars": int(mem_info["n_ex"]),
-                       "names": len(self._bank)},
+                       "names": len(bank_view), "app": scope_app, "window": scope_win,
+                       "scoped": bool(scope_app or scope_win)},
             "candidates": out_cands[: min(len(out_cands), 8)],
             "model": self.model_meta,
         }
@@ -610,50 +829,110 @@ class VisualJevRuntime:
         work = img.copy()
         work.thumbnail((self.max_side, self.max_side))
         vec = norm_l2(self.encode_crops(work, [bbox]))[0]
-        dup = False
-        if target_key in self._bank:
-            s = self._bank[target_key] @ vec
-            if float(s.max()) > 0.9999:
-                dup = True
-        if not dup:
+        scope_app, scope_win = self._scope_from_req(req)
+        now = memory_now_ms()
+        dup_idx = -1
+        if len(self._name):
+            crops_norm = norm_l2(self._crops.astype(np.float32))
+            for idx, key in enumerate(self._name):
+                if key != target_key or self._app[idx] != scope_app or self._win[idx] != scope_win:
+                    continue
+                if self._is_stale(idx, now):
+                    continue
+                if float(crops_norm[idx] @ vec) > 0.9999:
+                    dup_idx = idx
+                    break
+        dup = dup_idx >= 0
+        if dup:
+            # 同目标同作用域重复教学：刷新验证时间（不新增样例）。
+            self._verified[dup_idx] = now
+        else:
             self._name.append(target_key)
             self._display.append(target_text)
             self._sources.append(str(req.get("source") or "teacher"))
+            self._app.append(scope_app)
+            self._win.append(scope_win)
+            self._created.append(now)
+            self._verified.append(now)
+            self._used.append(0)
+            self._uses.append(0)
             if self._crops.size == 0:
                 self._crops = vec.astype(np.float16)[None, :]
             else:
                 self._crops = np.concatenate([self._crops, vec.astype(np.float16)[None, :]], axis=0)
-            self._rebuild_bank()
-            self._save_memory()
+        # 写入时顺带失效淘汰：过期条目 + 每 (key, app, window) 超额 + 全局超额。
+        pruned = self._prune_impl(now)
+        self._rebuild_bank()
+        self._save_memory()
+        scoped_bank = self._scoped_bank(scope_app, scope_win, now)
         return {
             "ok": True, "action": "remember", "key": target_key, "display": target_text,
-            "deduplicated": dup, "exemplars_for_name": int(len(self._bank.get(target_key, []))),
+            "app": scope_app, "window": scope_win,
+            "deduplicated": dup, "exemplars_for_name": int(len(scoped_bank.get(target_key, []))),
             "memory_exemplars": len(self._name), "memory_names": len(self._bank),
+            "pruned": pruned["removed"],
             "memory_path": str(self.memory_path),
         }
 
-    # ---------- memory management (P2: list / forget / export / import) ----------
-    def _memory_entries(self) -> list[dict]:
-        counts: dict[str, int] = {}
-        displays: dict[str, str] = {}
-        sources: dict[str, list[str]] = {}
-        for key, display, source in zip(self._name, self._display, self._sources):
-            counts[key] = counts.get(key, 0) + 1
-            displays.setdefault(key, display)
-            bucket = sources.setdefault(key, [])
-            if source not in bucket:
-                bucket.append(source)
-        return [
-            {"key": key, "name": displays.get(key, key), "exemplars": count, "sources": sources.get(key, [])}
-            for key, count in sorted(counts.items())
-        ]
+    # ---------- memory management (P2/P2+: scope, TTL eviction, list/forget/prune/export/import) ----------
+    def _name_count(self) -> int:
+        return len({(k, a, w) for k, a, w in zip(self._name, self._app, self._win)})
+
+    def _memory_entries(self, app: str | None = None, win: str | None = None,
+                        now_ms: int | None = None, stale_filter: bool | None = None) -> list[dict]:
+        now = memory_now_ms() if now_ms is None else now_ms
+        groups: dict[tuple[str, str, str], dict] = {}
+        for idx in range(len(self._name)):
+            key = self._name[idx]
+            entry_app = self._app[idx]
+            entry_win = self._win[idx]
+            if app is not None and entry_app != app:
+                continue
+            if win is not None and entry_win != win:
+                continue
+            stale = self._is_stale(idx, now)
+            if stale_filter is not None and stale != stale_filter:
+                continue
+            gkey = (key, entry_app, entry_win)
+            item = groups.get(gkey)
+            if item is None:
+                item = {
+                    "key": key, "name": self._display[idx], "app": entry_app, "window": entry_win,
+                    "exemplars": 0, "sources": [], "uses": 0,
+                    "created_at": int(self._created[idx]), "last_verified_at": int(self._verified[idx]),
+                    "last_used_at": int(self._used[idx]), "stale": False,
+                }
+                groups[gkey] = item
+            item["exemplars"] += 1
+            source = self._sources[idx]
+            if source not in item["sources"]:
+                item["sources"].append(source)
+            item["uses"] += int(self._uses[idx])
+            item["created_at"] = min(item["created_at"], int(self._created[idx]))
+            item["last_verified_at"] = max(item["last_verified_at"], int(self._verified[idx]))
+            item["last_used_at"] = max(item["last_used_at"], int(self._used[idx]))
+            item["stale"] = item["stale"] or stale
+        return [groups[k] for k in sorted(groups.keys())]
 
     def list_memory(self, req: dict) -> dict:
         req = req or {}
-        entries = self._memory_entries()
+        app = req.get("app")
+        win = req.get("window")
+        app_filter = None if app in (None, "") else norm_scope(app, strip_exe=True)
+        win_filter = None if win in (None, "") else norm_scope(win)
+        stale_filter = None
+        if req.get("stale") is True:
+            stale_filter = True
+        elif req.get("stale") is False:
+            stale_filter = False
+        now = memory_now_ms()
+        entries = self._memory_entries(app_filter, win_filter, now, stale_filter)
         needle = str(req.get("filter") or "").strip().lower()
         if needle:
-            entries = [e for e in entries if needle in e["key"] or needle in e["name"].lower()]
+            entries = [
+                e for e in entries
+                if needle in e["key"] or needle in e["name"].lower() or needle in e["app"] or needle in e["window"]
+            ]
         total = len(entries)
         limit = req.get("limit")
         if limit is not None:
@@ -665,37 +944,96 @@ class VisualJevRuntime:
             "ok": True, "action": "list",
             "memory_path": str(self.memory_path),
             "memory_exemplars": len(self._name), "memory_names": len(self._bank),
+            "memory_scopes": self._name_count(),
+            "memory_stale": sum(1 for idx in range(len(self._name)) if self._is_stale(idx, now)),
+            "ttl_days": self._memory_ttl_days,
             "total": total, "items": entries[:limit] if limit else entries,
         }
 
     def forget_memory(self, req: dict) -> dict:
         req = req or {}
+        app = req.get("app")
+        win = req.get("window")
+        app_filter = None if app in (None, "") else norm_scope(app, strip_exe=True)
+        win_filter = None if win in (None, "") else norm_scope(win)
         if req.get("all"):
-            removed = len(self._name)
-            self._name, self._display, self._sources = [], [], []
-            self._crops = np.zeros((0, 0), np.float16)
+            drop = set(range(len(self._name)))
         else:
-            if req.get("key"):
-                target_key = str(req["key"]).strip()
-            else:
+            key_filter = str(req.get("key") or "").strip()
+            if not key_filter:
                 target_text, target_key = self._target_text(req)
-                if not target_text:
-                    raise ValueError("forget 需要 target_text / instruction / key 或 all:true")
-            keep = [i for i, key in enumerate(self._name) if key != target_key]
-            removed = len(self._name) - len(keep)
-            if removed:
-                self._name = [self._name[i] for i in keep]
-                self._display = [self._display[i] for i in keep]
-                self._sources = [self._sources[i] for i in keep]
-                self._crops = self._crops[keep] if keep else np.zeros((0, 0), np.float16)
+                key_filter = target_key if target_text else ""
+            if not key_filter and app_filter is None and win_filter is None:
+                raise ValueError("forget 需要 target_text / instruction / key / app / window 或 all:true")
+            drop = set()
+            for idx in range(len(self._name)):
+                if key_filter and self._name[idx] != key_filter:
+                    continue
+                if app_filter is not None and self._app[idx] != app_filter:
+                    continue
+                if win_filter is not None and self._win[idx] != win_filter:
+                    continue
+                drop.add(idx)
+        removed = self._drop_indices(drop)
         if removed:
             self._rebuild_bank()
+            self._memory_dirty = True
             self._save_memory()
         return {
             "ok": True, "action": "forget", "removed": removed,
             "memory_exemplars": len(self._name), "memory_names": len(self._bank),
             "memory_path": str(self.memory_path),
         }
+
+    def prune_memory(self, req: dict) -> dict:
+        req = req or {}
+        dry_run = bool(req.get("dry_run"))
+        ttl_val = None
+        if req.get("ttl_days") is not None:
+            try:
+                ttl_val = max(0.0, float(req["ttl_days"]))
+            except (TypeError, ValueError):
+                ttl_val = None
+        max_per = None
+        if req.get("max_per_name") is not None:
+            try:
+                max_per = max(1, int(req["max_per_name"]))
+            except (TypeError, ValueError):
+                max_per = None
+        max_total = None
+        if req.get("max_exemplars") is not None:
+            try:
+                max_total = max(1, int(req["max_exemplars"]))
+            except (TypeError, ValueError):
+                max_total = None
+        app = req.get("app")
+        win = req.get("window")
+        if dry_run:
+            snapshot = (
+                list(self._name), list(self._display), list(self._sources), self._crops.copy(),
+                list(self._app), list(self._win), list(self._created), list(self._verified),
+                list(self._used), list(self._uses),
+            )
+            result = self._prune_impl(ttl_days=ttl_val, max_per_name=max_per, max_exemplars=max_total,
+                                      app=app, win=win)
+            (self._name, self._display, self._sources, self._crops,
+             self._app, self._win, self._created, self._verified,
+             self._used, self._uses) = snapshot
+            self._rebuild_bank()
+            result.update({"ok": True, "action": "prune", "dry_run": True,
+                           "memory_exemplars": len(self._name), "memory_names": len(self._bank),
+                           "memory_path": str(self.memory_path)})
+            return result
+        result = self._prune_impl(ttl_days=ttl_val, max_per_name=max_per, max_exemplars=max_total,
+                                  app=app, win=win)
+        if result["removed"]:
+            self._rebuild_bank()
+            self._memory_dirty = True
+        self._flush_memory(force=True)
+        result.update({"ok": True, "action": "prune", "dry_run": False,
+                       "memory_exemplars": len(self._name), "memory_names": len(self._bank),
+                       "memory_path": str(self.memory_path)})
+        return result
 
     def export_memory(self, req: dict) -> dict:
         req = req or {}
@@ -710,7 +1048,13 @@ class VisualJevRuntime:
         np.savez(tmp, names=np.array(self._name, dtype=str),
                  display=np.array(self._display, dtype=str),
                  crops=self._crops.astype(np.float16),
-                 sources=np.array(self._sources, dtype=str))
+                 sources=np.array(self._sources, dtype=str),
+                 scope_app=np.array(self._app, dtype=str),
+                 scope_window=np.array(self._win, dtype=str),
+                 created_at=np.array(self._created, dtype=np.int64),
+                 last_verified_at=np.array(self._verified, dtype=np.int64),
+                 last_used_at=np.array(self._used, dtype=np.int64),
+                 uses=np.array(self._uses, dtype=np.int64))
         os.replace(tmp, out_path)
         return {
             "ok": True, "action": "export", "path": str(out_path),
@@ -735,34 +1079,58 @@ class VisualJevRuntime:
         sources = [str(x) for x in z["sources"].tolist()] if "sources" in z else ["import"] * len(names)
         if len(names) != len(crops):
             raise ValueError(f"import 文件损坏：names {len(names)} != crops {len(crops)}")
+        n = len(names)
+        now = memory_now_ms()
+        imp_app = [norm_scope(x, strip_exe=True) for x in self._memory_column(z, "scope_app", n, "")]
+        imp_win = [norm_scope(x) for x in self._memory_column(z, "scope_window", n, "")]
+        imp_created = [int(x) if int(x) > 0 else now for x in self._memory_column(z, "created_at", n, now)]
+        imp_verified = [int(x) for x in self._memory_column(z, "last_verified_at", n, 0)]
+        imp_verified = [v if v > 0 else c for v, c in zip(imp_verified, imp_created)]
+        imp_used = [int(x) for x in self._memory_column(z, "last_used_at", n, 0)]
+        imp_uses = [int(x) for x in self._memory_column(z, "uses", n, 0)]
         added, skipped = 0, 0
         if mode == "replace" or not len(self._name):
             self._name, self._display, self._crops, self._sources = names, display, crops, sources
+            self._app, self._win = imp_app, imp_win
+            self._created, self._verified, self._used, self._uses = imp_created, imp_verified, imp_used, imp_uses
             added = len(names)
         else:
             if crops.ndim != 2 or self._crops.ndim != 2 or crops.shape[1] != self._crops.shape[1]:
                 raise ValueError(f"import 维度不匹配：{crops.shape[1] if crops.ndim == 2 else 0} != {self._crops.shape[1] if self._crops.ndim == 2 else 0}")
             existing_norm = norm_l2(self._crops.astype(np.float32))
-            by_key: dict[str, list[np.ndarray]] = {}
+            by_scope: dict[tuple[str, str, str], list[np.ndarray]] = {}
             for idx, key in enumerate(self._name):
-                by_key.setdefault(key, []).append(existing_norm[idx])
-            new_names, new_display, new_sources, new_crops = [], [], [], []
+                by_scope.setdefault((key, self._app[idx], self._win[idx]), []).append(existing_norm[idx])
+            new_names, new_display, new_sources, new_app, new_win = [], [], [], [], []
+            new_created, new_verified, new_used, new_uses, new_crops = [], [], [], [], []
             for idx, key in enumerate(names):
                 vec = norm_l2(crops[idx:idx + 1].astype(np.float32))[0]
-                bank = by_key.setdefault(key, [])
-                if any(float(prev @ vec) > 0.9999 for prev in bank):
+                bucket = by_scope.setdefault((key, imp_app[idx], imp_win[idx]), [])
+                if any(float(prev @ vec) > 0.9999 for prev in bucket):
                     skipped += 1
                     continue
-                bank.append(vec)
+                bucket.append(vec)
                 new_names.append(key)
                 new_display.append(display[idx])
                 new_sources.append(sources[idx])
+                new_app.append(imp_app[idx])
+                new_win.append(imp_win[idx])
+                new_created.append(imp_created[idx])
+                new_verified.append(imp_verified[idx])
+                new_used.append(imp_used[idx])
+                new_uses.append(imp_uses[idx])
                 new_crops.append(crops[idx])
                 added += 1
             if added:
                 self._name.extend(new_names)
                 self._display.extend(new_display)
                 self._sources.extend(new_sources)
+                self._app.extend(new_app)
+                self._win.extend(new_win)
+                self._created.extend(new_created)
+                self._verified.extend(new_verified)
+                self._used.extend(new_used)
+                self._uses.extend(new_uses)
                 self._crops = np.concatenate([self._crops, np.stack(new_crops).astype(np.float16)], axis=0)
         if added or mode == "replace":
             self._rebuild_bank()
@@ -785,6 +1153,8 @@ class VisualJevRuntime:
             return self.list_memory(req)
         if action == "forget":
             return self.forget_memory(req)
+        if action == "prune":
+            return self.prune_memory(req)
         if action == "export":
             return self.export_memory(req)
         if action == "import":
@@ -811,29 +1181,44 @@ def main() -> None:
     parser.add_argument("--no-ocr", action="store_true")
     parser.add_argument("--threshold", type=float,
                         default=float(os.environ.get("CUA_RSI_VISUAL_THRESHOLD") or 0.6))
+    parser.add_argument("--memory-ttl-days", type=float, default=None,
+                        help="记忆失效 TTL（天，默认 30 或 CUA_RSI_VISUAL_MEMORY_TTL_DAYS）")
+    parser.add_argument("--memory-max-exemplars", type=int, default=None,
+                        help="全局最多保留样例数（默认 5000 或 CUA_RSI_VISUAL_MEMORY_MAX_EXEMPLARS）")
+    parser.add_argument("--memory-max-per-name", type=int, default=None,
+                        help="每 (key, app, window) 最多保留样例数（默认 8 或 CUA_RSI_VISUAL_MEMORY_MAX_PER_NAME）")
     args = parser.parse_args()
 
     runtime = VisualJevRuntime(
         args.vision_dir, args.checkpoint, args.memory, device=args.device,
         max_side=args.max_side, ocr_max_side=args.ocr_max_side, crop_margin=args.crop_margin,
         use_ocr=not args.no_ocr, default_threshold=args.threshold)
+    if args.memory_ttl_days is not None and args.memory_ttl_days > 0:
+        runtime._memory_ttl_days = float(args.memory_ttl_days)
+    if args.memory_max_exemplars is not None and args.memory_max_exemplars > 0:
+        runtime._memory_max_exemplars = int(args.memory_max_exemplars)
+    if args.memory_max_per_name is not None and args.memory_max_per_name > 0:
+        runtime._memory_max_per_name = int(args.memory_max_per_name)
 
     if args.serve:
-        for line in sys.stdin:
-            line = line.strip()
-            if not line:
-                continue
-            req_id = None
-            try:
-                req = json.loads(line)
-                req_id = req.get("id") if isinstance(req, dict) else None
-                res = runtime.dispatch(req if isinstance(req, dict) else {})
-            except Exception as exc:
-                res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            if req_id is not None:
-                res["id"] = req_id
-            sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+        try:
+            for line in sys.stdin:
+                line = line.strip()
+                if not line:
+                    continue
+                req_id = None
+                try:
+                    req = json.loads(line)
+                    req_id = req.get("id") if isinstance(req, dict) else None
+                    res = runtime.dispatch(req if isinstance(req, dict) else {})
+                except Exception as exc:
+                    res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                if req_id is not None:
+                    res["id"] = req_id
+                sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+        finally:
+            runtime._flush_memory(force=True)
         return
 
     try:
@@ -841,6 +1226,8 @@ def main() -> None:
         res = runtime.dispatch(req)
     except Exception as exc:
         res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        runtime._flush_memory(force=True)
     sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
 
 

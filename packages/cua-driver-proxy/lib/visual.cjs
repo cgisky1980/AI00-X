@@ -43,7 +43,7 @@ const VISUAL_ACTION_DESCRIPTION = [
   'Actions: screenshot {}; ground {instruction|target_text, candidates?, threshold?}; focus {}; click {x,y, delivery_mode?}; double_click {x,y}; right_click {x,y}; type_text {text, delivery_mode?}; press_key {key}; hotkey {keys:["ctrl","c"]} (Windows uses ctrl, not cmd); scroll {direction, amount?, x?, y?}; drag {from_x,from_y,to_x,to_y}; wait {ms};',
   'ground {instruction, target_text?, candidates?, threshold?, max_candidates?} — LOCAL visual grounding (no remote model), backend selected by CUA_RSI_VISUAL_BACKEND: (default vl) DeskForge-Qwen3.5-4B Q4_K_M via llama.cpp (desktop: local AI gateway -> Rust-managed llama-server with mmproj; standalone: direct llama-server) reads the full screenshot and outputs a pyautogui click (0~1 coordinates converted to bbox/center_px/bbox_px; optional candidates are snapped); (jev) memory+OCR+SigLIP fusion ranks candidate controls (OCR text boxes filtered+line-merged if candidates omitted; candidates > max_candidates default 8 narrowed by target-text relevance) with confidence/needs_teacher. candidates items: {bbox:[x0,y0,x1,y1] normalized | box_px:[x0,y0,x1,y1], text?, source?} — pass UIA element bounds (source:"uia") or OCR text boxes (source:"ocr"); each returned candidate echoes source (uia/ocr/ocr_auto/provided) so UIA candidates can be told apart from OCR boxes. Use when UIA lacks the target; for jev, if needs_teacher is true, take over (vision model clicks, or ask user) and then teach via remember.',
   'remember {target_text, instruction?, bbox? (normalized x0,y0,x1,y1) | box_px? | x,y[,width,height], source?} — store a verified target crop as a visual exemplar for target_text so the local visual JEV recognizes it next time (no script saved, no retrain).',
-  'Visual memory management (jev backend only; vl keeps no exemplar memory): list {filter?, limit?} — list stored targets with exemplar counts/sources; forget {target_text|key|all:true} — remove a target (or all) from memory; export {path} — write a copy of memory.npz; import {path, mode?:"merge"|"replace"} — import exemplars (merge dedupes by crop vector).',
+  'Visual memory management (jev backend only; vl keeps no exemplar memory). Memory entries are scoped by optional app/window (empty = global exemplar usable by any app/window; entries with scope only match the same app/window). Entries expire when last_verified_at is older than TTL (default 30 days, CUA_RSI_VISUAL_MEMORY_TTL_DAYS); stale entries are ignored by ground and removed by prune/remember. list {filter?, limit?, app?, window?, stale?} — list stored targets with scope, exemplar counts, sources, last_verified_at, uses, stale; forget {target_text|key|app|window|all:true} — remove matching entries; prune {ttl_days?, max_per_name?, max_exemplars?, dry_run?} — evict stale/overflow entries (auto-run on remember); export {path} — write a copy of memory.npz; import {path, mode?:"merge"|"replace"} — import exemplars (merge dedupes by crop vector within the same key+scope).',
   'Background delivery is the default; if the driver returns background_unavailable or a verified no-op, retry the same action once with delivery_mode:"foreground". Mutating actions auto-raise the target window first to avoid clicks landing on an overlapping window. Never save a vision flow as a window_cli script.',
 ].join('\n')
 
@@ -59,7 +59,7 @@ function windowVisionTool() {
         action: {
           type: 'string',
           enum: ['screenshot', 'focus', 'click', 'double_click', 'right_click', 'type_text', 'press_key',
-            'hotkey', 'scroll', 'drag', 'wait', 'ground', 'remember', 'list', 'forget', 'export', 'import'],
+            'hotkey', 'scroll', 'drag', 'wait', 'ground', 'remember', 'list', 'forget', 'prune', 'export', 'import'],
         },
         x: { type: 'number' },
         y: { type: 'number' },
@@ -84,6 +84,13 @@ function windowVisionTool() {
         filter: { type: 'string' },
         limit: { type: 'integer' },
         key: { type: 'string' },
+        app: { type: 'string' },
+        window: { type: 'string' },
+        ttl_days: { type: 'number' },
+        max_per_name: { type: 'integer' },
+        max_exemplars: { type: 'integer' },
+        dry_run: { type: 'boolean' },
+        stale: { type: 'boolean' },
         key: { type: 'string' },
         keys: { type: 'array', items: { type: 'string' } },
         direction: { type: 'string' },
@@ -919,6 +926,13 @@ function vlForget() {
   }
 }
 
+function vlPrune() {
+  return {
+    ok: true, action: 'prune', backend: 'vl', removed: 0, removed_stale: 0, removed_overflow: 0,
+    remaining_exemplars: 0, remaining_names: 0, memory_path: '', note: VL_MEMORY_NOTE,
+  }
+}
+
 function vlMemoryUnsupported(action) {
   throw new Error(`VL 后端无样例记忆，无法 ${action}（${VL_MEMORY_NOTE}）`)
 }
@@ -1080,6 +1094,12 @@ async function visualForget(payload, opts = {}) {
   return request({ action: 'forget', ...(payload || {}) }, opts)
 }
 
+async function visualPrune(payload, opts = {}) {
+  const env = (opts && opts.env) || process.env
+  if (useInProcessVl(env)) return vlPrune()
+  return request({ action: 'prune', ...(payload || {}) }, opts)
+}
+
 async function visualExport(payload, opts = {}) {
   const env = (opts && opts.env) || process.env
   if (useInProcessVl(env)) return vlMemoryUnsupported('export')
@@ -1104,6 +1124,7 @@ module.exports = {
   visualRemember,
   visualList,
   visualForget,
+  visualPrune,
   visualExport,
   visualImport,
   shutdown,
