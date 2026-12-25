@@ -33,7 +33,7 @@
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { spawn } = require('node:child_process')
+const { spawn, spawnSync } = require('node:child_process')
 
 const PKG_ROOT = path.resolve(__dirname, '..')
 
@@ -172,17 +172,50 @@ function resolveVisualCommand(env = process.env) {
   if (env.CUA_RSI_VISUAL_PYTHON) return [env.CUA_RSI_VISUAL_PYTHON, script, '--serve']
   const uv = findOnPath('uv', env)
   if (uv) {
-    return [
-      uv, 'run', '--no-project',
-      '--with', 'torch', '--with', 'torchvision', '--with', 'transformers', '--with', 'safetensors',
-      '--with', 'pillow', '--with', 'numpy', '--with', 'rapidocr-onnxruntime',
-      '--default-index', 'https://pypi.org/simple',
-      '--index', 'https://download.pytorch.org/whl/cu128',
-      'python', script, '--serve',
-    ]
+    return uvRunArgs(uv, script, uvDepsCached(uv, env))
   }
   const py = findOnPath(process.platform === 'win32' ? 'python' : 'python3', env) || (process.platform === 'win32' ? 'python' : 'python3')
   return [py, script, '--serve']
+}
+
+const UV_VISUAL_DEPS = ['torch', 'torchvision', 'transformers', 'safetensors', 'pillow', 'numpy', 'rapidocr-onnxruntime']
+const UV_OFFLINE_PROBE_TTL_MS = 10 * 60 * 1000
+let uvOfflineCache = null
+
+function uvRunArgs(uv, script, offline) {
+  return [
+    uv, 'run', '--no-project',
+    ...(offline ? ['--offline'] : []),
+    ...UV_VISUAL_DEPS.flatMap(dep => ['--with', dep]),
+    '--default-index', 'https://pypi.org/simple',
+    '--index', 'https://download.pytorch.org/whl/cu128',
+    'python', script, '--serve',
+  ]
+}
+
+/**
+ * 依赖已缓存时优先 `uv run --offline`：避免每次启动都访问 pypi/download.pytorch.org
+ * （网络抖动/TLS 失败会让 JEV 运行时直接启动失败）；探测失败则回退在线解析。
+ */
+function uvDepsCached(uv, env) {
+  if (uvOfflineCache && uvOfflineCache.uv === uv && Date.now() - uvOfflineCache.at < UV_OFFLINE_PROBE_TTL_MS) {
+    return uvOfflineCache.cached
+  }
+  let cached = false
+  try {
+    const probe = spawnSync(uv, [
+      'run', '--offline', '--no-project',
+      ...UV_VISUAL_DEPS.flatMap(dep => ['--with', dep]),
+      '--default-index', 'https://pypi.org/simple',
+      '--index', 'https://download.pytorch.org/whl/cu128',
+      'python', '-c', 'import torch, torchvision, transformers, safetensors, PIL, numpy, rapidocr_onnxruntime',
+    ], { env, timeout: 30000, stdio: 'ignore', windowsHide: true })
+    cached = probe.status === 0
+  } catch {
+    cached = false
+  }
+  uvOfflineCache = { uv, at: Date.now(), cached }
+  return cached
 }
 
 // ---------------------------------------------------------------------------
