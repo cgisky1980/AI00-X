@@ -96,6 +96,19 @@ function windowVisionTool() {
   }
 }
 
+/** 归一化视觉动作按键：拆开 "Ctrl+A" 这类连写；Windows 下把模型常写的 cmd/meta 统一成 ctrl。 */
+function normalizeVisionKeys(rawKeys) {
+  const out = []
+  for (const item of rawKeys) {
+    for (const piece of String(item ?? '').split('+').map(value => value.trim()).filter(Boolean)) {
+      const lower = piece.toLowerCase()
+      if (process.platform === 'win32' && ['cmd', 'command', 'meta', 'win', 'super'].includes(lower)) out.push('ctrl')
+      else out.push(piece)
+    }
+  }
+  return out
+}
+
 function splitCommand(line) {
   const out = []
   const re = /"([^"]*)"|'([^']*)'|([^\s]+)/g
@@ -1083,6 +1096,7 @@ process.on('exit', shutdown)
 
 module.exports = {
   windowVisionTool,
+  normalizeVisionKeys,
   visualBackend,
   resolveVisualCommand,
   visualStatus,

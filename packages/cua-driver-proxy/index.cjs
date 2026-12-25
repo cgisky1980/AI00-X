@@ -470,20 +470,10 @@ function makeVisualResponse(res) {
 /**
  * 视觉回退通道：直接转发 cua-driver 的截图/坐标动作（不走脚本引擎），
  * 供 UIA 树为空的 Qt/QML/自定义绘制窗口（如微信 4.x）使用；
- * action:"ground"/"remember" 调用本地视觉 JEV sidecar（不消耗远端模型）。
+ * action:"ground"/"remember" 调用本地视觉定位 sidecar（不消耗远端模型），
+ * list/forget/export/import 管理视觉样例记忆（jev 后端）。
  */
-/** 归一化视觉动作按键：拆开 "Ctrl+A" 这类连写；Windows 下把模型常写的 cmd/meta 统一成 ctrl。 */
-function normalizeVisionKeys(rawKeys) {
-  const out = []
-  for (const item of rawKeys) {
-    for (const piece of String(item ?? '').split('+').map(value => value.trim()).filter(Boolean)) {
-      const lower = piece.toLowerCase()
-      if (process.platform === 'win32' && ['cmd', 'command', 'meta', 'win', 'super'].includes(lower)) out.push('ctrl')
-      else out.push(piece)
-    }
-  }
-  return out
-}
+const normalizeVisionKeys = visual.normalizeVisionKeys
 
 async function handleWindowVisionMessage(msg) {
   try {
